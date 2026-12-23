@@ -105,10 +105,9 @@ pub async fn worktree_of(cwd: &Path) -> Option<SessionWorktree> {
         lines.next().filter(|s| !s.is_empty())?,
     );
     // The common folder is given relative to `cwd` in the main worktree ("../.git") and may go through a symbolic link,
-    // so the worktrees of one repository would name it differently.
-    let shared = tokio::fs::canonicalize(crate::util::resolve(&cwd.join(common)))
-        .await
-        .ok()?;
+    // so the worktrees of one repository would name it differently. `cwd` may be a link too: its ".." is that of the
+    // folder it leads to.
+    let shared = tokio::fs::canonicalize(cwd.join(common)).await.ok()?;
     let branch = branch_of(cwd).await;
     let repo = if shared.file_name().is_some_and(|n| n == ".git") {
         shared.parent().map(Path::to_path_buf).unwrap_or(shared)
@@ -290,6 +289,30 @@ mod tests {
             ]
         );
         assert!(parse_worktree_list("worktree /b\nbare\n").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_symbolic_link_to_a_folder_inside_a_repository_is_in_that_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let (dotfiles, config) = (dir.join("dotfiles"), dir.join("config"));
+        for repo in [&dotfiles, &config] {
+            std::fs::create_dir(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]).await.unwrap();
+        }
+        std::fs::create_dir_all(dotfiles.join("nvim/lua")).unwrap();
+        // The one link is in no repository, the other in another one.
+        for (link, to) in [(dir.join("lua"), "nvim/lua"), (config.join("nvim"), "nvim")] {
+            std::os::unix::fs::symlink(dotfiles.join(to), &link).unwrap();
+            assert_eq!(
+                worktree_of(&link).await,
+                Some(SessionWorktree {
+                    path: dotfiles.to_string_lossy().into_owned(),
+                    repo: dotfiles.to_string_lossy().into_owned(),
+                    branch: Some("main".into()),
+                })
+            );
+        }
     }
 
     #[tokio::test]

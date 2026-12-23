@@ -24,8 +24,11 @@ pub const HISTORY_LIMIT: usize = 30;
 /// Why a conversation of session.history cannot be opened again: neither Claude Code nor Codex has it.
 pub const NO_RECORD: &str = "この会話の記録が見つかりません。";
 
-/// Claude Code's directory for a folder's transcripts (~/.claude/projects/<this>): what is not a letter or a digit
-/// becomes "-" (one per UTF-16 unit, as JavaScript's replace counts them).
+/// Claude Code cuts a longer directory name to this many characters, and adds "-" and a hash.
+const DIR_NAME_MAX: usize = 200;
+
+/// Claude Code's directory for a folder's transcripts (~/.claude/projects/<this>), before it is cut (DIR_NAME_MAX): what
+/// is not a letter or a digit becomes "-" (one per UTF-16 unit, as JavaScript's replace counts them).
 pub fn project_dir_name(folder: &str) -> String {
     folder
         .chars()
@@ -34,6 +37,16 @@ pub fn project_dir_name(folder: &str) -> String {
             if n == 0 { vec![c] } else { vec!['-'; n] }
         })
         .collect()
+}
+
+/// Whether the directory `name` may hold transcripts of the folder whose directory name is `dir_name` (with
+/// `subfolders`, also of the folders inside it). The hash of a name that was cut is not looked at: how it is made
+/// differs between versions of Claude Code.
+fn may_hold(name: &str, dir_name: &str, subfolders: bool) -> bool {
+    let follows = |start: &str| name.strip_prefix(start).is_some_and(|rest| rest.starts_with('-'));
+    name == dir_name
+        || (subfolders && follows(dir_name))
+        || (dir_name.len() > DIR_NAME_MAX && follows(&dir_name[..DIR_NAME_MAX]))
 }
 
 async fn read_range(file: &Path, start: u64, length: u64) -> std::io::Result<Vec<u8>> {
@@ -181,9 +194,7 @@ pub async fn past_conversations(
     let mut files: Vec<(String, PathBuf, f64)> = Vec::new();
     while let Ok(Some(d)) = dirs.next_entry().await {
         let name = d.file_name().to_string_lossy().into_owned();
-        if !d.file_type().await.is_ok_and(|t| t.is_dir())
-            || !(name == dir_name || (subfolders && name.starts_with(&format!("{dir_name}-"))))
-        {
+        if !d.file_type().await.is_ok_and(|t| t.is_dir()) || !may_hold(&name, &dir_name, subfolders) {
             continue;
         }
         let Ok(mut inside) = tokio::fs::read_dir(d.path()).await else {
@@ -355,6 +366,34 @@ mod tests {
             ["inside /w/app/web", "titled /w/app", "untitled /w/app", "named /w/app"]
         );
         assert_eq!(all[0].last_activity_at, Int(400_000));
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_a_long_path_has_its_conversations_and_not_those_of_folders_cut_to_the_same_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = format!("/w/{}", "long/".repeat(50)).trim_end_matches('/').to_string();
+        // As Claude Code 2.1.357 names it: the first 200 characters, "-", and a hash of the whole path.
+        let name = project_dir_name(&folder);
+        let cut = &name[..200];
+        let write = |hash: &str, id: &str, cwd: &str| {
+            let dir = tmp.path().join("projects").join(format!("{cut}-{hash}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let said = json!({ "type": "user", "cwd": cwd, "message": { "role": "user", "content": "やあ" } });
+            std::fs::write(dir.join(format!("{id}.jsonl")), format!("{said}\n")).unwrap();
+        };
+        write("i537gd", "own", &folder);
+        write("k2m9xa", "inside", &format!("{folder}/web"));
+        write("p04zrt", "other", &format!("{folder}-2"));
+        for (subfolders, expected) in [(false, &["own"][..]), (true, &["inside", "own"][..])] {
+            let mut ids: Vec<String> =
+                past_conversations(tmp.path(), &folder, subfolders, &HashSet::new(), HISTORY_LIMIT)
+                    .await
+                    .into_iter()
+                    .map(|c| c.session_id)
+                    .collect();
+            ids.sort();
+            assert_eq!(ids, expected);
+        }
     }
 
     #[test]
