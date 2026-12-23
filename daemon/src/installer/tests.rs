@@ -267,6 +267,51 @@ fn local_bin_is_put_on_path_once_in_the_file_of_the_login_shell() {
 }
 
 #[test]
+fn on_macos_the_line_goes_to_the_file_a_login_bash_reads() {
+    let home_with = |files: &[&str]| {
+        let home = tempfile::tempdir().unwrap();
+        for name in files {
+            std::fs::write(home.path().join(name), "export FOO=1\n").unwrap();
+        }
+        home
+    };
+    // ~/.profile alone: a new ~/.bash_profile would keep bash from reading it.
+    let home = home_with(&[".profile"]);
+    let (rc, line) = rc_for(home.path(), "/bin/bash", None, true);
+    assert_eq!(rc, home.path().join(".profile"));
+    assert!(add_line(&rc, &line).unwrap());
+    assert_eq!(listing(home.path()), vec![".profile"]);
+    assert_eq!(
+        std::fs::read_to_string(&rc).unwrap(),
+        format!("export FOO=1\n\n{RC_MARK}\n{line}\n")
+    );
+    // The line stays the only one when a file that bash reads first is made after it.
+    std::fs::write(home.path().join(".bash_profile"), ". ~/.profile\n").unwrap();
+    let (rc, line) = rc_for(home.path(), "/bin/bash", None, true);
+    assert_eq!(rc, home.path().join(".profile"));
+    assert!(!add_line(&rc, &line).unwrap());
+
+    for (there, read) in [
+        (&[".bash_login", ".profile"][..], ".bash_login"),
+        (&[".bash_profile", ".profile"], ".bash_profile"),
+        (&[".bash_profile", ".bash_login", ".profile"], ".bash_profile"),
+        (&[], ".bash_profile"),
+    ] {
+        let home = home_with(there);
+        assert_eq!(
+            rc_for(home.path(), "/bin/bash", None, true).0,
+            home.path().join(read),
+            "{there:?}"
+        );
+    }
+    // Elsewhere what is in the home does not matter.
+    let home = home_with(&[".profile"]);
+    for (shell, macos, file) in [("/bin/bash", false, ".bashrc"), ("/bin/zsh", true, ".zshrc")] {
+        assert_eq!(rc_for(home.path(), shell, None, macos).0, home.path().join(file));
+    }
+}
+
+#[test]
 fn the_service_s_file_is_written_when_it_changes_and_the_one_before_kept() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("systemd/user/gasho-daemon.service");
