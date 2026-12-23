@@ -27,6 +27,7 @@ mod asleep;
 mod attach;
 mod automation_cli;
 mod automations;
+mod browser;
 mod chat;
 mod claude_tmp;
 mod codex;

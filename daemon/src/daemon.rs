@@ -16,6 +16,7 @@ mod answering;
 pub(crate) mod antigravity;
 pub(crate) mod automations;
 pub(crate) mod awaiting;
+mod browser;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
@@ -275,6 +276,7 @@ pub struct Daemon {
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
     pub(crate) shells: Arc<crate::shells::Shells>,
+    pub(crate) browsers: Arc<crate::browser::Browsers>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
@@ -325,6 +327,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         agent_effort: None,
         background: None,
         bridge_session_id: None,
+        browser: None,
         codex_limits: None,
         context: None,
         cost_usd: None,
@@ -486,6 +489,7 @@ impl Daemon {
                 Arc::new(move || hub.pending())
             },
         );
+        let browsers = browser::browsers(&cfg, &hub, &me);
         // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
         trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
@@ -518,6 +522,7 @@ impl Daemon {
             hooks_failed: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
             shells,
+            browsers,
             accounts,
             github_refs: crate::github_refs::GitHubRefs::default(),
             awaiting: awaiting::Awaiting::default(),
@@ -586,6 +591,7 @@ impl Daemon {
 
         d.refresh_folders().await;
         every(&d, FOLDERS_REFRESH, |d| async move { d.refresh_folders().await });
+        every(&d, browser::BROWSERS_SWEEP, |d| async move { d.sweep_browsers().await });
         d.registered.lock().await.load().await;
         d.refresh_repos().await;
         every(&d, REGISTERED_REFRESH, |d| async move {
@@ -745,6 +751,7 @@ impl Daemon {
         self.reading.turn_titles.stop();
         self.plugins.stop_all().await;
         self.codex.stop_all().await;
+        self.browsers.stop_all().await;
         // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
         tokio::join!(
             self.antigravity.detach_all(),
@@ -831,6 +838,7 @@ impl Daemon {
     fn on_ready(self: &Arc<Self>) {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
+        self.browsers.close_views();
         self.launch_on_ready();
         self.automations_on_ready();
         self.scheduled_on_ready();
@@ -1387,6 +1395,7 @@ impl Daemon {
         self.with_awaiting(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
+        self.with_browsers(&mut sessions);
         sessions
     }
 
@@ -1697,6 +1706,7 @@ impl Daemon {
             can_schedule_messages: Some(true),
             can_senju: Some(true),
             can_switch_account: Some(true),
+            can_browser: Some(true),
             can_launch_tables: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
@@ -1728,6 +1738,7 @@ impl Daemon {
         // The screen tools (screen.rs) first: an answer to one of their questions is theirs, whichever agent the
         // session runs.
         let Some(m) = self.on_screen_message(m) else { return };
+        let Some(m) = self.on_browser_message(m) else { return };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
@@ -1893,6 +1904,28 @@ impl Daemon {
             | H::AutomationChat { .. } => return,
             // Answered by on_screen_message.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
+            // Answered by on_browser_message.
+            H::BrowserOpen { .. }
+            | H::BrowserClose { .. }
+            | H::BrowserShow { .. }
+            | H::BrowserResize { .. }
+            | H::BrowserTabAdd { .. }
+            | H::BrowserTabClose { .. }
+            | H::BrowserTabSelect { .. }
+            | H::BrowserNavigate { .. }
+            | H::BrowserHistory { .. }
+            | H::BrowserInput { .. }
+            | H::BrowserFrameAck { .. }
+            | H::BrowserElementGet { .. }
+            | H::BrowserElementReveal { .. }
+            | H::BrowserMarksSet { .. }
+            | H::BrowserConsoleGet { .. }
+            | H::BrowserSelectionGet { .. }
+            | H::BrowserPortsGet { .. }
+            | H::BrowserDataClear { .. }
+            | H::BrowserControl { .. }
+            | H::BrowserInstall { .. }
+            | H::BrowserRefused { .. } => return,
             // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }

@@ -149,6 +149,11 @@ pub fn asset_url(base: &str, version: &str, asset: &Asset) -> String {
 /// Downloads `url` into `to` (a new file), following redirects, and checks it against `asset`'s size and SHA-256. A
 /// download that is cut off, longer or shorter, or whose SHA-256 differs fails; the caller removes `to`.
 pub fn download(url: &str, asset: &Asset, to: &Path) -> Result<(), String> {
+    download_telling(url, asset, to, &mut |_| {})
+}
+
+/// `download`, with `told` hearing how many bytes have come each time some have.
+pub fn download_telling(url: &str, asset: &Asset, to: &Path, told: &mut dyn FnMut(u64)) -> Result<(), String> {
     let failed = |e: &dyn std::fmt::Display| format!("{url} を取れませんでした：{e}");
     let mut res = agent(DOWNLOAD_TIMEOUT)
         .get(url)
@@ -189,6 +194,7 @@ pub fn download(url: &str, asset: &Asset, to: &Path) -> Result<(), String> {
         hash.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|e| format!("{}: {e}", to.display()))?;
+        told(got);
     }
     file.flush().map_err(|e| format!("{}: {e}", to.display()))?;
     if got != asset.size {
