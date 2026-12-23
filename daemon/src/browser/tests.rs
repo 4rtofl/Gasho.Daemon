@@ -103,6 +103,8 @@ struct Rig {
     acks: bool,
     /// The last state of each view.
     states: HashMap<String, State>,
+    /// The last picture of the view `v`.
+    last: Option<Picture>,
     /// Every address any tab ever had.
     addresses: Vec<String>,
     find: Arc<Mutex<Option<PathBuf>>>,
@@ -149,6 +151,7 @@ impl Rig {
             got,
             acks: true,
             states: HashMap::new(),
+            last: None,
             addresses: Vec::new(),
             find,
             dir,
@@ -225,6 +228,9 @@ impl Rig {
     }
 
     fn note(&mut self, m: &DaemonToHub) {
+        if let Some(p) = picture_of("v", m) {
+            self.last = Some(p);
+        }
         match m {
             DaemonToHub::BrowserFrame { seq, view, .. } if self.acks => {
                 self.ask(view, "frame.ack", json!({ "seq": seq.0 }));
@@ -437,7 +443,9 @@ async fn a_page_is_shown_and_changes_as_it_is_clicked_and_typed_in() {
     let before = rig.settle().await.pop().expect("no picture of the page");
     rig.click(50, 20);
     rig.title("clicked").await;
-    let after = rig.settle().await.pop().expect("no picture of the change");
+    // It may come before the title does.
+    rig.settle().await;
+    let after = rig.last.clone().expect("no picture of the change");
     assert!(after.seq > before.seq && after.data != before.data);
 
     rig.click(50, 120);
