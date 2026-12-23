@@ -1009,7 +1009,7 @@ async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
         ),
         (
             "/",
-            "<!doctype html><title>-</title><script>document.title = (document.cookie || 'nobody') + ' ' + (localStorage.who || 'nobody')</script>",
+            "<!doctype html><title>-</title><script>document.title = (document.cookie || 'nobody') + ' ' + (localStorage.who || 'nobody') + ' ' + performance.timeOrigin</script>",
         ),
     ]);
     let Some(mut rig) = Rig::new().await else { return };
@@ -1022,7 +1022,8 @@ async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
         .await;
         let tab = rig.states[view].tab.clone();
         rig.ask(view, "navigate", json!({ "tab": tab, "url": home }));
-        rig.state(view, "logged in", |s| s.shown().title == "who=me me").await;
+        rig.state(view, "logged in", |s| s.shown().title.starts_with("who=me me "))
+            .await;
     }
     rig.ask("v", "data.clear", json!({ "requestId": "d" }));
     let error = rig
@@ -1034,21 +1035,16 @@ async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
     assert_eq!(error, None);
     // The page is read again by itself.
     let s = rig
-        .state("v", "logged out", |s| s.shown().title == "nobody nobody")
+        .state("v", "logged out", |s| s.shown().title.starts_with("nobody nobody "))
         .await;
     assert_eq!((s.tabs.len(), s.shown().url.as_str()), (1, home.as_str()));
+    // The other's, read again, has the title of another load. (That it loads may be over before a state tells it.)
+    let before = rig.states["w"].shown().title.clone();
     let tab = rig.states["w"].tab.clone();
     rig.ask("w", "history", json!({ "tab": tab, "action": "reload" }));
-    let mut blank = false;
-    rig.until("the other session is read again", |m| match m {
-        DaemonToHub::BrowserState { tabs, view, .. } if view == "w" => {
-            blank |= tabs[0].loading.is_some();
-            (blank && tabs[0].loading.is_none() && !tabs[0].title.is_empty()).then(|| tabs[0].title.clone())
-        }
-        _ => None,
-    })
-    .await;
-    assert_eq!(rig.states["w"].shown().title, "who=me me");
+    let again = |s: &State| s.shown().title.contains(' ') && s.shown().title != before;
+    let s = rig.state("w", "the other session is read again", again).await;
+    assert!(s.shown().title.starts_with("who=me me "), "{}", s.shown().title);
 }
 
 // 15
