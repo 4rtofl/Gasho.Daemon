@@ -168,7 +168,8 @@ pub async fn exec(command: &str, args: &[String], timeout: Duration, max_buffer:
     let stdout = String::from_utf8_lossy(&o_buf).into_owned();
     let stderr = String::from_utf8_lossy(&e_buf).into_owned();
     let code = status.flatten();
-    if code == Some(0) && !killed {
+    // The command may have ended with 0 before what is over the limit was read: nothing was left to stop then.
+    if code == Some(0) && !killed && !too_much {
         return Ok(ExecOutput { stdout, stderr });
     }
     let why = if too_much {
