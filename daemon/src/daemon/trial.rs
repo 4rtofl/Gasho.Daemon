@@ -174,7 +174,10 @@ impl Daemon {
         }
         let d = self.clone();
         let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, move |why| {
-            eprintln!(
+            use std::io::Write;
+            // Not eprintln!, which panics when it cannot be written (util::print_log).
+            let _ = writeln!(
+                std::io::stderr(),
                 "{} [gasho-daemon] stopped on trial: {why}",
                 crate::util::iso_time(crate::util::now_ms())
             );

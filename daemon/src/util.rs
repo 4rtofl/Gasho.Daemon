@@ -50,8 +50,22 @@ macro_rules! log {
         let line = format!($($arg)*);
         #[cfg(test)]
         $crate::util::LOGGED.lock().unwrap().push(line.clone());
-        println!("{} [gasho-daemon] {}", $crate::util::iso_time($crate::util::now_ms()), line)
+        $crate::util::print_log(&line)
     }};
+}
+
+/// Prints a line of the log. One that cannot be written (the log is on a full disk) is dropped: println! panics then,
+/// and the release build aborts on a panic.
+pub fn print_log(line: &str) {
+    let line = format!("{} [gasho-daemon] {line}\n", iso_time(now_ms()));
+    // The test harness keeps what print! writes with the test, but not what is written to stdout itself.
+    #[cfg(test)]
+    print!("{line}");
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(line.as_bytes());
+    }
 }
 
 /// Every line logged so far by the tests running in this process (all of them, at once): for those that check that
