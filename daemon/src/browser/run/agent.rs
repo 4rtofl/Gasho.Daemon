@@ -22,7 +22,7 @@ use super::super::address;
 use super::super::input::Step;
 use super::super::leave::{Allowed, Answered, Given, May};
 use super::super::read::Doc;
-use super::super::tab::Paused;
+use super::super::tab::{Paused, Tab};
 use super::super::view::Size;
 use super::{Run, Status, TABS};
 
@@ -456,9 +456,14 @@ impl Run {
             }
             Ask::Late { id } => self.leave.late(&id),
             Ask::End => {
-                if let Some(a) = &mut self.agent {
-                    a.busy = false;
-                    a.last = Instant::now();
+                let Some(a) = &mut self.agent else { return };
+                a.busy = false;
+                a.last = Instant::now();
+                // Opened for a site that the person did not let it go to: the call has been told.
+                let vain = a.refused.is_some() && a.held.is_none();
+                let tab = a.tab.clone();
+                if vain && self.tab(&tab).is_some_and(Tab::is_unasked) {
+                    self.close_tab(&tab);
                 }
             }
         }
@@ -657,7 +662,8 @@ impl Run {
         }
     }
 
-    /// The tab does not go where it was to. One that has never shown anything, and that nobody asked for, closes.
+    /// The tab does not go where it was to. One that has never shown anything, and that nobody asked for, closes: the
+    /// one that the agent is in, once its call has heard of it (Ask::End).
     fn turn_away(&mut self, id: &str, words: Option<String>) {
         let Some(t) = self.tab_mut(id) else { return };
         let Some(p) = &t.paused else { return };
@@ -665,9 +671,10 @@ impl Run {
         t.resume(false);
         t.loading = false;
         t.going = None;
-        let unasked = t.unasked && t.at.is_empty();
+        let mut unasked = t.is_unasked();
         if let Some(a) = &mut self.agent {
             a.refused = Some((site, words));
+            unasked &= !(a.busy && a.tab == id);
         }
         if unasked {
             self.close_tab(id);

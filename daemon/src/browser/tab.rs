@@ -251,6 +251,11 @@ impl Tab {
         self.going.as_deref().unwrap_or(&self.at)
     }
 
+    /// Neither did the person open it, nor has it shown anything.
+    pub fn is_unasked(&self) -> bool {
+        self.unasked && self.at.is_empty()
+    }
+
     pub fn info(&self) -> BrowserTab {
         let yes = |b: bool| b.then_some(true);
         BrowserTab {

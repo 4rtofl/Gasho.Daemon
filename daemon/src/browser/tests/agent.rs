@@ -143,7 +143,7 @@ async fn an_agent_opens_a_page_reads_it_and_presses_what_it_read_and_the_person_
     assert!(page.ends_with(&mark.replace('<', "</")));
     assert_ne!(Some(mark), next.text.lines().find(|l| l.starts_with("<page-")));
     // 9: neither what follows "?" nor the name of what was pressed is kept.
-    assert_eq!(pressed.record, format!("押す（{}/next）→ 済み", s.url));
+    assert_eq!(pressed.record, format!("押す（{}/next） → 済み", s.url));
     // Nobody looks, and yet it is in use.
     let key = rig.browsers.sessions.lock().unwrap()["s"].key.unwrap();
     assert!(rig.browsers.ctx.slots.lock().unwrap()[&key].in_use);
@@ -183,7 +183,7 @@ async fn what_the_person_typed_is_read_but_not_a_password() {
     let typed = json!({ "ref": field, "text": "はなこ", "clear": true });
     let typed = rig.does("type", typed).await.done();
     assert!(typed.text.contains("値: \"はなこ\""), "{}", typed.text);
-    assert_eq!(typed.record, format!("打つ（{}/）→ 済み", s.url));
+    assert_eq!(typed.record, format!("打つ（{}/） → 済み", s.url));
 }
 
 // 3 and 4
@@ -262,6 +262,21 @@ async fn a_page_takes_the_agent_to_another_site_only_once_the_person_allows_it()
     let there = call.await.unwrap().done();
     assert!(there.text.contains("button \"数える\""), "{}", there.text);
     assert!(other.was_asked("/there"));
+}
+
+// 3: the first page of all
+#[tokio::test]
+async fn a_tab_opened_for_a_site_that_is_denied_closes_once_the_agent_has_been_told() {
+    let s = site(&[("/", COUNTER)]);
+    let Some(rig) = Rig::named().await else { return };
+    let call = rig.call("open", json!({ "url": s.at("docs.test") }));
+    let (id, _) = rig.asked().await;
+    rig.answers(&id, Decision::Deny, None).await;
+    call.await.unwrap().failed("断りました");
+    assert_eq!(s.asked.lock().unwrap().len(), 0);
+    rig.does("read", json!({})).await.failed("開いているタブがありません");
+    let read = rig.does("open", json!({ "url": s.url })).await.done();
+    assert!(!read.text.contains("ほかに開いているタブ"), "{}", read.text);
 }
 
 #[tokio::test]
@@ -460,7 +475,7 @@ async fn a_choice_of_a_select_is_read_and_chosen_without_its_list() {
         .await
         .done();
     assert!(said.text.contains("title: \"b\""), "{}", said.text);
-    assert_eq!(said.record, format!("選ぶ（{}/）→ 済み", s.url));
+    assert_eq!(said.record, format!("選ぶ（{}/） → 済み", s.url));
     for (options, why) in [(json!(["黒"]), "選べません"), (json!(["白"]), "一覧にありません")] {
         rig.does("select", json!({ "ref": colour, "options": options }))
             .await
