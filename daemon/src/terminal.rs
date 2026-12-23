@@ -513,6 +513,16 @@ pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     f.write_all(text.as_bytes())
 }
 
+/// Writes `text` to `file` (0600) through `<file>.tmp` renamed over it, so that a write that fails and a crash leave
+/// the file as it was. The caller makes one call at a time for a file: two at once would write the same `<file>.tmp`.
+pub fn replace_private(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    write_private(&tmp, text)?;
+    std::fs::rename(&tmp, file)
+}
+
 /// Thin wrapper over the zellij CLI, for the sessions that gasho-daemon 0.10 and before started in zellij, until they
 /// end. Every call names the session explicitly.
 pub struct Zellij {

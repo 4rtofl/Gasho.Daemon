@@ -11,7 +11,7 @@
 // One whose time passed while gasho-daemon was stopped is not sent: it is "failed" when gasho-daemon starts. One whose
 // session is not there at its time, or that cannot be typed, is "failed" too. Those failed stay until cancelled, at most
 // MAX_FAILED of them.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ use super::Daemon;
 use crate::launch::{InputFrom, MAX_INPUT, Switches, error, result};
 use crate::log;
 use crate::managed::random_uuid;
+use crate::terminal::replace_private;
 use crate::util::{iso_time, js_len, now_ms};
 
 /// At most this many failed messages are kept: past it, the one due earliest is let go. The newest failures are the
@@ -188,7 +189,7 @@ impl Scheduled {
             }
             serde_json::to_string(&*list).expect("scheduled messages are JSON")
         };
-        if let Err(e) = write(&self.file, &format!("{text}\n")) {
+        if let Err(e) = replace_private(&self.file, &format!("{text}\n")) {
             log!("could not save {} {e}", self.file.display());
         }
         self.changed.notify_one();
@@ -218,13 +219,6 @@ fn let_go_of_failed(list: &mut Vec<ScheduledMessage>) {
         list.remove(earliest);
         over -= 1;
     }
-}
-
-/// Writes `text` to `file` through a file renamed over it, so that a crash leaves the list as it was.
-fn write(file: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-    crate::terminal::write_private(&tmp, text)?;
-    std::fs::rename(&tmp, file)
 }
 
 impl Daemon {
@@ -380,6 +374,7 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Barrier;
 
     use gasho_protocol::HubToDaemon;
