@@ -54,10 +54,20 @@
           "signature_hash": "8b6fcd21a27de4171caaccd0df11bcfb444dfaadd246f2748d03cb615d653526",
           "body_hash": "2c4e47455ad75468d356e5644ec87527825158618c6321da8dc44d8d03833d88"
         },
+        "daemon::src::browser::tests::a_page_that_goes_to_a_mail_address_opens_no_program": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "0cc284fdc668b016380ed13f8e44e8f4eb804e205c912455757cdadb06971505",
+          "body_hash": "ebc0e5ff96f304d9939063c42c63772b24c77c20962102530f7673cbb4131b4b"
+        },
         "daemon::src::browser::tests::addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_for": {
           "file": "daemon/src/browser/tests.rs",
           "signature_hash": "4424504eeb5b42f622aff2b6519f4ab25c8c11a18b83ab3e0beb7bb09519f30a",
           "body_hash": "1726eb67aaeff88e67d8e4f354eac8b570e647870b46cc5b86b22947db738a51"
+        },
+        "daemon::src::browser::tests::the_setting_keeps_chromium_from_opening_a_mail_program": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "664a9bcacc3b8bb819a64110896a4fb4d6a2c36f0ab5c5e435f56d22ee3fcab5",
+          "body_hash": "d5279b5a6c4287550f9467162fce5bd13de228be66cf32d07cab0f46ce183b55"
         }
       }
     },
