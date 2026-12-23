@@ -2,64 +2,97 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-# TEMPORARY (4rtofl/Gasho.Daemon#435): runs one test over and over, its arms in turn under the same load, and says of
-# each how many runs did not end, with the processes and their files of the first ones.
-# usage: tmp-435.py <test binary> <seconds> <arm>...   (an arm: a name=ENV,ENV)
-import os, signal, subprocess, sys, threading, time
+# TEMPORARY (4rtofl/Gasho.Daemon#435): runs one test over and over in a few processes, its arms in turn, and says of
+# each how many did not end, with the processes and the pipes of the first ones.
+# usage: tmp-435.py <test binary> <seconds>
+import os, re, queue, signal, subprocess, sys, threading, time
 
-TEST = ("mock_agents::claude::tests::claudes_question_through_two_hooks_at_once_is_one_card_of_gasho_"
-        "and_one_answer_goes_on")
+T = "mock_agents::claude::tests::"
 binary, seconds = sys.argv[1], float(sys.argv[2])
-arms = [(a.split("=")[0], [e for e in a.partition("=")[2].split(",") if e]) for a in sys.argv[3:]]
-WORKERS, HUNG, SHOWN = 9, 10, 4
+# Longer than the 10 s the test itself waits for the hooks to start, so that a slow machine is not taken for a hang.
+WORKERS, STUCK, SHOWN = 4, 20, 6
 lock = threading.Lock()
-count = {n: {"ok": 0, "failed": 0, "hung": 0} for n, _ in arms}
-times = []
+count = {n: {"ok": 0, "failed": 0, "stuck": 0} for n in ("before", "rename", "lock")}
+times, shown_n = [], 0
+
+
+def run(name):
+    return [binary, "--ignored", "--nocapture", "--exact", T + name]
 
 
 def shown(pid):
-    rows = [l.split(None, 2) for l in subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True,
-                                                     text=True).stdout.splitlines()]
+    ps = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+    rows = [l.split(None, 2) for l in ps.splitlines()]
     tree, grew = {str(pid)}, True
     while grew:
         more = {r[0] for r in rows if r[1] in tree} - tree
         tree |= more
         grew = bool(more)
-    out = "\n".join(" ".join(r)[:260] for r in rows if r[0] in tree)
-    files = subprocess.run(["lsof", "-nP", "-a", "-d", "0-60", "-p", ",".join(tree)], capture_output=True, text=True)
-    return out + "\n" + "\n".join(l for l in files.stdout.splitlines() if "PIPE" in l or "COMMAND" in l)
+    out = "\n".join(" ".join(r)[:300] for r in rows if r[0] in tree)
+    dirs = set(re.findall(r"'(/[^']*)/(?:in|out)-\d\.json'", out))
+    for d in dirs:
+        out += "\n" + subprocess.run(["ls", "-l", d], capture_output=True, text=True).stdout
+    try:
+        files = subprocess.run(["lsof", "-nP", "-p", ",".join(tree)], capture_output=True, text=True, timeout=60).stdout
+        out += "\n".join(l for l in files.splitlines() if re.search("PIPE|FIFO|COMMAND", l))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        out += f"lsof: {e}"
+    return out
 
 
-def worker(i, end):
-    n = i
+def worker(end):
+    global shown_n
     while time.time() < end:
-        name, env = arms[n % len(arms)]
-        n += 1
-        start = time.time()
-        p = subprocess.Popen([binary, "--exact", TEST], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             env={**os.environ, **{e: "1" for e in env}}, start_new_session=True)
-        try:
-            out, _ = p.communicate(timeout=HUNG)
-            ok = p.returncode == 0 and "1 passed" in out
-            with lock:
-                times.append(time.time() - start)
-                count[name]["ok" if ok else "failed"] += 1
-                if not ok and count[name]["failed"] <= SHOWN:
-                    print(f"--- {name}: failed\n{out[-1500:]}", flush=True)
-        except subprocess.TimeoutExpired:
-            with lock:
-                count[name]["hung"] += 1
-                show = count[name]["hung"] <= SHOWN
-            said = shown(p.pid) if show else ""
-            os.killpg(p.pid, signal.SIGKILL)
-            p.communicate()
-            if show:
+        p = subprocess.Popen(run("tmp_435_over_and_over"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             start_new_session=True)
+        q = queue.Queue()
+
+        def read(p=p, q=q):
+            for l in p.stdout:
+                q.put(l)
+            q.put(None)
+
+        threading.Thread(target=read, daemon=True).start()
+        arm, began, tail = None, time.time(), []
+        while True:
+            try:
+                l = q.get(timeout=1)
+            except queue.Empty:
+                l = ""
+            if l is None:
                 with lock:
-                    print(f"--- {name}: did not end in {HUNG} s (pid {p.pid})\n{said}", flush=True)
+                    count[arm or "before"]["failed"] += 1
+                    print(f"--- {arm}: failed after {time.time() - began:.1f} s\n" + "".join(tail[-12:]), flush=True)
+                break
+            tail = (tail + [l])[-40:] if l.strip() else tail
+            m = re.match(r"435 (start|ended) (\w+) ?(\d*)", l)
+            if m and m[1] == "start":
+                arm, began = m[2], time.time()
+                if began > end:
+                    break
+            elif m:
+                with lock:
+                    count[arm]["ok"] += 1
+                    times.append(int(m[3]))
+            elif arm and time.time() - began > STUCK:
+                with lock:
+                    count[arm]["stuck"] += 1
+                    shown_n += 1
+                    if shown_n <= SHOWN:
+                        print(f"--- {arm}: did not end in {STUCK} s (pid {p.pid})\n{shown(p.pid)}", flush=True)
+                break
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        p.wait()
 
 
+print("=== the file descriptors of two hooks started at once", flush=True)
+out = subprocess.run(run("tmp_435_leaks"), capture_output=True, text=True, timeout=120)
+print("\n".join(l for l in out.stdout.splitlines() if "435 fds" in l) or out.stdout + out.stderr, flush=True)
 end = time.time() + seconds
-threads = [threading.Thread(target=worker, args=(i, end)) for i in range(WORKERS)]
+threads = [threading.Thread(target=worker, args=(end,)) for _ in range(WORKERS)]
 [t.start() for t in threads]
 [t.join() for t in threads]
 times.sort()
@@ -67,5 +100,4 @@ print("=== result")
 for n, c in count.items():
     print(n, c)
 if times:
-    print(f"seconds of a run: median {times[len(times) // 2]:.2f}, longest {times[-1]:.2f}")
-sys.exit(any(c["failed"] or c["hung"] for c in count.values()))
+    print(f"ms of a run: median {times[len(times) // 2]}, 99% {times[len(times) * 99 // 100]}, longest {times[-1]}")

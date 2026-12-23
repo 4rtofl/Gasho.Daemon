@@ -14,10 +14,35 @@ concurrency:
   group: tmp-435-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  # The id of ci.yml's job, whose cache it reads.
+  # First on Linux, so that no macOS runner is taken by what does not build. The id and the key of ci.yml's job, whose
+  # cache it reads.
+  check:
+    name: tmp-435 (linux)
+    if: ${{ github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+          save-if: false
+          workspaces: |
+            .
+            wasm-host/probe
+            plugin-host/probe
+      - name: build
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked --no-run --message-format=json > "$RUNNER_TEMP/built.json"
+          bin=$(jq -r 'select(.reason=="compiler-artifact" and .profile.test and .target.name=="gasho-daemon" and (.target.kind|index("bin"))) | .executable' "$RUNNER_TEMP/built.json")
+          test -x "$bin"
+          echo "BIN=$bin" >>"$GITHUB_ENV"
+      - name: over and over
+        run: python3 scripts/tmp-435.py "$BIN" 15
   darwin:
     name: tmp-435
-    if: ${{ github.event.pull_request.draft }}
+    needs: check
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -37,4 +62,4 @@ jobs:
           test -x "$bin"
           echo "BIN=$bin" >>"$GITHUB_ENV"
       - name: over and over
-        run: python3 scripts/tmp-435.py "$BIN" 100 before= rename=GASHO_435_RENAME one-at-a-time=GASHO_435_LOCK
+        run: python3 scripts/tmp-435.py "$BIN" 90
