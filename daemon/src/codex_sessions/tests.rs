@@ -2813,6 +2813,8 @@ fn sessions_of_two(t: &Setup, work: &FakeAppServer) -> (Arc<CodexSessions>, Arc<
         s.lock().unwrap().push(account.to_string());
         Box::pin(async {})
     });
+    let events = t.events.clone();
+    o.event = Arc::new(move |e| events.lock().unwrap().push(e));
     (CodexSessions::new(o), stopped)
 }
 
@@ -2948,6 +2950,110 @@ async fn the_sessions_of_an_account_logged_out_go_on_in_the_default_s_app_server
     assert_eq!(t.server.called("thread/resume")[0]["threadId"], "thread-w");
     assert_eq!(info_by(&sessions, "thread-w").account.as_deref(), Some(HOME));
     assert!(sessions.sessions_with_account(WORK).is_empty());
+}
+
+/// The threads loaded again into `server`, in order.
+fn resumed(server: &FakeAppServer) -> Vec<Value> {
+    server
+        .called("thread/resume")
+        .iter()
+        .map(|p| p["threadId"].clone())
+        .collect()
+}
+
+/// A session of each account, `home`'s first: both app-servers are connected.
+async fn launch_in_both(sessions: &Arc<CodexSessions>) {
+    for (account, id) in [(None, THREAD), (Some(WORK.to_string()), "thread-w")] {
+        let launched = sessions
+            .launch("/work", None, None, None, None, false, false, false, account)
+            .await;
+        assert_eq!(launched.map(|l| l.thread_id).as_deref(), Ok(id));
+    }
+}
+
+#[tokio::test]
+async fn the_sessions_of_an_account_logged_out_go_on_in_the_default_s_app_server_connected_already() {
+    let t = Setup::new();
+    let work = work_server(&t, 70);
+    let (sessions, _) = sessions_of_two(&t, &work);
+    launch_in_both(&sessions).await;
+    sessions.input("thread-w", said("長い作業")).await;
+    assert_eq!(info_by(&sessions, "thread-w").status, SessionStatus::Busy);
+
+    assert_eq!(sessions.stop_account(WORK).await, 1);
+    assert_eq!(info_by(&sessions, "thread-w").status, SessionStatus::Unknown);
+    sessions.move_account(WORK, HOME).await;
+    until("loaded into the default's", 5000, || {
+        info_by(&sessions, "thread-w").status == SessionStatus::Idle
+    })
+    .await;
+    until("the stop told", 5000, || !t.named("StopFailure").is_empty()).await;
+    let told = &t.named("StopFailure")[0];
+    assert_eq!(
+        (told.session_id.as_str(), told.summary.as_deref()),
+        ("thread-w", Some(super::STOPPED_BY_SWITCH))
+    );
+
+    sessions.input("thread-w", said("続けて")).await;
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 1).await;
+    let sent = t.server.called("turn/start");
+    assert_eq!(sent[0]["threadId"], "thread-w");
+    assert_eq!(text_of_input(&sent[0]), "続けて");
+    // Once, and not the session that ran there already.
+    pause(200).await;
+    assert_eq!(resumed(&t.server), ["thread-w"]);
+}
+
+#[tokio::test]
+async fn a_hibernated_session_with_an_input_waiting_wakes_in_the_connected_app_server_it_is_moved_to() {
+    let t = Setup::new();
+    let work = work_server(&t, 70);
+    let (sessions, _) = sessions_of_two(&t, &work);
+    launch_in_both(&sessions).await;
+    sessions.input("thread-w", said("最初の発言")).await;
+    work.notify(
+        "turn/completed",
+        json!({ "threadId": "thread-w", "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    work.notify(
+        "thread/status/changed",
+        json!({ "threadId": "thread-w", "status": { "type": "idle" } }),
+    );
+    until("idle", 5000, || {
+        info_by(&sessions, "thread-w").status == SessionStatus::Idle
+    })
+    .await;
+    sessions.hibernate_idle(0).await;
+    // It could not come back with its own account: the input stays with it.
+    work.handle("thread/resume", |_, _| Err("the thread is busy loading".into()));
+    sessions.input("thread-w", said("戻ってから送る")).await;
+    until("the failed load", 5000, || {
+        info_by(&sessions, "thread-w").resume_error.is_some()
+    })
+    .await;
+
+    assert_eq!(sessions.stop_account(WORK).await, 0);
+    sessions.move_account(WORK, HOME).await;
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 1).await;
+    let sent = t.server.called("turn/start");
+    assert_eq!(sent[0]["threadId"], "thread-w");
+    assert_eq!(text_of_input(&sent[0]), "戻ってから送る");
+    let s = info_by(&sessions, "thread-w");
+    assert_eq!((s.hibernation, s.resume_error), (None, None));
+    assert_eq!(resumed(&t.server), ["thread-w"]);
+}
+
+#[tokio::test]
+async fn sessions_that_keep_their_account_are_not_loaded_again_into_its_connected_app_server() {
+    let t = Setup::new();
+    let work = work_server(&t, 70);
+    let (sessions, _) = sessions_of_two(&t, &work);
+    launch_in_both(&sessions).await;
+    // As after a logout that failed, connected again meanwhile: opening the connection loaded them.
+    sessions.move_account(WORK, WORK).await;
+    pause(200).await;
+    assert!(resumed(&work).is_empty());
+    assert_eq!(info_by(&sessions, "thread-w").account.as_deref(), Some(WORK));
 }
 
 // ---- chats (chat.rs) ----

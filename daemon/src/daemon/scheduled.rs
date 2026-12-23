@@ -42,6 +42,9 @@ const UNKNOWN: &str = "この予約はありません。送ったか、取り消
 pub(crate) struct Scheduled {
     file: PathBuf,
     messages: Mutex<Vec<ScheduledMessage>>,
+    /// Held from a change of the list until the file has it, so that the file ends with the last list. Taken before
+    /// `messages`, which is free meanwhile: reading the list does not wait for the file.
+    saving: Mutex<()>,
     /// Told when the times may have changed: the loop that sends them reads them again.
     changed: Notify,
     /// The list as last told the Gasho server on this connection (JSON).
@@ -72,6 +75,7 @@ impl Scheduled {
         let s = Scheduled {
             file,
             messages: Mutex::new(messages),
+            saving: Mutex::new(()),
             changed: Notify::new(),
             sent: Mutex::new(None),
         };
@@ -173,8 +177,10 @@ impl Scheduled {
             .min()
     }
 
-    /// Changes the list with `f`, and when it says it changed it, saves it and wakes the loop that sends them.
+    /// Changes the list with `f`, and when it says it changed it, saves it and wakes the loop that sends them. One
+    /// change at a time, until it is saved.
     fn change(&self, f: impl FnOnce(&mut Vec<ScheduledMessage>) -> bool) -> bool {
+        let _one = self.saving.lock().expect("scheduled messages' lock");
         let text = {
             let mut list = self.messages.lock().expect("scheduled messages' lock");
             if !f(&mut list) {
@@ -374,6 +380,8 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use gasho_protocol::HubToDaemon;
     use serde_json::{Value, json};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -381,6 +389,7 @@ mod tests {
     use super::*;
     use crate::daemon::trial::tests::{last_of, make};
     use crate::managed::ManagedSession;
+    use crate::util::LOGGED;
 
     fn message(id: &str, send_at: i64, state: ScheduledMessageState) -> ScheduledMessage {
         ScheduledMessage {
@@ -478,6 +487,75 @@ mod tests {
         assert_eq!(list.len(), MAX_FAILED + 1, "the most failed kept, and the one waiting");
         assert!(!list.iter().any(|m| m.id == "0"), "the one due earliest is let go");
         assert!(list.iter().any(|m| m.id == "waiting"));
+    }
+
+    // 4rtofl/Gasho.Epic#1516: two messages due at once that both fail, while another is cancelled and one is added.
+    #[test]
+    fn messages_changed_at_once_are_saved_as_they_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("scheduled-messages.json");
+        let s = Scheduled::load(file.clone(), 0);
+        // Saves overlap for a moment only: over this many rounds, some do.
+        for round in 1..=200 {
+            s.add(message("due-1", 1_000, ScheduledMessageState::Waiting));
+            s.add(message("due-2", 1_000, ScheduledMessageState::Waiting));
+            let due = s.take_due(1_000);
+            assert_eq!(due.len(), 2);
+            let (s, at_once) = (&s, &Barrier::new(4));
+            std::thread::scope(|threads| {
+                for m in due {
+                    threads.spawn(move || {
+                        at_once.wait();
+                        s.failed(m, NO_SESSION);
+                    });
+                }
+                threads.spawn(move || {
+                    at_once.wait();
+                    s.cancel(&format!("added-{}", round - 1));
+                });
+                threads.spawn(move || {
+                    at_once.wait();
+                    s.add(message(
+                        &format!("added-{round}"),
+                        9_000,
+                        ScheduledMessageState::Waiting,
+                    ));
+                });
+            });
+            assert_eq!(Scheduled::load(file.clone(), 0).list(), s.list(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_saved_is_logged_and_kept_and_is_saved_whole_at_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let file = missing.join("scheduled-messages.json");
+        let s = Scheduled::load(file.clone(), 0);
+        s.add(message("a", 5_000, ScheduledMessageState::Waiting));
+        let why = format!("could not save {} ", file.display());
+        let logged = LOGGED.lock().unwrap().iter().any(|line| line.starts_with(&why));
+        assert!(logged);
+        assert_eq!(s.list().len(), 1);
+
+        std::fs::create_dir(&missing).unwrap();
+        s.add(message("b", 5_000, ScheduledMessageState::Waiting));
+        assert_eq!(s.list().len(), 2);
+        assert_eq!(Scheduled::load(file, 0).list(), s.list());
+    }
+
+    #[test]
+    fn what_changes_nothing_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("scheduled-messages.json");
+        let s = Scheduled::load(file.clone(), 0);
+        s.add(message("a", 5_000, ScheduledMessageState::Waiting));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!s.edit("none", 6_000));
+        assert!(!s.cancel("none"));
+        s.rekey("none", "s2");
+        assert!(s.take_due(1_000).is_empty());
+        assert!(!file.exists());
     }
 
     /// A gasho-daemon in `dir` that started the session s1.

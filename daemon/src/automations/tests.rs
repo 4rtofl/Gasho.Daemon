@@ -275,7 +275,49 @@ fn a_prompt_is_filled_in_with_the_events_values() {
         title: Some("{branch}\x1b[2J\r直す".into()),
         ..review_event()
     };
-    assert_eq!(fill("{title} {{number}}", &e), "{branch}[2J直す {12}");
+    assert_eq!(fill("PR {title} {{number}}", &e), "PR {branch}[2J直す {12}");
+}
+
+// 4rtofl/Gasho.Epic#1424: the same rule as the templates of Gasho.Plugins' github-review.
+#[test]
+fn a_value_that_starts_the_text_loses_its_leading_symbols_and_spaces() {
+    let of = |branch: Option<&str>, title: &str| Event {
+        branch: branch.map(String::from),
+        title: Some(title.into()),
+        ..review_event()
+    };
+    for title in ["!直す", "  ! 直す", "/直す", " \u{200b}\t!/ 直す", "\x1b!直す"] {
+        let e = of(Some("!/feat"), title);
+        assert_eq!(fill("{title} を見て", &e), "直す を見て", "{title:?}");
+        assert_eq!(fill(" \n{title}", &e), " \n直す", "{title:?}");
+        // The value before it came to nothing: none, or symbols only.
+        assert_eq!(fill("{branch}{title}", &of(None, title)), "直す", "{title:?}");
+        assert_eq!(fill("{branch} {title}", &of(Some("!/"), title)), "直す", "{title:?}");
+    }
+    assert_eq!(fill("{branch}: {title}", &of(Some("!/feat"), "!直す")), "feat: !直す");
+    // The text's own words that a value which came to nothing leaves at the start lose them too.
+    assert_eq!(fill("{branch}!{title}", &of(None, "/直す")), "直す");
+    assert_eq!(fill("{branch} / {other} {number}", &of(None, "")), "other} 12");
+    assert_eq!(fill("{title}", &of(None, "!!!")), "");
+}
+
+#[test]
+fn a_text_that_starts_with_its_own_words_is_filled_in_as_it_is() {
+    let e = Event {
+        title: Some("!/ 直す".into()),
+        branch: Some("!feat".into()),
+        ..review_event()
+    };
+    for (prompt, filled) in [
+        ("/auto-review-triage {number}", "/auto-review-triage 12"),
+        ("/triage {branch} {title}", "/triage !feat !/ 直す"),
+        ("次の PR を見て：{title}", "次の PR を見て：!/ 直す"),
+        ("!{title}", "!!/ 直す"),
+        ("- {title}", "- !/ 直す"),
+        ("/毎朝のまとめ", "/毎朝のまとめ"),
+    ] {
+        assert_eq!(fill(prompt, &e), filled);
+    }
 }
 
 #[test]

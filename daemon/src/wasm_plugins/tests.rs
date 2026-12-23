@@ -19,7 +19,7 @@ use gasho_wasm_host::watch::{MEMORY_EXCEEDED, TIMED_OUT};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 use super::*;
 use crate::plugin_host::testing::fake_gh;
@@ -95,14 +95,24 @@ struct H {
     plugins: Arc<WasmPlugins>,
     sent: mpsc::UnboundedReceiver<DaemonToHub>,
     fetched: Arc<AtomicUsize>,
+    /// The component is got once this has a permit.
+    gate: Arc<Semaphore>,
     sha: String,
     dir: tempfile::TempDir,
 }
 
 fn harness(bytes: Vec<u8>) -> H {
+    let h = held_harness(bytes);
+    h.gate.add_permits(1);
+    h
+}
+
+/// A harness whose parts stay starting (their component is not got) until `gate` is given a permit.
+fn held_harness(bytes: Vec<u8>) -> H {
     let dir = tempfile::tempdir().unwrap();
     let (tx, sent) = mpsc::unbounded_channel();
     let fetched = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Semaphore::new(0));
     let sha = cache::sha256_hex(&bytes);
     let bytes = Arc::new(bytes);
     let plugins = WasmPlugins::new(WasmOptions {
@@ -116,11 +126,14 @@ fn harness(bytes: Vec<u8>) -> H {
             let _ = tx.send(m);
         }),
         fetch: {
-            let fetched = fetched.clone();
+            let (fetched, gate) = (fetched.clone(), gate.clone());
             Arc::new(move |_id, _sha| {
                 fetched.fetch_add(1, Ordering::SeqCst);
-                let bytes = bytes.clone();
-                Box::pin(async move { Ok(bytes.to_vec()) })
+                let (bytes, gate) = (bytes.clone(), gate.clone());
+                Box::pin(async move {
+                    let _open = gate.acquire().await.unwrap();
+                    Ok(bytes.to_vec())
+                })
             })
         },
         host: Arc::new(FakeHost {
@@ -134,6 +147,7 @@ fn harness(bytes: Vec<u8>) -> H {
         plugins,
         sent,
         fetched,
+        gate,
         sha,
         dir,
     }
@@ -199,6 +213,34 @@ impl H {
             )
             .await
             .map(|v| v.unwrap_or(Value::Null))
+    }
+
+    /// Starts `was` and, while it is starting, gives `now` in its place; then lets it run.
+    async fn change_while_starting(&self, was: DaemonPluginEntry, now: DaemonPluginEntry) {
+        let id = was.id.clone();
+        self.plugins.update(vec![was]);
+        // Its component is asked for once the entry it starts with has been taken.
+        crate::plugin_host::testing::until(|| self.fetched.load(Ordering::SeqCst) == 1).await;
+        self.plugins.update(vec![now]);
+        self.gate.add_permits(1);
+        self.running(&id).await;
+    }
+
+    /// What lifecycle.changed told the part of `entry` (the one it has now), in order, until now: a shared value set
+    /// here is told after all of it.
+    async fn told(&self, mut entry: DaemonPluginEntry) -> Vec<Value> {
+        let id = entry.id.clone();
+        entry.shared.insert("last".into(), json!(true));
+        self.plugins.update(vec![entry]);
+        for _ in 0..200 {
+            let told = self.call(&id, "changed", json!({}), false).await.unwrap();
+            let told = told.as_array().unwrap();
+            if let Some(i) = told.iter().position(|t| t == &json!({"what": "shared", "key": "last"})) {
+                return told[..i].to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{id} was not told of the last change");
     }
 
     fn view(&self, id: &str) -> ViewContext {
@@ -655,6 +697,69 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
         h.call("probe", "hub", json!({}), false).await.unwrap()["user"],
         NOT_RELAYED
     );
+}
+
+// 4rtofl/Gasho.Epic#1478: settings changed while the part is starting are those it reads once it runs, and it is told
+// once.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_changed_while_a_part_starts_reach_it() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let mut was = entry("probe", &h.sha, &[], &[]);
+    was.settings.insert("mode".into(), json!("a"));
+    let mut now = was.clone();
+    now.settings.insert("mode".into(), json!("b"));
+    h.change_while_starting(was, now.clone()).await;
+    assert_eq!(
+        h.call("probe", "info", json!({}), false).await.unwrap()["settings"],
+        json!({"mode": "b"})
+    );
+    assert_eq!(h.told(now).await, [json!({"what": "settings", "key": null})]);
+}
+
+// 4rtofl/Gasho.Epic#1478: so are the shared values added, changed and removed meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_values_changed_while_a_part_starts_reach_it() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let mut was = entry("probe", &h.sha, &[], &[]);
+    for k in ["kept", "changed", "removed"] {
+        was.shared.insert(k.into(), json!(1));
+    }
+    let mut now = was.clone();
+    now.shared.insert("changed".into(), json!(2));
+    now.shared.insert("added".into(), json!(3));
+    now.shared.remove("removed");
+    h.change_while_starting(was, now.clone()).await;
+    for (k, v) in [
+        ("kept", json!(1)),
+        ("changed", json!(2)),
+        ("added", json!(3)),
+        ("removed", Value::Null),
+    ] {
+        let r = h.call("probe", "shared-get", json!({"key": k}), false).await.unwrap();
+        assert_eq!(r["value"], v, "{k}");
+    }
+    let mut told: Vec<String> = h
+        .told(now)
+        .await
+        .iter()
+        .map(|t| format!("{} {}", t["what"].as_str().unwrap(), t["key"].as_str().unwrap()))
+        .collect();
+    told.sort();
+    assert_eq!(told, ["shared added", "shared changed", "shared removed"]);
+}
+
+// 4rtofl/Gasho.Epic#1478: a part whose entry comes again unchanged while it starts is told nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_is_told_nothing_when_nothing_changed_while_it_started() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let mut e = entry("probe", &h.sha, &[], &[]);
+    e.settings.insert("mode".into(), json!("a"));
+    e.shared.insert("k".into(), json!(1));
+    h.change_while_starting(e.clone(), e.clone()).await;
+    assert_eq!(h.told(e).await, Vec::<Value>::new());
 }
 
 // 完了の条件 6: the daemon part's hub.call goes to the Gasho server (plugin.hub.call) when it relays it (hub.features

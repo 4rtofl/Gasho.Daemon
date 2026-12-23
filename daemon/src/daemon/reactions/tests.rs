@@ -330,7 +330,8 @@ async fn run_fills_the_placeholders_with_nothing_runs_a_paused_one_and_refuses_a
     )
     .await;
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(started(&d)[0].2, " の # に答えて");
+    // The space that the empty {url} leaves at the start goes too (4rtofl/Gasho.Epic#1424).
+    assert_eq!(started(&d)[0].2, "の # に答えて");
 
     let w = d
         .on_automation_control(

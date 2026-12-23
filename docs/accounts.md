@@ -10,7 +10,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 
 ## 決まり
 
-- 認証情報（トークン）は、各エージェントの CLI が書き、CLI だけが読む。gasho-daemon は認証情報のファイルを読まない・写さない・送らない
+- 認証情報（トークン）は、各エージェントの CLI が書き、CLI だけが読む。gasho-daemon は認証情報のファイルを読まない・写さない・送らない（ログインし直したアカウントでは、中身を読まずにファイルごと移す。下の「同じアカウントへのログインし直し」）
 - アカウントの状態は CLI に聞く（`claude auth status --json`、Codex の app-server の `account/read`、`agy login --status`）。Claude Code のプランは、そのアカウントの `.claude.json`（`home` は `~/.claude.json`）の `oauthAccount.planDisplayName`（表示名）も読む。`claude auth status` は Ultra のプランも `max` と言うため。`pro` かどうかは `claude auth status` の答えだけで決める（4rtofl/Gasho.Epic#1122）。Gasho サーバーに送るのは、アカウントの id・メールアドレス・プラン・ログインしているか・既定か、だけ。agy はプランを言わないので、Antigravity のアカウントにはプランが無い
 - 置き場所は CLI に任せる。Gasho が暗号化したり、keyring に移したりはしない（CLI の読む場所が変わり、CLI のログインと食い違うため）
 
@@ -20,7 +20,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 |---|---|---|
 | `~/.config/gasho/`（state のフォルダー。`GASHO_DAEMON_CONFIG` の置かれたフォルダー） | 下のものと、daemon のほかの状態 | 0700 |
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
-| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の判定（`claude.cvp`：CVP が有効と最後に判定したアカウントの id。下の「CVP の判定」）。認証情報は入らない | 0600 |
+| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の判定（`claude.cvp`：CVP が有効と最後に判定したアカウントの id。下の「CVP の判定」）、どのアカウントのログインかの ID（`identities`）とフォルダーの別名（`names`）（下の「同じアカウントへのログインし直し」）。認証情報は入らない | 0600 |
 | `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
 | `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`（下の「初めての起動の答え」）。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしと、下の「初めての起動の答え」）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
@@ -43,6 +43,21 @@ Claude Code は、`.claude.json` に初めての起動の答えが無いと、�
 - gasho-daemon は、home の `~/.claude.json` から、決めた名前の答え（`daemon/src/accounts.rs` の `CLAUDE_FIRST_START`。初めての起動を済ませたしるし、Claude in Chrome を使うか、見た案内、Claude Code の入れ方と自動更新）だけを写す。`oauthAccount`・`userID`・`projects`・キャッシュなど、ほかの項目は写さない
 - 写すのは、ログインで足したアカウントを保存するとき、API 接続を足すとき、home でないアカウントでセッションを起動する前（起動・起動し直し・fork）。フォルダーにすでにある値は変えず、home に無い答えは足さない。足すものが無ければ書かない
 - どちらかの `.claude.json` を読めないときは、ログに出し、そのまま起動する。home の `~/.claude.json` には書かない
+
+## 同じアカウントへのログインし直し（4rtofl/Gasho.Epic#1446）
+
+一覧にあるアカウントに「＋」からもう一度ログインしたときは、行を足しません（`daemon/src/accounts/again.rs`）。
+
+- 「＋」から足した行と同じなら、その行のログインを新しいものに替える。id・既定・CVP の判定と、その行で動くセッションのアカウントは変わらない。同じアカウントの行が 2 つ以上あるとき（前の版で増えたもの）は、ログアウトしている行、既定の行、先に足した行の順に 1 つを選んで替え、ほかの行には触れない。1 つにまとめることはしない
+- 足した行には無く、ログイン済みの `home` と同じなら、新しいログインは使わずに片付ける。`home` は利用者自身のログインなので、書き換えない。`home` がログアウトしていれば、行を足す
+- 同じかどうかは、次の ID がすべて等しいかで決める。どれかを読めないときは、新しい行として足す
+  - Claude Code：`.claude.json` の `oauthAccount` の `accountUuid` と `organizationUuid`
+  - Codex：app-server の `account/read` の `userId` と `workspaceRouting.chatgptAccountId`（experimental の欄なので、`experimentalApi` を伝えて読む。0.170.0 で確かめた）。1 人が複数の workspace に、1 つの workspace に複数の人がいるので、両方を比べる。`auth.json` は読まない
+  - Antigravity：`agy login --status` のメールアドレス。agy（1.6.2）がログインについて言うのはこれだけ。ログインは Google だけで、1 つのアドレスは 1 つの Google アカウントを指す
+- ID は、ログインを保存するときに `accounts.json` の `identities` にも残す。切れたログインでは、Codex と agy が ID を言わないため。Gasho サーバーにもログにも出さない
+- 新しいログインは、別のフォルダーで済ませてから、ログインのファイルだけを行のフォルダーへ移す（同じファイルシステムの中の rename。中身は読まない）。途中で失敗しても、行には古いログインか新しいログインのどちらかがある。`.claude.json` は行のものを残し、`oauthAccount` だけを、違うときに新しいものにする
+- macOS の Claude Code は、ログインを Keychain の、`CLAUDE_CONFIG_DIR` の文字列から決まる名前の項目に置くので、ファイルを移しても替わらない。そこで、新しいログインのフォルダーを、行のフォルダーへのリンクに替え、次に起動するセッションからは、そのリンクの名前を `CLAUDE_CONFIG_DIR` に渡す（`accounts.json` の `names`）。動いているセッションは、起動したときの名前とログインのまま続く。行をログアウトすると、別名のログインもログアウトし、リンクも消す
+- 使わなかったログインには、CLI のログアウトを呼ばない（同じアカウントのほかのログインまで無効になるかを、確かめられていないため）。macOS で `home` と同じアカウントにログインしたときは、使わなかったログインの項目が Keychain に残る
 
 ## Antigravity のアカウント（4rtofl/Gasho.Daemon#231）
 

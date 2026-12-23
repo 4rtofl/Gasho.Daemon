@@ -8,8 +8,8 @@
 # gasho-daemon (npm's 0.x) to it:
 #
 #   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh
-#   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server URL --code CODE [--name NAME]
-#   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=CODE sh -s -- --server URL [--name NAME]
+#   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server URL --code CODE [--name NAME] [--allow-http]
+#   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=CODE sh -s -- --server URL [--name NAME] [--allow-http]
 #
 # It downloads the release of this machine (darwin-arm64, linux-x64) into a temporary folder, checks its SHA-256,
 # unpacks it, and runs its `gasho-daemon install` with the arguments given here, which puts it in
