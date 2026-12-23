@@ -56,6 +56,10 @@ trait Fake: Send + 'static {
     fn paste_fails(&mut self) -> bool {
         false
     }
+    /// These keys do not reach the pane, and the call fails.
+    fn keys_fail(&mut self, _keys: &[&str]) -> bool {
+        false
+    }
 }
 
 struct Term<F>(Mutex<F>);
@@ -72,6 +76,9 @@ impl<F: Fake> SessionTerminal for Term<F> {
 
     fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
         let mut f = self.0.lock().unwrap();
+        if f.keys_fail(keys) {
+            return Box::pin(async { Err("the pane did not answer".to_string()) });
+        }
         for k in keys {
             f.key(k);
         }
@@ -3065,6 +3072,8 @@ struct Background {
     /// Once x has stopped a task in the list, the next x goes to that task (and does nothing) until the cursor moves.
     stale: bool,
     details_of: usize,
+    /// The next call that presses this key fails, and the key does not reach the pane.
+    lost_key: Option<&'static str>,
     /// What would have done harm: keys that reached the prompt box when they were not meant for it.
     harm: Vec<String>,
     submitted: Vec<String>,
@@ -3083,6 +3092,7 @@ impl Background {
             cursor: 0,
             stale: false,
             details_of: 0,
+            lost_key: None,
             harm: Vec::new(),
             submitted: Vec::new(),
             stopped: Vec::new(),
@@ -3422,6 +3432,14 @@ impl Fake for Background {
         self.box_text.push_str(text);
     }
 
+    fn keys_fail(&mut self, keys: &[&str]) -> bool {
+        let lost = self.lost_key.is_some_and(|k| keys.contains(&k));
+        if lost {
+            self.lost_key = None;
+        }
+        lost
+    }
+
     fn ansi(&mut self) -> String {
         let mut lines = self.head();
         match self.mode {
@@ -3604,6 +3622,70 @@ fn stopping_claude_one_esc_and_a_second_stop_right_after_sends_none() {
         assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
         sleep(50).await;
+        assert!(ok(&d.interrupt(SID).await));
+        // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
+        assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#445: a stop that failed is not one just made.
+#[test]
+fn a_stop_refused_for_text_in_the_prompt_box_stops_the_subagents_when_asked_for_again_at_once() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![agent("a1", "copyright reader")]);
+        b.box_text = "書きかけ".into();
+        let (d, c) = background(&f, b, "busy");
+        let r = d.interrupt(SID).await;
+        assert!(!r.ok);
+        assert!(r.error.unwrap().contains("書きかけ"));
+        {
+            let mut s = c.0.lock().unwrap();
+            assert!(s.stopped.is_empty());
+            s.box_text.clear();
+        }
+        let r = d.interrupt(SID).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["a1"]);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn a_stop_that_failed_in_the_list_of_background_tasks_closes_it_and_stops_them_when_asked_for_again_at_once() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![agent("a1", "copyright reader")]);
+        b.lost_key = Some("x");
+        let (d, c) = background(&f, b, "busy");
+        assert!(!d.interrupt(SID).await.ok);
+        {
+            let s = c.0.lock().unwrap();
+            assert!(s.stopped.is_empty());
+            // Left open, the next stop would only close it.
+            assert!(s.mode == Mode::Prompt);
+        }
+        let r = d.interrupt(SID).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["a1"]);
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_then_no_second_one() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(Vec::new());
+        b.turn = true;
+        b.lost_key = Some("Esc");
+        let (d, c) = background(&f, b, "busy");
+        assert!(!d.interrupt(SID).await.ok);
+        assert!(c.0.lock().unwrap().harm.is_empty());
+        assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
         // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
         assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);

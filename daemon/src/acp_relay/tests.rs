@@ -11,12 +11,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::{
-    AgentCommand, AttachError, Launch, RelayConfig, Relays, Speaks, listen, relay_command, remove_files, serve,
+    AgentCommand, AttachError, Launch, RelayConfig, Relays, Scope, Speaks, listen, process_launch, relay_command,
+    remove_files, serve,
 };
 use crate::acp_rpc::tests::{FakeAgy, FakeIn, FakeOut, until};
-use crate::acp_rpc::{AcpRpc, Handler, Incoming};
+use crate::acp_rpc::{AcpRpc, Handler, Incoming, RELAY_CLOSE};
 
 /// A relay's launch that runs the relay in this process, over a new process of the stand-in, speaking as `speaks`.
 pub(crate) fn fake_launch(agy: FakeAgy, speaks: Arc<Mutex<Speaks>>) -> Launch {
@@ -368,6 +370,119 @@ async fn a_close_ends_the_agent_and_the_relay_and_an_agent_that_ends_ends_its_re
         r.relays.attach("Antigravity", &r.name, hearing().0).await,
         Err(AttachError::Gone)
     ));
+}
+
+/// The files in a folder.
+fn files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+// 4rtofl/Gasho.Daemon#445: gasho-daemon runs the agent as its own child then, and must not leave another running.
+#[tokio::test(start_paused = true)]
+async fn a_relay_that_does_not_answer_is_told_to_close_which_ends_its_agent_and_its_files_are_removed() {
+    let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
+    let agy = FakeAgy::new();
+    let launch: Launch = {
+        let agy = agy.clone();
+        Arc::new(move |cfg: RelayConfig| {
+            let agent = agy.process();
+            Box::pin(async move {
+                let listener = listen(&cfg.socket).map_err(|e| e.to_string())?;
+                tokio::spawn(async move {
+                    // Its input closes with the relay, which ends it.
+                    let _agent = agent;
+                    while let Ok((c, _)) = listener.accept().await {
+                        let mut lines = BufReader::new(c).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if line == RELAY_CLOSE.trim_end() {
+                                return;
+                            }
+                        }
+                    }
+                });
+                Ok(())
+            })
+        })
+    };
+    let relays = Relays::new(dir.path().join("relays"), launch);
+    let e = relays
+        .start("Antigravity", command(dir.path()), hearing().0)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(e, "中継が答えませんでした。");
+    until(|| agy.world.lock().unwrap().running == 0).await;
+    assert_eq!(files(&dir.path().join("relays")), Vec::<String>::new());
+}
+
+/// Waits (by the machine's clock, not tokio's) until `f`, or for 5 s: whether it came.
+fn came(f: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !f() {
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_that_does_not_even_read_that_it_is_to_close_is_killed_with_its_agent() {
+    let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
+    let pids = dir.path().join("pids");
+    // In place of the relay, a process that runs another (the agent) and never reads the socket, which this test opens.
+    let script = format!("sleep 600 & echo $$ $! . > '{}'; wait", pids.display());
+    let scope: Scope = Arc::new(move |_: String, _: Vec<String>| {
+        let words = vec!["/bin/sh".to_string(), "-c".into(), script.clone()];
+        Box::pin(async move { words })
+    });
+    let env = [("PATH".to_string(), "/usr/bin:/bin".to_string())]
+        .into_iter()
+        .collect();
+    let run = process_launch("gasho-daemon".into(), env, scope);
+    let sockets: Arc<Mutex<Vec<tokio::net::UnixListener>>> = Arc::default();
+    let started = pids.clone();
+    let launch: Launch = Arc::new(move |cfg: RelayConfig| {
+        let (run, sockets, started) = (run.clone(), sockets.clone(), started.clone());
+        Box::pin(async move {
+            sockets
+                .lock()
+                .unwrap()
+                .push(listen(&cfg.socket).map_err(|e| e.to_string())?);
+            let launched = run(cfg).await;
+            assert!(came(
+                || std::fs::read_to_string(&started).is_ok_and(|t| t.trim_end().ends_with('.'))
+            ));
+            launched
+        })
+    });
+    let relays = Relays::new(dir.path().join("relays"), launch);
+    let e = relays
+        .start("Antigravity", command(dir.path()), hearing().0)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(e, "中継が答えませんでした。");
+    let pids: Vec<i64> = std::fs::read_to_string(&pids)
+        .unwrap()
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    assert_eq!(pids.len(), 2);
+    let left: Vec<i64> = pids
+        .into_iter()
+        .filter(|pid| !came(|| !crate::managed::is_alive(*pid)))
+        .collect();
+    // Before anything that may fail: none is left by this test.
+    for pid in &left {
+        crate::managed::signal(*pid, libc::SIGKILL);
+    }
+    assert_eq!(left, Vec::<i64>::new());
+    assert_eq!(files(&dir.path().join("relays")), Vec::<String>::new());
 }
 
 #[tokio::test]
