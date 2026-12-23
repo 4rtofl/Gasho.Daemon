@@ -307,10 +307,13 @@ impl Rig {
         self.until(what, |m| picture_of("v", m).filter(|p| f(p))).await
     }
 
-    /// The pictures of the view that come until none has for a while.
+    /// The pictures of the view that come until none has for a while. (One comes at each blink of a caret: never while
+    /// a field has the focus.)
     async fn settle(&mut self) -> Vec<Picture> {
         let mut out = Vec::new();
+        let end = Instant::now() + WAIT;
         while let Ok(Some(m)) = tokio::time::timeout(QUIET, self.got.recv()).await {
+            assert!(Instant::now() < end, "it never settles; the last: {m:?}");
             self.note(&m);
             out.extend(picture_of("v", &m));
         }

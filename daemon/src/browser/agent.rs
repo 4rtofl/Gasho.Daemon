@@ -29,7 +29,9 @@ use super::run::agent::{Acted, Ask, Begun, Deed, Over, Seen, Want};
 use super::tools::{Call, Place};
 
 /// How long a call may take: shorter than the wait of `gasho-daemon mcp` (senju::tools::TOOL_TIMEOUT).
-const CALL: Duration = Duration::from_secs(180);
+pub const CALL: Duration = Duration::from_secs(180);
+/// How much longer what it is in the middle of then may take.
+const REST: Duration = Duration::from_secs(20);
 /// How long a call waits for the person's answer; one that comes later is told to the session.
 const ANSWER: Duration = Duration::from_secs(60);
 /// How long a page may take to load before it is read as it is, and what it asks for by itself after that.
@@ -47,6 +49,7 @@ const POLL: Duration = Duration::from_millis(50);
 const TRIES: usize = 6;
 
 const STALE: &str = "その番号は古くなりました（ページが移ったか、要素が無くなりました）。何も操作していません。browser_read で読み直して、新しい番号で指します。";
+const SLOW: &str = "時間がかかりすぎたので、やめました。browser_read で、いまのページを確かめます。";
 const OVER: &str = "ターンが終わったので、ブラウザーの操作をやめました。";
 const EMPTY_TAB: &str = "このタブには、まだページがありません。browser_open で開きます。";
 const RESTLESS_PAGE: &str =
@@ -132,18 +135,20 @@ impl Drop for Hands<'_> {
     }
 }
 
-/// Does what the call asks, and answers it.
-pub async fn operate(run: mpsc::UnboundedSender<Msg>, numbers: &mut Numbers, call: Call) -> Answer {
+/// Does what the call asks by `end`, and answers it.
+pub async fn operate(run: mpsc::UnboundedSender<Msg>, numbers: &mut Numbers, call: Call, end: Instant) -> Answer {
     let what = verb(&call);
     let mut hands = Hands {
         run,
         numbers,
         tab: String::new(),
-        end: Instant::now() + CALL,
+        end,
         place: String::new(),
         held: None,
     };
-    let (content, word) = match hands.call(call).await {
+    // Each step waits only so long; this holds whatever they come to together.
+    let done = tokio::time::timeout_at(end + REST, hands.call(call)).await;
+    let (content, word) = match done.unwrap_or_else(|_| Err(Stop::new(SLOW))) {
         Ok(content) => (Ok(content), "済み"),
         Err(s) => (Err(s.text), s.word),
     };
@@ -262,7 +267,7 @@ impl Hands<'_> {
                 return Err(Stop::new(if seen.held {
                     "利用者がブラウザーの操作を代わっていて、まだ返していません。まだ続けていない操作があれば、返されてから、もう一度呼びます。"
                 } else {
-                    "時間がかかりすぎたので、やめました。browser_read で、いまのページを確かめます。"
+                    SLOW
                 }));
             }
             if let Some((id, site)) = &seen.asking {

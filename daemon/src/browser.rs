@@ -464,8 +464,15 @@ impl Browsers {
         let Some(tx) = tx else {
             return failed(NO_SESSION.into());
         };
-        let mut numbers = numbers.lock().await;
-        agent::operate(tx, &mut numbers, call).await
+        // One call at a time. The wait for its turn counts too: nothing is done for a caller who has given up.
+        let end = tokio::time::Instant::now() + agent::CALL;
+        let Ok(mut numbers) = tokio::time::timeout_at(end, numbers.lock()).await else {
+            return Answer {
+                result: agent::refusal("前の操作が終わらないので、やめました。まだ何もしていません。"),
+                record: "前の操作が終わらず、しなかった".into(),
+            };
+        };
+        agent::operate(tx, &mut numbers, call, end).await
     }
 
     /// The person's answer to a question of `questions`. Err: why it cannot be taken. Ok: a line for the session, when

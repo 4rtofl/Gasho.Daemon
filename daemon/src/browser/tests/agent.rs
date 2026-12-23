@@ -57,9 +57,10 @@ impl Rig {
     /// The agent of the session `s` calls a tool.
     fn call(&self, tool: &str, args: Value) -> JoinHandle<Said> {
         let call = tools::call_of(&format!("browser_{tool}"), &args).unwrap_or_else(|e| panic!("{tool}: {e}"));
-        let browsers = self.browsers.clone();
+        let (browsers, tool) = (self.browsers.clone(), tool.to_string());
         tokio::spawn(async move {
-            let Answer { result, record } = browsers.call("s", call).await;
+            let answer = tokio::time::timeout(WAIT, browsers.call("s", call)).await;
+            let Answer { result, record } = answer.unwrap_or_else(|_| panic!("{tool} never ended"));
             let of = |kind: &str, field: &str| {
                 let all = result["content"].as_array().unwrap();
                 let one = all.iter().find(|c| c["type"] == kind)?;
@@ -75,8 +76,7 @@ impl Rig {
     }
 
     async fn does(&self, tool: &str, args: Value) -> Said {
-        let call = tokio::time::timeout(WAIT, self.call(tool, args)).await;
-        call.unwrap_or_else(|_| panic!("{tool} never ended")).unwrap()
+        self.call(tool, args).await.unwrap()
     }
 
     /// The question that the person is asked, once there is one: its ID and the site.
@@ -160,6 +160,7 @@ async fn an_agent_opens_a_page_reads_it_and_presses_what_it_read_and_the_person_
 #[tokio::test]
 async fn what_the_person_typed_is_read_but_not_a_password() {
     let page = "<!doctype html><title>f</title><style>input{position:absolute;left:0;width:200px;height:30px}</style>
+        <body oninput='document.title += 1'>
         <input aria-label=名前 style='top:0'><input aria-label=合言葉 type=password style='top:50px'>
         <input aria-label=見せた合言葉 type=password style='top:100px' id=c><script>c.type='text';c.type='password'</script>";
     let s = site(&[("/?a=1", page)]);
@@ -170,7 +171,7 @@ async fn what_the_person_typed_is_read_but_not_a_password() {
         rig.click(10, y);
         rig.input("v", json!({ "type": "text", "text": text }));
     }
-    rig.settle().await;
+    rig.title("f111").await;
     let read = rig.does("read", json!({})).await.done();
     assert!(read.text.contains("値: \"たろう\""), "{}", read.text);
     assert!(read.text.contains("パスワードの欄なので"), "{}", read.text);
@@ -535,8 +536,10 @@ async fn the_view_goes_to_the_agents_tab_unless_the_person_is_at_work_in_theirs(
     assert_eq!(stays.tab, mine);
     assert_ne!(stays.agent.map(|a| a.tab), mine);
     rig.does("open", new).await.done();
-    rig.settle().await;
-    assert_eq!(rig.states["v"].tab, mine);
+    let stays = rig
+        .state("v", "another tab of the agent's", |s| s.tabs.len() == 3)
+        .await;
+    assert_eq!(stays.tab, mine);
 }
 
 // What a frame of another site asked for in vain is not told by Chromium's words about it either.

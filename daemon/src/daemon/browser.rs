@@ -136,7 +136,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use gasho_protocol::SessionStatus;
     use serde_json::{Value, json};
 
     use super::super::Daemon;
@@ -216,8 +215,8 @@ mod tests {
             )
             .await
         });
+        // Not at work, as gasho-daemon's own list has it, which is sent meanwhile: else its turn would end here.
         let mut sessions = [crate::daemon::new_session_for_tests("with", "/work")];
-        sessions[0].status = SessionStatus::Busy;
         let mut asked = None;
         for _ in 0..3000 {
             sessions[0].permission_requests = None;
