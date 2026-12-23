@@ -89,6 +89,45 @@ fn keys_are_told_as_a_keyboard_tells_them() {
     assert_eq!(key("F5", "F5", None, &[])[0].1["windowsVirtualKeyCode"], 116);
     assert_eq!(key("a", "KeyA", None, &["meta"])[0].1["commands"], json!(["selectAll"]));
     assert_eq!(key("v", "KeyV", None, &["meta"])[0].1.get("commands"), None);
+    let up = key("ArrowUp", "ArrowUp", None, &["meta", "shift"]).remove(0).1;
+    assert_eq!(up["commands"], json!(["moveToBeginningOfDocumentAndModifySelection"]));
     let long = key("x", "KeyX", Some("👨‍👩‍👧"), &[]);
     assert_eq!((long.len(), long[1].0), (2, "Input.insertText"));
+}
+
+// 4rtofl/Gasho.Daemon#429, 19: which keys are given a command on which system
+#[test]
+fn the_editing_keys_of_the_other_system_are_told_as_commands() {
+    const ALT: u8 = 1;
+    const CTRL: u8 = 2;
+    const META: u8 = 4;
+    const SHIFT: u8 = 8;
+    for mac in [true, false] {
+        assert_eq!(editing("ArrowLeft", META, mac), Some("moveToLeftEndOfLine"));
+        assert_eq!(
+            editing("ArrowRight", ALT | SHIFT, mac),
+            Some("moveWordRightAndModifySelection")
+        );
+        assert_eq!(editing("Backspace", META, mac), Some("deleteToBeginningOfLine"));
+        for (key, held) in [
+            ("ArrowLeft", 0),
+            ("ArrowLeft", ALT | META),
+            ("ArrowUp", ALT),
+            ("End", 0),
+        ] {
+            assert_eq!(editing(key, held, mac), None, "{key} {held}");
+        }
+    }
+    // Chromium knows these where they are its own.
+    for (key, held, command) in [
+        ("ArrowLeft", CTRL, "moveWordLeft"),
+        ("Delete", CTRL, "deleteWordForward"),
+        ("End", CTRL | SHIFT, "moveToEndOfDocumentAndModifySelection"),
+        ("a", CTRL, "selectAll"),
+    ] {
+        assert_eq!(
+            (editing(key, held, true), editing(key, held, false)),
+            (Some(command), None)
+        );
+    }
 }

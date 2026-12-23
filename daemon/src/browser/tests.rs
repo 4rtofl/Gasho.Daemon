@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 
 use gasho_protocol::{
     BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind, BrowserPort,
-    BrowserStatus as Status, BrowserTab,
+    BrowserSelectList, BrowserStatus as Status, BrowserTab,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -130,7 +130,9 @@ impl Rig {
             barred,
         };
         let env = std::env::vars()
-            .filter(|(k, _)| ["PATH", "HOME", "TMPDIR", "LANG"].contains(&k.as_str()))
+            .filter(|(k, _)| ["PATH", "HOME", "TMPDIR"].contains(&k.as_str()))
+            // The order of a date's fields.
+            .chain([("LANG".to_string(), "en_US.UTF-8".to_string())])
             .collect();
         let browsers = Browsers::with(
             dir.path().join("browser"),
@@ -335,6 +337,31 @@ impl Rig {
             _ => None,
         })
         .await
+    }
+
+    /// The next list of a <select> that is told of: its view, its ID, and the list unless it closed.
+    async fn list(&mut self) -> (String, String, Option<BrowserSelectList>) {
+        self.until("browser.select", |m| match m {
+            DaemonToHub::BrowserSelect { id, list, view, .. } => Some((view.clone(), id.clone(), list.clone())),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Clicks at a place, and gives the ID and the list that opens for it.
+    async fn opened(&mut self, x: i32, y: i32) -> (String, BrowserSelectList) {
+        self.click(x, y);
+        let (view, id, list) = self.list().await;
+        assert_eq!(view, "v");
+        (id, list.expect("closed"))
+    }
+
+    fn choose(&self, id: &str, selected: Option<&[i64]>) {
+        let mut m = json!({ "tab": self.states["v"].tab, "id": id });
+        if let Some(s) = selected {
+            m["selected"] = json!(s);
+        }
+        self.ask("v", "select.choose", m);
     }
 
     async fn console(&mut self) -> Vec<(Level, String)> {
@@ -1039,6 +1066,213 @@ async fn the_marks_stay_on_their_elements_as_the_page_scrolls() {
     rig.ask("v", "element.reveal", json!({ "tab": tab, "selector": ["#here"] }));
     let marks = rig.settle().await.pop().unwrap().marks.unwrap();
     assert!((0.0..=560.0).contains(&top(&marks)), "{}", top(&marks));
+}
+
+// 17
+#[tokio::test]
+async fn a_select_tells_its_choices_and_takes_the_one_chosen() {
+    let s = site(&[(
+        "/",
+        r#"<!doctype html><title>choose</title><style>* { margin: 0 } select { position: absolute; left: 10px; width: 200px; height: 30px }</style>
+        <select id="s" style="top: 10px"><option>a</option><option hidden>never</option>
+          <optgroup label="G"><option value="secret">b</option><option disabled>c</option></optgroup>
+          <optgroup label="N" disabled><option>d</option></optgroup><option>e</option></select>
+        <select style="top: 60px" onmousedown="event.preventDefault(); document.title = 'its own'"><option>x</option></select>
+        <div style="height: 3000px"></div>
+        <script>let n = 0; s.oninput = () => n++; s.onchange = () => { document.title = `${s.value} ${n}`; };</script>"#,
+    )]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    // Another looks at the same tab: the list is not theirs.
+    rig.open("w", "s", None).await;
+    let (first, list) = rig.opened(50, 25).await;
+    let told: Vec<_> = list
+        .options
+        .iter()
+        .map(|o| (o.label.as_str(), o.group.as_deref(), o.disabled == Some(true)))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("a", None, false),
+            ("b", Some("G"), false),
+            ("c", Some("G"), true),
+            ("d", Some("N"), true),
+            ("e", None, false)
+        ]
+    );
+    let of = |l: &BrowserSelectList| l.selected.iter().map(|n| n.0).collect::<Vec<_>>();
+    assert_eq!((of(&list), list.multiple, list.truncated), (vec![0], None, None));
+    let r = &list.rect;
+    assert_eq!((r.x, r.y, r.width, r.height), (10.0, 10.0, 200.0, 30.0));
+    rig.choose(&first, Some(&[1]));
+    rig.title("secret 1").await;
+
+    // Given up, chosen again as it is, and chosen after it is over: nothing changes.
+    let (id, list) = rig.opened(50, 25).await;
+    assert_eq!(of(&list), [1]);
+    assert_ne!(id, first);
+    rig.choose(&id, None);
+    rig.choose(&id, Some(&[4]));
+    let (id, _) = rig.opened(50, 25).await;
+    rig.choose(&id, Some(&[1]));
+    // What cannot be chosen is refused.
+    for wrong in [&[2][..], &[3], &[9], &[-1], &[], &[0, 1]] {
+        let (id, _) = rig.opened(50, 25).await;
+        rig.choose(&id, Some(wrong));
+        rig.until("the refusal", |m| match m {
+            DaemonToHub::BrowserRefused { message, .. } => Some(assert_eq!(message, "browser.select.choose")),
+            _ => None,
+        })
+        .await;
+    }
+    rig.settle().await;
+    assert_eq!(rig.states["v"].shown().title, "secret 1");
+
+    // Opened with the keys, on the one that has the focus.
+    for (key, code, text, held) in [
+        (" ", "Space", Some(" "), &[][..]),
+        ("Enter", "Enter", None, &[]),
+        ("ArrowDown", "ArrowDown", None, &["alt"]),
+    ] {
+        rig.key(key, code, text, held);
+        let (_, id, list) = rig.list().await;
+        assert_eq!(of(&list.expect("closed")), [1], "{key}");
+        rig.choose(&id, None);
+    }
+
+    // The page moves it, somebody presses elsewhere, or the view goes: it closes.
+    let (id, _) = rig.opened(50, 25).await;
+    rig.input("v", json!({ "type": "wheel", "x": 100, "y": 300, "dx": 0, "dy": 5 }));
+    assert_eq!(rig.list().await, ("v".into(), id, None));
+    rig.input("v", json!({ "type": "wheel", "x": 100, "y": 300, "dx": 0, "dy": -50 }));
+    rig.settle().await;
+    let (id, _) = rig.opened(50, 25).await;
+    rig.click(400, 300);
+    assert_eq!(rig.list().await, ("v".into(), id, None));
+    // The page does something of its own with the press.
+    rig.click(50, 75);
+    rig.title("its own").await;
+    let (id, _) = rig.opened(50, 25).await;
+    rig.ask("v", "show", json!({ "shown": false }));
+    assert_eq!(rig.list().await, ("v".into(), id, None));
+}
+
+// 19
+#[tokio::test]
+async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_page_alone() {
+    const TEXT: &str = "one two\\nthree four five";
+    let page = format!(
+        r#"<!doctype html><title>edit</title><style>* {{ margin: 0 }} textarea {{ position: absolute; left: 0; top: 10px; width: 300px; height: 100px }}</style>
+        <textarea id="t"></textarea><div style="height: 4000px"></div><script>
+        let from = 0;
+        // Each key begins at the caret that the click before told of.
+        addEventListener("mousedown", (e) => {{ from = e.clientX; }});
+        addEventListener("keydown", () => {{ if (document.activeElement === t) {{ t.value = "{TEXT}"; t.setSelectionRange(from, from); }} }});
+        let n = 0;
+        const told = () => `${{++n}} ${{t.selectionStart}} ${{t.selectionEnd}} ${{JSON.stringify(t.value).replaceAll(" ", "_")}}`;
+        addEventListener("keyup", () => {{ if (document.activeElement === t) document.title = told(); }});
+        addEventListener("scroll", () => {{ document.title = scrollY ? "scrolled" : "top"; }});
+        </script>"#
+    );
+    let s = site(&[("/", &page)]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let whole = "one two\nthree four five";
+    let mut n = 0;
+    for (key, held, caret, to, text) in [
+        ("ArrowLeft", &["meta"][..], 14, (8, 8), whole),
+        ("ArrowRight", &["meta"], 14, (23, 23), whole),
+        ("ArrowUp", &["meta"], 14, (0, 0), whole),
+        ("ArrowDown", &["meta"], 14, (23, 23), whole),
+        ("ArrowLeft", &["meta", "shift"], 14, (8, 14), whole),
+        ("ArrowDown", &["meta", "shift"], 14, (14, 23), whole),
+        ("Backspace", &["meta"], 14, (8, 8), "one two\nfour five"),
+        ("Delete", &["meta"], 14, (14, 14), "one two\nthree "),
+        ("ArrowLeft", &["alt"], 18, (14, 14), whole),
+        ("ArrowRight", &["alt", "shift"], 14, (14, 18), whole),
+        ("Backspace", &["alt"], 18, (14, 14), "one two\nthree  five"),
+        ("ArrowLeft", &["ctrl"], 18, (14, 14), whole),
+        ("ArrowLeft", &["ctrl", "shift"], 18, (14, 18), whole),
+        ("Backspace", &["ctrl"], 18, (14, 14), "one two\nthree  five"),
+        ("Home", &["ctrl"], 14, (0, 0), whole),
+        ("End", &["ctrl"], 3, (23, 23), whole),
+    ] {
+        rig.click(caret, 50);
+        rig.key(key, key, None, held);
+        n += 1;
+        let text = serde_json::to_string(text).unwrap().replace(' ', "_");
+        let title = format!("{n} {} {} {text}", to.0, to.1);
+        rig.title(&title).await;
+    }
+    // Where a word ends differs between the systems: a space goes with it on some.
+    for held in [&["alt"][..], &["ctrl"]] {
+        rig.click(14, 50);
+        rig.key("Delete", "Delete", None, held);
+        n += 1;
+        let start = format!("{n} 14 14 ");
+        let s = rig
+            .state("v", "a word deleted", |s| s.shown().title.starts_with(&start))
+            .await;
+        let title = &s.shown().title;
+        assert!(!title.contains("four") && title.contains("five"), "{title}");
+    }
+
+    // Out of the field they are no commands, and the page scrolls with its keys.
+    rig.click(400, 300);
+    for (key, held) in [("ArrowLeft", &["alt"][..]), ("ArrowDown", &["meta", "shift"])] {
+        rig.key(key, key, None, held);
+    }
+    rig.key("End", "End", None, &[]);
+    rig.title("scrolled").await;
+    rig.key("Home", "Home", None, &[]);
+    rig.title("top").await;
+}
+
+#[tokio::test]
+async fn fields_that_choose_in_a_window_of_their_own_take_keys_and_hold_nothing_up() {
+    let fields = ["date", "time", "datetime-local", "month", "color", "text"]
+        .map(|t| format!(r#"<input type="{t}" list="l" oninput="document.title = '{t} ' + this.value">"#));
+    let page = format!(
+        r#"<!doctype html><html lang="en"><title>fields</title><style>* {{ margin: 0 }} input, button {{ display: block; box-sizing: border-box; width: 240px; height: 40px }}</style>
+        {}<button onclick="document.title = 'pressed ' + (window.n = (window.n || 0) + 1)">b</button><datalist id="l"><option value="apple"></datalist>"#,
+        fields.join("")
+    );
+    // Without the list, which changes what the window of the first five holds.
+    let s = site(&[("/", &page.replacen(r#" list="l""#, "", 5))]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let kinds = [
+        ("date", "11112011", "date 2011-11-11"),
+        ("time", "1111a", "time 11:11"),
+        ("text", "ap", "text ap"),
+    ];
+    for (i, kind) in ["date", "time", "datetime-local", "month", "color", "text"]
+        .into_iter()
+        .enumerate()
+    {
+        let y = 40 * i as i32 + 20;
+        if let Some((_, typed, title)) = kinds.iter().find(|(k, ..)| *k == kind) {
+            rig.click(12, y);
+            for c in typed.chars() {
+                let code = if c.is_ascii_digit() {
+                    format!("Digit{c}")
+                } else {
+                    format!("Key{}", c.to_ascii_uppercase())
+                };
+                let c = c.to_string();
+                rig.key(&c, &code, Some(&c), &[]);
+            }
+            rig.title(title).await;
+        }
+        // Its window opened, the next press reaches the page.
+        rig.click(230, y);
+        rig.click(50, 260);
+        rig.title(&format!("pressed {}", i + 1)).await;
+    }
 }
 
 #[tokio::test]
