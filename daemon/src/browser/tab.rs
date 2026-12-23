@@ -41,6 +41,8 @@ pub const LEVELS: &[(i64, f64)] = &[(80, 1.0), (55, 1.0), (35, 1.0), (35, 0.5), 
 /// How long the first picture may take before they are begun again; twice as long each time.
 const RECAST: Duration = Duration::from_millis(500);
 
+const SETTLE_WAIT: Duration = Duration::from_secs(10);
+
 const CONSOLE: usize = 200;
 const CONSOLE_TEXT: usize = 2000;
 const CONSOLE_SOURCE: usize = 500;
@@ -66,6 +68,9 @@ pub struct Target {
     pub cdp: Arc<Cdp>,
     /// What is done to it with the mouse and the keys.
     pub input: mpsc::UnboundedSender<BrowserInput>,
+    /// Its first document has answered. Sent to a page before that, a busy Chromium loses what it is to tell of the
+    /// page, or the page's process ends.
+    pub ready: bool,
     /// The viewport it was given.
     viewport: Option<(i64, i64)>,
     /// The world of page.js in the document it shows.
@@ -179,6 +184,11 @@ impl Tab {
         }
     }
 
+    /// Whether it may be told to go somewhere now.
+    pub fn ready(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| t.ready)
+    }
+
     /// The document it shows, for page.rs; None while it shows none.
     pub fn page(&self) -> Option<Page> {
         let t = self.target.as_ref()?;
@@ -196,6 +206,7 @@ impl Tab {
         self.made = None;
         self.target = Some(Target {
             input: input::queue(cdp.clone(), session.clone()),
+            ready: false,
             id,
             session,
             cdp,
@@ -434,6 +445,25 @@ impl Tab {
         self.tell("Page.navigate", json!({ "url": "about:blank" }));
         true
     }
+}
+
+/// Waits until the first document of a target answers, whatever it says.
+pub async fn settled(cdp: &Cdp, session: &str) {
+    let ask = json!({ "expression": "1" });
+    let _ = cdp
+        .call_within(SETTLE_WAIT, Some(session), "Runtime.evaluate", ask)
+        .await;
+}
+
+/// The history of a tab. While another document takes the place of the one before, Chromium refuses to tell it.
+pub async fn history(cdp: &Cdp, session: &str) -> Option<Value> {
+    for _ in 0..30 {
+        if let Ok(h) = cdp.call(Some(session), "Page.getNavigationHistory", json!({})).await {
+            return Some(h);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
 }
 
 /// An argument of the console's functions, as text.

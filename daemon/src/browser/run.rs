@@ -27,7 +27,7 @@ use tokio::time::Instant;
 use super::cdp::Event;
 use super::page::{Page, TELL, WORLD, rect};
 use super::process::{self, Chromium};
-use super::tab::{List, Tab};
+use super::tab::{self, List, Tab};
 use super::view::{Frame, Size, View, jpeg_size};
 use super::{Ctx, address, chromium};
 use crate::log;
@@ -81,6 +81,11 @@ pub enum Done {
     Created {
         tab: String,
         target: Result<String, String>,
+    },
+    /// The first document of a tab's target answered: it may be told to go.
+    Settled {
+        tab: String,
+        session: String,
     },
     /// Chromium's answer to where a tab was told to go: its name for why it did not.
     Went {
@@ -832,7 +837,7 @@ impl Run {
         t.loading = true;
         t.going = Some(url.clone());
         let trip = t.trip;
-        let Some(target) = &t.target else {
+        let Some(target) = t.target.as_ref().filter(|t| t.ready) else {
             self.tend(id);
             return self.changed();
         };
@@ -889,12 +894,17 @@ impl Run {
             return;
         };
         let Some(t) = self.tab_mut(id) else { return };
-        t.take(cdp, target, session);
-        let to = Some(t.address().to_string()).filter(|a| !a.is_empty());
-        if let Some(url) = to {
-            self.go(id, url);
+        t.take(cdp.clone(), target, session.clone());
+        if t.going.is_none() && !t.at.is_empty() {
+            t.going = Some(t.at.clone());
         }
+        t.loading |= t.going.is_some();
         self.tend(id);
+        let (epoch, tx, tab) = (self.epoch, self.tx.clone(), id.to_string());
+        tokio::spawn(async move {
+            tab::settled(&cdp, &session).await;
+            let _ = tx.send(Msg::Done(epoch, Done::Settled { tab, session }));
+        });
     }
 
     /// Closes a target that is no tab's any more; what is still told of it is not heard.
@@ -971,6 +981,16 @@ impl Run {
                     }
                 }
                 self.changed();
+            }
+            Done::Settled { tab, session } => {
+                let target = self.tab_mut(&tab).and_then(|t| t.target.as_mut());
+                let Some(target) = target.filter(|t| t.session == session) else {
+                    return;
+                };
+                target.ready = true;
+                if let Some(url) = self.tab(&tab).and_then(|t| t.going.clone()) {
+                    self.go(&tab, url);
+                }
             }
             Done::Went { tab, trip, failed } => {
                 let Some(t) = self.tab_mut(&tab).filter(|t| t.trip == trip) else {
@@ -1195,10 +1215,9 @@ impl Run {
         };
         let (cdp, session) = (t.cdp.clone(), t.session.clone());
         tokio::spawn(async move {
-            let h = cdp
-                .call(Some(&session), "Page.getNavigationHistory", json!({}))
-                .await
-                .unwrap_or_default();
+            let Some(h) = tab::history(&cdp, &session).await else {
+                return;
+            };
             let (back, forward) = (beside(&h, false).is_some(), beside(&h, true).is_some());
             let _ = tx.send(Msg::Done(epoch, Done::History { tab, back, forward }));
         });
@@ -1424,7 +1443,7 @@ impl Run {
         match action {
             HubToDaemonAction::Reload => {
                 // Of a page that failed, Chromium would read its own page of the error again.
-                if t.error.is_some() || t.target.is_none() {
+                if t.error.is_some() || !t.ready() {
                     let url = t.address().to_string();
                     if !url.is_empty() {
                         self.go(tab, url);
@@ -1435,7 +1454,7 @@ impl Run {
             }
             HubToDaemonAction::Stop => {
                 t.tell("Page.stopLoading", json!({}));
-                if t.target.is_none() {
+                if !t.ready() {
                     (t.going, t.loading) = (None, false);
                 }
                 self.changed();
@@ -1444,9 +1463,9 @@ impl Run {
                 let Some(t) = &t.target else { return };
                 let (cdp, session) = (t.cdp.clone(), t.session.clone());
                 tokio::spawn(async move {
-                    let history = cdp.call(Some(&session), "Page.getNavigationHistory", json!({})).await;
+                    let history = tab::history(&cdp, &session).await;
                     let forward = action == HubToDaemonAction::Forward;
-                    if let Some(id) = history.ok().and_then(|h| beside(&h, forward)) {
+                    if let Some(id) = history.and_then(|h| beside(&h, forward)) {
                         let to = json!({ "entryId": id });
                         cdp.tell(Some(&session), "Page.navigateToHistoryEntry", to);
                     }
