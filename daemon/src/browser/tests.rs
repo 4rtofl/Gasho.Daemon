@@ -1488,8 +1488,11 @@ async fn tabs_are_opened_by_links_closed_and_gone_through() {
     let state = rig.state("v", "the window", two).await;
     assert_ne!(state.tab.as_ref(), Some(&one));
     assert_eq!(rig.console().await, [(Level::Error, "bad 1".to_string())]);
-    rig.picture("the window's picture", |p| Some(&p.tab) == state.tab.as_ref())
-        .await;
+    // A page that is still sends one, and it may have come before that state did.
+    if rig.last.as_ref().is_none_or(|p| Some(&p.tab) != state.tab.as_ref()) {
+        rig.picture("the window's picture", |p| Some(&p.tab) == state.tab.as_ref())
+            .await;
+    }
     rig.ask("v", "tab.close", json!({ "tab": state.tab }));
     rig.state("v", "the first again", |s| {
         s.tabs.len() == 1 && s.tab.as_ref() == Some(&one)
