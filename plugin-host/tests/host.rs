@@ -19,6 +19,9 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, pipe};
 /// What gasho-wasm-host says of code that ran too long (watch.rs).
 const TIMED_OUT: &str = gasho_wasm_host::watch::TIMED_OUT;
 
+/// What gasho-plugin-host says of a view that is not there (parts.rs).
+const NO_VIEW: &str = "この view はありません。開き直してください。";
+
 /// What gasho-plugin-host says, and ends, when fd 3 is not open, or is not a Unix socket (main.rs).
 const FD_3_NOT_OPEN: &str = "fd 3 is not open";
 const FD_3_NOT_A_SOCKET: &str = "fd 3 is not a Unix socket";
@@ -319,6 +322,35 @@ impl Host {
     async fn call(&mut self, plugin: &str, method: &str, params: Value) -> Result<Value, String> {
         let id = self.ask(plugin, method, params, 15_000, json!({})).await;
         self.answer(&id, Duration::from_secs(20)).await
+    }
+
+    /// Waits until the method `method` of "probe" answers `want`.
+    async fn answers(&mut self, method: &str, want: Value) {
+        let mut last = Value::Null;
+        for _ in 0..200 {
+            last = self.call("probe", method, json!({})).await.unwrap();
+            if last == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{method} answers {last}, not {want}");
+    }
+
+    /// Sends plugin.view.event to the view `instance` of "probe", and gives its requestId.
+    async fn event(&mut self, instance: &str, action: &str) -> String {
+        let id = self.request_id();
+        self.send(json!({
+            "type": "plugin.view.event", "requestId": id, "plugin": "probe", "instance": instance,
+            "event": {"action": action, "key": "k", "value": {"tag": "none"}},
+        }))
+        .await;
+        id
+    }
+
+    /// The answer to plugin.view.render or plugin.view.event.
+    async fn view_answer(&mut self, id: &str) -> Value {
+        self.take(|m| m["requestId"] == id, Duration::from_secs(10)).await
     }
 }
 
@@ -674,6 +706,37 @@ async fn a_new_version_takes_the_calls_and_the_old_one_answers_its_own() {
     );
 }
 
+// 4rtofl/Gasho.Epic#1652: when the version that runs is asked for again while a new one starts, it goes on running, with
+// what it was given last, and the new one is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_taken_back_while_it_started_does_not_run() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, sha) = running_probe(&bytes).await;
+    let v2 = other_version(&bytes, "2");
+    let start = json!({"version": "2.0.0", "settings": {"mode": "b"}, "shared": {"k": 2}});
+    let mut held = h.start_held(&v2, &start).await;
+    h.start_plugin("probe", "1.0.1", &bytes, json!({"mode": "b"})).await;
+    // Messages are taken in the order they came: the answer says that plugin.start was.
+    assert_eq!(h.call("probe", "info", json!({})).await.unwrap()["version"], "1.0.1");
+    held.write_all(&v2).await.unwrap();
+    drop(held);
+    // The one of the two that is stopped leaves its file.
+    let data_dir = h.data_dir("probe");
+    let stopped = |version: &str| data_dir.join(format!("stopped-{version}")).exists();
+    let until = Instant::now() + Duration::from_secs(120);
+    while !stopped("1.0.1") && !stopped("2.0.0") {
+        assert!(Instant::now() < until, "neither version was stopped");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(stopped("2.0.0"), "the version taken back runs");
+    let info = h.call("probe", "info", json!({})).await.unwrap();
+    assert_eq!(
+        (info["version"].clone(), info["settings"].clone()),
+        (json!("1.0.1"), json!({"mode": "b"}))
+    );
+    assert_eq!(h.state("probe", "running").await["sha256"], sha.as_str());
+}
+
 // 4rtofl/Gasho.Epic#1478: the version, the settings and the shared values that change while a hub part is starting are
 // those it reads once it runs, and it is told of each once.
 #[tokio::test(flavor = "multi_thread")]
@@ -826,6 +889,49 @@ async fn views_contributions_and_shared_values_go_over_the_socket() {
         h.call("probe", "shared-get", json!({"key": "k"})).await.unwrap()["value"],
         3
     );
+}
+
+// 4rtofl/Gasho.Epic#1652: a view closed while its handler waits is dropped once the handler has ended; the part and its
+// other views go on meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    for v in ["v1", "v2"] {
+        let id = h.request_id();
+        h.send(json!({
+            "type": "plugin.view.render", "requestId": id, "plugin": "probe", "instance": v,
+            "view": {
+                "slot": "page", "id": "ok", "app": {"kind": "web", "revision": 1, "narrow": false, "settings": {}},
+            },
+        }))
+        .await;
+        assert!(h.view_answer(&id).await["tree"].is_object());
+    }
+    let waiting = h.event("v1", "wait").await;
+    h.answers("waiting", json!(1)).await;
+    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v1"}))
+        .await;
+    // For the screen it is closed at once.
+    let toast = h.event("v1", "toast").await;
+    assert_eq!(h.view_answer(&toast).await["error"], NO_VIEW);
+    let toast = h.event("v2", "toast").await;
+    assert_eq!(
+        h.view_answer(&toast).await["screen"],
+        json!([{"type": "toast", "message": "probe: k"}])
+    );
+    h.answers("dropped", json!([])).await;
+
+    h.call("probe", "go", json!({})).await.unwrap();
+    assert_eq!(
+        h.view_answer(&waiting).await["screen"],
+        json!([{"type": "toast", "message": "waited: v1"}])
+    );
+    h.answers("dropped", json!(["v1"])).await;
+    // With no call under way, it is dropped at once.
+    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v2"}))
+        .await;
+    h.answers("dropped", json!(["v1", "v2"])).await;
 }
 
 // gasho-plugin-host ends when gasho-hub closes the socket.

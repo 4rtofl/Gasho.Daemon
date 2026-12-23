@@ -18,16 +18,19 @@
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
 // - "changed": what lifecycle.changed was told, in order; "inits": how many times init ran in this instance (1);
 //   "runs": how many times run began in it (1, once the host has called it).
+// - "waiting": how many handlers wait (action "wait"); "go": lets them end; "dropped": the instances of the views
+//   dropped, in order.
 // - "log": hub-host.log, and a line on stdout and stderr.
 // - "fail": a user error.
 //
 // Its views draw by their id: "ok" a few nodes (with the instance, the slot and the clicks), "ahead" a part that names
-// a node after it. Their handle answers "toast" with screen.toast, "fail" with a user error. Its contributions to
-// "session-categories" are a group with an item for each session.
+// a node after it. Their handle answers "toast" with screen.toast, "fail" with a user error, and "wait" with screen.toast
+// once "go" was called. Its contributions to "session-categories" are a group with an item for each session. Its stop
+// leaves the file "stopped-<version>" in its data-dir.
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
@@ -51,6 +54,11 @@ struct Probe;
 static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static INITS: AtomicU32 = AtomicU32::new(0);
 static RUNS: AtomicU32 = AtomicU32::new(0);
+/// The handlers that wait (action "wait"), and whether they may end.
+static WAITING: AtomicU32 = AtomicU32::new(0);
+static GO: AtomicBool = AtomicBool::new(false);
+/// The instances of the views dropped, in order.
+static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -79,7 +87,9 @@ impl lifecycle::Guest for Probe {
         Ok(())
     }
 
-    async fn stop() {}
+    async fn stop() {
+        let _ = std::fs::write(format!("{}/stopped-{}", hub_host::data_dir(), hub_host::version()), "");
+    }
 
     fn changed(what: String, key: Option<String>) {
         CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
@@ -177,6 +187,12 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
         "inits" => json!(INITS.load(Ordering::SeqCst)),
         "runs" => json!(RUNS.load(Ordering::SeqCst)),
+        "waiting" => json!(WAITING.load(Ordering::SeqCst)),
+        "go" => {
+            GO.store(true, Ordering::SeqCst);
+            json!({})
+        }
+        "dropped" => json!(DROPPED.lock().unwrap().clone()),
         "log" => {
             hub_host::log(LogLevel::Warn, "probe: hub-host.log");
             println!("probe: stdout");
@@ -239,6 +255,12 @@ struct View {
     clicks: RefCell<u32>,
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        DROPPED.lock().unwrap().push(self.instance.clone());
+    }
+}
+
 impl ui::GuestView for View {
     fn new(instance: String, context: ViewContext) -> Self {
         View {
@@ -267,6 +289,15 @@ impl ui::GuestView for View {
         match event.action.as_str() {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "fail" => return Err(user("probe: handle failed")),
+            "wait" => {
+                WAITING.fetch_add(1, Ordering::SeqCst);
+                while !GO.load(Ordering::SeqCst) {
+                    wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+                }
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+                // The view is still there, even when it was closed meanwhile.
+                screen.toast(&format!("waited: {}", self.instance));
+            }
             _ => {}
         }
         Ok(())

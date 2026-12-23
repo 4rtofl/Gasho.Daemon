@@ -95,6 +95,8 @@ struct H {
     fetched: Arc<AtomicUsize>,
     /// The component is got once this has a permit.
     gate: Arc<Semaphore>,
+    /// So are the bytes of any other SHA-256: they are the component's too, so that version fails.
+    other_gate: Arc<Semaphore>,
     sha: String,
     dir: tempfile::TempDir,
 }
@@ -102,6 +104,7 @@ struct H {
 fn harness(bytes: Vec<u8>) -> H {
     let h = held_harness(bytes);
     h.gate.add_permits(1);
+    h.other_gate.add_permits(1);
     h
 }
 
@@ -111,6 +114,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
     let (tx, sent) = mpsc::unbounded_channel();
     let fetched = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(Semaphore::new(0));
+    let other_gate = Arc::new(Semaphore::new(0));
     let sha = cache::sha256_hex(&bytes);
     let bytes = Arc::new(bytes);
     let plugins = WasmPlugins::new(WasmOptions {
@@ -124,9 +128,10 @@ fn held_harness(bytes: Vec<u8>) -> H {
             let _ = tx.send(m);
         }),
         fetch: {
-            let (fetched, gate) = (fetched.clone(), gate.clone());
-            Arc::new(move |_id, _sha| {
+            let (fetched, gate, other_gate, ours) = (fetched.clone(), gate.clone(), other_gate.clone(), sha.clone());
+            Arc::new(move |_id, sha| {
                 fetched.fetch_add(1, Ordering::SeqCst);
+                let gate = if sha == ours { &gate } else { &other_gate };
                 let (bytes, gate) = (bytes.clone(), gate.clone());
                 Box::pin(async move {
                     let _open = gate.acquire().await.unwrap();
@@ -146,6 +151,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
         sent,
         fetched,
         gate,
+        other_gate,
         sha,
         dir,
     }
@@ -239,6 +245,34 @@ impl H {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("{id} was not told of the last change");
+    }
+
+    /// An event of the view `instance` of "probe", answered in a task of its own.
+    fn event(&self, instance: &str, action: &str) -> tokio::task::JoinHandle<Result<Vec<Value>, String>> {
+        let (plugins, instance) = (self.plugins.clone(), instance.to_string());
+        let event = json!({"action": action, "key": "k", "value": {"tag": "none"}});
+        tokio::spawn(async move { plugins.event("probe", Some(instance), None, &event).await })
+    }
+
+    /// Waits until the method `method` of "probe" answers `want`.
+    async fn answers(&self, method: &str, want: Value) {
+        let mut last = Value::Null;
+        for _ in 0..200 {
+            last = self.call("probe", method, json!({}), false).await.unwrap();
+            if last == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{method} answers {last}, not {want}");
+    }
+
+    /// What process.run of `command` says in "probe": its stdout, or why it does not run.
+    async fn run(&self, command: &str, args: &[&str]) -> String {
+        let params = json!({"command": command, "args": args});
+        let r = self.call("probe", "run", params, false).await.unwrap();
+        let said = r.get("error").unwrap_or(&r["stdout"]);
+        said.as_str().unwrap().to_string()
     }
 
     fn view(&self, id: &str) -> ViewContext {
@@ -582,6 +616,55 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
     assert_eq!(e, NO_VIEW);
 }
 
+// 4rtofl/Gasho.Epic#1652: a view closed while its handler waits is dropped once the handler has ended; the part and its
+// other views go on meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    for v in ["v1", "v2"] {
+        h.plugins.render("probe", v.into(), h.view("ok")).await.unwrap();
+    }
+    let waiting = h.event("v1", "wait");
+    h.answers("waiting", json!(1)).await;
+    h.plugins.close("probe", "v1".into());
+    // For the screen it is closed at once.
+    assert_eq!(h.event("v1", "toast").await.unwrap(), Err(NO_VIEW.into()));
+    assert_eq!(
+        h.event("v2", "toast").await.unwrap(),
+        Ok(vec![json!({"type": "toast", "message": "probe: k"})])
+    );
+    h.answers("dropped", json!([])).await;
+    assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
+
+    h.call("probe", "go", json!({}), false).await.unwrap();
+    assert_eq!(
+        waiting.await.unwrap(),
+        Ok(vec![json!({"type": "toast", "message": "waited: v1"})])
+    );
+    h.answers("dropped", json!(["v1"])).await;
+    // With no call under way, it is dropped at once.
+    h.plugins.close("probe", "v2".into());
+    h.answers("dropped", json!(["v1", "v2"])).await;
+}
+
+// 4rtofl/Gasho.Epic#1652: so is a view closed while it is drawn for the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_closed_while_it_is_first_drawn_is_dropped() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
+    // Polled once, it has asked the part; the close comes right behind.
+    assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
+    h.plugins.close("probe", "v1".into());
+    drawing.await.unwrap();
+    h.answers("dropped", json!(["v1"])).await;
+}
+
 // 完了の条件 10: the same SHA-256 is got and compiled once; started again, it is loaded from the cache.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_component_is_got_and_compiled_once() {
@@ -758,6 +841,111 @@ async fn a_part_is_told_nothing_when_nothing_changed_while_it_started() {
     e.shared.insert("k".into(), json!(1));
     h.change_while_starting(e.clone(), e.clone()).await;
     assert_eq!(h.told(e).await, Vec::<Value>::new());
+}
+
+// 4rtofl/Gasho.Epic#1652: with the same component, an update that changes only what gasho-plugin.json declares (its
+// permissions, its commands, whether it hears of a session that stopped) is what runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_declared_anew_with_the_same_component_is_what_runs() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let declared = |permissions: &[&str], commands: &[&str], hears_stop: bool| DaemonPluginEntry {
+        session_stop: hears_stop.then_some(true),
+        ..entry("probe", &h.sha, permissions, commands)
+    };
+    h.plugins.update(vec![declared(&[], &["echo"], false)]);
+    h.running("probe").await;
+    assert_eq!(h.run("echo", &["a"]).await, NO_PROCESS);
+
+    h.plugins.update(vec![declared(&["process"], &["echo"], false)]);
+    h.running("probe").await;
+    assert_eq!(h.run("echo", &["a"]).await, "a\n");
+    assert!(h.run("printf", &["a"]).await.starts_with(NOT_A_COMMAND));
+
+    h.plugins
+        .update(vec![declared(&["process"], &["echo", "printf"], false)]);
+    h.running("probe").await;
+    assert_eq!(h.run("printf", &["a"]).await, "a");
+    assert!(!h.plugins.hears_session_stop());
+
+    h.plugins
+        .update(vec![declared(&["process"], &["echo", "printf"], true)]);
+    h.running("probe").await;
+    assert!(h.plugins.hears_session_stop());
+}
+
+// 4rtofl/Gasho.Epic#1652: so is what is declared anew while the part starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_declared_anew_while_a_part_starts_is_what_runs() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let was = entry("probe", &h.sha, &["process"], &["printf"]);
+    let now = entry("probe", &h.sha, &["process"], &["echo"]);
+    h.change_while_starting(was, now).await;
+    assert_eq!(h.run("echo", &["a"]).await, "a\n");
+    assert!(h.run("printf", &["a"]).await.starts_with(NOT_A_COMMAND));
+}
+
+// 4rtofl/Gasho.Epic#1652: a part that failed is started again when what is declared changes, and not when it comes again
+// unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_failed_is_started_again_when_it_is_declared_anew() {
+    let h = harness(b"not the component".to_vec());
+    let other = cache::sha256_hex(b"another");
+    h.plugins.update(vec![entry("probe", &other, &[], &[])]);
+    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    h.plugins.update(vec![entry("probe", &other, &[], &[])]);
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Failed);
+    assert_eq!(h.fetched.load(Ordering::SeqCst), 1);
+    h.plugins.update(vec![entry("probe", &other, &[], &["echo"])]);
+    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+}
+
+// 4rtofl/Gasho.Epic#1652: settings and shared values alone are told to the part that runs: it is not started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_and_shared_values_alone_are_told_to_the_part_that_runs() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let mut e = entry("probe", &h.sha, &["process"], &["echo"]);
+    h.plugins.update(vec![e.clone()]);
+    h.running("probe").await;
+    e.settings.insert("mode".into(), json!("b"));
+    e.shared.insert("k".into(), json!(1));
+    h.plugins.update(vec![e.clone()]);
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Running);
+    assert_eq!(
+        h.call("probe", "info", json!({}), false).await.unwrap()["settings"],
+        json!({"mode": "b"})
+    );
+    assert_eq!(
+        h.told(e).await,
+        [
+            json!({"what": "settings", "key": null}),
+            json!({"what": "shared", "key": "k"})
+        ]
+    );
+}
+
+// 4rtofl/Gasho.Epic#1652: a version replaced while it started, whose failure comes late, leaves the new one alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_version_that_fails_late_leaves_the_new_one_running() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    h.plugins
+        .update(vec![entry("probe", &cache::sha256_hex(b"old"), &[], &[])]);
+    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 1).await;
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    h.other_gate.add_permits(1);
+    // Its start is over once only this test and the start of the new version hold the parts.
+    crate::plugin_host::testing::until(|| Arc::strong_count(&h.plugins) == 2).await;
+    assert_eq!(h.state("probe"), (DaemonPluginStatusState::Stopped, None));
+    h.gate.add_permits(1);
+    h.running("probe").await;
+    assert_eq!(
+        h.call("probe", "info", json!({}), false).await.unwrap()["version"],
+        h.sha
+    );
 }
 
 // 完了の条件 6: the daemon part's hub.call goes to the Gasho server (plugin.hub.call) when it relays it (hub.features
