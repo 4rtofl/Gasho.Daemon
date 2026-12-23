@@ -191,8 +191,8 @@ fn ultracode_set(text: &str) -> Option<bool> {
     }
     let rest = &text[10..];
     for (word, on) in [("on", true), ("off", false)] {
-        if rest.len() >= word.len()
-            && rest[..word.len()].eq_ignore_ascii_case(word)
+        // get: the text may have a character of several bytes here, and slicing inside it would abort gasho-daemon.
+        if rest.get(..word.len()).is_some_and(|w| w.eq_ignore_ascii_case(word))
             && !rest[word.len()..].chars().next().is_some_and(is_word)
         {
             return Some(on);
@@ -2309,6 +2309,67 @@ mod tests {
         assert_eq!(meta.ultracode, Some(false));
         assert_eq!(meta.ultracode_records, 2);
         assert_eq!(meta.effort, Some(EffortLevel::Xhigh));
+    }
+
+    #[test]
+    fn a_character_of_several_bytes_where_ultracodes_on_or_off_would_be_leaves_ultracode_as_it_was() {
+        for said in [
+            "Ultracode あ",
+            "Ultracode 🚀",
+            "Ultracode — on",
+            "Ultracode oん",
+            "Ultracode o🚀",
+            "Ultracode o—",
+            "Ultracode of—",
+        ] {
+            for was in [None, Some(true), Some(false)] {
+                let mut meta = TranscriptMeta {
+                    ultracode: was,
+                    ..TranscriptMeta::default()
+                };
+                let shown = printed(said, &mut meta);
+                assert_eq!(shown["blocks"], json!([{"type": "text", "text": said}]));
+                assert_eq!((meta.ultracode, meta.ultracode_records), (was, 0), "{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn ultracode_on_and_off_are_read_without_regard_to_case() {
+        for (said, on) in [
+            ("Ultracode on", true),
+            ("Ultracode off", false),
+            ("ULTRACODE ON", true),
+            ("ultracode Off", false),
+            ("Ultracode on—", true),
+            ("Ultracode off—", false),
+        ] {
+            let mut meta = TranscriptMeta {
+                ultracode: Some(!on),
+                ..TranscriptMeta::default()
+            };
+            printed(said, &mut meta);
+            assert_eq!((meta.ultracode, meta.ultracode_records), (Some(on), 1), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_message_queued_with_a_character_of_several_bytes_after_ultracode_is_read() {
+        for said in ["Ultracode あ", "Ultracode 🚀", "Ultracode — on"] {
+            let mut meta = TranscriptMeta::default();
+            let shown = one(
+                json!({"type": "attachment", "uuid": "q1", "attachment": {
+                    "type": "queued_command",
+                    "prompt": format!("<local-command-stdout>{said}</local-command-stdout>"),
+                    "commandMode": "prompt",
+                    "origin": {"kind": "human"},
+                }}),
+                &mut meta,
+            );
+            assert_eq!(shown["blocks"], json!([{"type": "text", "text": said}]));
+            assert_eq!(shown["queued"], json!(true));
+            assert_eq!((meta.ultracode, meta.ultracode_records), (None, 0), "{said}");
+        }
     }
 
     #[test]
