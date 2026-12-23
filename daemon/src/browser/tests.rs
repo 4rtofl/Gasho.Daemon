@@ -1122,7 +1122,7 @@ async fn a_select_tells_its_choices_and_takes_the_one_chosen() {
         let (id, _) = rig.opened(50, 25).await;
         rig.choose(&id, Some(wrong));
         rig.until("the refusal", |m| match m {
-            DaemonToHub::BrowserRefused { message, .. } => Some(assert_eq!(message, "browser.select.choose")),
+            DaemonToHub::BrowserRefused { message, .. } => (message == "browser.select.choose").then_some(()),
             _ => None,
         })
         .await;
@@ -1225,8 +1225,16 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
     for (key, held) in [("ArrowLeft", &["alt"][..]), ("ArrowDown", &["meta", "shift"])] {
         rig.key(key, key, None, held);
     }
+    // Nor do they reach Chromium's own shortcuts, which would open and close tabs.
+    let before = rig.states["v"].tabs.len();
+    for (key, code) in [("t", "KeyT"), ("w", "KeyW"), ("r", "KeyR")] {
+        rig.key(key, code, None, &["ctrl"]);
+        rig.key(key, code, None, &["meta"]);
+    }
+    rig.key("F1", "F1", None, &[]);
     rig.key("End", "End", None, &[]);
     rig.title("scrolled").await;
+    assert_eq!(rig.states["v"].tabs.len(), before);
     rig.key("Home", "Home", None, &[]);
     rig.title("top").await;
 }

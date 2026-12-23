@@ -212,8 +212,9 @@ fn key_event(kind: &str, key: &str, code: &str, held: u8) -> Value {
         c if c.ends_with("Right") && !c.starts_with("Arrow") && !c.starts_with("Bracket") => 2,
         _ => 0,
     };
-    json!({ "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
-        "modifiers": held, "location": location, "isKeypad": location == 3 })
+    // Without nativeVirtualKeyCode: with it, what the page leaves goes on to Chromium's own shortcuts, and Ctrl+W ends it.
+    json!({ "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": held,
+        "location": location, "isKeypad": location == 3 })
 }
 
 fn key_down(key: &str, code: &str, text: Option<&str>, repeat: bool, held: u8) -> Vec<Command> {

@@ -52,6 +52,8 @@ const ARGS: &[&str] = &[
     "--use-mock-keychain",
     "--hide-crash-restore-bubble",
     "--mute-audio",
+    // A page that is gone back to is read again: one that was kept would tell nothing of itself anew.
+    "--disable-back-forward-cache",
     // A tab that is not in front is watched too, by another view.
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",

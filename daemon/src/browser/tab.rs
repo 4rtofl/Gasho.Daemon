@@ -6,6 +6,7 @@
 // watched, is started again, and the tab opens its address again once somebody looks at it.
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gasho_protocol::{
     BrowserConsoleEntry, BrowserConsoleEntryLevel as Level, BrowserInput, BrowserPageErrorKind as Kind, BrowserRect,
@@ -36,6 +37,9 @@ const BLOCKED: &[&str] = &[
 /// The quality of the pictures, and the part of the fineness asked for: the first, then lower ones for a page whose
 /// pictures are too large to send.
 pub const LEVELS: &[(i64, f64)] = &[(80, 1.0), (55, 1.0), (35, 1.0), (35, 0.5), (25, 0.25)];
+
+/// How long the first picture may take before they are begun again; twice as long each time.
+const RECAST: Duration = Duration::from_millis(500);
 
 const CONSOLE: usize = 200;
 const CONSOLE_TEXT: usize = 2000;
@@ -68,6 +72,9 @@ pub struct Target {
     pub world: Option<i64>,
     /// How its pictures are taken while they are.
     cast: Option<(Size, usize)>,
+    /// When to begin again if none has come by then, and how often that was done.
+    pub recast: Option<Instant>,
+    recasts: u32,
 }
 
 pub struct Tab {
@@ -195,6 +202,8 @@ impl Tab {
             viewport: None,
             world: None,
             cast: None,
+            recast: None,
+            recasts: 0,
         });
         let blocked: Vec<Value> = BLOCKED.iter().map(|p| json!({ "urlPattern": p })).collect();
         for (method, params) in [
@@ -262,11 +271,20 @@ impl Tab {
             return;
         }
         let before = std::mem::replace(&mut t.cast, want);
+        t.recasts = 0;
         self.latest = None;
         if before.is_some() {
             self.tell("Page.stopScreencast", json!({}));
         }
-        if let Some((size, level)) = want {
+        self.start_cast();
+    }
+
+    /// Begins to take the pictures. For a document that has only just come, Chromium may refuse, or give none until the
+    /// page changes: `recast` is when to look again.
+    fn start_cast(&mut self) {
+        let Some(t) = &mut self.target else { return };
+        t.recast = t.cast.map(|_| Instant::now() + RECAST * (1 << t.recasts.min(4)));
+        if let Some((size, level)) = t.cast {
             let (quality, part) = LEVELS[level];
             // Chromium draws with process::FINENESS: no picture is finer.
             let scale = size.scale.min(super::process::FINENESS) * part;
@@ -278,6 +296,25 @@ impl Tab {
         }
     }
 
+    /// Takes a picture that came.
+    pub fn show(&mut self, frame: Frame) {
+        if let Some(t) = &mut self.target {
+            t.recast = None;
+        }
+        self.latest = Some(Arc::new(frame));
+    }
+
+    /// Begins again if no picture has come when one should have.
+    pub fn recast(&mut self, now: Instant) {
+        if let Some(t) = &mut self.target
+            && t.recast.is_some_and(|at| at <= now)
+        {
+            t.recasts += 1;
+            self.tell("Page.stopScreencast", json!({}));
+            self.start_cast();
+        }
+    }
+
     pub fn casts(&self) -> bool {
         self.target.as_ref().is_some_and(|t| t.cast.is_some())
     }
@@ -286,7 +323,7 @@ impl Tab {
     pub fn recovered(&mut self) {
         self.crashed = false;
         if let Some(t) = &mut self.target {
-            (t.viewport, t.cast) = (None, None);
+            (t.viewport, t.cast, t.recast) = (None, None, None);
         }
     }
 

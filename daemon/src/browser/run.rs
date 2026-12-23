@@ -194,7 +194,9 @@ impl Run {
     pub async fn run(mut self) {
         loop {
             let idle = self.unused_since.filter(|_| self.running.is_some()).map(|t| t + IDLE);
-            let due = [self.state_due, self.frames_due, idle].into_iter().flatten().min();
+            let recasts = self.tabs.iter().filter_map(|t| t.target.as_ref()?.recast);
+            let due = [self.state_due, self.frames_due, idle].into_iter().flatten();
+            let due = due.chain(recasts).min();
             tokio::select! {
                 m = self.rx.recv() => match m {
                     Some(Msg::End { forget, done }) => {
@@ -222,6 +224,9 @@ impl Run {
                 for v in views {
                     self.deliver(&v);
                 }
+            }
+            for t in &mut self.tabs {
+                t.recast(now);
             }
             if is_due(idle) && !self.in_use() {
                 self.rest();
@@ -405,7 +410,8 @@ impl Run {
             return;
         }
         self.status = Status::Installing(0);
-        self.changed();
+        // At once: it may be over before a state that waits would go.
+        self.send_states();
         let (ctx, tx) = (self.ctx.clone(), self.tx.clone());
         tokio::spawn(async move {
             // One at a time: the next finds it there.
@@ -1073,7 +1079,7 @@ impl Run {
                 };
                 let number = |k: &str| m[k].as_f64().unwrap_or_default();
                 self.frames += 1;
-                t.latest = Some(Arc::new(Frame {
+                t.show(Frame {
                     n: self.frames,
                     data: data.to_string(),
                     width,
@@ -1081,7 +1087,7 @@ impl Run {
                     css_width: number("deviceWidth"),
                     css_height: number("deviceHeight"),
                     scroll: (number("scrollOffsetX"), number("scrollOffsetY")),
-                }));
+                });
                 let showing = self.views.iter().filter(|(_, v)| v.tab.as_deref() == Some(id));
                 let showing: Vec<String> = showing.map(|(v, _)| v.clone()).collect();
                 for v in showing {
@@ -1121,7 +1127,7 @@ impl Run {
                 t.crashed = true;
                 t.loading = false;
                 t.latest = None;
-                target.world = None;
+                (target.world, target.recast) = (None, None);
                 t.fail((Kind::Crashed, "ページが落ちました。読み直してください。".into()));
                 self.close_lists(|t, _| t == id);
             }
