@@ -31,8 +31,11 @@ export const RELEASE_TARGETS: Record<string, string> = {
   // musl, linked statically: it runs whatever glibc the machine has.
   "linux-x64": "x86_64-unknown-linux-musl",
 };
-/** What the programs are built from (crates and files under the folders, but target/ and node_modules/). */
-const SOURCES = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon/Cargo.toml", "daemon/src", "terminal-host/Cargo.toml", "terminal-host/src", "protocol/Cargo.toml", "protocol/src"];
+/**
+ * What the programs are built from (crates and files under the folders, but target/ and node_modules/). Of g2rusl's
+ * fixtures, the good ones: g2_guide's examples are among them (daemon/src/g2/guide.rs).
+ */
+export const SOURCES = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon/Cargo.toml", "daemon/src", "g2rusl/Cargo.toml", "g2rusl/src", "g2rusl/fixtures/good", "terminal-host/Cargo.toml", "terminal-host/src", "protocol/Cargo.toml", "protocol/src"];
 
 /** A hash of the programs' source, so that no program built from another source gets into a release. */
 export function sourceHash(): string {

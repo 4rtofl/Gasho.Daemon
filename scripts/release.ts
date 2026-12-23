@@ -65,6 +65,10 @@ export const GITLINK_URL = `https://api.github.com/repos/${EPIC_REPO}/contents/$
 export const SOURCES = [
   "daemon/src",
   "daemon/Cargo.toml",
+  "g2rusl/src",
+  "g2rusl/Cargo.toml",
+  // g2_guide's examples are among them (daemon/src/g2/guide.rs).
+  "g2rusl/fixtures/good",
   "terminal-host/src",
   "terminal-host/Cargo.toml",
   "protocol/src",

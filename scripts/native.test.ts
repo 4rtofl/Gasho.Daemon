@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { cargoProfile, ROOT } from "./native.ts";
+import { cargoProfile, ROOT, SOURCES } from "./native.ts";
+import { SOURCES as RELEASED } from "./release.ts";
 
 /** The lines of a [section] of a TOML file, up to the next section, without comments and blank lines. */
 function section(text: string, name: string): string[] {
@@ -49,6 +50,17 @@ test("the release builds with the release's profile, and signs as its secrets sa
   // GASHO_SIGNING (trial, ad-hoc) is CI's: the release signs with Developer ID from its secrets (scripts/sign.ts).
   assert.doesNotMatch(release, /GASHO_SIGNING\s*[:=]/);
   assert.match(release, /- run: node scripts\/native\.ts \$\{\{ matrix\.platform \}\}\n/);
+});
+
+test("a change of g2rusl, or of a text of it that gasho-daemon holds, is another source and is released", () => {
+  const held = [...read("daemon/src/g2/guide.rs").matchAll(/include_str!\("\.\.\/\.\.\/\.\.\/([^"]+)"\)/g)].map((m) => m[1]);
+  assert.ok(held.length > 0, "no text of g2rusl found in guide.rs");
+  for (const sources of [SOURCES, RELEASED]) {
+    const missing = ["g2rusl/Cargo.toml", "g2rusl/src/lib.rs", ...held].filter((f) => !sources.some((s) => f === s || f.startsWith(`${s}/`)));
+    assert.deepEqual(missing, []);
+  }
+  // What is hashed is there.
+  for (const s of SOURCES) assert.ok(fs.existsSync(path.join(ROOT, s)), s);
 });
 
 test("CI runs one job on macOS", () => {
