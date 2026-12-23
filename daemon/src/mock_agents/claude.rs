@@ -3653,39 +3653,6 @@ mod tests {
         assert_eq!(texts.last().unwrap(), &scenario::ended_text("試験の書き方を調べる"));
     }
 
-    // TEMPORARY (4rtofl/Gasho.Daemon#435): the test over and over (scripts/tmp-435.py).
-    #[test]
-    #[ignore]
-    fn tmp_435_over_and_over() {
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(600) {
-            println!("\n435 start fixed");
-            let one = std::time::Instant::now();
-            claudes_question_through_two_hooks_at_once_is_one_card_of_gasho_and_one_answer_goes_on();
-            println!("\n435 ended fixed {}", one.elapsed().as_millis());
-        }
-    }
-
-    // TEMPORARY (4rtofl/Gasho.Daemon#435): the file descriptors that two hooks started at once have, how often each.
-    #[test]
-    #[ignore]
-    fn tmp_435_leaks() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap();
-        let hook = json!({ "type": "command", "command": "ls /dev/fd | tr '\\n' ' '; cat > /dev/null", "timeout": 20 });
-        s.settings = vec![json!({ "hooks": { "PermissionRequest": [{ "hooks": [hook, hook] }] } })];
-        let mut seen: std::collections::BTreeMap<String, u32> = Default::default();
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(20) {
-            for fds in s.start_hooks("PermissionRequest", None, json!({})) {
-                *seen.entry(fds).or_default() += 1;
-            }
-        }
-        for (fds, n) in seen {
-            println!("\n435 fds fixed [{}] {n}", fds.trim());
-        }
-    }
-
     // Claude's question reaches Gasho through two PermissionRequest hooks: gasho-daemon's relay in the settings file,
     // and the terminal host's question hook in --settings. Claude Code runs them at once, so gasho-daemon makes one card
     // of the two (permissions.rs, add), and its one answer goes to both; the turn goes on at the first.
@@ -3754,10 +3721,7 @@ mod tests {
             .collect();
         assert_eq!(answers[0], answers[1]);
         // The first hook's answer is enough: the turn goes on while the other has not yet printed it.
-        // TEMPORARY (4rtofl/Gasho.Daemon#435): with no answer, the turn does not end.
-        if std::env::var_os("GASHO_435_NO_ANSWER").is_none() {
-            give(1, &answers[0]);
-        }
+        give(1, &answers[0]);
         // Far longer than a turn takes (under a second): a turn that waits on fails the test, and does not hold up CI.
         let limit = Duration::from_secs(60);
         if end.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
