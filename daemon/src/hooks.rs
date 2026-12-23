@@ -2,13 +2,18 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Receives Claude Code's hooks and the status line relay's reports on 127.0.0.1 (hooks.ts). Every hook is answered with
-// an empty 200 at once, except the ones the daemon holds (a PermissionRequest until it is answered, a PreToolUse while
-// a message is typed; see permissions.rs and tool_hold.rs). The hooks "hooks install" writes are commands, `hooks
-// relay`, that post to it: with Claude Code's sandbox on, its HTTP hooks to 127.0.0.1 are answered 403 and never reach
-// the daemon (2.1.337), and the commands of hooks run outside the sandbox.
+// Receives Claude Code's hooks and the status line relay's reports (hooks.ts), as HTTP on a Unix socket in the state
+// folder that only its owner can use (4rtofl/Gasho.Epic#1425). Every hook is answered with an empty 200 at once, except
+// the ones the daemon holds (a PermissionRequest until it is answered, a PreToolUse while a message is typed; see
+// permissions.rs and tool_hold.rs). The hooks "hooks install" writes are commands, `hooks relay <url>`, that post to
+// it: the port in the URL names the socket (hook_socket_of). They are no HTTP hooks: with Claude Code's sandbox on,
+// those to 127.0.0.1 were answered 403 and never reached the daemon (2.1.337), and the commands of hooks run outside
+// the sandbox. On 127.0.0.1, the daemon takes only what the sessions started by a version before the socket send there:
+// Claude's questions and the status line.
+use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,7 +24,8 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::oneshot;
 
 use crate::log;
@@ -29,6 +35,33 @@ pub const SECRET_HEADER: &str = "x-gasho-secret";
 pub const SECRET_ENV: &str = "GASHO_HOOK_SECRET";
 /// A body larger than this closes the connection unanswered.
 const MAX_BODY: usize = 2 * 1024 * 1024;
+/// The hook socket's path, in the environment of the sessions gasho-daemon starts.
+pub const SOCKET_ENV: &str = "GASHO_HOOK_SOCKET";
+/// A Unix socket's path is at most 103 bytes on macOS (107 on Linux).
+const MAX_SOCKET_PATH: usize = 103;
+
+/// The socket the hooks arrive on, in the state folder. The hooks in Claude Code's settings tell the gasho-daemons of
+/// one user apart by the port of their URL (gasho_hook), so the socket's name has it: the hooks for another port do not
+/// reach the gasho-daemon of this one.
+pub fn hook_socket_of(state_dir: &Path, port: u16) -> PathBuf {
+    crate::util::resolve(state_dir).join(format!("hooks-{port}.sock"))
+}
+
+/// The socket that the hooks' command with `url` relays to: `session`, the one in the environment of a session that
+/// gasho-daemon started, when it is of the URL's port, else the one of the state folder.
+pub fn relay_socket(url: &str, session: Option<PathBuf>, state_dir: &Path) -> Option<PathBuf> {
+    let port = url
+        .strip_prefix("http://127.0.0.1:")?
+        .strip_suffix("/hooks")?
+        .parse()
+        .ok()?;
+    let own = hook_socket_of(state_dir, port);
+    Some(
+        session
+            .filter(|s| s.is_absolute() && s.file_name() == own.file_name())
+            .unwrap_or(own),
+    )
+}
 
 pub fn hook_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/hooks")
@@ -342,22 +375,60 @@ fn fit_hooks(layout: &crate::install::Layout, file: &Path, port: u16, secret: Op
     }
 }
 
-/// `hooks relay <url>`, the hooks' command: passes a hook (its JSON, read from stdin) to the hook server at `url` with
-/// `secret`, and returns the body of the answer, for Claude Code to read on stdout. None when the server is away or
-/// refuses it: Claude Code then goes on as without the hook. No time limit: Claude Code ends the command at the hook's
-/// timeout, and the server sees the connection close.
-pub fn relay(url: &str, input: &[u8], secret: Option<&str>) -> Option<Vec<u8>> {
-    // A proxy of the environment would get what is meant for 127.0.0.1.
-    let agent = ureq::Agent::config_builder().proxy(None).build().new_agent();
-    let mut req = agent.post(url).header("content-type", "application/json");
-    if let Some(s) = secret {
-        req = req.header(SECRET_HEADER, s);
+/// `hooks relay <url>`, the hooks' command: passes a hook (its JSON, read from stdin) to the hook server on `socket`
+/// (relay_socket) with `secret`, and returns the body of the answer, for Claude Code to read on stdout. None when the
+/// server is away or refuses it: Claude Code then goes on as without the hook. No time limit: Claude Code ends the
+/// command at the hook's timeout, and the server sees the connection close.
+pub fn relay(socket: &Path, input: &[u8], secret: Option<&str>) -> Option<Vec<u8>> {
+    let (status, body) = request(socket, "POST /hooks", input, secret, None).ok()?;
+    (status == 200).then_some(body)
+}
+
+/// Sends the hook server on `socket` one request (`what`: its method and its path; `body`: JSON), and reads the answer:
+/// its status and its body. `limit`: how long each write and each read may take.
+pub fn request(
+    socket: &Path,
+    what: &str,
+    body: &[u8],
+    secret: Option<&str>,
+    limit: Option<Duration>,
+) -> std::io::Result<(u16, Vec<u8>)> {
+    let bad = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    if secret.is_some_and(|s| s.chars().any(char::is_control)) {
+        return Err(bad("the secret cannot be sent in a header"));
     }
-    let mut res = req.send(input).ok()?;
-    if res.status() != 200 {
-        return None;
+    let secret = secret.map_or(String::new(), |s| format!("{SECRET_HEADER}: {s}\r\n"));
+    let head = format!(
+        "{what} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{secret}connection: close\r\n\r\n",
+        body.len()
+    );
+    let mut c = std::os::unix::net::UnixStream::connect(socket)?;
+    c.set_write_timeout(limit)?;
+    c.set_read_timeout(limit)?;
+    c.write_all(head.as_bytes())?;
+    c.write_all(body)?;
+    let mut answer = Vec::new();
+    c.take(2 * MAX_BODY as u64).read_to_end(&mut answer)?;
+    let end = answer
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| bad("no answer"))?;
+    let head = String::from_utf8_lossy(&answer[..end]).into_owned();
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| bad("not an answer in HTTP"))?;
+    let length = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.eq_ignore_ascii_case("content-length")
+            .then(|| v.trim().parse::<usize>().ok())?
+    });
+    let body = answer.split_off(end + 4);
+    if length.is_some_and(|n| n != body.len()) {
+        return Err(bad("the answer was cut off"));
     }
-    res.body_mut().with_config().limit(MAX_BODY as u64).read_to_vec().ok()
+    Ok((status, body))
 }
 
 /// Whether a prompt is one Claude Code submitted by itself: a background task or subagent ended, or another agent or
@@ -482,12 +553,60 @@ fn empty(status: StatusCode, json: bool) -> Response<Full<Bytes>> {
     r.body(Full::new(Bytes::new())).expect("a response with valid headers")
 }
 
-async fn handle(
-    req: Request<Incoming>,
+/// Where a request came in.
+#[derive(Clone, Copy, PartialEq)]
+enum Via {
+    Socket,
+    /// 127.0.0.1: the sessions started by a version before the socket.
+    Port,
+}
+
+/// How the requests that come in one way are answered.
+#[derive(Clone)]
+struct Server {
+    via: Via,
     secret: Option<Arc<str>>,
     rejections: Arc<Rejections>,
     on: OnReceived,
+}
+
+impl Server {
+    fn new(via: Via, secret: Option<String>, on: OnReceived) -> Server {
+        Server {
+            via,
+            secret: secret.map(Arc::from),
+            rejections: Arc::new(Rejections { last: Mutex::new(None) }),
+            on,
+        }
+    }
+
+    /// Answers what comes on a connection.
+    fn take(&self, stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) {
+        let server = self.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |req| handle(req, server.clone()));
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
+}
+
+/// Claude's question, which the sessions gasho-daemon starts send by themselves (question_hooks).
+fn is_question(p: &Value) -> bool {
+    p["hook_event_name"] == "PermissionRequest" && p["tool_name"] == "AskUserQuestion"
+}
+
+async fn handle(
+    req: Request<Incoming>,
+    server: Server,
 ) -> Result<Response<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
+    let Server {
+        via,
+        secret,
+        rejections,
+        on,
+    } = server;
     let target = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("");
     let status_line = target == "/statusline";
     if req.method() != Method::POST || (target != "/hooks" && !status_line) {
@@ -539,6 +658,12 @@ async fn handle(
             None
         }
     };
+    if via == Via::Port && !status_line && !payload.as_ref().is_some_and(is_question) {
+        return Ok(rejections.reject(
+            StatusCode::FORBIDDEN,
+            "on 127.0.0.1, where only the questions and the status line of the sessions an older gasho-daemon started are taken (run \"hooks install\" again if the hooks are HTTP ones)".into(),
+        ));
+    }
     let hold = payload.and_then(|p| {
         on(if status_line {
             Received::StatusLine(p)
@@ -558,10 +683,66 @@ async fn handle(
     Ok(json_reply(body))
 }
 
-/// Listens on 127.0.0.1:`port`: passes every hook to `on`, and answers it with an empty 200, or when `on` says for a
-/// hook it holds; the relay posts to /statusline with the same secret.
-pub async fn start_hook_server(port: u16, secret: Option<String>, on: OnReceived) -> std::io::Result<()> {
-    serve(
+/// Why there is no hook socket.
+#[derive(Debug)]
+pub enum SocketError {
+    /// Another gasho-daemon with the same state folder answers on it.
+    Taken,
+    Other(String),
+}
+
+/// Listens on `socket`, which only its owner can use: passes every hook to `on`, and answers it with an empty 200, or
+/// when `on` says for a hook it holds; the relay posts to /statusline with the same secret. A socket left there by a
+/// gasho-daemon that ended is replaced.
+pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnReceived) -> Result<(), SocketError> {
+    let other = |e: std::io::Error| SocketError::Other(e.to_string());
+    let length = socket.as_os_str().len();
+    if length > MAX_SOCKET_PATH {
+        return Err(SocketError::Other(format!(
+            "its path is too long ({length} bytes, {MAX_SOCKET_PATH} at most)"
+        )));
+    }
+    own_folder(socket.parent().unwrap_or(Path::new("/"))).map_err(SocketError::Other)?;
+    if UnixStream::connect(socket).await.is_ok() {
+        return Err(SocketError::Taken);
+    }
+    let _ = std::fs::remove_file(socket);
+    let listener = UnixListener::bind(socket).map_err(other)?;
+    if let Err(e) = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(socket);
+        return Err(other(e));
+    }
+    log!("hooks: listening on {}", socket.display());
+    let server = Server::new(Via::Socket, secret, on);
+    tokio::spawn(async move {
+        loop {
+            if let Ok((stream, _)) = listener.accept().await {
+                server.take(stream);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's.
+fn own_folder(dir: &Path) -> Result<(), String> {
+    let of = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let m = std::fs::metadata(dir).map_err(of)?;
+    if m.uid() != crate::claude_tmp::uid() {
+        return Err(format!("{} belongs to another user", dir.display()));
+    }
+    let mode = m.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(of)?;
+        log!("{} was {mode:o}; it is 700 now", dir.display());
+    }
+    Ok(())
+}
+
+/// Listens on 127.0.0.1:`port` for the sessions started by a version before the socket: takes Claude's questions and
+/// the status line, as start_hook_socket does, and refuses the other hooks.
+pub async fn start_hook_port(port: u16, secret: Option<String>, on: OnReceived) -> std::io::Result<()> {
+    serve_port(
         TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?,
         secret,
         on,
@@ -569,24 +750,16 @@ pub async fn start_hook_server(port: u16, secret: Option<String>, on: OnReceived
     Ok(())
 }
 
-fn serve(listener: TcpListener, secret: Option<String>, on: OnReceived) {
+fn serve_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
     if let Ok(a) = listener.local_addr() {
-        log!("hooks: listening on {}", hook_url(a.port()));
+        log!("hooks: listening on {a} for the sessions an older gasho-daemon started");
     }
-    let secret: Option<Arc<str>> = secret.map(Arc::from);
-    let rejections = Arc::new(Rejections { last: Mutex::new(None) });
+    let server = Server::new(Via::Port, secret, on);
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
-            };
-            let (secret, rejections, on) = (secret.clone(), rejections.clone(), on.clone());
-            tokio::spawn(async move {
-                let service = service_fn(move |req| handle(req, secret.clone(), rejections.clone(), on.clone()));
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            });
+            if let Ok((stream, _)) = listener.accept().await {
+                server.take(stream);
+            }
         }
     });
 }
@@ -596,23 +769,155 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
-    /// Posts a hook and returns the connection, to read the response from or to close.
-    async fn post(port: u16, body: &Value) -> tokio::net::TcpStream {
+    /// Posts `body` to `path` on a connection and returns it, to read the response from or to close.
+    async fn post_on<C: AsyncWrite + Unpin>(mut c: C, path: &str, body: &Value) -> C {
         let text = body.to_string();
-        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let req = format!(
-            "POST /hooks HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+            "POST {path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
             text.len()
         );
         c.write_all(req.as_bytes()).await.unwrap();
         c
     }
 
-    async fn body_of(mut c: tokio::net::TcpStream) -> String {
+    /// Posts a hook to the hook socket.
+    async fn post(socket: &Path, body: &Value) -> UnixStream {
+        post_on(UnixStream::connect(socket).await.unwrap(), "/hooks", body).await
+    }
+
+    async fn answer_of(mut c: impl AsyncRead + Unpin) -> String {
         let mut out = String::new();
         c.read_to_string(&mut out).await.unwrap();
-        out.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+        out
+    }
+
+    async fn body_of(c: impl AsyncRead + Unpin) -> String {
+        answer_of(c).await.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+    }
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    fn nothing() -> OnReceived {
+        Arc::new(|_| None)
+    }
+
+    // 4rtofl/Gasho.Epic#1425
+    #[tokio::test]
+    async fn the_hook_socket_is_its_owners_alone_in_a_folder_that_is_too() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        assert_eq!(socket, dir.path().join("hooks-7741.sock"));
+        // Left by a gasho-daemon that ended: replaced.
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        start_hook_socket(&socket, None, nothing()).await.unwrap();
+        assert_eq!(mode(dir.path()), 0o700);
+        assert_eq!(mode(&socket), 0o600);
+        let stop = json!({ "hook_event_name": "Stop", "session_id": "s1" });
+        assert!(
+            answer_of(post(&socket, &stop).await)
+                .await
+                .starts_with("HTTP/1.1 200 OK\r\n")
+        );
+
+        // One that answers is another gasho-daemon's, and is left alone.
+        let second = start_hook_socket(&socket, None, nothing()).await;
+        assert!(matches!(second, Err(SocketError::Taken)), "{second:?}");
+        assert!(UnixStream::connect(&socket).await.is_ok());
+
+        // A path too long for a socket, and a folder that is not this user's: no socket.
+        let long = dir.path().join("x".repeat(100));
+        std::fs::create_dir(&long).unwrap();
+        let socket = hook_socket_of(&long, 7741);
+        let made = start_hook_socket(&socket, None, nothing()).await;
+        assert!(matches!(made, Err(SocketError::Other(_))), "{made:?}");
+        assert!(!socket.exists());
+        if crate::claude_tmp::uid() != 0 {
+            let socket = hook_socket_of(Path::new("/usr"), 7741);
+            let made = start_hook_socket(&socket, None, nothing()).await;
+            assert!(matches!(made, Err(SocketError::Other(_))), "{made:?}");
+            assert!(!socket.exists());
+        }
+    }
+
+    // 4rtofl/Gasho.Epic#1425: what the sessions an older version started post to the port.
+    #[tokio::test]
+    async fn the_port_takes_the_questions_and_the_status_line_of_older_sessions_and_refuses_the_other_hooks() {
+        let got = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let answer = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } });
+        let on: OnReceived = {
+            let (got, answer) = (got.clone(), answer.clone());
+            Arc::new(move |r| match r {
+                Received::Hook(p) => {
+                    got.lock().unwrap().push(p);
+                    let (tx, rx) = oneshot::channel();
+                    tx.send(Some(answer.clone())).unwrap();
+                    Some(Hold {
+                        reply: rx,
+                        dropped: None,
+                    })
+                }
+                Received::StatusLine(p) => {
+                    got.lock().unwrap().push(p);
+                    None
+                }
+            })
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        serve_port(listener, None, on);
+        let send = async |path: &str, body: &Value| {
+            let c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            answer_of(post_on(c, path, body).await).await
+        };
+
+        let question =
+            json!({ "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "AskUserQuestion" });
+        let said = send("/hooks", &question).await;
+        assert!(said.starts_with("HTTP/1.1 200 OK\r\n"), "{said}");
+        assert_eq!(
+            serde_json::from_str::<Value>(said.split("\r\n\r\n").nth(1).unwrap()).unwrap(),
+            answer
+        );
+        let line = json!({ "session_id": "s1", "context_window": {} });
+        assert!(send("/statusline", &line).await.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert_eq!(*got.lock().unwrap(), [question, line]);
+
+        got.lock().unwrap().clear();
+        for event in HOOK_EVENTS {
+            for tool in ["Bash", "AskUserQuestion"] {
+                if (event, tool) == ("PermissionRequest", "AskUserQuestion") {
+                    continue;
+                }
+                let hook = json!({ "hook_event_name": event, "session_id": "s1", "tool_name": tool });
+                let said = send("/hooks", &hook).await;
+                assert!(said.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{event} {tool}: {said}");
+            }
+        }
+        assert_eq!(*got.lock().unwrap(), Vec::<Value>::new());
+    }
+
+    // The hooks' URL says which gasho-daemon they are for, by its port: this session's, else the one of the state folder.
+    #[test]
+    fn the_relays_url_names_the_socket_it_goes_to() {
+        let state = Path::new("/state");
+        let of = |url: &str, session: Option<&str>| relay_socket(url, session.map(PathBuf::from), state);
+        let default = Some(PathBuf::from("/state/hooks-7741.sock"));
+        assert_eq!(of("http://127.0.0.1:7741/hooks", None), default);
+        assert_eq!(
+            of("http://127.0.0.1:7741/hooks", Some("/other/hooks-7741.sock")),
+            Some(PathBuf::from("/other/hooks-7741.sock"))
+        );
+        assert_eq!(
+            of("http://127.0.0.1:7741/hooks", Some("/other/hooks-7811.sock")),
+            default
+        );
+        assert_eq!(of("http://127.0.0.1:x/hooks", None), None);
+        assert_eq!(of("https://example.com/hooks", None), None);
     }
 
     /// permissions.test.ts: the hook server holds a PermissionRequest until it is answered, answers other hooks at
@@ -645,12 +950,12 @@ mod tests {
                     })
                 })
             };
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            serve(listener, None, on);
-            let stop = post(port, &json!({ "hook_event_name": "Stop", "session_id": "s1" })).await;
+            let dir = tempfile::tempdir().unwrap();
+            let socket = &hook_socket_of(dir.path(), 7741);
+            start_hook_socket(socket, None, on).await.unwrap();
+            let stop = post(socket, &json!({ "hook_event_name": "Stop", "session_id": "s1" })).await;
             assert_eq!(body_of(stop).await, "");
-            let held = post(port, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
+            let held = post(socket, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
             while replies.lock().unwrap().is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -661,7 +966,7 @@ mod tests {
             assert_eq!(*dropped.lock().unwrap(), 0);
 
             // Claude Code gives up (closes the connection): the request is dropped.
-            let gone = post(port, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
+            let gone = post(socket, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
             while replies.lock().unwrap().is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -696,11 +1001,11 @@ mod tests {
                 })
             })
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        serve(listener, None, on);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        start_hook_socket(&socket, None, on).await.unwrap();
         let mut c = post(
-            port,
+            &socket,
             &json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "tool_use_id": "t1" }),
         )
         .await;
@@ -874,7 +1179,6 @@ mod tests {
 
     /// A folder of `versions` with a gasho-daemon that prints `usage` as its usage, as `help` makes it.
     fn version_with(usage: &str) -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = crate::install::binary_in(dir.path());
         std::fs::write(&program, format!("#!/bin/sh\ncat >&2 <<'EOF'\n{usage}\nEOF\nexit 1\n")).unwrap();
@@ -986,12 +1290,12 @@ mod tests {
                 })
             })
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = hook_url(listener.local_addr().unwrap().port());
-        serve(listener, Some("s3".into()), on);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        start_hook_socket(&socket, Some("s3".into()), on).await.unwrap();
         let send = |input: &'static str, secret: Option<&'static str>| {
-            let url = url.clone();
-            tokio::task::spawn_blocking(move || relay(&url, input.as_bytes(), secret))
+            let socket = socket.clone();
+            tokio::task::spawn_blocking(move || relay(&socket, input.as_bytes(), secret))
         };
         let reply = send(
             r#"{"hook_event_name":"PermissionRequest","session_id":"s1"}"#,
@@ -1010,9 +1314,7 @@ mod tests {
         // Without the secret: refused (401), and not passed on.
         assert_eq!(send("{}", None).await.unwrap(), None);
         assert_eq!(got.lock().unwrap().len(), 2);
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let away = hook_url(free.local_addr().unwrap().port());
-        drop(free);
+        let away = hook_socket_of(dir.path(), 7811);
         let none = tokio::task::spawn_blocking(move || relay(&away, b"{}", None))
             .await
             .unwrap();

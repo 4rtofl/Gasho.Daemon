@@ -448,7 +448,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         let mut hooks = guard_hooks(&[HOST.into(), "worktree-guard-hook".into()]);
         hooks.extend(crate::session_args::question_hooks(
             &[HOST.into(), "question-hook".into()],
-            0,
+            &f.dir.join("hooks-0.sock"),
         ));
         assert_eq!(
             settings_of(&s.args),
@@ -460,8 +460,8 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         );
         assert_eq!(s.file, f.claude);
         assert_eq!(
-            s.env.get("GASHO_STATUSLINE_URL").map(String::as_str),
-            Some("http://127.0.0.1:0/statusline")
+            s.env.get("GASHO_HOOK_SOCKET").map(PathBuf::from),
+            Some(f.dir.join("hooks-0.sock"))
         );
         assert_eq!(s.env.get("GASHO_STATUSLINE_COMMAND"), None);
         // Its temporary files go to the daemon's own folder.
