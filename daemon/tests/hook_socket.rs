@@ -437,6 +437,22 @@ fn gasho_daemon_goes_on_when_its_log_cannot_be_written() {
     assert!(daemon.child.try_wait().unwrap().is_none(), "{}", daemon.log());
 }
 
+// Every command reads daemon.env first, `run` as the service does too, whose stderr goes to the file of its log.
+#[test]
+fn a_daemon_env_that_cannot_be_read_ends_nothing_when_that_cannot_be_written_either() {
+    let home = Home::new("env", free_port());
+    std::fs::write(home.state().join("daemon.env"), b"A=\xff\n").unwrap();
+    let (read, write) = std::io::pipe().unwrap();
+    drop(read);
+    let out = home
+        .command(&["version"])
+        .stdin(Stdio::null())
+        .stderr(write)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 #[test]
 fn a_line_of_the_log_has_its_time_and_gasho_daemon_before_what_it_says() {
     let home = Home::new("line", free_port());
