@@ -59,6 +59,22 @@ macro_rules! log {
 #[cfg(test)]
 pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
+/// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
+/// write ("Text file busy", 4rtofl/Gasho.Epic#1590).
+#[cfg(test)]
+pub fn write_program(file: &Path, text: &str) {
+    use std::io::Write;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(file)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "{}", file.display());
+}
+
 /// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
 /// agents' commands started at once go past it now and then; setting it here raises it under a plist written before.
 const OPEN_FILES: libc::rlim_t = 4096;
@@ -368,6 +384,64 @@ async fn wait_or_kill(child: &mut tokio::process::Child, pid: Option<u32>, group
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 4rtofl/Gasho.Epic#1590: what this process has open to write, a child that another thread starts has open too, until
+    // its exec; and Linux runs no program that is open to write (ETXTBSY, "Text file busy").
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_a_test_writes_runs_at_once_while_other_threads_start_processes() {
+        use std::os::unix::process::CommandExt;
+        const ALONE: &str = "GASHO_TEST_PROGRAMS_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            // In a process of its own: the children below would keep open what the other tests write, too.
+            let name = "util::tests::a_program_that_a_test_writes_runs_at_once_while_other_threads_start_processes";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let others: Vec<std::thread::JoinHandle<()>> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    loop {
+                        let mut c = std::process::Command::new("/bin/sh");
+                        c.args(["-c", ":"]);
+                        // Later to its exec than most, so that what happens now and then happens in each run.
+                        // SAFETY: only sleeps between fork and exec.
+                        unsafe {
+                            c.pre_exec(|| {
+                                std::thread::sleep(Duration::from_millis(5));
+                                Ok(())
+                            });
+                        }
+                        assert!(c.status().unwrap().success());
+                    }
+                })
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        // Long, so that it takes a while to write; sh reads no further than the exit.
+        let text = format!("#!/bin/sh\necho ran\nexit\n{}", "#".repeat(1 << 20));
+        let mut failed = Vec::new();
+        for i in 0..300 {
+            let program = dir.path().join(i.to_string());
+            write_program(&program, &text);
+            match std::process::Command::new(&program).output() {
+                Ok(o) => assert_eq!(String::from_utf8_lossy(&o.stdout), "ran\n"),
+                Err(e) => failed.push(e.to_string()),
+            }
+            std::fs::remove_file(&program).unwrap();
+        }
+        assert!(failed.is_empty(), "{} of 300: {failed:?}", failed.len());
+        assert!(
+            others.iter().all(|t| !t.is_finished()),
+            "they start processes to the end"
+        );
+    }
 
     #[test]
     fn iso_time_is_as_javascript_writes_it() {

@@ -448,7 +448,6 @@ exec "$@"
 
 #[test]
 fn a_shell_in_a_scope_of_its_own_that_is_slow_to_answer_is_kept_too() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(host) = built_host() else { return };
     rt().block_on(async {
         let state = temp();
@@ -456,8 +455,7 @@ fn a_shell_in_a_scope_of_its_own_that_is_slow_to_answer_is_kept_too() {
         let bin = state.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let systemd_run = bin.join("systemd-run");
-        std::fs::write(&systemd_run, FAKE_SYSTEMD_RUN).unwrap();
-        std::fs::set_permissions(&systemd_run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&systemd_run, FAKE_SYSTEMD_RUN);
         let mut env = env(work.path());
         env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
         let f = Fixture::with(host, state.path().join("shells"), env, true);

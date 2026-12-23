@@ -8,7 +8,7 @@
 // they write down what they were started with, and this machine's launchd and systemd are not touched.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -21,10 +21,17 @@ const DAEMON: &str = env!("CARGO_BIN_EXE_gasho-daemon");
 /// What gasho-daemon starts, in `install` (its `doctor` too) and `register`.
 const STARTED: [&str; 7] = ["systemctl", "launchctl", "loginctl", "node", "git", "gh", "claude"];
 
+/// Written by another process, as write_program of src/util.rs does, for the other tests to start processes meanwhile.
 fn write_exec(file: &Path, text: &str) {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, text).unwrap();
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut sh = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(file)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "{}", file.display());
 }
 
 /// A working server without gasho-daemon, and a Gasho server for it.
