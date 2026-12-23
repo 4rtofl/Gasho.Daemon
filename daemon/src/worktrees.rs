@@ -325,6 +325,111 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_main_worktree_of_a_submodule_may_not_be_removed_and_the_ones_beside_it_may() {
+        let t = setup();
+        let url = s(&t.remote);
+        t.run(
+            &t.repo,
+            &["-c", "protocol.file.allow=always", "submodule", "add", &url, "sub"],
+        );
+        let sub = t.repo.join("sub");
+        let linked = t.dir.join("sub-wt");
+        t.run(&sub, &["worktree", "add", "-b", "feat/sub", &s(&linked)]);
+        rt().block_on(async {
+            for main in [&sub, &t.repo] {
+                let refused = removable_worktree(&s(main)).await.unwrap_err();
+                assert!(
+                    refused.contains("main の worktree") && refused.contains("削除できません"),
+                    "{refused}"
+                );
+            }
+            assert_eq!(
+                removable_worktree(&s(&linked)).await.unwrap().branch.as_deref(),
+                Some("feat/sub")
+            );
+        });
+    }
+
+    /// `git clone --bare` of the remote, whose branches it has as its own (main and feat/done), with no worktree.
+    fn bare_clone(t: &Repo) -> PathBuf {
+        let bare = t.dir.join("bare.git");
+        t.run(&t.dir, &["clone", "-q", "--bare", &s(&t.remote), &s(&bare)]);
+        bare
+    }
+
+    #[test]
+    fn every_worktree_of_a_bare_repository_is_removed_the_last_one_too() {
+        let t = setup();
+        let bare = bare_clone(&t);
+        let (one, two) = (t.dir.join("one"), t.dir.join("two"));
+        t.run(&bare, &["worktree", "add", "-b", "one", &s(&one)]);
+        t.run(&bare, &["worktree", "add", "-b", "two", &s(&two)]);
+        rt().block_on(async {
+            for (top, branch) in [(&one, "one"), (&two, "two")] {
+                let w = removable_worktree(&s(top)).await.unwrap();
+                assert_eq!(
+                    w,
+                    RemovableWorktree {
+                        path: s(top),
+                        repo: s(&bare),
+                        branch: Some(branch.into())
+                    }
+                );
+                assert_eq!(changes_problem(&worktree_changes(top, &[]).await.unwrap()), None);
+                assert_eq!(remove_worktree(&w, false, false).await, Ok(None));
+                assert!(!top.exists());
+            }
+        });
+    }
+
+    #[test]
+    fn in_a_bare_clone_the_commits_no_other_branch_has_are_not_pushed() {
+        let t = setup();
+        let bare = bare_clone(&t);
+        let (one, detached) = (t.dir.join("one"), t.dir.join("detached"));
+        t.run(&bare, &["worktree", "add", "-b", "one", &s(&one)]);
+        t.run(&bare, &["worktree", "add", "--detach", &s(&detached), "main"]);
+        // git's short name of the branch is then "heads/one".
+        t.run(&bare, &["tag", "one"]);
+        // core.bare is then no longer in the config its worktrees read.
+        t.run(&one, &["sparse-checkout", "set", "--no-cone", "/*"]);
+        rt().block_on(async {
+            for (top, msg) in [(&one, "on one"), (&detached, "on no branch")] {
+                assert_eq!(worktree_changes(top, &[]).await.unwrap().unpushed, Int(0));
+                t.commit(top, msg);
+                assert_eq!(worktree_changes(top, &[]).await.unwrap().unpushed, Int(1));
+            }
+            // Once it has the remote's branches, those tell what is pushed, as in any other repository.
+            t.run(
+                &bare,
+                &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+            );
+            t.run(&bare, &["fetch", "-q"]);
+            t.run(&bare, &["branch", "copy", "refs/heads/one"]);
+            assert_eq!(worktree_changes(&one, &[]).await.unwrap().unpushed, Int(1));
+        });
+    }
+
+    #[test]
+    fn a_worktree_with_a_folder_named_head_is_removed() {
+        let t = setup();
+        // On macOS "head" is the same name; elsewhere only "HEAD" is what git takes for the revision.
+        std::fs::create_dir(t.done.join("HEAD")).unwrap();
+        rt().block_on(async {
+            assert_eq!(
+                worktree_changes(&t.done, &[]).await,
+                Ok(WorktreeChanges {
+                    uncommitted: Int(0),
+                    unpushed: Int(0)
+                })
+            );
+            let w = removable_worktree(&s(&t.done)).await.unwrap();
+            assert_eq!(remove_worktree(&w, false, false).await, Ok(None));
+            assert!(!t.done.exists());
+        });
+    }
+
+    #[test]
     fn a_pushed_worktree_is_removed_with_its_branch_and_without_delete_branch_the_branch_stays() {
         let t = setup();
         rt().block_on(async {

@@ -357,6 +357,34 @@ mod tests {
         assert_eq!(all[0].last_activity_at, Int(400_000));
     }
 
+    #[tokio::test]
+    async fn a_folder_with_a_long_path_has_its_conversations_and_not_those_of_folders_cut_to_the_same_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = format!("/w/{}", "long/".repeat(50)).trim_end_matches('/').to_string();
+        // As Claude Code 2.1.357 names it: the first 200 characters, "-", and a hash of the whole path.
+        let name = project_dir_name(&folder);
+        let cut = &name[..200];
+        let write = |hash: &str, id: &str, cwd: &str| {
+            let dir = tmp.path().join("projects").join(format!("{cut}-{hash}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let said = json!({ "type": "user", "cwd": cwd, "message": { "role": "user", "content": "やあ" } });
+            std::fs::write(dir.join(format!("{id}.jsonl")), format!("{said}\n")).unwrap();
+        };
+        write("i537gd", "own", &folder);
+        write("k2m9xa", "inside", &format!("{folder}/web"));
+        write("p04zrt", "other", &format!("{folder}-2"));
+        for (subfolders, expected) in [(false, &["own"][..]), (true, &["inside", "own"][..])] {
+            let mut ids: Vec<String> =
+                past_conversations(tmp.path(), &folder, subfolders, &HashSet::new(), HISTORY_LIMIT)
+                    .await
+                    .into_iter()
+                    .map(|c| c.session_id)
+                    .collect();
+            ids.sort();
+            assert_eq!(ids, expected);
+        }
+    }
+
     #[test]
     fn a_folders_directory_name_has_a_dash_for_each_utf16_unit_that_is_not_a_letter_or_a_digit() {
         assert_eq!(project_dir_name("/home/rg/a.b_c"), "-home-rg-a-b-c");

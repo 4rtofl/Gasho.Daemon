@@ -293,6 +293,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_symbolic_link_to_a_folder_inside_a_repository_is_in_that_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let (dotfiles, config) = (dir.join("dotfiles"), dir.join("config"));
+        for repo in [&dotfiles, &config] {
+            std::fs::create_dir(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]).await.unwrap();
+        }
+        std::fs::create_dir_all(dotfiles.join("nvim/lua")).unwrap();
+        // The one link is in no repository, the other in another one.
+        for (link, to) in [(dir.join("lua"), "nvim/lua"), (config.join("nvim"), "nvim")] {
+            std::os::unix::fs::symlink(dotfiles.join(to), &link).unwrap();
+            assert_eq!(
+                worktree_of(&link).await,
+                Some(SessionWorktree {
+                    path: dotfiles.to_string_lossy().into_owned(),
+                    repo: dotfiles.to_string_lossy().into_owned(),
+                    branch: Some("main".into()),
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn finds_the_repositories_inside_a_folder() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();

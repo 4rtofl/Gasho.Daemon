@@ -305,6 +305,9 @@ mod tests {
         assert_eq!(refs, ["main", "v1"]);
         assert_eq!(g.changes.map(|c| c.untracked.0), Some(1));
         assert!(!g.truncated);
+        // A folder named as the revision ("head" too, on macOS) does not keep the commits from being read.
+        std::fs::create_dir(d.join("HEAD")).unwrap();
+        assert_eq!(read_git_graph(d).await.unwrap().commits, g.commits);
         let outside = tempfile::tempdir().unwrap();
         let e = read_git_graph(outside.path()).await.unwrap_err();
         assert!(e.stderr.to_lowercase().contains("not a git repository"), "{}", e.stderr);
