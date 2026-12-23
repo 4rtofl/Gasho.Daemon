@@ -744,6 +744,75 @@ async fn a_chromium_that_is_missing_or_does_not_start_is_told_with_the_reason() 
     assert!(s.error.unwrap().contains("it is broken"));
 }
 
+/// Speaks as a busy Chromium does, for one tab: its first document takes a while to answer and the page's process ends
+/// if it is told to go before that, and the history is refused twice after a page has come.
+const BUSY: &str = r#"#!/usr/bin/perl
+use strict;
+open(my $in, "<&=3") or die;
+open(my $out, ">&=4") or die;
+my ($buf, $answered, $asked) = ("", 0, 0);
+sub tell_of { my $m = shift; $m .= "\0"; syswrite($out, $m); }
+sub event { tell_of(qq({"method":"$_[0]","sessionId":"S","params":$_[1]})); }
+while (1) {
+  while ($buf !~ /\0/) { sysread($in, $buf, 65536, length $buf) or exit; }
+  $buf =~ s/^([^\0]*)\0//;
+  my $m = $1;
+  my ($id) = $m =~ /"id":(\d+)/;
+  my ($method) = $m =~ /"method":"([^"]+)"/;
+  my $answer = "{}";
+  if ($method eq "Target.getTargets") {
+    $answer = '{"targetInfos":[]}';
+  } elsif ($method eq "Target.createTarget") {
+    tell_of('{"method":"Target.attachedToTarget","params":{"sessionId":"S","targetInfo":{"targetId":"T","type":"page"}}}');
+    $answer = '{"targetId":"T"}';
+  } elsif ($method eq "Runtime.evaluate" && !$answered) {
+    select(undef, undef, undef, 0.5);
+    my $bits = "";
+    vec($bits, fileno($in), 1) = 1;
+    sysread($in, $buf, 65536, length $buf) if select($bits, undef, undef, 0);
+    exit 1 if $buf =~ /"Page.navigate"/;
+    $answered = 1;
+  } elsif ($method eq "Page.navigate") {
+    exit 1 unless $answered;
+    my ($url) = $m =~ /"url":"([^"]+)"/;
+    event("Page.frameNavigated", qq({"frame":{"id":"T","loaderId":"L","url":"$url"}}));
+    event("Runtime.executionContextCreated", '{"context":{"id":7,"name":"gasho","auxData":{"frameId":"T"}}}');
+    event("Runtime.bindingCalled", '{"name":"gashoTell","executionContextId":7,"payload":"{\\"title\\":\\"' . substr($url, -1) . '\\"}"}');
+    $asked = 0;
+  } elsif ($method eq "Page.getNavigationHistory") {
+    if ($asked++ < 2) {
+      tell_of(qq({"id":$id,"error":{"code":-32000,"message":"Not attached to an active page"}}));
+      next;
+    }
+    $answer = '{"currentIndex":1,"entries":[{"id":1,"url":"http://localhost/"},{"id":2,"url":"http://localhost/b"}]}';
+  }
+  tell_of(qq({"id":$id,"result":$answer}));
+  exit if $method eq "Browser.close";
+}
+"#;
+
+// 7
+#[tokio::test]
+async fn a_busy_chromium_is_told_to_go_once_it_answers_and_asked_again_for_the_history() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let busy = dir.path().join("busy");
+    std::fs::write(&busy, BUSY).unwrap();
+    std::fs::set_permissions(&busy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut rig = Rig::over(Some(busy), None);
+    rig.open("v", "s", Some("http://localhost/a".into())).await;
+    // Told to go elsewhere before it could go at all.
+    let tab = rig.state("v", "the tab", |s| s.tab.is_some()).await.tab;
+    rig.ask("v", "navigate", json!({ "tab": tab, "url": "http://localhost/b" }));
+    let s = rig
+        .state("v", "the page and its history", |s| {
+            s.shown().title == "b" && s.shown().can_back.is_some()
+        })
+        .await;
+    assert_eq!(s.status, Status::Ready);
+    assert_eq!(s.shown().url, "http://localhost/b");
+}
+
 // 7
 #[tokio::test]
 async fn a_chromium_that_ends_is_told_and_opened_again_where_it_was() {
