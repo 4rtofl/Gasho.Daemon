@@ -532,6 +532,17 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         }
         assert_eq!(opened["terminal"], "t1");
         assert_eq!(opened["error"], "セッションが見つかりません。");
+
+        // One closed while its session is still looked for is not opened: nothing is answered (4rtofl/Gasho.Daemon#445).
+        d.on_hub_message(HubToDaemon::TerminalOpen {
+            terminal: "t2".into(),
+            session_id: "no-such-session".into(),
+            cols: gasho_protocol::Int(80),
+            rows: gasho_protocol::Int(24),
+        });
+        d.on_hub_message(HubToDaemon::TerminalClose { terminal: "t2".into() });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(last_of(&mut sent, "terminal.opened"), Value::Null);
     }
 
     #[tokio::test]

@@ -1775,6 +1775,8 @@ impl Daemon {
                 session_id,
                 terminal,
             } => {
+                // Before anything is waited for: a terminal.close may come next.
+                let opening = self.shells.begin(terminal);
                 let d = self.clone();
                 tokio::spawn(async move {
                     // plugin_session itself does not wait: a plugin's call and the notification of a Stop hook use it.
@@ -1784,7 +1786,7 @@ impl Daemon {
                         session = d.plugin_session(&session_id).await;
                     }
                     let cwd = session.map(|s| s.cwd);
-                    d.shells.open(terminal, cwd, cols.0, rows.0).await;
+                    d.shells.open_begun(opening, cwd, cols.0, rows.0).await;
                 });
                 return;
             }
