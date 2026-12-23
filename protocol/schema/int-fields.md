@@ -151,6 +151,22 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 | 1971 | ToHost run.output.id | run.id | daemon/src/plugin_runs.rs |
 | 1976 | ToHost run.exit.id・code | run.id と、`ExitStatus::code()`（i32） | 同上 |
 
+## IntegratedBrowser（4rtofl/Gasho.Epic#1554）
+
+行番号は、動きやすいので書かない。
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| BrowserInstall.received・total | 落としたバイトの数と、ソースに書いた大きさ | daemon/src/browser/run.rs |
+| BrowserTab.errors、SessionBrowser.tabs | 数え上げ | daemon/src/browser/tab.rs、daemon/src/browser.rs |
+| BrowserConsoleEntry.at | `now_ms()` | daemon/src/browser/tab.rs |
+| BrowserPort.port | OS の一覧の番号（u16） | daemon/src/browser/ports.rs |
+| browser.frame の seq・width・height | 数え上げと、JPEG の頭に書かれた大きさ | daemon/src/browser/view.rs |
+| browser.cursor の inMs | gasho-daemon が決めるミリ秒 | 4rtofl/Gasho.Daemon#430 で送る |
+| browser.open・browser.resize の width・height、browser.frame.ack の seq、BrowserInput の clicks・selectionStart・selectionEnd | アプリの値。gasho-hub が整数か確かめる | Gasho.Hub の docs/browser.md |
+
+`scale`、座標（BrowserRect、x・y・dx・dy）、`cssWidth`・`cssHeight` は小数になるので、印を付けない。
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。

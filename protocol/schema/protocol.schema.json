@@ -771,6 +771,1321 @@
       ],
       "type": "string"
     },
+    "BrowserAgent": {
+      "additionalProperties": false,
+      "description": "The agent is operating the tab (acting), or waits as the person took over (held).",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/BrowserAgentState"
+        },
+        "tab": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab",
+        "state"
+      ],
+      "type": "object"
+    },
+    "BrowserAgentState": {
+      "enum": [
+        "acting",
+        "held"
+      ],
+      "type": "string"
+    },
+    "BrowserConsoleEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int"
+        },
+        "level": {
+          "enum": [
+            "error",
+            "warning",
+            "info"
+          ],
+          "type": "string"
+        },
+        "source": {
+          "description": "Where it came from (\"items.tsx:24\").",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "text",
+        "at"
+      ],
+      "type": "object"
+    },
+    "BrowserCursorAction": {
+      "enum": [
+        "move",
+        "click",
+        "type",
+        "key",
+        "scroll",
+        "navigate",
+        "read",
+        "console",
+        "screenshot"
+      ],
+      "type": "string"
+    },
+    "BrowserElement": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "The tag and its first class (\"button.btn\").",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rect": {
+          "$ref": "#/definitions/BrowserRect"
+        },
+        "role": {
+          "description": "The accessible role and name; never a field's value.",
+          "type": "string"
+        },
+        "selector": {
+          "description": "CSS selectors: one, or one for each iframe or shadow host on the way in, from the outermost.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "The address of its tab.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "selector",
+        "rect",
+        "url"
+      ],
+      "type": "object"
+    },
+    "BrowserInput": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "move",
+                "down",
+                "up",
+                "leave"
+              ],
+              "type": "string"
+            },
+            "button": {
+              "$ref": "#/definitions/MouseButton",
+              "description": "Always there for down and up."
+            },
+            "clicks": {
+              "$ref": "#/definitions/Int"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/definitions/BrowserModifier"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "mouse",
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dx": {
+              "type": "number"
+            },
+            "dy": {
+              "type": "number"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/definitions/BrowserModifier"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "wheel",
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "dx",
+            "dy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "down",
+                "up"
+              ],
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "key": {
+              "description": "KeyboardEvent.key and KeyboardEvent.code.",
+              "type": "string"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/definitions/BrowserModifier"
+              },
+              "type": "array"
+            },
+            "repeat": {
+              "type": "boolean"
+            },
+            "text": {
+              "description": "What it types (down only).",
+              "type": "string"
+            },
+            "type": {
+              "const": "key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "key",
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "selectionEnd": {
+              "$ref": "#/definitions/Int"
+            },
+            "selectionStart": {
+              "$ref": "#/definitions/Int"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "compose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "selectionStart",
+            "selectionEnd"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "x, y, dx, dy: the page's coordinates (CSS px of the viewport), never pixels of the image."
+    },
+    "BrowserInstall": {
+      "additionalProperties": false,
+      "description": "Bytes of Chromium fetched so far.",
+      "properties": {
+        "received": {
+          "$ref": "#/definitions/Int"
+        },
+        "total": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "received"
+      ],
+      "type": "object"
+    },
+    "BrowserMark": {
+      "additionalProperties": false,
+      "description": "An element whose rectangle the app wants with every frame.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "selector": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "selector"
+      ],
+      "type": "object"
+    },
+    "BrowserMarkRect": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "rect": {
+          "$ref": "#/definitions/BrowserRect",
+          "description": "Absent: it is not in the page now."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "BrowserModifier": {
+      "enum": [
+        "alt",
+        "ctrl",
+        "meta",
+        "shift"
+      ],
+      "type": "string"
+    },
+    "BrowserPageErrorKind": {
+      "enum": [
+        "refused",
+        "dns",
+        "timeout",
+        "tls",
+        "blocked",
+        "crashed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "BrowserPort": {
+      "additionalProperties": false,
+      "description": "A TCP port a process of the person's listens on, on the working server.",
+      "properties": {
+        "port": {
+          "$ref": "#/definitions/Int"
+        },
+        "process": {
+          "description": "The process's name (\"vite\"), without its arguments.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "BrowserRect": {
+      "additionalProperties": false,
+      "description": "A rectangle in the page's coordinates: CSS px from the top left of the viewport (what is seen, scrolled or not).",
+      "properties": {
+        "height": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "BrowserRefusalReason": {
+      "enum": [
+        "invalid",
+        "offline",
+        "unsupported",
+        "limit",
+        "timeout",
+        "noSession",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "BrowserRefused": {
+      "additionalProperties": false,
+      "description": "A message refused; the view goes on. `message`: its type.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "seq": {
+          "$ref": "#/definitions/Int"
+        },
+        "type": {
+          "const": "browser.refused",
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message",
+        "error"
+      ],
+      "type": "object"
+    },
+    "BrowserStatus": {
+      "enum": [
+        "starting",
+        "ready",
+        "missing",
+        "installing",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "BrowserTab": {
+      "additionalProperties": false,
+      "properties": {
+        "canBack": {
+          "type": "boolean"
+        },
+        "canForward": {
+          "type": "boolean"
+        },
+        "error": {
+          "additionalProperties": false,
+          "description": "Why the page is not shown.",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/BrowserPageErrorKind"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        "errors": {
+          "$ref": "#/definitions/Int",
+          "description": "Errors in the Console since the page was opened."
+        },
+        "id": {
+          "type": "string"
+        },
+        "loading": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "\"\": an empty tab, which the app draws.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "title",
+        "errors"
+      ],
+      "type": "object"
+    },
+    "BrowserViewCommand": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "browser.close",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "shown": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "browser.show",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "shown"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "scale": {
+              "type": "number"
+            },
+            "type": {
+              "const": "browser.resize",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "width",
+            "height",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "browser.tab.add",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.tab.close",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.tab.select",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.navigate",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "back",
+                "forward",
+                "reload",
+                "stop"
+              ],
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.history",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/definitions/BrowserInput"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.input",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "seq": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "browser.frame.ack",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "seq"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.element.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "selector": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.element.reveal",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "selector"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "marks": {
+              "items": {
+                "$ref": "#/definitions/BrowserMark"
+              },
+              "type": "array"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.marks.set",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "marks"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.console.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.selection.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.ports.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.data.clear",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "to": {
+              "enum": [
+                "user",
+                "agent"
+              ],
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.control",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "browser.install",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The messages of a view that the Gasho server passes on as they are (an app's, once checked)."
+    },
+    "BrowserViewEvent": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "$ref": "#/definitions/BrowserAgent"
+            },
+            "error": {
+              "type": "string"
+            },
+            "install": {
+              "$ref": "#/definitions/BrowserInstall"
+            },
+            "status": {
+              "$ref": "#/definitions/BrowserStatus"
+            },
+            "tab": {
+              "description": "The tab this view shows.",
+              "type": "string"
+            },
+            "tabs": {
+              "items": {
+                "$ref": "#/definitions/BrowserTab"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "browser.state",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "status",
+            "tabs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cssHeight": {
+              "type": "number"
+            },
+            "cssWidth": {
+              "description": "The size of the viewport it shows, in CSS px: what every coordinate is in.",
+              "type": "number"
+            },
+            "data": {
+              "description": "The image, base64.",
+              "type": "string"
+            },
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "marks": {
+              "items": {
+                "$ref": "#/definitions/BrowserMarkRect"
+              },
+              "type": "array"
+            },
+            "mime": {
+              "enum": [
+                "image/jpeg",
+                "image/webp",
+                "image/png"
+              ],
+              "type": "string"
+            },
+            "seq": {
+              "$ref": "#/definitions/Int"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.frame",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int",
+              "description": "The size of the image, in its pixels."
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "seq",
+            "mime",
+            "width",
+            "height",
+            "cssWidth",
+            "cssHeight",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "element": {
+              "$ref": "#/definitions/BrowserElement"
+            },
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.element",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/definitions/BrowserConsoleEntry"
+              },
+              "type": "array"
+            },
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.console",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "text": {
+              "description": "\"\": nothing is selected, or in a password field.",
+              "type": "string"
+            },
+            "truncated": {
+              "const": true,
+              "description": "More was selected: `text` is its start.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "browser.selection",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "ports": {
+              "items": {
+                "$ref": "#/definitions/BrowserPort"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.ports",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "ports"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.data.cleared",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/definitions/BrowserCursorAction"
+            },
+            "inMs": {
+              "$ref": "#/definitions/Int",
+              "description": "How long until it is done, in ms."
+            },
+            "name": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.cursor",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "action",
+            "inMs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "editable": {
+              "type": "boolean"
+            },
+            "rect": {
+              "$ref": "#/definitions/BrowserRect"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.focus",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "editable"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.closed",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/BrowserRefused"
+        }
+      ],
+      "description": "What gasho-daemon tells of a view, which the Gasho server passes on to the app that opened it."
+    },
     "CatalogModel": {
       "additionalProperties": false,
       "description": "A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159).",
@@ -1366,6 +2681,10 @@
             },
             "canAutomations": {
               "description": "Answers automation.set and automation.runs.",
+              "type": "boolean"
+            },
+            "canBrowser": {
+              "description": "Answers browser.open and the messages of its views (IntegratedBrowser).",
               "type": "boolean"
             },
             "canCancelInput": {
@@ -2175,6 +3494,32 @@
             "command"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/definitions/BrowserRefusalReason"
+            },
+            "type": {
+              "const": "browser.opened",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/BrowserViewEvent"
         }
       ]
     },
@@ -5107,6 +6452,48 @@
             "devices"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "scale": {
+              "type": "number"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.open",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "sessionId",
+            "width",
+            "height",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/BrowserViewCommand"
+        },
+        {
+          "$ref": "#/definitions/BrowserRefused"
         }
       ]
     },
@@ -9038,6 +10425,22 @@
       ],
       "type": "object"
     },
+    "SessionBrowser": {
+      "additionalProperties": false,
+      "description": "SessionInfo.browser: the session has a browser.",
+      "properties": {
+        "agent": {
+          "$ref": "#/definitions/BrowserAgentState"
+        },
+        "tabs": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "type": "object"
+    },
     "SessionCvp": {
       "additionalProperties": false,
       "description": "A session's Cyber Verification Program status (SessionInfo.cvp).",
@@ -9093,6 +10496,10 @@
         "bridgeSessionId": {
           "description": "`session_…` id used in https://claude.ai/code/<id>.",
           "type": "string"
+        },
+        "browser": {
+          "$ref": "#/definitions/SessionBrowser",
+          "description": "The session's browser (IntegratedBrowser), while it runs. Absent from a gasho-daemon before it was added."
         },
         "codexLimits": {
           "$ref": "#/definitions/CodexLimits",
