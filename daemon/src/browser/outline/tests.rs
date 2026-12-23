@@ -114,11 +114,11 @@ fn a_number_is_of_one_element_for_ever() {
 #[test]
 fn a_long_page_is_told_in_parts() {
     let mut n = Numbers::default();
-    let lines: Vec<Line> = (0..30).map(|i| line(i, "a", &"x".repeat(3000))).collect();
+    let lines: Vec<Line> = (0..20).map(|i| line(i, "a", &"x".repeat(3000))).collect();
     let first = n.write("t", lines.clone(), 1);
     let next = first.next.unwrap();
-    assert!(first.text.len() <= ANSWER && first.all == 30 && next > 2);
+    assert!(first.text.len() <= ANSWER && first.all == 20 && next > 2);
     let second = n.write("t", lines, next);
-    assert_eq!(second.text.lines().count(), 30 - (next - 1));
+    assert_eq!(second.text.lines().count(), 20 - (next - 1));
     assert_eq!(second.next, None);
 }

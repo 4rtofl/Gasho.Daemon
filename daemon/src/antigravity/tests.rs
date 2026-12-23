@@ -161,7 +161,7 @@ impl Setup {
                 steps: steps.load(Ordering::SeqCst),
                 ..Tools::default()
             }),
-            screen_keys: None,
+            screen_keys: Some(Arc::new(crate::session_args::FakeKeys)),
             start: Arc::new(move |cwd, chat, _account, instructions, handler| {
                 if missing.load(Ordering::SeqCst) {
                     return Err("command not found".into());
@@ -2337,7 +2337,8 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
 #[tokio::test]
 async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
     let mut s = Setup::new();
-    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser"], "env": [] }]);
+    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser"],
+        "env": [{ "name": "GASHO_SCREEN_KEY", "value": "k" }, { "name": "GASHO_SCREEN_SOCKET", "value": "/s" }] }]);
     let mut ids = Vec::new();
     for (at, (chat, browser)) in [(false, true), (false, false), (true, true)].into_iter().enumerate() {
         let asks = crate::mcp::Asks { tables: false, browser };

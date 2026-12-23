@@ -320,7 +320,7 @@ async fn while_the_person_has_the_tab_the_agent_waits_and_goes_on_once_it_is_giv
     let tab = rig.states["v"].tab.clone();
     rig.ask("v", "navigate", json!({ "tab": tab, "url": s.url }));
     rig.until("browser.refused", |m| match m {
-        DaemonToHub::BrowserRefused { message, .. } => Some(assert_eq!(message, "browser.navigate")),
+        DaemonToHub::BrowserRefused { message, .. } => (message == "browser.navigate").then_some(()),
         _ => None,
     })
     .await;

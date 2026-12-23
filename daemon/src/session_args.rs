@@ -381,6 +381,22 @@ pub trait ScreenKeys: Send + Sync {
     fn bind(&self, key: &str, session: &str);
 }
 
+/// Keys that are bound to nothing, for the tests of the agents' sessions.
+#[cfg(test)]
+pub(crate) struct FakeKeys;
+
+#[cfg(test)]
+impl ScreenKeys for FakeKeys {
+    fn make(&self, _: Option<&str>) -> Option<ScreenEnv> {
+        Some(ScreenEnv {
+            key: "k".into(),
+            socket: "/s".into(),
+        })
+    }
+
+    fn bind(&self, _: &str, _: &str) {}
+}
+
 impl GashoMcp {
     /// The server with `tools`: none when there is no tool to give. The key of the screen tools is not kept: each start
     /// is given one of its own (with_screen).

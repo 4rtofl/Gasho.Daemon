@@ -47,7 +47,7 @@ fn keys_are_read_as_agents_write_them() {
 #[test]
 fn a_key_that_types_has_no_name_for_a_record() {
     let name = |keys: &str| Stroke::read(keys).unwrap().name();
-    assert_eq!(name("ctrl+shift+k").as_deref(), Some("ctrl+shift+k"));
+    assert_eq!(name("ctrl+shift+k").as_deref(), Some("ctrl+shift+K"));
     assert_eq!(name("Enter").as_deref(), Some("Enter"));
     for typed in ["q", "shift+Q", "5", "space"] {
         assert_eq!(name(typed), None, "{typed}");

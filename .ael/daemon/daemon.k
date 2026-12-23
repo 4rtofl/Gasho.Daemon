@@ -497,6 +497,30 @@ impl.Bind(ref.invariant("browser_is_reached_by_its_daemon_alone")) {
     ]
 }
 
+impl.Bind(ref.invariant("browser_asks_before_an_agent_sees_a_site")) {
+    verified_by = [
+        impl.symbol("another_site_is_opened_only_once_the_person_allows_it", "daemon/src/browser/tests/agent.rs", "本物の Chromium で、許すまで中身を頼まないこと、ほかのサイトと localhost に似せた名前は聞くこと、断ると開かないことを確かめる。")
+        impl.symbol("a_page_takes_the_agent_to_another_site_only_once_the_person_allows_it", "daemon/src/browser/tests/agent.rs", "リンク・転送・スクリプト・別窓で移るときも、許すまで中身を頼まないことを確かめる。")
+        impl.symbol("a_frame_of_another_site_is_not_read_and_is_covered_and_not_pressed", "daemon/src/browser/tests/agent.rs", "許していない iframe の中身が、読んだ結果にも撮った画像にも出ず、中を押せないことを確かめる。")
+        impl.symbol("a_site_is_asked_about_once_and_localhost_never", "daemon/src/browser/leave/tests.rs", "許しをサイトごとに判定することを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "Service Worker が返すページと、先読みしたページに移るときも止まることを確かめる試験は無い。操作しているあいだは、どちらも使わせないようにし、読む・操作する前に文書のオリジンを確かめている。"}
+    ]
+}
+
+impl.Bind(ref.invariant("browser_records_no_typed_text")) {
+    verified_by = [
+        impl.symbol("what_the_person_typed_is_read_but_not_a_password", "daemon/src/browser/tests/agent.rs", "パスワードの欄の値を返さないことと、打つ操作の記録に、打った文字とアドレスの ? から後ろが無いことを確かめる。")
+        impl.symbol("a_choice_of_a_select_is_read_and_chosen_without_its_list", "daemon/src/browser/tests/agent.rs", "選ぶ操作の記録に、選んだものが無いことを確かめる。")
+        impl.symbol("a_key_that_types_has_no_name_for_a_record", "daemon/src/browser/keys/tests.rs", "文字を打つキーの名前を、記録に出さないことを確かめる。")
+        impl.symbol("what_an_agent_gave_a_browser_tool_is_not_sent_on", "daemon/src/hub_client.rs", "エージェントの CLI の hook が伝える、ブラウザーの道具の引数を送らないことを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "gasho-daemon のログのどの行にも、打った文字と移った先が出ないことを確かめる試験は無い。書かないことは、コードを読んで確かめている。"}
+    ]
+}
+
 impl.Bind(ref.invariant("browser_checks_its_download")) {
     verified_by = [
         impl.symbol("a_chromium_that_does_not_match_its_hash_is_not_put_in_place", "daemon/src/browser/chromium/tests.rs", "SHA-256 と大きさの違うものを置かないことを確かめる。")

@@ -179,7 +179,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
             screen: None,
         }),
         mcp_tools: Arc::new(Tools::default),
-        screen_keys: None,
+        screen_keys: Some(Arc::new(crate::session_args::FakeKeys)),
         start_server: Arc::new(move |_| {
             let socket = socket.clone();
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
