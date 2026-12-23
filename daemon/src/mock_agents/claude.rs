@@ -683,6 +683,9 @@ pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(St
 /// Runs `command` with `input` on its standard input, and gives what it printed; None when it failed or took longer
 /// than `timeout`.
 pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<String> {
+    // TEMPORARY (4rtofl/Gasho.Daemon#435): starts one at a time when asked, to compare in CI.
+    static TRIAL: Mutex<()> = Mutex::new(());
+    let one_at_a_time = std::env::var_os("GASHO_435_LOCK").map(|_| TRIAL.lock().unwrap());
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", command])
         .stdin(std::process::Stdio::piped())
@@ -690,6 +693,7 @@ pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<St
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    drop(one_at_a_time);
     if let Some(mut w) = child.stdin.take() {
         let _ = w.write_all(input.to_string().as_bytes());
     }
@@ -3703,7 +3707,13 @@ mod tests {
             .collect();
         assert_eq!(answers[0], answers[1]);
         // The first hook's answer is enough: the turn goes on while the other has not yet printed it.
-        std::fs::write(d.join("out-1.json"), &answers[0]).unwrap();
+        // TEMPORARY (4rtofl/Gasho.Daemon#435).
+        if std::env::var_os("GASHO_435_RENAME").is_some() {
+            std::fs::write(d.join("out-1.tmp"), &answers[0]).unwrap();
+            std::fs::rename(d.join("out-1.tmp"), d.join("out-1.json")).unwrap();
+        } else {
+            std::fs::write(d.join("out-1.json"), &answers[0]).unwrap();
+        }
         turn.join().unwrap();
         let texts = said(&d);
         assert!(texts[1].starts_with("「表」でまとめます。"), "{texts:?}");

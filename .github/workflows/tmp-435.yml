@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# TEMPORARY (4rtofl/Gasho.Daemon#435): one test over and over on one macOS runner. Removed before the draft is made
+# ready.
+name: tmp-435
+on:
+  pull_request:
+    paths: [.github/workflows/tmp-435.yml, scripts/tmp-435.py, daemon/src/mock_agents/claude.rs]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-435-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # The id of ci.yml's job, whose cache it reads.
+  darwin:
+    name: tmp-435
+    if: ${{ github.event.pull_request.draft }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          workspaces: |
+            .
+            wasm-host/probe
+            plugin-host/probe
+      - name: build
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked --no-run --message-format=json > "$RUNNER_TEMP/built.json"
+          bin=$(jq -r 'select(.reason=="compiler-artifact" and .profile.test and .target.name=="gasho-daemon" and (.target.kind|index("bin"))) | .executable' "$RUNNER_TEMP/built.json")
+          test -x "$bin"
+          echo "BIN=$bin" >>"$GITHUB_ENV"
+      - name: over and over
+        run: python3 scripts/tmp-435.py "$BIN" 100 before= rename=GASHO_435_RENAME one-at-a-time=GASHO_435_LOCK
