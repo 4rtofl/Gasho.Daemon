@@ -877,10 +877,13 @@ const FORK: &str = "33333333-2222-3333-4444-777777777777";
 fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
     rt().block_on(async {
         let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().browser = true;
         *s.term.listed_as.lock().unwrap() = FORK.into();
         let r = s.d.fork(SID, None, None, None).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(r.session_id.as_deref(), Some(FORK));
+        // 4rtofl/Gasho.Daemon#430: what its start asked for goes with it.
+        assert!(s.d.has_browser(FORK));
         let args = s.term.t().started[0].args.clone();
         assert_eq!(
             args[..4],

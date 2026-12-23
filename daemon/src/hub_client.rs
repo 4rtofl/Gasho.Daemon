@@ -489,6 +489,22 @@ mod tests {
         }
     }
 
+    // 4rtofl/Gasho.Daemon#430, 9: the hooks of an agent tell what its tools were given
+    #[test]
+    fn what_an_agent_gave_a_browser_tool_is_not_sent_on() {
+        let (hub, mut sent) = connected();
+        for (tool, kept) in [("mcp__gasho__browser_type", false), ("Bash", true)] {
+            let event = serde_json::json!({ "at": 1, "event": "PreToolUse", "sessionId": "s1", "toolName": tool,
+                "summary": "himitsu" });
+            hub.send(DaemonToHub::Hook {
+                event: serde_json::from_value(event).unwrap(),
+            });
+            let said = sent.try_recv().unwrap();
+            assert!(said.contains(tool));
+            assert_eq!(said.contains("himitsu"), kept, "{said}");
+        }
+    }
+
     // 4rtofl/Gasho.Daemon#423, 1 and 4
     #[tokio::test]
     async fn a_gasho_server_that_falls_silent_is_connected_to_again_and_gets_the_hook_events_kept_meanwhile() {

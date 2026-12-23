@@ -800,7 +800,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 Some(SessionProfile::Chat),
                 None,
                 false,
-                false,
+                false.into(),
                 None,
             )
             .await;
@@ -849,7 +849,7 @@ fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_
                     profile,
                     None,
                     false,
-                    false,
+                    false.into(),
                     None,
                 )
                 .await;
@@ -945,7 +945,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     Some(profile),
                     None,
                     false,
-                    false,
+                    false.into(),
                     None,
                 )
                 .await
@@ -3799,7 +3799,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 account,
                 false,
-                false,
+                false.into(),
                 None,
             )
         };
@@ -3939,7 +3939,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 Some(SessionProfile::Chat),
                 None,
                 false,
-                false,
+                false.into(),
                 None,
             )
             .await;
@@ -4054,7 +4054,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     account.as_deref(),
                     false,
-                    false,
+                    false.into(),
                     None,
                 )
                 .await
@@ -4442,5 +4442,52 @@ fn a_session_started_by_gasho_shows_its_account_s_cvp_setting() {
         d.accounts.set_cvp("home", true).await.unwrap();
         d.managed().remove(SID);
         assert_eq!(view(), None);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#430, 10: the browser tools are given to a session only when its start asks for them
+// (session.launch's `browser`, from an app that shows the browser), and kept with it. The sessions it starts have none.
+#[test]
+fn a_session_is_given_the_browser_tools_only_when_its_launch_asks() {
+    rt().block_on(async {
+        for (asked, chat, given) in [(Some(true), false, true), (None, false, false), (Some(false), false, false), (Some(true), true, false)] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut launch = json!({ "type": "session.launch", "requestId": "r", "cwd": folder_of(&f), "name": "画面", "trust": true });
+            if let Some(b) = asked {
+                launch["browser"] = json!(b);
+            }
+            if chat {
+                launch["profile"] = json!("chat");
+            }
+            d.on_hub_message(serde_json::from_value(launch).unwrap());
+            let r = loop {
+                let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if v["type"] == "command.result" && v["requestId"] == "r" {
+                    break v["result"].clone();
+                }
+            };
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.join("\n");
+            assert_eq!(args.contains(r#""visuals,steps,browser""#), given, "{asked:?} {chat}: {args}");
+            assert_eq!(args.contains("mcp__gasho__browser_open"), given, "{asked:?} {chat}: {args}");
+            assert_eq!(d.has_browser(SID), given, "{asked:?} {chat}");
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+            assert_eq!(saved[0].get("browser") == Some(&json!(true)), given, "{asked:?} {chat}");
+        }
+
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+        parent.browser = true;
+        d.managed().add(parent);
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!d.has_browser(SID));
     });
 }

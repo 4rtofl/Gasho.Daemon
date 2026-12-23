@@ -80,9 +80,132 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
 
+    use gasho_protocol::SessionStatus;
+    use serde_json::{Value, json};
+
+    use super::super::Daemon;
     use super::super::trial::tests::{last_of, make};
+    use crate::managed::ManagedSession;
+
+    /// A session of Claude Code with the key "k-<id>", whose start asked for the browser tools or not.
+    fn session(d: &Arc<Daemon>, id: &str, browser: bool) {
+        let mut m = ManagedSession::new(id, &format!("t-{id}"), 1, "/work", "作業");
+        m.browser = browser;
+        d.managed().add(m);
+        d.bind_screen_key(&format!("k-{id}"), id);
+    }
+
+    async fn call(d: &Arc<Daemon>, key: &str, tool: &str, args: Value) -> (bool, String) {
+        let req = json!({ "op": "screen.call", "key": key, "tool": tool, "arguments": args });
+        let r = d.on_control(req).await["result"].clone();
+        let text = r["content"][0]["text"].as_str().unwrap().to_string();
+        (r["isError"] == true, text)
+    }
+
+    // 4rtofl/Gasho.Daemon#430, 9, 10 and 11
+    #[tokio::test]
+    async fn only_a_session_that_was_given_the_browser_tools_may_call_them_and_each_call_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchBrowser"], true);
+        session(&d, "with", true);
+        session(&d, "without", false);
+        // Whatever its server serves, and whatever its caller says of the session.
+        let args = json!({ "url": "http://localhost:1/", "session": "with", "sessionId": "with" });
+        let (error, text) = call(&d, "k-without", "browser_open", args.clone()).await;
+        assert!(error && text.contains("ブラウザーの道具がありません"), "{text}");
+        assert!(
+            call(&d, "with", "browser_open", args)
+                .await
+                .1
+                .contains("見分けられません")
+        );
+        assert_eq!(d.browsers.sessions(), Vec::<String>::new());
+        assert!(last_of(&mut sent, "hook").is_null());
+
+        let (error, text) = call(&d, "k-with", "browser_open", json!({ "url": "file:///etc/passwd" })).await;
+        assert!(error, "{text}");
+        let hook = last_of(&mut sent, "hook")["event"].clone();
+        assert_eq!(
+            (&hook["event"], &hook["sessionId"]),
+            (&json!("Gasho:browser.open"), &json!("with"))
+        );
+        assert!(hook["summary"].as_str().unwrap().contains("できなかった"), "{hook}");
+        let secret = json!({ "text": "himitsu", "url": 1 });
+        call(&d, "k-with", "browser_type", secret).await;
+        let hook = last_of(&mut sent, "hook");
+        assert!(
+            hook["event"]["event"] == "Gasho:browser.type" && !hook.to_string().contains("himitsu"),
+            "{hook}"
+        );
+    }
+
+    // 4rtofl/Gasho.Daemon#430, 3: the question is one of the session's, and answered as they are
+    #[tokio::test]
+    async fn the_question_about_a_site_is_the_sessions_and_its_answer_goes_to_the_tool() {
+        if crate::browser::no_chromium() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        session(&d, "with", true);
+        let calling = d.clone();
+        let done = tokio::spawn(async move {
+            call(
+                &calling,
+                "k-with",
+                "browser_open",
+                json!({ "url": "https://docs.invalid/a?token=1" }),
+            )
+            .await
+        });
+        let mut sessions = [crate::daemon::new_session_for_tests("with", "/work")];
+        sessions[0].status = SessionStatus::Busy;
+        let mut asked = None;
+        for _ in 0..3000 {
+            sessions[0].permission_requests = None;
+            d.with_browsers(&mut sessions);
+            asked = sessions[0].permission_requests.as_ref().map(|q| q[0].clone());
+            if asked.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let asked = asked.expect("nothing was asked");
+        assert_eq!(asked.browser.unwrap().site, "https://docs.invalid");
+        let answer = |id: &str| {
+            json!({ "type": "permission.answer", "requestId": format!("r-{id}"), "sessionId": "with",
+                "permissionId": id, "decision": "deny", "message": "見ないで" })
+        };
+        for id in ["browser-none", asked.id.as_str()] {
+            d.on_hub_message(serde_json::from_value(answer(id)).unwrap());
+        }
+        let (error, text) = done.await.unwrap();
+        assert!(
+            error && text.contains("断りました") && text.contains("見ないで"),
+            "{text}"
+        );
+        let (mut results, mut hook) = (std::collections::HashMap::new(), Value::Null);
+        while results.len() < 2 || hook.is_null() {
+            let m = tokio::time::timeout(Duration::from_secs(10), sent.recv()).await;
+            let m: Value = serde_json::from_str(&m.expect("a result or the record never came").unwrap()).unwrap();
+            if m["type"] == "command.result" {
+                results.insert(m["requestId"].as_str().unwrap().to_string(), m["result"]["ok"] == true);
+            } else if m["type"] == "hook" {
+                hook = m["event"].clone();
+            }
+        }
+        assert_eq!(
+            (results["r-browser-none"], results[&format!("r-{}", asked.id)]),
+            (false, true)
+        );
+        assert!(hook["summary"].as_str().unwrap().ends_with("→ 断られた"), "{hook}");
+        assert!(!hook.to_string().contains("token"), "{hook}");
+    }
 
     #[tokio::test]
     async fn a_view_of_no_session_is_refused_and_the_gasho_server_is_told_of_browsers() {
