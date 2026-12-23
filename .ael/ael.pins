@@ -19,6 +19,30 @@
         }
       }
     },
+    "invariant.browser_asks_before_an_agent_sees_a_site": {
+      "verifier_symbols": {
+        "daemon::src::browser::leave::tests::a_site_is_asked_about_once_and_localhost_never": {
+          "file": "daemon/src/browser/leave/tests.rs",
+          "signature_hash": "3b7e785adbe56482f3564a8a3e46749c5a5c81b1867480d8ddc752d71d1b2d25",
+          "body_hash": "e96e9838f4a136d71008f93a94299429607247d506f9f3af0b9d8c458020cb96"
+        },
+        "daemon::src::browser::tests::agent::a_frame_of_another_site_is_not_read_and_is_covered_and_not_pressed": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "b14ebb0d7790836467dfc74ce515def72e67ed608c40743af25348f31ab39bff",
+          "body_hash": "a4b701c69931eaf42314ddbe5bb22edde6329555d53304b90f1a678c06b471bb"
+        },
+        "daemon::src::browser::tests::agent::a_page_takes_the_agent_to_another_site_only_once_the_person_allows_it": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "a4abb867a52debbb5a8a059f9492aae3eedddb84a6997b14d9754b85403823f3",
+          "body_hash": "12550deced8376227a973a72a209af2f8fc4a3196d875ede8da0fdfb3df8fae2"
+        },
+        "daemon::src::browser::tests::agent::another_site_is_opened_only_once_the_person_allows_it": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "702ef5e81158d6ab5294213abd561574d970c774742b1d3c5ed69aba78a6bbec",
+          "body_hash": "aab1f97f875d58b96d356c1d8ceda0cf100bb68284bfc4830f1bad0a82ba7950"
+        }
+      }
+    },
     "invariant.browser_checks_its_download": {
       "verifier_symbols": {
         "daemon::src::browser::chromium::tests::a_chromium_that_does_not_match_its_hash_is_not_put_in_place": {
@@ -68,6 +92,30 @@
           "file": "daemon/src/browser/tests.rs",
           "signature_hash": "664a9bcacc3b8bb819a64110896a4fb4d6a2c36f0ab5c5e435f56d22ee3fcab5",
           "body_hash": "d5279b5a6c4287550f9467162fce5bd13de228be66cf32d07cab0f46ce183b55"
+        }
+      }
+    },
+    "invariant.browser_records_no_typed_text": {
+      "verifier_symbols": {
+        "daemon::src::browser::keys::tests::a_key_that_types_has_no_name_for_a_record": {
+          "file": "daemon/src/browser/keys/tests.rs",
+          "signature_hash": "fc3f02a0785bc4d62ba3358fb83628ecc906cdef9e0dcbaba8321df4443fa63d",
+          "body_hash": "a6a975891571f57670f579a8f45e2f63e5dc33e4c951f91d9d69d56d3bb0d334"
+        },
+        "daemon::src::browser::tests::agent::a_choice_of_a_select_is_read_and_chosen_without_its_list": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "193820964ab046959668f678123e2316cb9ecf02246ff643b1f7cf3bb8800ff6",
+          "body_hash": "86d5cc22fadedde8ba1c0dde5d68a9f6b552b6768356b1bcce3594ab3bf9d6e8"
+        },
+        "daemon::src::browser::tests::agent::what_the_person_typed_is_read_but_not_a_password": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "93f6a825938d57b194704b1afd1f6dd9f3e8ab791d690dc7e4a544757369d37f",
+          "body_hash": "3fd1af1e6e7c92bf22dc36db8fbd304335bbf22ca940c45b8ddd3de34e3ec9d7"
+        },
+        "daemon::src::hub_client::tests::what_an_agent_gave_a_browser_tool_is_not_sent_on": {
+          "file": "daemon/src/hub_client.rs",
+          "signature_hash": "f6605c5061bba0e232338f6789012bb73105567972eb35ee8b9723919a660121",
+          "body_hash": "03af622bed1bd5bda81d9fa50bbb14fbf649810b4ce768254583ac97558b4468"
         }
       }
     },
