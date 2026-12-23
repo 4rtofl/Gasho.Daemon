@@ -75,6 +75,29 @@ pub fn write_program(file: &Path, text: &str) {
     assert!(sh.wait().unwrap().success(), "{}", file.display());
 }
 
+/// Runs the test `name` of `module` (module_path!()) again, in a process that writes at most `blocks` blocks of a file
+/// (ulimit -f; with 0 it makes files, but writes not one byte): the write past them fails, as on a full disk, or ends
+/// the process with `cut_short` (SIGXFSZ). `folder`, a variable and its value, tells the test that it is that process.
+#[cfg(test)]
+pub fn test_again_with_little_room(
+    module: &str,
+    name: &str,
+    blocks: u32,
+    cut_short: bool,
+    folder: (&str, &Path),
+) -> std::process::Output {
+    let trap = if cut_short { "" } else { "trap '' XFSZ; " };
+    let (_, module) = module.split_once("::").unwrap();
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{trap}ulimit -f {blocks}; exec \"$0\" \"$@\""))
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{name}")])
+        .env(folder.0, folder.1)
+        .output()
+        .unwrap()
+}
+
 /// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
 /// agents' commands started at once go past it now and then; setting it here raises it under a plist written before.
 const OPEN_FILES: libc::rlim_t = 4096;

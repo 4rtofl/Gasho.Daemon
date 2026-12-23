@@ -827,6 +827,88 @@ async fn a_failed_download_or_a_version_that_does_not_start_changes_nothing_and_
     assert_eq!(again.updater.info().installed, Some(vec!["1.15.1".to_string()]));
 }
 
+// 4rtofl/Gasho.Epic#1626: the record was written after `current` was switched, so that an update said to have failed
+// started the new version all the same, without the version to go back to.
+#[tokio::test]
+async fn an_update_whose_record_cannot_be_written_changes_nothing_and_the_next_start_is_of_the_same_version() {
+    let e = setup();
+    let l = &e.layout;
+    installed(l, "1.14.0");
+    installed(l, "1.15.0");
+    switch_to(l, "1.14.0").unwrap();
+    // A folder at the record's place: nothing is written there, nor renamed over it.
+    std::fs::create_dir_all(l.update_file.join("x")).unwrap();
+    let r = updater(
+        l,
+        Opts {
+            version: "1.14.0",
+            ..Opts::default()
+        },
+    );
+    r.updater.load();
+    assert!(r.updater.start("1.15.0").ok);
+    assert_eq!(settled(&r).await, "failed");
+    assert_eq!(current_version(l).as_deref(), Some("1.14.0"));
+    assert_eq!(listing(&l.root), vec!["current", "update.json", "versions"]);
+    assert_eq!(start_on_trial(l, "1.14.0", &|_| {}, 9), None);
+    assert_eq!(current_version(l).as_deref(), Some("1.14.0"));
+}
+
+#[tokio::test]
+async fn an_update_that_cannot_switch_leaves_the_records_of_the_one_before_and_its_trial() {
+    let e = setup();
+    let l = &e.layout;
+    for v in ["1.13.0", "1.14.0", "1.15.0"] {
+        installed(l, v);
+    }
+    switch_to(l, "1.14.0").unwrap();
+    let update = "{\n  \"from\": \"1.13.0\",\n  \"to\": \"1.14.0\",\n  \"at\": 5\n}\n";
+    let trial = "{\n  \"from\": \"1.13.0\",\n  \"to\": \"1.14.0\",\n  \"at\": 5,\n  \"starts\": 1\n}\n";
+    std::fs::write(&l.update_file, update).unwrap();
+    std::fs::write(&l.trial_file, trial).unwrap();
+    // A folder where switch_to makes the link aside.
+    std::fs::create_dir_all(l.root.join(format!("current.{}/x", std::process::id()))).unwrap();
+    let r = updater(
+        l,
+        Opts {
+            version: "1.14.0",
+            ..Opts::default()
+        },
+    );
+    r.updater.load();
+    assert!(r.updater.start("1.15.0").ok);
+    assert_eq!(settled(&r).await, "failed");
+    assert_eq!(current_version(l).as_deref(), Some("1.14.0"));
+    assert_eq!(std::fs::read_to_string(&l.update_file).unwrap(), update);
+    assert_eq!(std::fs::read_to_string(&l.trial_file).unwrap(), trial);
+    assert!(r.updater.on_trial());
+    assert_eq!(last(&r).previous.as_deref(), Some("1.13.0"));
+}
+
+#[test]
+fn a_record_that_cannot_be_written_whole_leaves_the_one_before() {
+    const DIR: &str = "GASHO_TEST_UPDATE_RECORD_DIR";
+    if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+        record_update(&layout_in(&dir), "1.14.0", "1.15.0").unwrap_err();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let l = layout_in(dir.path());
+    record_update(&l, "1.13.0", "1.14.0").unwrap();
+    let before = std::fs::read_to_string(&l.update_file).unwrap();
+    let out = crate::util::test_again_with_little_room(
+        module_path!(),
+        "a_record_that_cannot_be_written_whole_leaves_the_one_before",
+        0,
+        false,
+        (DIR, dir.path()),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&l.update_file).unwrap(), before);
+    assert_eq!(listing(dir.path()), vec!["update.json"]);
+}
+
 #[tokio::test]
 async fn an_update_waits_for_the_inputs_still_to_be_typed_and_gives_up_when_they_stay() {
     let e = setup();

@@ -888,6 +888,67 @@ mod tests {
         assert_eq!(load_credentials(&file).unwrap().name, "");
     }
 
+    // 4rtofl/Gasho.Epic#1626: the registration before was emptied first, and lost when the new one could not be written.
+    #[test]
+    fn a_registration_that_cannot_be_saved_or_is_cut_short_leaves_the_one_before() {
+        use std::os::unix::process::ExitStatusExt;
+        const DIR: &str = "GASHO_TEST_CREDENTIALS_SAVE_DIR";
+        let c = |token: &str| Credentials {
+            server: "http://hub:7740".into(),
+            machine_id: "m1".into(),
+            token: token.into(),
+            name: "ubuntu".into(),
+        };
+        if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+            save_credentials(&dir.join("daemon.json"), &c("after")).unwrap_err();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("daemon.json");
+        let files = || -> Vec<PathBuf> { fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).collect() };
+        save_credentials(&file, &c("before")).unwrap();
+        for (cut_short, code, signal) in [(false, Some(0), None), (true, None, Some(libc::SIGXFSZ))] {
+            let out = crate::util::test_again_with_little_room(
+                module_path!(),
+                "a_registration_that_cannot_be_saved_or_is_cut_short_leaves_the_one_before",
+                0,
+                cut_short,
+                (DIR, dir.path()),
+            );
+            assert_eq!((out.status.code(), out.status.signal()), (code, signal), "{out:?}");
+            assert_eq!(load_credentials(&file).unwrap(), c("before"), "cut short: {cut_short}");
+            if !cut_short {
+                assert_eq!(files().len(), 1);
+            }
+            // What was cut short is its owner's alone from its start.
+            for f in files() {
+                let mode = fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{}", f.display());
+            }
+        }
+        save_credentials(&file, &c("after")).unwrap();
+        assert_eq!(load_credentials(&file).unwrap(), c("after"));
+    }
+
+    #[test]
+    fn a_registration_that_is_a_link_is_saved_in_the_file_it_links_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, kept) = (dir.path().join("daemon.json"), dir.path().join("kept.json"));
+        std::os::unix::fs::symlink("kept.json", &file).unwrap();
+        let c = |token: &str| Credentials {
+            server: "http://hub:7740".into(),
+            machine_id: "m1".into(),
+            token: token.into(),
+            name: "ubuntu".into(),
+        };
+        // Once to a file not there yet, once over it.
+        for token in ["one", "two"] {
+            save_credentials(&file, &c(token)).unwrap();
+            assert!(file.is_symlink());
+            assert_eq!(load_credentials(&kept).unwrap(), c(token));
+        }
+    }
+
     // 4rtofl/Gasho.Daemon#50: the Gasho server moved from 7740 to 7742; started again, the daemon goes to 7742.
     #[test]
     fn the_gasho_servers_new_url_is_kept_with_the_same_token_and_machine() {
