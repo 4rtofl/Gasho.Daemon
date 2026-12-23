@@ -730,6 +730,106 @@ async fn addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_fo
     assert_eq!(bad, [""; 0]);
 }
 
+/// Whether it is the one that is downloaded: it has no code that opens another program.
+fn is_shell(program: &Path) -> bool {
+    program.ends_with("chrome-headless-shell")
+}
+
+/// An xdg-open in `shim` that writes down what it is to open.
+fn noting_xdg_open(shim: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (file, log) = (shim.join("xdg-open"), shim.join("opened"));
+    std::fs::create_dir_all(shim).unwrap();
+    std::fs::write(&file, format!("#!/bin/sh\necho \"$1\" >>'{}'\n", log.display())).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    log
+}
+
+// 6: a script that goes to mailto: is no link, and Chromium asks nobody before it opens the mail program.
+#[tokio::test]
+async fn a_page_that_goes_to_a_mail_address_opens_no_program() {
+    let s = site(&[(
+        "/",
+        "<!doctype html><title>home</title><body style='height: 600px' onclick=\"location.href = 'mailto:a@example.com'; setTimeout(() => document.title = 'stayed', 1500)\">",
+    )]);
+    let home = format!("{}/", s.url);
+    let Some(mut rig) = Rig::new().await else { return };
+    let opened = noting_xdg_open(&rig.dir.path().join("browser/shim"));
+    rig.open("v", "s", Some(home.clone())).await;
+    rig.loaded("v").await;
+    rig.click(50, 50);
+    let shell = is_shell(&program().unwrap());
+    if cfg!(target_os = "macos") && !shell {
+        // Chromium itself refuses, before it looks for a program. What it shows instead can be left.
+        let refused = |s: &State| {
+            let t = s.shown();
+            t.url == "mailto:a@example.com"
+                && t.can_back == Some(true)
+                && t.error
+                    .as_ref()
+                    .is_some_and(|e| (e.kind, e.text.as_str()) == (Kind::Blocked, address::ONLY_WEB))
+        };
+        rig.state("v", "it is refused", refused).await;
+        let tab = rig.states["v"].tab.clone();
+        rig.ask("v", "history", json!({ "tab": tab, "action": "back" }));
+        rig.state("v", "the page again", |s| {
+            s.shown().url == home && s.shown().title == "home" && s.shown().error.is_none()
+        })
+        .await;
+    } else {
+        // It stays, and what is run is the xdg-open of the shim, not the machine's.
+        rig.title("stayed").await;
+        assert_eq!(rig.states["v"].shown().url, home);
+        assert_eq!(opened.exists(), !shell);
+    }
+}
+
+// 6: the setting that stops it where no xdg-open stands between, seen where one tells what is opened.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_setting_keeps_chromium_from_opening_a_mail_program() {
+    let Some(program) = program().filter(|p| !is_shell(p)) else {
+        return;
+    };
+    // By itself, with no click.
+    let s = site(&[(
+        "/",
+        "<!doctype html><script>location.href = 'mailto:a@example.com'</script>",
+    )]);
+    let env = ["PATH", "HOME"]
+        .map(|k| (k.to_string(), std::env::var(k).unwrap()))
+        .into_iter()
+        .collect();
+    for barred in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, shim) = (dir.path().join("data"), dir.path().join("shim"));
+        let opened = noting_xdg_open(&shim);
+        if barred {
+            process::bar_mail(&data).unwrap();
+        }
+        let (chromium, _events) = process::start(&program, &data, &shim, &env).await.unwrap();
+        let page = json!({ "url": format!("{}/", s.url) });
+        chromium.cdp.call(None, "Target.createTarget", page).await.unwrap();
+        let end = Instant::now() + WAIT;
+        loop {
+            assert!(Instant::now() < end, "neither opened nor refused; barred: {barred}");
+            let targets = chromium.cdp.call(None, "Target.getTargets", json!({})).await.unwrap();
+            let refused = targets["targetInfos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["url"] == "mailto:a@example.com");
+            if (barred && refused) || opened.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(opened.exists(), !barred);
+        chromium.end().await;
+    }
+}
+
 // 7, 13
 #[tokio::test]
 async fn a_chromium_that_is_missing_or_does_not_start_is_told_with_the_reason() {
@@ -1017,7 +1117,7 @@ async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
         ),
         (
             "/",
-            "<!doctype html><title>-</title><script>document.title = (document.cookie || 'nobody') + ' ' + (localStorage.who || 'nobody')</script>",
+            "<!doctype html><title>-</title><script>document.title = (document.cookie || 'nobody') + ' ' + (localStorage.who || 'nobody') + ' ' + performance.timeOrigin</script>",
         ),
     ]);
     let Some(mut rig) = Rig::new().await else { return };
@@ -1030,7 +1130,8 @@ async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
         .await;
         let tab = rig.states[view].tab.clone();
         rig.ask(view, "navigate", json!({ "tab": tab, "url": home }));
-        rig.state(view, "logged in", |s| s.shown().title == "who=me me").await;
+        rig.state(view, "logged in", |s| s.shown().title.starts_with("who=me me "))
+            .await;
     }
     rig.ask("v", "data.clear", json!({ "requestId": "d" }));
     let error = rig
@@ -1042,21 +1143,16 @@ async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
     assert_eq!(error, None);
     // The page is read again by itself.
     let s = rig
-        .state("v", "logged out", |s| s.shown().title == "nobody nobody")
+        .state("v", "logged out", |s| s.shown().title.starts_with("nobody nobody "))
         .await;
     assert_eq!((s.tabs.len(), s.shown().url.as_str()), (1, home.as_str()));
+    // The other's, read again, has the title of another load. (That it loads may be over before a state tells it.)
+    let before = rig.states["w"].shown().title.clone();
     let tab = rig.states["w"].tab.clone();
     rig.ask("w", "history", json!({ "tab": tab, "action": "reload" }));
-    let mut blank = false;
-    rig.until("the other session is read again", |m| match m {
-        DaemonToHub::BrowserState { tabs, view, .. } if view == "w" => {
-            blank |= tabs[0].loading.is_some();
-            (blank && tabs[0].loading.is_none() && !tabs[0].title.is_empty()).then(|| tabs[0].title.clone())
-        }
-        _ => None,
-    })
-    .await;
-    assert_eq!(rig.states["w"].shown().title, "who=me me");
+    let again = |s: &State| s.shown().title.contains(' ') && s.shown().title != before;
+    let s = rig.state("w", "the other session is read again", again).await;
+    assert!(s.shown().title.starts_with("who=me me "), "{}", s.shown().title);
 }
 
 // 15
@@ -1400,8 +1496,11 @@ async fn tabs_are_opened_by_links_closed_and_gone_through() {
     let state = rig.state("v", "the window", two).await;
     assert_ne!(state.tab.as_ref(), Some(&one));
     assert_eq!(rig.console().await, [(Level::Error, "bad 1".to_string())]);
-    rig.picture("the window's picture", |p| Some(&p.tab) == state.tab.as_ref())
-        .await;
+    // A page that is still sends one, and it may have come before that state did.
+    if rig.last.as_ref().is_none_or(|p| Some(&p.tab) != state.tab.as_ref()) {
+        rig.picture("the window's picture", |p| Some(&p.tab) == state.tab.as_ref())
+            .await;
+    }
     rig.ask("v", "tab.close", json!({ "tab": state.tab }));
     rig.state("v", "the first again", |s| {
         s.tabs.len() == 1 && s.tab.as_ref() == Some(&one)

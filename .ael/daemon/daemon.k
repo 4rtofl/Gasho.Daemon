@@ -481,9 +481,11 @@ impl.Bind(ref.invariant("browser_opens_only_the_web")) {
     verified_by = [
         impl.symbol("only_http_and_https_are_opened", "daemon/src/browser/address/tests.rs", "http・https のほかのアドレスと、略した書き方を断ることを確かめる。")
         impl.symbol("addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_for", "daemon/src/browser/tests.rs", "本物の Chromium で、file:・chrome:・blob: が、直・リンク・転送・別窓・iframe のどれでも開かないことを確かめる。")
+        impl.symbol("a_page_that_goes_to_a_mail_address_opens_no_program", "daemon/src/browser/tests.rs", "ページのスクリプトが mailto: に移ったとき、Linux では何もしない xdg-open が動き、macOS では Chromium が断ることを確かめる。")
+        impl.symbol("the_setting_keeps_chromium_from_opening_a_mail_program", "daemon/src/browser/tests.rs", "macOS で書く設定で、本物の Chromium が mailto: のプログラムを開かなくなることを、Linux で確かめる。")
     ]
     unverified = [
-        impl.Gap {reason = "mailto: などのリンクが working server のプログラムを開かないことを確かめる試験は無い。Linux では xdg-open を何もしないものに替え、page.js がクリックを止めている。macOS で、ページのスクリプトが自分で移ったときは止まらない。"}
+        impl.Gap {reason = "mailto: のほかのスキームが working server のプログラムを開かないことを確かめる試験は無い。Chromium は確かめの窓を出し、答える人がいないので開かない。管理者が決めた Chrome のポリシーのある Mac で mailto: の設定が効かないことも、試験では見ていない。"}
     ]
 }
 
