@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
-import { type CacheLike, type Env, handle, route, stableVersion } from "../src/install.ts";
+import { type CacheLike, type Env, handle, route } from "../src/install.ts";
 
 const RELEASES = "https://github.com/4rtofl/Gasho.Daemon/releases";
-const STABLE = "https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/stable.json";
-const env: Env = { RELEASES, STABLE };
+const env: Env = { RELEASES };
 const BASE = "https://gasho.4rtofl.org";
 
 /** Answers GitHub's URLs from the files given (404 for the rest), and records the URLs fetched. */
@@ -47,10 +47,9 @@ const unreachable = (async () => {
 	throw new Error("network down");
 }) as typeof fetch;
 
-/** Answers GitHub's URLs from the files given; the rest stop before the answer, or in the middle of the file, until the signal. */
-function stalledGitHub(part: "answer" | "file", files: Record<string, string> = {}) {
-	return (async (url: string, init: RequestInit) => {
-		if (files[url] !== undefined) return new Response(files[url]);
+/** A GitHub that stops before the answer, or in the middle of the file, until the signal. */
+function stalledGitHub(part: "answer" | "file") {
+	return (async (_url: string, init: RequestInit) => {
 		const givenUp = new Promise<never>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
 		if (part === "answer") return givenUp;
 		return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("{")), pull: () => givenUp }));
@@ -260,162 +259,66 @@ test("HEAD answers like GET without the body; other methods are 405", async () =
 });
 
 test("a trailing slash on RELEASES makes no difference", async () => {
-	const res = await handle(get("/daemon/1.0.0/gasho-daemon-linux-x64.tar.gz"), { RELEASES: `${RELEASES}/`, STABLE });
+	const res = await handle(get("/daemon/1.0.0/gasho-daemon-linux-x64.tar.gz"), { RELEASES: `${RELEASES}/` });
 	assert.equal(res.headers.get("Location"), `${RELEASES}/download/daemon-v1.0.0/gasho-daemon-linux-x64.tar.gz`);
 });
 
-// ---- the Stable channel (Gasho.Epic#261) ----
+// ---- /daemon/stable/, kept for what was installed while there was a Stable channel (Gasho.Epic#1017) ----
 
-const INSTALL_SH = '#!/bin/sh\n# install.sh of 1.41.0\nset -eu\nVERSION="1.41.0"\n';
+/** Each /daemon/stable/ path, and the path of the latest release it answers the same as. */
+const STABLE_PATHS: [string, string][] = [
+	["/daemon/stable/install.sh", "/daemon/install.sh"],
+	["/daemon/stable/latest.json", "/daemon/latest.json"],
+];
 
-/** stable.json naming daemon 1.41.0, and the files of that release and of the latest (1.42.0). */
-function stableGitHub(stable: string | number = '{"epic":"abc","daemon":"1.41.0","hub":"1.40.0","web":"1.39.0"}') {
-	return github({
-		[STABLE]: stable,
-		[`${RELEASES}/download/daemon-v1.41.0/install.sh`]: INSTALL_SH,
-		[`${RELEASES}/download/daemon-v1.41.0/manifest.json`]: '{"version":"1.41.0"}',
-		[`${RELEASES}/latest/download/install.sh`]: "#!/bin/sh\necho 1.42.0\n",
-		[`${RELEASES}/latest/download/manifest.json`]: '{"version":"1.42.0"}',
+test("/daemon/stable/* are routed to the latest release, the same as /daemon/*", () => {
+	for (const [stable, latest] of STABLE_PATHS) {
+		assert.notEqual(route(stable, RELEASES), null, stable);
+		assert.deepEqual(route(stable, RELEASES), route(latest, RELEASES), stable);
+	}
+});
+
+test("/daemon/stable/* answer the files of the latest release, the same as /daemon/*", async () => {
+	const { fetcher } = github({
+		[`${RELEASES}/latest/download/install.sh`]: '#!/bin/sh\nVERSION="1.99.0"\n',
+		[`${RELEASES}/latest/download/manifest.json`]: '{"version":"1.99.0"}',
 	});
-}
-
-test("the Stable paths are routed to the release stable.json names", () => {
-	assert.deepEqual(route("/daemon/stable/latest.json", RELEASES), { kind: "stable", file: "manifest.json", type: "application/json" });
-	assert.deepEqual(route("/daemon/stable/install.sh", RELEASES), { kind: "stable", file: "install.sh", type: "text/plain; charset=utf-8" });
-});
-
-test("stable.json's daemon is read only when it is a version", () => {
-	assert.equal(stableVersion('{"epic":"abc","daemon":"1.2.3","hub":"1.2.4","web":"1.2.5"}'), "1.2.3");
-	assert.equal(stableVersion('{"daemon":"1.2.3"}'), "1.2.3");
-	for (const text of ["", "not json", "null", "[]", '"1.2.3"', '{"hub":"1.2.3"}', '{"daemon":"v1.2.3"}', '{"daemon":"1.2"}', '{"daemon":123}']) {
-		assert.equal(stableVersion(text), null, text);
+	for (const [stable, latest] of STABLE_PATHS) {
+		const res = await handle(get(stable), env, { fetcher });
+		const same = await handle(get(latest), env, { fetcher });
+		assert.equal(res.status, 200, stable);
+		assert.deepEqual([...res.headers], [...same.headers], stable);
+		const body = await res.text();
+		assert.match(body, /1\.99\.0/, stable);
+		assert.equal(body, await same.text(), stable);
 	}
 });
 
-test("/daemon/stable/latest.json is the manifest.json of stable.json's version; /daemon/latest.json stays the latest (Beta)", async () => {
-	const gh = stableGitHub();
-	const res = await handle(get("/daemon/stable/latest.json"), env, { fetcher: gh.fetcher });
-	assert.equal(res.status, 200);
-	assert.equal(res.headers.get("Content-Type"), "application/json");
-	assert.equal(res.headers.get("Cache-Control"), "public, max-age=300");
-	assert.equal(await res.text(), '{"version":"1.41.0"}');
-	assert.deepEqual(gh.urls, [STABLE, `${RELEASES}/download/daemon-v1.41.0/manifest.json`]);
-
-	const beta = await handle(get("/daemon/latest.json"), env, { fetcher: gh.fetcher });
-	assert.equal(await beta.text(), '{"version":"1.42.0"}');
-	const betaSh = await handle(get("/daemon/install.sh"), env, { fetcher: gh.fetcher });
-	assert.equal(await betaSh.text(), "#!/bin/sh\necho 1.42.0\n");
+test("/daemon/stable/* ask GitHub for the latest release only, never for stable.json", async () => {
+	const gh = github({
+		[`${RELEASES}/latest/download/install.sh`]: "#!/bin/sh\n",
+		[`${RELEASES}/latest/download/manifest.json`]: "{}",
+	});
+	for (const [stable] of STABLE_PATHS) await handle(get(stable), env, { fetcher: gh.fetcher });
+	assert.deepEqual(gh.urls, [`${RELEASES}/latest/download/install.sh`, `${RELEASES}/latest/download/manifest.json`]);
 });
 
-test("/daemon/stable/install.sh is that release's install.sh as it is, which installs its version", async () => {
-	const gh = stableGitHub();
-	const res = await handle(get("/daemon/stable/install.sh"), env, { fetcher: gh.fetcher });
-	assert.equal(res.status, 200);
-	assert.equal(res.headers.get("Content-Type"), "text/plain; charset=utf-8");
-	assert.equal(await res.text(), INSTALL_SH);
-	assert.deepEqual(gh.urls, [STABLE, `${RELEASES}/download/daemon-v1.41.0/install.sh`]);
-});
-
-test("when stable.json changes, /daemon/stable/latest.json follows once the cache lets it", async () => {
-	const files: Record<string, string> = {
-		[STABLE]: '{"daemon":"1.41.0"}',
-		[`${RELEASES}/download/daemon-v1.41.0/manifest.json`]: '{"version":"1.41.0"}',
-		[`${RELEASES}/download/daemon-v1.42.0/manifest.json`]: '{"version":"1.42.0"}',
-	};
-	const fetcher = (async (url: string) => (files[url] === undefined ? new Response("", { status: 404 }) : new Response(files[url]))) as typeof fetch;
-	const c = memoryCache();
-	const deps = { fetcher, cache: c.cache, waitUntil: c.waitUntil };
-	assert.equal(await (await handle(get("/daemon/stable/latest.json"), env, deps)).text(), '{"version":"1.41.0"}');
-	await c.settled();
-	files[STABLE] = '{"daemon":"1.42.0"}';
-	// Kept in the cache for FOUND_TTL: still the version before.
-	assert.equal(await (await handle(get("/daemon/stable/latest.json"), env, deps)).text(), '{"version":"1.41.0"}');
-	// Once the cache has let it go: the new one.
-	assert.equal(await (await handle(get("/daemon/stable/latest.json"), env, { fetcher })).text(), '{"version":"1.42.0"}');
-});
-
-test("while stable.json is not there, /daemon/stable/* are 404 for a minute", async () => {
-	for (const path of ["/daemon/stable/latest.json", "/daemon/stable/install.sh"]) {
-		const gh = stableGitHub(404);
-		const c = memoryCache();
-		const res = await handle(get(path), env, { fetcher: gh.fetcher, cache: c.cache, waitUntil: c.waitUntil });
-		await c.settled();
-		assert.equal(res.status, 404, path);
-		assert.equal(res.headers.get("Cache-Control"), "public, max-age=60", path);
-		assert.deepEqual(gh.urls, [STABLE], path);
-		assert.equal(c.entries.size, 1);
-	}
-});
-
-test("a stable.json that cannot be read, or names no version of gasho-daemon, is 502 and not cached", async () => {
-	const cases: [string, (string | number)?][] = [
-		["unreadable", 503],
-		["not JSON", "<html>"],
-		["no daemon", '{"hub":"1.2.3"}'],
-		["not a version", '{"daemon":"latest"}'],
+test("when GitHub fails or stalls, /daemon/stable/* are a 302 to the latest release's files on GitHub, not cached", async (t) => {
+	const files: [string, string][] = [
+		["/daemon/stable/install.sh", `${RELEASES}/latest/download/install.sh`],
+		["/daemon/stable/latest.json", `${RELEASES}/latest/download/manifest.json`],
 	];
-	for (const [what, stable] of cases) {
-		const gh = stableGitHub(stable);
-		const c = memoryCache();
-		const logs: string[] = [];
-		const res = await handle(get("/daemon/stable/latest.json"), env, { fetcher: gh.fetcher, cache: c.cache, waitUntil: c.waitUntil }, (s) => logs.push(s));
-		await c.settled();
-		assert.equal(res.status, 502, what);
-		assert.equal(res.headers.get("Cache-Control"), "no-store", what);
-		assert.equal(c.entries.size, 0, what);
-		assert.equal(logs.length, 1, what);
-	}
-	const res = await handle(get("/daemon/stable/latest.json"), env, {
-		fetcher: (async () => {
-			throw new Error("network down");
-		}) as typeof fetch,
-	}, () => undefined);
-	assert.equal(res.status, 502);
-});
-
-test("stable.json is waited for 5 seconds too: then /daemon/stable/* are 502", async (t) => {
 	const waits = noWaiting(t);
-	for (const path of ["/daemon/stable/latest.json", "/daemon/stable/install.sh"]) {
-		for (const part of ["answer", "file"] as const) {
-			const { res, logs, cached } = await ask(path, stalledGitHub(part));
-			assert.equal(res.status, 502, path);
-			assert.equal(cached, 0, path);
-			assert.equal(logs.length, 1, path);
+	for (const [path, url] of files) {
+		for (const fetcher of [github({ [url]: 503 }).fetcher, unreachable, stalledGitHub("answer"), stalledGitHub("file")]) {
+			assertSentToGitHub(await ask(path, fetcher), url, path);
 		}
 	}
-	assert.deepEqual(waits, [5000, 5000, 5000, 5000]);
+	assert.deepEqual([...new Set(waits)], [5000]);
 });
 
-test("when the release stable.json names cannot be fetched, /daemon/stable/* are a 302 to its files on GitHub", async (t) => {
-	const files: [string, string][] = [
-		["/daemon/stable/install.sh", `${RELEASES}/download/daemon-v1.41.0/install.sh`],
-		["/daemon/stable/latest.json", `${RELEASES}/download/daemon-v1.41.0/manifest.json`],
-	];
-	noWaiting(t);
-	const stable = '{"daemon":"1.41.0"}';
-	for (const [path, url] of files) {
-		assertSentToGitHub(await ask(path, github({ [STABLE]: stable, [url]: 503 }).fetcher), url, path);
-		assertSentToGitHub(await ask(path, stalledGitHub("file", { [STABLE]: stable })), url, path);
-	}
-});
-
-test("stable.json naming a version without a release is 404", async () => {
-	const gh = stableGitHub('{"daemon":"9.9.9"}');
-	for (const path of ["/daemon/stable/latest.json", "/daemon/stable/install.sh"]) {
-		const res = await handle(get(path), env, { fetcher: gh.fetcher });
-		assert.equal(res.status, 404, path);
-	}
-});
-
-test("stable.json is read without a token", async () => {
-	let init: RequestInit | undefined;
-	await handle(get("/daemon/stable/latest.json"), env, {
-		fetcher: (async (url: string, i: RequestInit) => {
-			if (url === STABLE) init = i;
-			return new Response(url === STABLE ? '{"daemon":"1.0.0"}' : "{}");
-		}) as typeof fetch,
-	});
-	const headers = init?.headers as Record<string, string>;
-	assert.ok(headers["User-Agent"]);
-	assert.equal(headers.Authorization, undefined);
+test("wrangler.jsonc gives the Worker no stable.json", async () => {
+	const config = await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+	assert.match(config, /"RELEASES":/);
+	assert.doesNotMatch(config, /"STABLE"|stable\.json/);
 });

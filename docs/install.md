@@ -144,7 +144,7 @@ gasho-daemon にチャネルはありません（4rtofl/Gasho.Daemon#343）。�
 
 - 前の版は、Gasho サーバーから受けたチャネル（`release.channel`）を state フォルダーの `release-channel` に残していました。今の版は、それを読まず、起動のときに消します。Gasho サーバーが `release.channel` を送ってきても、読み捨てます
 - Gasho の画面の「更新」（`daemon.update`）と `gasho-daemon update <版>` は、書いた版を入れます（前の版に戻す道のため）。どの版を出すかは、Gasho サーバーと画面が決めます
-- 取り先の `/daemon/stable/install.sh`・`/daemon/stable/latest.json`（[infra/install/README.md](../infra/install/README.md)）は、チャネルを持っていた前の gasho-daemon のために残しています。今の gasho-daemon は読みません
+- 取り先の `/daemon/stable/install.sh`・`/daemon/stable/latest.json`（[infra/install/README.md](../infra/install/README.md)）は、チャネルを持っていた前の gasho-daemon のために残していて、最新のリリースのものを返します（`<取り先>/install.sh`・`<取り先>/latest.json` と同じ）。今の gasho-daemon は読みません
 
 ## 手で TS 版に戻すとき
 
