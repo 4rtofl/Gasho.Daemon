@@ -692,6 +692,20 @@ fn a_text_starting_with_an_exclamation_mark_puts_the_box_in_shell_mode_and_the_b
 }
 
 #[test]
+fn the_box_is_in_shell_mode_when_its_first_line_starts_with_an_exclamation_mark_in_place_of_the_cursor() {
+    for shell in ["! ", "! git status", "↯ ! ls"] {
+        assert!(prompt_in_shell_mode(&screen_with(&[shell])), "{shell}");
+    }
+    assert!(prompt_in_shell_mode(&screen_with(&["! git status", "  --short"])));
+    for text in ["❯ ", "❯  !ls", "❯ !ls", "↯ ❯ 見て"] {
+        assert!(!prompt_in_shell_mode(&screen_with(&[text])), "{text}");
+    }
+    assert!(!prompt_in_shell_mode(&screen_with(&["❯ 見て", "  !ls"])));
+    // No prompt box on the screen.
+    assert!(!prompt_in_shell_mode("! ls"));
+}
+
+#[test]
 fn the_survey_counts_only_right_above_the_prompt_box_and_only_with_its_choices() {
     let survey = screen_with(&["❯ "]).replace(
         "● はい",

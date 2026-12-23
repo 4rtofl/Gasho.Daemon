@@ -40,9 +40,9 @@ use crate::managed::{
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
     idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
-    prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode,
-    question_dialog, resume_question_open, resume_question_shown, screen_lines, status_line, switch_question,
-    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
+    prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds, prompt_in_shell_mode,
+    prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown, screen_lines, status_line,
+    switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
@@ -1535,7 +1535,8 @@ impl Daemon {
             .await
     }
 
-    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone.
+    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone, and an
+    /// automation's text is a message for the agent, whatever it starts with.
     pub async fn input_from(
         self: &Arc<Self>,
         request_id: &str,
@@ -1580,8 +1581,13 @@ impl Daemon {
         if js_len(body) > MAX_INPUT {
             return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
         }
-        // A chat has no shell (4rtofl/Gasho.Epic#208): a text that starts with "!" goes to the model as a message.
-        let shell = (!chat).then(|| shell_input_problem(body, files.len())).flatten();
+        // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
+        // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
+        let automation = from == InputFrom::Automation;
+        let message_only = chat || automation;
+        let shell = (!message_only)
+            .then(|| shell_input_problem(body, files.len()))
+            .flatten();
         if let Some(refused) = refused_command(body).or(shell) {
             return error(refused);
         }
@@ -1590,7 +1596,7 @@ impl Daemon {
         if chat && !files.is_empty() && !reads {
             return error(crate::chat::CANNOT_READ_FILES);
         }
-        let body = if chat {
+        let body = if message_only {
             crate::chat::claude_chat_text(body)
         } else {
             body.to_string()
@@ -1628,6 +1634,7 @@ impl Daemon {
                 ultracode: switches.ultracode,
                 fast: switches.fast,
                 while_busy: plain,
+                as_message: automation,
                 ..QueuedInput::default()
             },
         );
@@ -2087,7 +2094,14 @@ impl Daemon {
                 }
             }
             Ok(self
-                .type_input(terminal, &item.text, item.entered, item.auto, held.map(|h| h.until))
+                .type_text(
+                    terminal,
+                    &item.text,
+                    item.entered,
+                    item.auto,
+                    held.map(|h| h.until),
+                    item.as_message,
+                )
                 .await?)
         }
         .await;
@@ -2122,6 +2136,7 @@ impl Daemon {
             id: item.id.clone(),
             text: item.text.clone(),
             auto: item.auto,
+            as_message: item.as_message,
             while_busy: item.while_busy,
             kept_at: item.kept_at,
             saved_at: item.saved_at,
@@ -2327,7 +2342,25 @@ impl Daemon {
         keep_typed: bool,
         hold_until: Option<Instant>,
     ) -> Result<TypeResult, String> {
+        self.type_text(terminal, text, entered, keep_typed, hold_until, false)
+            .await
+    }
+
+    /// `type_input`; with `as_message` (QueuedInput::as_message), Enter is pressed only while the box takes what it holds
+    /// as a message: a box in shell mode is brought out of it first, and one that is in it once the text is in is
+    /// emptied, and nothing is sent. A box that is collapsed with the text in it does not show its mode: it was seen out
+    /// of shell mode before the paste.
+    async fn type_text(
+        &self,
+        terminal: &str,
+        text: &str,
+        entered: bool,
+        keep_typed: bool,
+        hold_until: Option<Instant>,
+        as_message: bool,
+    ) -> Result<TypeResult, String> {
         let t = &self.l().terminals;
+        let shell = move |s: &Screen| as_message && prompt_in_shell_mode(&s.plain);
         let step = Duration::from_millis(150);
         // A paste shows in the box, and an Enter lets go of it, some 10-20 ms after the key (Claude Code 2.1.328).
         let key_step = Duration::from_millis(50);
@@ -2389,7 +2422,7 @@ impl Daemon {
             if !prompt_holds(&ready, text) {
                 return Ok(TypeResult::Sent);
             }
-            if notice_key(&ready.plain).is_some() || !in_time() {
+            if notice_key(&ready.plain).is_some() || shell(&ready) || !in_time() {
                 return Ok(TypeResult::NotTyped);
             }
             return Ok(enter().await);
@@ -2414,7 +2447,7 @@ impl Daemon {
                 None => return Ok(TypeResult::NotTyped),
             }
         }
-        if typed_in_box(&ready).is_some_and(|b| !b.is_empty()) {
+        if typed_in_box(&ready).is_some_and(|b| !b.is_empty()) || shell(&ready) {
             if keep_typed {
                 return Ok(TypeResult::NotTyped);
             }
@@ -2422,7 +2455,7 @@ impl Daemon {
             if self
                 .wait_screen(
                     terminal,
-                    |s: &Screen| typed_in_box(s).as_deref() == Some(""),
+                    |s: &Screen| typed_in_box(s).as_deref() == Some("") && !shell(s),
                     Duration::from_millis(1500),
                     step,
                 )
@@ -2444,11 +2477,11 @@ impl Daemon {
                 key_step,
             )
             .await
-            .is_none()
+            .is_none_or(|s| shell(&s))
             || !in_time()
         {
             if let Ok(s) = t.screen(terminal).await
-                && typed_in_box(&s).is_some_and(|b| !b.is_empty())
+                && (typed_in_box(&s).is_some_and(|b| !b.is_empty()) || shell(&s))
             {
                 clear(s).await?;
             }
@@ -3769,12 +3802,14 @@ fn launch_model(model: Option<SessionModel>) -> Option<String> {
         .filter(|m| m != "default" && crate::model_catalog::is_value(m))
 }
 
-/// Where an input came from: Gasho's screen (through the Gasho server), or the control socket (`gasho-daemon session
-/// send`, `session launch --prompt`), which a model working in a session can reach too.
+/// Where an input came from: Gasho's screen (through the Gasho server), the control socket (`gasho-daemon session
+/// send`, `session launch --prompt`), which a model working in a session can reach too, or a run of an automation
+/// (daemon/automations.rs), whose text is always a message for the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputFrom {
     Screen,
     Control,
+    Automation,
 }
 
 /// What an input asks to switch first (session.input's `model`, `effort`, `ultracode` and `fast`), and a model of Codex's and
