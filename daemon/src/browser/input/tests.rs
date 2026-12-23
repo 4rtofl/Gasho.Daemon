@@ -1,0 +1,94 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+
+fn input(v: Value) -> BrowserInput {
+    serde_json::from_value(v).unwrap()
+}
+
+fn one(hand: &mut Hand, v: Value) -> Value {
+    let mut c = hand.commands(input(v));
+    assert_eq!(c.len(), 1);
+    c.remove(0).1
+}
+
+#[test]
+fn moves_and_scrolls_in_a_row_become_one_and_nothing_passes_another() {
+    let mut q = VecDeque::new();
+    let mouse = |a: &str, x: i32| input(json!({ "type": "mouse", "action": a, "x": x, "y": 0, "button": "left" }));
+    let wheel = |dy: i32, y: i32| input(json!({ "type": "wheel", "x": 1, "y": y, "dx": 0, "dy": dy }));
+    for i in [
+        mouse("move", 1),
+        mouse("move", 2),
+        mouse("down", 2),
+        mouse("move", 3),
+        mouse("move", 4),
+        mouse("up", 4),
+        wheel(10, 5),
+        wheel(-3, 6),
+        mouse("move", 5),
+        wheel(1, 7),
+    ] {
+        add(&mut q, i);
+    }
+    assert_eq!(
+        Vec::from(q),
+        [
+            mouse("move", 2),
+            mouse("down", 2),
+            mouse("move", 4),
+            mouse("up", 4),
+            wheel(7, 6),
+            mouse("move", 5),
+            wheel(1, 7),
+        ]
+    );
+}
+
+#[test]
+fn the_button_that_is_down_is_told_while_it_drags() {
+    let mut hand = Hand::default();
+    let mouse = |a: &str| json!({ "type": "mouse", "action": a, "x": 5, "y": 6, "button": "left", "clicks": 2 });
+    let down = one(&mut hand, mouse("down"));
+    assert_eq!(
+        (&down["type"], &down["buttons"], &down["clickCount"]),
+        (&json!("mousePressed"), &json!(1), &json!(2))
+    );
+    let moved = one(&mut hand, json!({ "type": "mouse", "action": "move", "x": 7, "y": 8 }));
+    assert_eq!((&moved["button"], &moved["buttons"]), (&json!("left"), &json!(1)));
+    assert_eq!(one(&mut hand, mouse("up"))["buttons"], 0);
+    let left = one(&mut hand, mouse("leave"));
+    assert_eq!((&left["x"], &left["button"]), (&json!(-1.0), &json!("none")));
+}
+
+#[test]
+fn keys_are_told_as_a_keyboard_tells_them() {
+    let mut hand = Hand::default();
+    let mut key = |key: &str, code: &str, text: Option<&str>, held: &[&str]| {
+        let mut v = json!({ "type": "key", "action": "down", "key": key, "code": code, "modifiers": held });
+        if let Some(t) = text {
+            v["text"] = t.into();
+        }
+        hand.commands(input(v))
+    };
+    let a = key("A", "KeyA", Some("A"), &["shift"]).remove(0).1;
+    assert_eq!(
+        (&a["type"], &a["text"], &a["windowsVirtualKeyCode"], &a["modifiers"]),
+        (&json!("keyDown"), &json!("A"), &json!(65), &json!(8))
+    );
+    let left = key("ArrowLeft", "ArrowLeft", None, &[]).remove(0).1;
+    assert_eq!(
+        (&left["type"], &left["windowsVirtualKeyCode"], &left["location"]),
+        (&json!("rawKeyDown"), &json!(37), &json!(0))
+    );
+    assert_eq!(key("Enter", "Enter", None, &[])[0].1["text"], "\r");
+    assert_eq!(key("Shift", "ShiftRight", None, &["shift"])[0].1["location"], 2);
+    assert_eq!(key("5", "Numpad5", Some("5"), &[])[0].1["windowsVirtualKeyCode"], 101);
+    assert_eq!(key("F5", "F5", None, &[])[0].1["windowsVirtualKeyCode"], 116);
+    assert_eq!(key("a", "KeyA", None, &["meta"])[0].1["commands"], json!(["selectAll"]));
+    assert_eq!(key("v", "KeyV", None, &["meta"])[0].1.get("commands"), None);
+    let long = key("x", "KeyX", Some("👨‍👩‍👧"), &[]);
+    assert_eq!((long.len(), long[1].0), (2, "Input.insertText"));
+}

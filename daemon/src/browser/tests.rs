@@ -1,0 +1,1114 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The browsers with a real Chromium, as an app uses them: messages in, messages out. The numbers are those of the
+// conditions of 4rtofl/Gasho.Daemon#429. In CI the machine must have a Chromium; elsewhere, without one, the tests that
+// need it say so and pass.
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::sync::atomic::AtomicUsize;
+
+use gasho_protocol::{
+    BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind, BrowserPort,
+    BrowserStatus as Status, BrowserTab,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::*;
+
+/// How long anything may take on a busy machine.
+const WAIT: Duration = Duration::from_secs(60);
+/// How long nothing is to come.
+const QUIET: Duration = Duration::from_millis(1200);
+
+/// A web server on this machine. Each path gives a page or a redirect; what was asked for is kept.
+struct Site {
+    url: String,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+fn site(pages: &[(&str, &str)]) -> Site {
+    let pages: HashMap<String, String> = pages.iter().map(|(p, b)| (p.to_string(), b.to_string())).collect();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for c in listener.incoming().flatten() {
+            let (pages, seen) = (pages.clone(), seen.clone());
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(&c).lines().map_while(Result::ok);
+                let Some(first) = lines.next() else { return };
+                let _ = lines.by_ref().take_while(|l| !l.is_empty()).count();
+                let path = first.split(' ').nth(1).unwrap_or("/").to_string();
+                let page = pages.get(&path);
+                seen.lock().unwrap().push(path);
+                let head = match page.and_then(|b| b.strip_prefix("-> ")) {
+                    Some(to) => format!("302 Found\r\nlocation: {to}"),
+                    None if page.is_some() => "200 OK\r\ncontent-type: text/html; charset=utf-8".into(),
+                    None => "404 Not Found\r\ncontent-type: text/plain".into(),
+                };
+                let body = page.map_or("", String::as_str);
+                let length = body.len();
+                let _ = write!(
+                    &c,
+                    "HTTP/1.1 {head}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+                );
+            });
+        }
+    });
+    Site { url, asked }
+}
+
+/// The Chromium of this machine; None, outside CI, when there is none.
+fn program() -> Option<PathBuf> {
+    let found = chromium::find(Path::new("/nonexistent"));
+    if found.is_none() {
+        assert!(std::env::var_os("CI").is_none(), "CI has no Chromium to test with");
+        eprintln!("skipped: no Chromium on this machine");
+    }
+    found
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Picture {
+    tab: String,
+    seq: i64,
+    size: (i64, i64),
+    css: (f64, f64),
+    marks: Option<Vec<BrowserMarkRect>>,
+    data: String,
+}
+
+#[derive(Clone, Debug)]
+struct State {
+    status: Status,
+    tabs: Vec<BrowserTab>,
+    tab: Option<String>,
+    error: Option<String>,
+}
+
+impl State {
+    /// The tab the view shows.
+    fn shown(&self) -> &BrowserTab {
+        self.tabs.iter().find(|t| Some(&t.id) == self.tab.as_ref()).unwrap()
+    }
+}
+
+/// The browsers, and an app that opens views on them. It acknowledges each picture unless told not to.
+struct Rig {
+    browsers: Browsers,
+    got: UnboundedReceiver<DaemonToHub>,
+    acks: bool,
+    /// The last state of each view.
+    states: HashMap<String, State>,
+    /// Every address any tab ever had.
+    addresses: Vec<String>,
+    find: Arc<Mutex<Option<PathBuf>>>,
+    dir: tempfile::TempDir,
+    _permit: Option<tokio::sync::SemaphorePermit<'static>>,
+}
+
+impl Rig {
+    fn over(program: Option<PathBuf>, download: Option<Download>) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, got) = mpsc::unbounded_channel();
+        let find = Arc::new(Mutex::new(program));
+        let (found, wanted) = (find.clone(), download.clone());
+        let source = Source {
+            find: Box::new(move |dir| {
+                let named = found.lock().unwrap().clone();
+                named.or_else(|| chromium::downloaded(dir, wanted.as_ref()?))
+            }),
+            download,
+        };
+        let env = std::env::vars()
+            .filter(|(k, _)| ["PATH", "HOME", "TMPDIR", "LANG"].contains(&k.as_str()))
+            .collect();
+        let browsers = Browsers::with(
+            dir.path().join("browser"),
+            env,
+            source,
+            Arc::new(move |m| {
+                let _ = tx.send(m);
+            }),
+            Arc::new(|| 0),
+            Arc::new(|| {}),
+        );
+        Rig {
+            browsers,
+            got,
+            acks: true,
+            states: HashMap::new(),
+            addresses: Vec::new(),
+            find,
+            dir,
+            _permit: None,
+        }
+    }
+
+    /// With this machine's Chromium. A few run at a time.
+    async fn new() -> Option<Rig> {
+        static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+        let mut rig = Rig::over(Some(program()?), None);
+        rig._permit = RUNNING.acquire().await.ok();
+        Some(rig)
+    }
+
+    /// Opens the view `v` of the session `s` at `url`, 800 by 600, and waits until the page has come.
+    async fn page(url: String) -> Option<Rig> {
+        let mut rig = Rig::new().await?;
+        rig.open("v", "s", Some(url)).await;
+        rig.loaded("v").await;
+        Some(rig)
+    }
+
+    fn message(&self, v: Value) {
+        let m: HubToDaemon = serde_json::from_value(v).unwrap();
+        assert_eq!(self.browsers.on_message(m), None);
+    }
+
+    /// A message `browser.<kind>` of the view, with `more`.
+    fn ask(&self, view: &str, kind: &str, more: Value) {
+        let mut m = json!({ "type": format!("browser.{kind}"), "view": view });
+        for (k, v) in more.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        self.message(m);
+    }
+
+    fn input(&self, view: &str, input: Value) {
+        let tab = self.states[view].tab.clone();
+        self.ask(view, "input", json!({ "tab": tab, "input": input }));
+    }
+
+    fn click(&self, x: i32, y: i32) {
+        for action in ["move", "down", "up"] {
+            self.input(
+                "v",
+                json!({ "type": "mouse", "action": action, "x": x, "y": y, "button": "left" }),
+            );
+        }
+    }
+
+    fn key(&self, key: &str, code: &str, text: Option<&str>, modifiers: &[&str]) {
+        let mut down = json!({ "type": "key", "action": "down", "key": key, "code": code, "modifiers": modifiers });
+        if let Some(t) = text {
+            down["text"] = t.into();
+        }
+        self.input("v", down);
+        self.input("v", json!({ "type": "key", "action": "up", "key": key, "code": code }));
+    }
+
+    /// The first message, of those from now on, that `f` takes.
+    async fn until<T>(&mut self, what: &str, mut f: impl FnMut(&DaemonToHub) -> Option<T>) -> T {
+        let end = Instant::now() + WAIT;
+        loop {
+            let m = tokio::time::timeout_at(end, self.got.recv()).await;
+            let m = m
+                .unwrap_or_else(|_| panic!("never came: {what}; the states: {:?}", self.states))
+                .unwrap();
+            self.note(&m);
+            if let Some(found) = f(&m) {
+                return found;
+            }
+        }
+    }
+
+    fn note(&mut self, m: &DaemonToHub) {
+        match m {
+            DaemonToHub::BrowserFrame { seq, view, .. } if self.acks => {
+                self.ask(view, "frame.ack", json!({ "seq": seq.0 }));
+            }
+            DaemonToHub::BrowserState {
+                error,
+                status,
+                tab,
+                tabs,
+                view,
+                ..
+            } => {
+                self.addresses.extend(tabs.iter().map(|t| t.url.clone()));
+                let state = State {
+                    status: *status,
+                    tabs: tabs.clone(),
+                    tab: tab.clone(),
+                    error: error.clone(),
+                };
+                self.states.insert(view.clone(), state);
+            }
+            _ => {}
+        }
+    }
+
+    async fn open(&mut self, view: &str, session: &str, url: Option<String>) {
+        self.browsers.open(view.into(), session, (800, 600, 1.0), url);
+        let error = self
+            .until("browser.opened", |m| match m {
+                DaemonToHub::BrowserOpened { error, view: v, .. } if v == view => Some(error.clone()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(error, None);
+    }
+
+    /// Waits for a state of the view that `f` takes; the last one counts.
+    async fn state(&mut self, view: &str, what: &str, f: impl Fn(&State) -> bool) -> State {
+        if let Some(s) = self.states.get(view).filter(|s| f(s)) {
+            return s.clone();
+        }
+        let view = view.to_string();
+        let end = Instant::now() + WAIT;
+        loop {
+            let m = tokio::time::timeout_at(end, self.got.recv()).await;
+            let m = m
+                .unwrap_or_else(|_| panic!("never came: {what}; the states: {:?}", self.states))
+                .unwrap();
+            self.note(&m);
+            if let Some(s) = self.states.get(&view).filter(|s| f(s)) {
+                return s.clone();
+            }
+        }
+    }
+
+    async fn title(&mut self, title: &str) {
+        self.state("v", title, |s| s.shown().title == title).await;
+    }
+
+    async fn loaded(&mut self, view: &str) {
+        let there = |s: &State| {
+            let t = s.shown();
+            s.status == Status::Ready && t.loading.is_none() && !t.title.is_empty()
+        };
+        self.state(view, "the page", there).await;
+    }
+
+    async fn picture(&mut self, what: &str, f: impl Fn(&Picture) -> bool) -> Picture {
+        self.until(what, |m| picture_of("v", m).filter(|p| f(p))).await
+    }
+
+    /// The pictures of the view that come until none has for a while.
+    async fn settle(&mut self) -> Vec<Picture> {
+        let mut out = Vec::new();
+        while let Ok(Some(m)) = tokio::time::timeout(QUIET, self.got.recv()).await {
+            self.note(&m);
+            out.extend(picture_of("v", &m));
+        }
+        out
+    }
+
+    async fn element(&mut self, x: i32, y: i32) -> BrowserElement {
+        let tab = self.states["v"].tab.clone();
+        self.ask(
+            "v",
+            "element.get",
+            json!({ "requestId": "e", "tab": tab, "x": x, "y": y }),
+        );
+        self.until("browser.element", |m| match m {
+            DaemonToHub::BrowserElement { element, error, .. } => {
+                assert_eq!(*error, None);
+                Some(element.clone())
+            }
+            _ => None,
+        })
+        .await
+        .expect("no element")
+    }
+
+    async fn selection(&mut self) -> (String, bool) {
+        let tab = self.states["v"].tab.clone();
+        self.ask("v", "selection.get", json!({ "requestId": "s", "tab": tab }));
+        self.until("browser.selection", |m| match m {
+            DaemonToHub::BrowserSelection {
+                error, text, truncated, ..
+            } => {
+                assert_eq!(*error, None);
+                Some((text.clone(), truncated.is_some()))
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    async fn console(&mut self) -> Vec<(Level, String)> {
+        let tab = self.states["v"].tab.clone();
+        self.ask("v", "console.get", json!({ "requestId": "c", "tab": tab }));
+        self.until("browser.console", |m| match m {
+            DaemonToHub::BrowserConsole { entries, .. } => {
+                Some(entries.iter().map(|e| (e.level, e.text.clone())).collect())
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    /// The process group of the session's Chromium.
+    fn group(&self, session: &str) -> i32 {
+        let key = self.browsers.sessions.lock().unwrap()[session].key.unwrap();
+        self.browsers.ctx.slots.lock().unwrap()[&key].group.unwrap()
+    }
+
+    fn folder(&self, session: &str) -> PathBuf {
+        self.browsers.sessions.lock().unwrap()[session].folder.clone()
+    }
+}
+
+fn picture_of(of: &str, m: &DaemonToHub) -> Option<Picture> {
+    match m {
+        DaemonToHub::BrowserFrame {
+            css_height,
+            css_width,
+            data,
+            height,
+            marks,
+            seq,
+            tab,
+            view,
+            width,
+            ..
+        } if view == of => Some(Picture {
+            tab: tab.clone(),
+            seq: seq.0,
+            size: (width.0, height.0),
+            css: (*css_width, *css_height),
+            marks: marks.clone(),
+            data: data.clone(),
+        }),
+        _ => None,
+    }
+}
+
+fn runs(group: i32) -> bool {
+    // SAFETY: only asks.
+    unsafe { libc::kill(-group, 0) == 0 }
+}
+
+/// A page whose button and field are at places the tests know.
+const FORM: &str = r#"<!doctype html><title>form</title><style>* { margin: 0 } .at { position: absolute; left: 10px; width: 200px; height: 40px }</style>
+<button class="at go" style="top: 10px" onclick="document.title = 'clicked'; document.body.style.background = 'red'">Go on</button>
+<input class="at" style="top: 100px" aria-label="Name" oninput="document.title = 'typed ' + this.value">
+<input class="at" style="top: 200px" type="password" value="hunter2">
+<p class="at" style="top: 300px">hello 世界</p>"#;
+
+// 1
+#[tokio::test]
+async fn a_page_is_shown_and_changes_as_it_is_clicked_and_typed_in() {
+    let s = site(&[("/", FORM)]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let shown = rig.states["v"].shown().clone();
+    assert_eq!((shown.url, shown.title.as_str()), (format!("{}/", s.url), "form"));
+    rig.ask("v", "show", json!({ "shown": true }));
+    let before = rig.settle().await.pop().expect("no picture of the page");
+    rig.click(50, 20);
+    rig.title("clicked").await;
+    let after = rig.settle().await.pop().expect("no picture of the change");
+    assert!(after.seq > before.seq && after.data != before.data);
+
+    rig.click(50, 120);
+    rig.key("a", "KeyA", Some("a"), &[]);
+    rig.title("typed a").await;
+    // A composition, replaced as it goes and then settled, between two keys.
+    rig.input(
+        "v",
+        json!({ "type": "compose", "text": "にほ", "selectionStart": 2, "selectionEnd": 2 }),
+    );
+    rig.title("typed aにほ").await;
+    rig.input("v", json!({ "type": "text", "text": "日本" }));
+    rig.key("b", "KeyB", Some("b"), &[]);
+    rig.title("typed a日本b").await;
+    // One that is given up leaves nothing.
+    rig.input(
+        "v",
+        json!({ "type": "compose", "text": "ご", "selectionStart": 1, "selectionEnd": 1 }),
+    );
+    rig.input(
+        "v",
+        json!({ "type": "compose", "text": "", "selectionStart": 0, "selectionEnd": 0 }),
+    );
+    rig.key("Backspace", "Backspace", None, &[]);
+    rig.title("typed a日本").await;
+    let logged = crate::util::LOGGED.lock().unwrap().join("\n");
+    assert!(!logged.contains("日本b") && !logged.contains(&s.url));
+}
+
+/// Changes many times a second for `ms` milliseconds; the title then says so.
+fn moving(ms: u32) -> String {
+    format!(
+        r#"<!doctype html><title>moving</title><h1 id="n">0</h1><script>
+        const from = performance.now(); let i = 0;
+        const step = () => {{ n.textContent = ++i;
+            if (performance.now() - from < {ms}) requestAnimationFrame(step); else document.title = "still"; }};
+        requestAnimationFrame(step);</script>"#
+    )
+}
+
+// 2
+#[tokio::test]
+async fn nothing_is_sent_while_nobody_watches_nor_while_nothing_changes() {
+    let s = site(&[("/", &moving(3_600_000)), ("/still", FORM)]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    for _ in 0..5 {
+        rig.picture("a moving page", |_| true).await;
+    }
+    rig.ask("v", "show", json!({ "shown": false }));
+    // Those on their way.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(m) = rig.got.try_recv() {
+        rig.note(&m);
+    }
+    assert_eq!(rig.settle().await, []);
+
+    let tab = rig.states["v"].tab.clone();
+    rig.ask(
+        "v",
+        "navigate",
+        json!({ "tab": tab, "url": format!("{}/still", s.url) }),
+    );
+    rig.title("form").await;
+    assert_eq!(rig.settle().await, []);
+    // Shown again: one picture, though the page did not change, and then nothing.
+    rig.ask("v", "show", json!({ "shown": true }));
+    assert!(!rig.settle().await.is_empty());
+    assert_eq!(rig.settle().await, []);
+    rig.ask("v", "show", json!({ "shown": true }));
+    assert_eq!(rig.settle().await.len(), 1);
+    // Closed: nothing more, not even the state.
+    rig.ask("v", "close", json!({}));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while rig.got.try_recv().is_ok() {}
+    assert!(tokio::time::timeout(QUIET, rig.got.recv()).await.is_err());
+}
+
+// 3
+#[tokio::test]
+async fn late_acknowledgements_thin_the_pictures_and_the_last_one_arrives() {
+    let s = site(&[("/", &moving(2500))]);
+    let Some(mut rig) = Rig::new().await else { return };
+    rig.acks = false;
+    rig.open("v", "s", Some(format!("{}/", s.url))).await;
+    let mut pictures = Vec::new();
+    // The page changes some hundred times; three pictures are sent.
+    let title = rig.states.get("v").map(|s| s.shown().title.clone());
+    assert_ne!(title.as_deref(), Some("still"));
+    let end = Instant::now() + WAIT;
+    while rig.states.get("v").is_none_or(|s| s.shown().title != "still") {
+        let m = tokio::time::timeout_at(end, rig.got.recv()).await.unwrap().unwrap();
+        rig.note(&m);
+        pictures.extend(picture_of("v", &m));
+    }
+    pictures.extend(rig.settle().await);
+    let seqs: Vec<i64> = pictures.iter().map(|p| p.seq).collect();
+    assert_eq!(seqs, [1, 2, 3]);
+    // Acknowledged at last: the page as it is now comes, once.
+    rig.ask("v", "frame.ack", json!({ "seq": 3 }));
+    let last = rig.settle().await;
+    assert_eq!(last.len(), 1);
+    assert_ne!(last[0].data, pictures[2].data);
+    rig.ask("v", "show", json!({ "shown": true }));
+    let again = rig.settle().await;
+    assert_eq!((again.len(), &again[0].data), (1, &last[0].data));
+}
+
+// 4
+#[tokio::test]
+async fn the_picture_has_the_size_and_the_fineness_asked_for() {
+    let s = site(&[("/", FORM)]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    for (width, height, scale, size) in [
+        (800, 600, 1.0, (800, 600)),
+        (500, 700, 2.0, (1000, 1400)),
+        (500, 700, 1.0, (500, 700)),
+        (390, 844, 2.0, (780, 1688)),
+        // No finer than twice.
+        (400, 300, 3.0, (800, 600)),
+    ] {
+        rig.ask(
+            "v",
+            "resize",
+            json!({ "width": width, "height": height, "scale": scale }),
+        );
+        let near = |a: i64, b: i64| (a - b).abs() <= 1;
+        rig.picture(&format!("{width} by {height} at {scale}"), |p| {
+            near(p.size.0, size.0) && near(p.size.1, size.1) && p.css == (f64::from(width), f64::from(height))
+        })
+        .await;
+    }
+    // Two views of one tab: the one that looked last has its size, and both get that picture.
+    let tab = rig.states["v"].tab.clone();
+    rig.browsers.open("w".into(), "s", (640, 480, 1.0), None);
+    let mut seen = Vec::new();
+    rig.until("the new size in both views", |m| {
+        for view in ["v", "w"] {
+            if picture_of(view, m).is_some_and(|p| p.css == (640.0, 480.0)) && !seen.contains(&view) {
+                seen.push(view);
+            }
+        }
+        (seen.len() == 2).then_some(())
+    })
+    .await;
+    assert_eq!(rig.states["w"].tab, tab);
+}
+
+// 5
+#[tokio::test]
+async fn the_element_at_a_place_is_told_by_its_name_and_its_rectangle() {
+    let s = site(&[
+        ("/", FORM),
+        (
+            "/deep",
+            r#"<!doctype html><title>deep</title><style>* { margin: 0; border: 0 }</style>
+            <iframe src="/" style="position: absolute; left: 100px; top: 50px; width: 400px; height: 300px"></iframe>"#,
+        ),
+    ]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let e = rig.element(50, 20).await;
+    assert_eq!((e.label.as_str(), e.name.as_deref()), ("button.at", Some("Go on")));
+    assert_eq!((e.role.as_deref(), e.selector.len()), (Some("button"), 1));
+    assert_eq!(
+        (e.rect.x, e.rect.y, e.rect.width, e.rect.height),
+        (10.0, 10.0, 200.0, 40.0)
+    );
+    assert_eq!(e.url, format!("{}/", s.url));
+    assert_eq!(rig.element(50, 120).await.name.as_deref(), Some("Name"));
+    // Nothing of what is in a password's field.
+    let secret = format!("{:?}", rig.element(50, 220).await);
+    assert!(!secret.contains("hunter2"), "{secret}");
+    // It was only looked at.
+    assert_eq!(rig.states["v"].shown().title, "form");
+
+    let tab = rig.states["v"].tab.clone();
+    rig.ask("v", "navigate", json!({ "tab": tab, "url": format!("{}/deep", s.url) }));
+    rig.title("deep").await;
+    rig.loaded("v").await;
+    let e = rig.element(150, 80).await;
+    assert_eq!((e.name.as_deref(), e.selector.len()), (Some("Go on"), 2));
+    assert_eq!((e.rect.x, e.rect.y), (110.0, 60.0));
+}
+
+// 6
+#[tokio::test]
+async fn addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_for() {
+    let s = site(&[
+        (
+            "/",
+            r#"<!doctype html><title>links</title><style>* { margin: 0 } a { position: absolute; display: block; left: 0; width: 200px; height: 40px }</style>
+            <a style="top: 0" href="file:///etc/hosts">file</a>
+            <a style="top: 50px" href="chrome://version/">chrome</a>
+            <a style="top: 100px" href="file:///etc/hosts" target="_blank">window</a>
+            <a style="top: 150px" href="/to-file">redirect</a>
+            <a style="top: 200px" href="/blob">blob</a>
+            <a style="top: 250px" href="javascript:void(document.title = 'here')">script</a>"#,
+        ),
+        ("/to-file", "-> file:///etc/hosts"),
+        ("/to-chrome", "-> chrome://version/"),
+        (
+            "/blob",
+            r#"<!doctype html><title>blob</title><script>location.href = URL.createObjectURL(new Blob(["<title>in a blob</title>"], { type: "text/html" }))</script>"#,
+        ),
+        (
+            "/frames",
+            r#"<!doctype html><title>frames</title><iframe src="file:///etc/hosts"></iframe><iframe src="/to-file"></iframe>"#,
+        ),
+    ]);
+    let home = format!("{}/", s.url);
+    let Some(mut rig) = Rig::page(home.clone()).await else {
+        return;
+    };
+    let tab = rig.states["v"].tab.clone().unwrap();
+    // Directly.
+    for url in [
+        "file:///etc/hosts",
+        "chrome://version/",
+        "about:blank",
+        "data:text/html,x",
+    ] {
+        rig.ask("v", "navigate", json!({ "tab": tab, "url": url }));
+        let refused = |m: &DaemonToHub| match m {
+            DaemonToHub::BrowserRefused { error, message, .. } => Some((message.clone(), error.clone())),
+            _ => None,
+        };
+        let (message, error) = rig.until(url, refused).await;
+        assert_eq!(
+            (message.as_str(), error.as_str()),
+            ("browser.navigate", address::ONLY_WEB)
+        );
+    }
+    // By links that Chromium refuses: the page stays, and still works.
+    for y in [20, 70, 120] {
+        rig.click(50, y);
+    }
+    rig.click(50, 270);
+    rig.title("here").await;
+    rig.settle().await;
+    let at = rig.states["v"].tabs.iter().find(|t| t.id == tab).unwrap().url.clone();
+    assert_eq!(at, home);
+    rig.ask("v", "tab.select", json!({ "tab": tab }));
+    // By redirects.
+    for path in ["/to-file", "/to-chrome"] {
+        let url = format!("{}{path}", s.url);
+        rig.ask("v", "navigate", json!({ "tab": tab, "url": url }));
+        let blocked =
+            |s: &State| s.shown().url == url && s.shown().error.as_ref().is_some_and(|e| e.kind == Kind::Blocked);
+        rig.state("v", path, blocked).await;
+    }
+    // By a page that goes there itself.
+    rig.ask("v", "navigate", json!({ "tab": tab, "url": format!("{}/blob", s.url) }));
+    let left =
+        |s: &State| s.shown().url.is_empty() && s.shown().error.as_ref().is_some_and(|e| e.kind == Kind::Blocked);
+    rig.state("v", "the page of a blob is left", left).await;
+    // In frames: the page is shown without them.
+    rig.ask(
+        "v",
+        "navigate",
+        json!({ "tab": tab, "url": format!("{}/frames", s.url) }),
+    );
+    rig.title("frames").await;
+    rig.settle().await;
+    let bad: Vec<_> = rig
+        .addresses
+        .iter()
+        .filter(|a| !a.is_empty() && !a.starts_with(&s.url))
+        .collect();
+    assert_eq!(bad, [""; 0]);
+}
+
+// 7, 13
+#[tokio::test]
+async fn a_chromium_that_is_missing_or_does_not_start_is_told_with_the_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = Rig::over(None, None);
+    rig.open("v", "s", Some("http://localhost:9/".into())).await;
+    let s = rig.state("v", "missing", |s| s.status == Status::Missing).await;
+    assert!(s.error.is_some());
+    assert_eq!(s.shown().url, "http://localhost:9/");
+    assert_eq!(rig.browsers.info("s"), None);
+    // The ports are told all the same.
+    rig.ask("v", "ports.get", json!({ "requestId": "p" }));
+    let ports: Vec<BrowserPort> = rig
+        .until("browser.ports", |m| match m {
+            DaemonToHub::BrowserPorts { error: None, ports, .. } => Some(ports.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(ports.len() <= 100);
+
+    let broken = rig.dir.path().join("broken");
+    std::fs::write(&broken, "#!/bin/sh\necho 'it is broken' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    *rig.find.lock().unwrap() = Some(broken);
+    rig.ask("v", "close", json!({}));
+    rig.open("v", "s", None).await;
+    let s = rig.state("v", "failed", |s| s.status == Status::Failed).await;
+    assert!(s.error.unwrap().contains("it is broken"));
+}
+
+// 7
+#[tokio::test]
+async fn a_chromium_that_ends_is_told_and_opened_again_where_it_was() {
+    let s = site(&[("/", FORM)]);
+    let url = format!("{}/", s.url);
+    let Some(mut rig) = Rig::page(url.clone()).await else {
+        return;
+    };
+    assert_eq!(rig.browsers.info("s").map(|b| b.tabs), Some(Int(1)));
+    let group = rig.group("s");
+    // SAFETY: the group is this test's Chromium.
+    unsafe { libc::kill(-group, libc::SIGKILL) };
+    let ended = rig.state("v", "failed", |s| s.status == Status::Failed).await;
+    assert!(ended.error.is_some());
+    assert_eq!(ended.shown().url, url);
+    rig.ask("v", "close", json!({}));
+    rig.states.clear();
+    rig.open("v", "s", None).await;
+    rig.loaded("v").await;
+    assert_eq!(
+        (rig.states["v"].tabs.len(), rig.states["v"].shown().url.as_str()),
+        (1, url.as_str())
+    );
+    rig.ask("v", "show", json!({ "shown": true }));
+    rig.picture("the page again", |_| true).await;
+    assert_ne!(rig.group("s"), group);
+}
+
+// 8 (with chromium/tests.rs)
+#[tokio::test]
+async fn a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches() {
+    let program = b"#!/bin/sh\necho 'it ran' >&2\nexit 1\n";
+    let zip = chromium::tests::zip_of(&[("shell/chrome-headless-shell", 0o100_755, program)]);
+    let (_server, good) = chromium::tests::served(&zip);
+    let mut other = good.clone();
+    other.asset.sha256 = "0".repeat(64);
+    for (download, status) in [(other, Status::Missing), (good, Status::Failed)] {
+        let mut rig = Rig::over(None, Some(download));
+        rig.open("v", "s", None).await;
+        // Nothing is downloaded unasked.
+        let s = rig.state("v", "missing", |s| s.status == Status::Missing).await;
+        assert_eq!(s.error, None);
+        assert!(!rig.dir.path().join("browser/chromium").exists());
+        rig.ask("v", "install", json!({}));
+        rig.state("v", "installing", |s| s.status == Status::Installing).await;
+        let s = rig.state("v", "installed or not", |s| s.status == status).await;
+        let e = s.error.unwrap();
+        assert!(
+            e.contains(if status == Status::Failed { "it ran" } else { "SHA-256" }),
+            "{e}"
+        );
+    }
+}
+
+// 9
+#[tokio::test]
+async fn a_session_that_is_over_takes_its_chromium_and_its_data_with_it() {
+    let s = site(&[("/", FORM)]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let (group, folder) = (rig.group("s"), rig.folder("s"));
+    assert!(runs(group) && folder.join("data").is_dir());
+    rig.browsers.rekey("s", "t");
+    assert_eq!(rig.browsers.sessions(), ["t"]);
+    rig.browsers.remove("t").await;
+    assert!(!runs(group) && !folder.exists());
+    rig.until("browser.closed", |m| {
+        matches!(m, DaemonToHub::BrowserClosed { .. }).then_some(())
+    })
+    .await;
+
+    // gasho-daemon ends: the Chromium does, and the data stays for the next, which knows whose it is.
+    rig.open("w", "u", Some(format!("{}/", s.url))).await;
+    rig.state("w", "ready", |s| s.status == Status::Ready).await;
+    let (group, folder) = (rig.group("u"), rig.folder("u"));
+    rig.browsers.stop_all().await;
+    assert!(!runs(group) && folder.join("data").is_dir());
+    let source = Source {
+        find: Box::new(|_| None),
+        download: None,
+    };
+    let dir = rig.dir.path().join("browser");
+    std::fs::create_dir(dir.join("profiles/cut-off")).unwrap();
+    let nothing: SendFn = Arc::new(|_| {});
+    let next = Browsers::with(
+        dir.clone(),
+        IndexMap::new(),
+        source,
+        nothing,
+        Arc::new(|| 0),
+        Arc::new(|| {}),
+    );
+    assert_eq!(next.sessions(), ["u"]);
+    assert!(!dir.join("profiles/cut-off").exists());
+    next.remove("u").await;
+    assert!(!folder.exists());
+}
+
+// 10
+#[tokio::test]
+async fn a_page_that_asks_in_a_window_of_its_own_goes_on() {
+    let s = site(&[
+        (
+            "/",
+            r#"<!doctype html><title>asks</title><style>* { margin: 0 } .at { position: absolute; left: 0; width: 200px; height: 40px }</style>
+        <button class="at" style="top: 0" onclick="alert('first'); document.title = [confirm('sure?'), prompt('name?')].join()">ask</button>
+        <input class="at" style="top: 50px" type="file">
+        <button class="at" style="top: 100px" onclick="document.title = 'after'">after</button>
+        <script>addEventListener("beforeunload", (e) => e.preventDefault())</script>"#,
+        ),
+        ("/next", FORM),
+    ]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    rig.click(50, 20);
+    rig.title("false,").await;
+    let said = rig.console().await;
+    for text in ["first", "sure?", "name?"] {
+        assert!(said.contains(&(Level::Info, text.to_string())), "{said:?}");
+    }
+    // Choosing a file, and leaving.
+    rig.click(50, 70);
+    rig.click(50, 120);
+    rig.title("after").await;
+    let tab = rig.states["v"].tab.clone();
+    rig.ask("v", "navigate", json!({ "tab": tab, "url": format!("{}/next", s.url) }));
+    rig.title("form").await;
+}
+
+// 11
+#[tokio::test]
+async fn a_chromium_listens_on_no_port() {
+    let s = site(&[("/", FORM)]);
+    let Some(rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let group = rig.group("s");
+    // SAFETY: only asks.
+    let its = |pid: i32| unsafe { libc::getpgid(pid) } == group;
+    let found = ports::found().unwrap();
+    // This test's own server is seen: the list is of this machine.
+    let port: u16 = s.url.rsplit(':').next().unwrap().parse().unwrap();
+    assert!(found.iter().any(|(p, _)| *p == port));
+    let open: Vec<_> = found
+        .iter()
+        .filter(|(_, p)| p.as_ref().is_some_and(|(pid, _)| its(*pid)))
+        .collect();
+    assert!(open.is_empty(), "{open:?}");
+}
+
+// 14
+#[tokio::test]
+async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
+    let s = site(&[
+        (
+            "/login",
+            "<!doctype html><title>login</title><script>document.cookie = 'who=me; max-age=9999'; localStorage.who = 'me'</script>",
+        ),
+        (
+            "/",
+            "<!doctype html><title>-</title><script>document.title = (document.cookie || 'nobody') + ' ' + (localStorage.who || 'nobody')</script>",
+        ),
+    ]);
+    let Some(mut rig) = Rig::new().await else { return };
+    let home = format!("{}/", s.url);
+    for (view, session) in [("v", "s"), ("w", "t")] {
+        rig.open(view, session, Some(format!("{}/login", s.url))).await;
+        rig.state(view, "login", |s| {
+            s.shown().title == "login" && s.shown().loading.is_none()
+        })
+        .await;
+        let tab = rig.states[view].tab.clone();
+        rig.ask(view, "navigate", json!({ "tab": tab, "url": home }));
+        rig.state(view, "logged in", |s| s.shown().title == "who=me me").await;
+    }
+    rig.ask("v", "data.clear", json!({ "requestId": "d" }));
+    let error = rig
+        .until("browser.data.cleared", |m| match m {
+            DaemonToHub::BrowserDataCleared { error, view, .. } if view == "v" => Some(error.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(error, None);
+    // The page is read again by itself.
+    let s = rig
+        .state("v", "logged out", |s| s.shown().title == "nobody nobody")
+        .await;
+    assert_eq!((s.tabs.len(), s.shown().url.as_str()), (1, home.as_str()));
+    let tab = rig.states["w"].tab.clone();
+    rig.ask("w", "history", json!({ "tab": tab, "action": "reload" }));
+    let mut blank = false;
+    rig.until("the other session is read again", |m| match m {
+        DaemonToHub::BrowserState { tabs, view, .. } if view == "w" => {
+            blank |= tabs[0].loading.is_some();
+            (blank && tabs[0].loading.is_none() && !tabs[0].title.is_empty()).then(|| tabs[0].title.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(rig.states["w"].shown().title, "who=me me");
+}
+
+// 15
+#[tokio::test]
+async fn the_text_selected_is_told_but_not_a_passwords() {
+    let long = format!(
+        "<!doctype html><title>long</title><textarea id=t>{}</textarea><script>t.focus(); t.select()</script>",
+        "x".repeat(100_001)
+    );
+    let s = site(&[("/", FORM), ("/long", &long)]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    assert_eq!(rig.selection().await, (String::new(), false));
+    // Three clicks select a paragraph.
+    for clicks in 1..=3 {
+        for action in ["down", "up"] {
+            let i = json!({ "type": "mouse", "action": action, "x": 30, "y": 310, "button": "left", "clicks": clicks });
+            rig.input("v", i);
+        }
+    }
+    let mut got = String::new();
+    for _ in 0..50 {
+        got = rig.selection().await.0;
+        if got.contains('世') {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(got.trim(), "hello 世界");
+    // In a field, and in a password's.
+    for (y, text) in [(120, "abc"), (220, "")] {
+        rig.click(50, y);
+        if !text.is_empty() {
+            rig.input("v", json!({ "type": "text", "text": text }));
+            rig.title("typed abc").await;
+        }
+        // The caret has arrived when the field is told.
+        rig.key("a", "KeyA", None, &["meta"]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rig.selection().await, (text.to_string(), false));
+    }
+    let tab = rig.states["v"].tab.clone();
+    rig.ask("v", "navigate", json!({ "tab": tab, "url": format!("{}/long", s.url) }));
+    rig.title("long").await;
+    rig.loaded("v").await;
+    let (text, truncated) = rig.selection().await;
+    assert_eq!((text.len(), truncated), (100_000, true));
+}
+
+// 16
+#[tokio::test]
+async fn the_marks_stay_on_their_elements_as_the_page_scrolls() {
+    let s = site(&[(
+        "/",
+        r#"<!doctype html><title>tall</title><style>* { margin: 0 }</style>
+        <div style="height: 4000px"><p id="here" style="position: absolute; left: 20px; top: 300px; width: 100px; height: 40px">x</p></div>"#,
+    )]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let tab = rig.states["v"].tab.clone();
+    let url = format!("{}/#part", s.url);
+    rig.ask(
+        "v",
+        "marks.set",
+        json!({ "tab": tab, "marks": [
+            { "id": "a", "selector": ["#here"], "url": url },
+            { "id": "b", "selector": ["#gone"], "url": url },
+            { "id": "c", "selector": ["#here"], "url": format!("{}/other", s.url) },
+        ] }),
+    );
+    let first = rig.picture("the marks", |p| p.marks.is_some()).await.marks.unwrap();
+    let ids: Vec<&str> = first.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+    let top = |m: &[BrowserMarkRect]| m[0].rect.as_ref().unwrap().y;
+    assert_eq!((top(&first), first[0].rect.as_ref().unwrap().x), (300.0, 20.0));
+    assert!(first[1].rect.is_none() && first[2].rect.is_none());
+
+    rig.input("v", json!({ "type": "wheel", "x": 100, "y": 100, "dx": 0, "dy": 120 }));
+    let last = rig.settle().await.pop().expect("no picture of the scroll");
+    let marks = last.marks.unwrap();
+    assert_eq!(top(&marks), 180.0);
+    // It is there that the element is.
+    let e = rig.element(50, 190).await;
+    assert_eq!((e.selector, e.rect.y), (vec!["#here".to_string()], 180.0));
+
+    // Scrolled back into sight by its selector.
+    rig.input("v", json!({ "type": "wheel", "x": 100, "y": 100, "dx": 0, "dy": 2000 }));
+    let marks = rig.settle().await.pop().unwrap().marks.unwrap();
+    assert!(top(&marks) < 0.0);
+    rig.ask("v", "element.reveal", json!({ "tab": tab, "selector": ["#here"] }));
+    let marks = rig.settle().await.pop().unwrap().marks.unwrap();
+    assert!((0.0..=560.0).contains(&top(&marks)), "{}", top(&marks));
+}
+
+#[tokio::test]
+async fn tabs_are_opened_by_links_closed_and_gone_through() {
+    let s = site(&[
+        (
+            "/",
+            r#"<!doctype html><title>one</title><style>* { margin: 0 } a { position: absolute; display: block; left: 0; width: 200px; height: 40px }</style>
+            <a style="top: 0" href="/two" target="_blank">window</a><a style="top: 50px" href="/two">link</a>"#,
+        ),
+        (
+            "/two",
+            "<!doctype html><title>two</title><script>console.error('bad', 1)</script>",
+        ),
+    ]);
+    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+        return;
+    };
+    let one = rig.states["v"].tab.clone().unwrap();
+    // The view follows the window it opened.
+    rig.click(50, 20);
+    let two = |s: &State| s.tabs.len() == 2 && s.shown().title == "two" && s.shown().errors == Int(1);
+    let state = rig.state("v", "the window", two).await;
+    assert_ne!(state.tab.as_ref(), Some(&one));
+    assert_eq!(rig.console().await, [(Level::Error, "bad 1".to_string())]);
+    rig.picture("the window's picture", |p| Some(&p.tab) == state.tab.as_ref())
+        .await;
+    rig.ask("v", "tab.close", json!({ "tab": state.tab }));
+    rig.state("v", "the first again", |s| {
+        s.tabs.len() == 1 && s.tab.as_ref() == Some(&one)
+    })
+    .await;
+    // There and back.
+    rig.click(50, 70);
+    let state = rig
+        .state("v", "the link", |s| {
+            s.shown().title == "two" && s.shown().can_back.is_some()
+        })
+        .await;
+    assert_eq!((state.tab.as_ref(), state.shown().can_forward), (Some(&one), None));
+    rig.ask("v", "history", json!({ "tab": one, "action": "back" }));
+    rig.state("v", "back", |s| {
+        s.shown().title == "one" && s.shown().can_forward.is_some() && s.shown().can_back.is_none()
+    })
+    .await;
+    // A server that is not there.
+    rig.ask("v", "tab.add", json!({ "url": "http://localhost:9/" }));
+    let gone = |s: &State| s.tabs.len() == 2 && s.shown().error.is_some();
+    let state = rig.state("v", "the error", gone).await;
+    // (Chromium itself does not connect to port 9.)
+    assert_eq!(state.shown().url, "http://localhost:9/");
+    for tab in [state.tab.unwrap(), one] {
+        rig.ask("v", "tab.close", json!({ "tab": tab }));
+    }
+    rig.state("v", "no tab", |s| s.tabs.is_empty() && s.tab.is_none()).await;
+    assert!(s.asked.lock().unwrap().iter().filter(|p| *p == "/two").count() >= 2);
+    // As many as a session may have.
+    for _ in 0..20 {
+        rig.ask("v", "tab.add", json!({}));
+    }
+    rig.ask("v", "tab.add", json!({}));
+    let refused = |m: &DaemonToHub| {
+        matches!(m, DaemonToHub::BrowserRefused { message, .. } if message == "browser.tab.add").then_some(())
+    };
+    rig.until("no more tabs", refused).await;
+    rig.state("v", "twenty tabs", |s| s.tabs.len() == 20).await;
+}
+
+#[tokio::test]
+async fn the_browser_nobody_watched_for_the_longest_makes_room() {
+    let rig = Rig::over(None, None);
+    let ctx = &rig.browsers.ctx;
+    let started = AtomicUsize::new(0);
+    let mut slot = |key: u64, live: bool, watched: bool, ago: u64| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        started.fetch_add(1, Ordering::Relaxed);
+        let slot = Slot {
+            tx,
+            live,
+            watched,
+            used: Instant::now() - Duration::from_millis(ago),
+            tabs: None,
+            group: None,
+        };
+        ctx.slots.lock().unwrap().insert(key, slot);
+        rx
+    };
+    let mut told: Vec<_> = (0..MAX_RUNNING as u64)
+        .map(|k| slot(k, true, k == 0, 100 - k))
+        .collect();
+    told.push(slot(100, false, false, 0));
+    // The longest unwatched but the first, which is watched.
+    assert!(ctx.take_room(100));
+    let rested: Vec<usize> = (0..told.len())
+        .filter(|k| matches!(told[*k].try_recv(), Ok(Msg::Rest)))
+        .collect();
+    assert_eq!(rested, [1]);
+    // It has its room already.
+    assert!(ctx.take_room(100));
+    for s in ctx.slots.lock().unwrap().values_mut() {
+        s.watched = true;
+    }
+    assert!(!ctx.take_room(1));
+}
