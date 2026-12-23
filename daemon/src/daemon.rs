@@ -1921,6 +1921,7 @@ impl Daemon {
             | H::BrowserMarksSet { .. }
             | H::BrowserConsoleGet { .. }
             | H::BrowserSelectionGet { .. }
+            | H::BrowserSelectChoose { .. }
             | H::BrowserPortsGet { .. }
             | H::BrowserDataClear { .. }
             | H::BrowserControl { .. }

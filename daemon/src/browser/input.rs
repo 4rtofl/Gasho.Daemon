@@ -239,7 +239,7 @@ fn key_down(key: &str, code: &str, text: Option<&str>, repeat: bool, held: u8) -
     if !text.is_empty() && of_key {
         e["text"] = text.into();
     }
-    if let Some(c) = editing(key, held) {
+    if let Some(c) = editing(key, held, cfg!(target_os = "macos")) {
         e["commands"] = json!([c]);
     }
     let mut out = vec![("Input.dispatchKeyEvent", e)];
@@ -249,22 +249,50 @@ fn key_down(key: &str, code: &str, text: Option<&str>, repeat: bool, held: u8) -
     out
 }
 
-/// The editing command of a shortcut that Chromium leaves to the system it runs on: of a Mac's keys everywhere, and of
-/// Ctrl on a Mac. Pasting is not one: the app sends what is pasted as text.
-fn editing(key: &str, held: u8) -> Option<&'static str> {
-    let main = held & 4 != 0 || (cfg!(target_os = "macos") && held & 2 != 0);
-    if !main || held & 1 != 0 {
-        return None;
-    }
+/// The editing command of a shortcut that Chromium does not do by itself on the system it runs on, as the app may be on
+/// another: a Mac's keys everywhere, and those with Ctrl on a Mac (`mac`). Chromium does one only where text is
+/// edited; elsewhere the key does what it does without. Pasting is not one: the app sends what is pasted as text.
+fn editing(key: &str, held: u8, mac: bool) -> Option<&'static str> {
+    const ALT: u8 = 1;
+    const CTRL: u8 = 2;
+    const META: u8 = 4;
     let shift = held & 8 != 0;
-    Some(match (key.to_ascii_lowercase().as_str(), shift) {
-        ("a", false) => "selectAll",
-        ("c", false) => "copy",
-        ("x", false) => "cut",
-        ("z", false) => "undo",
-        ("z", true) | ("y", false) => "redo",
+    let with = held & !8;
+    if with == META || (mac && with == CTRL) {
+        match (key.to_ascii_lowercase().as_str(), shift) {
+            ("a", false) => return Some("selectAll"),
+            ("c", false) => return Some("copy"),
+            ("x", false) => return Some("cut"),
+            ("z", false) => return Some("undo"),
+            ("z", true) | ("y", false) => return Some("redo"),
+            _ => {}
+        }
+    }
+    let (goes, selects) = match (with, key) {
+        (META, "ArrowLeft") => ("moveToLeftEndOfLine", "moveToLeftEndOfLineAndModifySelection"),
+        (META, "ArrowRight") => ("moveToRightEndOfLine", "moveToRightEndOfLineAndModifySelection"),
+        (META, "ArrowUp") => (
+            "moveToBeginningOfDocument",
+            "moveToBeginningOfDocumentAndModifySelection",
+        ),
+        (META, "ArrowDown") => ("moveToEndOfDocument", "moveToEndOfDocumentAndModifySelection"),
+        (META, "Backspace") => ("deleteToBeginningOfLine", "deleteToBeginningOfLine"),
+        (META, "Delete") => ("deleteToEndOfLine", "deleteToEndOfLine"),
+        (CTRL, "Home") if mac => (
+            "moveToBeginningOfDocument",
+            "moveToBeginningOfDocumentAndModifySelection",
+        ),
+        (CTRL, "End") if mac => ("moveToEndOfDocument", "moveToEndOfDocumentAndModifySelection"),
+        (ALT | CTRL, _) if with == ALT || mac => match key {
+            "ArrowLeft" => ("moveWordLeft", "moveWordLeftAndModifySelection"),
+            "ArrowRight" => ("moveWordRight", "moveWordRightAndModifySelection"),
+            "Backspace" => ("deleteWordBackward", "deleteWordBackward"),
+            "Delete" => ("deleteWordForward", "deleteWordForward"),
+            _ => return None,
+        },
         _ => return None,
-    })
+    };
+    Some(if shift { selects } else { goes })
 }
 
 /// The Windows virtual key code of a key: KeyboardEvent.keyCode, which pages still read.

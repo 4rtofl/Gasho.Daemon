@@ -2884,6 +2884,28 @@ export interface BrowserInstall {
   total?: Int;
 }
 
+/** An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0. */
+export interface BrowserSelectOption {
+  /** What the page shows for it; never its value. */
+  label: string;
+  /** The name of its <optgroup>. */
+  group?: string;
+  disabled?: true;
+}
+
+/** The list of a <select>, which the app draws: it is not in the frames. */
+export interface BrowserSelectList {
+  /** The <select>. */
+  rect: BrowserRect;
+  options: BrowserSelectOption[];
+  /** The numbers of the options selected now. */
+  selected: Int[];
+  /** Any number of them may be selected. */
+  multiple?: true;
+  /** There are more options than these. */
+  truncated?: true;
+}
+
 export interface BrowserElement {
   /** The tag and its first class ("button.btn"). */
   label: string;
@@ -2969,6 +2991,8 @@ export type BrowserViewCommand =
   | { type: "browser.marks.set"; view: string; tab: string; marks: BrowserMark[] }
   | { type: "browser.console.get"; view: string; requestId: string; tab: string }
   | { type: "browser.selection.get"; view: string; requestId: string; tab: string }
+  /** The options chosen, all of them; without `selected`, the list was given up. */
+  | { type: "browser.select.choose"; view: string; tab: string; id: string; selected?: Int[] }
   | { type: "browser.ports.get"; view: string; requestId: string }
   /** The cookies and data of the session's browser, no other's. */
   | { type: "browser.data.clear"; view: string; requestId: string }
@@ -3055,6 +3079,8 @@ export type BrowserViewEvent =
       name?: string;
     }
   | { type: "browser.focus"; view: string; tab: string; editable: boolean; rect?: BrowserRect }
+  /** The list of a <select> opened, by this view's input; without `list`, it closed. */
+  | { type: "browser.select"; view: string; tab: string; id: string; list?: BrowserSelectList }
   | { type: "browser.closed"; view: string; error: string }
   | BrowserRefused;
 

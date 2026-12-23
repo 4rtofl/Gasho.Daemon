@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What is read of a page, by page.js in the page's own world of it: elements, their places, the text selected. Nothing
-// here changes the page but `reveal`, which scrolls it.
+// here changes the page but `reveal`, which scrolls it, and `choose`, which chooses in a <select>.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -120,6 +120,12 @@ impl Page {
             Value::String(s) => Ok((s, truncated)),
             _ => Ok((String::new(), false)),
         }
+    }
+
+    /// Ends the list `n` of a <select>, with a choice or none. False: that cannot be chosen any more.
+    pub async fn choose(&self, n: i64, choice: Option<usize>) -> bool {
+        let r = self.evaluate(WAIT, format!("gasho.choose({n}, {})", js(&choice)), true);
+        r.await.is_ok_and(|r| r["value"] == true)
     }
 
     /// Where the marks are, in a picture of the page that was taken when it was scrolled to `scroll`.

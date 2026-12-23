@@ -1206,6 +1206,67 @@
       ],
       "type": "object"
     },
+    "BrowserSelectList": {
+      "additionalProperties": false,
+      "description": "The list of a <select>, which the app draws: it is not in the frames.",
+      "properties": {
+        "multiple": {
+          "const": true,
+          "description": "Any number of them may be selected.",
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/definitions/BrowserSelectOption"
+          },
+          "type": "array"
+        },
+        "rect": {
+          "$ref": "#/definitions/BrowserRect",
+          "description": "The <select>."
+        },
+        "selected": {
+          "description": "The numbers of the options selected now.",
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "const": true,
+          "description": "There are more options than these.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rect",
+        "options",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "BrowserSelectOption": {
+      "additionalProperties": false,
+      "description": "An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0.",
+      "properties": {
+        "disabled": {
+          "const": true,
+          "type": "boolean"
+        },
+        "group": {
+          "description": "The name of its <optgroup>.",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the page shows for it; never its value.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
     "BrowserStatus": {
       "enum": [
         "starting",
@@ -1643,6 +1704,37 @@
         {
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "string"
+            },
+            "selected": {
+              "items": {
+                "$ref": "#/definitions/Int"
+              },
+              "type": "array"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.select.choose",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "requestId": {
               "type": "string"
             },
@@ -2056,6 +2148,34 @@
             "view",
             "tab",
             "editable"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/definitions/BrowserSelectList"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.select",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "id"
           ],
           "type": "object"
         },

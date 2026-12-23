@@ -42,6 +42,19 @@ const CONSOLE_TEXT: usize = 2000;
 const CONSOLE_SOURCE: usize = 500;
 const TITLE: usize = 300;
 
+/// The list of a <select> that is open in an app, which the page does not show.
+pub struct List {
+    /// The app's name for it.
+    pub id: String,
+    /// The view whose press opened it.
+    pub view: String,
+    /// Its document (an iframe's too), and its number there.
+    pub page: Page,
+    pub n: i64,
+    /// Which of the choices cannot be chosen.
+    pub disabled: Vec<bool>,
+}
+
 /// Chromium's side of a tab.
 pub struct Target {
     pub id: String,
@@ -89,6 +102,7 @@ pub struct Tab {
     pub touched: Option<(String, Instant)>,
     /// A text field of it has the focus, and where its caret is.
     pub field: Option<Option<BrowserRect>>,
+    pub list: Option<List>,
 }
 
 fn clip(s: &str, most: usize) -> String {
@@ -120,6 +134,7 @@ impl Tab {
             latest: None,
             touched: None,
             field: None,
+            list: None,
         }
     }
 
@@ -218,6 +233,7 @@ impl Tab {
         self.made = None;
         self.latest = None;
         self.field = None;
+        self.list = None;
         self.failure = None;
         (self.loading, self.back, self.forward) = (false, false, false);
         (self.crashed, self.put_back) = (false, false);

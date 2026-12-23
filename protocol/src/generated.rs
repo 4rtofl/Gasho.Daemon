@@ -3242,6 +3242,117 @@ impl ::std::convert::TryFrom<::std::string::String> for BrowserRefusalReason {
         value.parse()
     }
 }
+///The list of a <select>, which the app draws: it is not in the frames.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The list of a <select>, which the app draws: it is not in the frames.",
+///  "type": "object",
+///  "required": [
+///    "options",
+///    "rect",
+///    "selected"
+///  ],
+///  "properties": {
+///    "multiple": {
+///      "description": "Any number of them may be selected.",
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "options": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/BrowserSelectOption"
+///      }
+///    },
+///    "rect": {
+///      "description": "The <select>.",
+///      "$ref": "#/definitions/BrowserRect"
+///    },
+///    "selected": {
+///      "description": "The numbers of the options selected now.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "truncated": {
+///      "description": "There are more options than these.",
+///      "type": "boolean",
+///      "const": true
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSelectList {
+    ///Any number of them may be selected.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub multiple: ::std::option::Option<bool>,
+    pub options: ::std::vec::Vec<BrowserSelectOption>,
+    ///The <select>.
+    pub rect: BrowserRect,
+    ///The numbers of the options selected now.
+    pub selected: ::std::vec::Vec<crate::int::Int>,
+    ///There are more options than these.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub truncated: ::std::option::Option<bool>,
+}
+impl ::std::convert::From<&BrowserSelectList> for BrowserSelectList {
+    fn from(value: &BrowserSelectList) -> Self {
+        value.clone()
+    }
+}
+///An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0.",
+///  "type": "object",
+///  "required": [
+///    "label"
+///  ],
+///  "properties": {
+///    "disabled": {
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "group": {
+///      "description": "The name of its <optgroup>.",
+///      "type": "string"
+///    },
+///    "label": {
+///      "description": "What the page shows for it; never its value.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSelectOption {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub disabled: ::std::option::Option<bool>,
+    ///The name of its <optgroup>.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub group: ::std::option::Option<::std::string::String>,
+    ///What the page shows for it; never its value.
+    pub label: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserSelectOption> for BrowserSelectOption {
+    fn from(value: &BrowserSelectOption) -> Self {
+        value.clone()
+    }
+}
 ///`BrowserStatus`
 ///
 /// <details><summary>JSON schema</summary>
@@ -5704,6 +5815,34 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "id",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "list": {
+///          "$ref": "#/definitions/BrowserSelectList"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.select"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "error",
 ///        "type",
 ///        "view"
@@ -6365,6 +6504,14 @@ pub enum DaemonToHub {
         editable: bool,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         rect: ::std::option::Option<BrowserRect>,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.select")]
+    BrowserSelect {
+        id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        list: ::std::option::Option<BrowserSelectList>,
         tab: ::std::string::String,
         view: ::std::string::String,
     },
@@ -11407,6 +11554,37 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "id",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "selected": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/Int"
+///          }
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.select.choose"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "requestId",
 ///        "type",
 ///        "view"
@@ -12240,6 +12418,14 @@ pub enum HubToDaemon {
     BrowserSelectionGet {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.select.choose")]
+    BrowserSelectChoose {
+        id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        selected: ::std::option::Option<::std::vec::Vec<crate::int::Int>>,
         tab: ::std::string::String,
         view: ::std::string::String,
     },

@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use gasho_protocol::{
     BrowserInput, BrowserInputAction, BrowserInstall, BrowserMarkRect, BrowserPageErrorKind as Kind, BrowserRect,
-    BrowserRefusalReason as Reason, BrowserStatus, DaemonToHub, DaemonToHubMime, HubToDaemon, HubToDaemonAction, Int,
+    BrowserRefusalReason as Reason, BrowserSelectList, BrowserStatus, DaemonToHub, DaemonToHubMime, HubToDaemon,
+    HubToDaemonAction, Int,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -24,9 +25,9 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::cdp::Event;
-use super::page::{TELL, WORLD, rect};
+use super::page::{Page, TELL, WORLD, rect};
 use super::process::{self, Chromium};
-use super::tab::Tab;
+use super::tab::{List, Tab};
 use super::view::{Frame, Size, View, jpeg_size};
 use super::{Ctx, address, chromium};
 use crate::log;
@@ -151,6 +152,7 @@ pub struct Run {
     unclaimed: HashMap<String, String>,
     views: IndexMap<String, View>,
     frames: u64,
+    lists: u64,
     state_due: Option<Instant>,
     frames_due: Option<Instant>,
     unused_since: Option<Instant>,
@@ -182,6 +184,7 @@ impl Run {
             unclaimed: HashMap::new(),
             views: IndexMap::new(),
             frames: 0,
+            lists: 0,
             state_due: None,
             frames_due: None,
             unused_since: None,
@@ -247,6 +250,7 @@ impl Run {
             Msg::Hub(m) => self.on_hub(*m),
             Msg::Unwatched => {
                 self.views.clear();
+                self.close_lists(|_, _| true);
                 self.tend_all();
             }
             Msg::Rest => {
@@ -321,6 +325,7 @@ impl Run {
 
     /// Lets go of Chromium, or of its start; the tabs stay. What runs ends beside, and the next waits for it.
     fn stop(&mut self) {
+        self.close_lists(|_, _| true);
         self.epoch += 1;
         if let Some(s) = self.starting.take() {
             s.abort();
@@ -531,6 +536,7 @@ impl Run {
         let Some(v) = self.views.get_mut(view) else { return };
         let before = v.tab.replace(tab.to_string());
         v.again();
+        self.close_lists(|t, l| l.view == view && t != tab);
         self.last_tab = Some(tab.to_string());
         self.take_size(view);
         if let Some(b) = before.filter(|b| b != tab) {
@@ -548,11 +554,12 @@ impl Run {
         let (size, shown, Some(tab)) = (v.size, v.shown, v.tab.clone()) else {
             return;
         };
-        if shown && let Some(t) = self.tab_mut(&tab) {
-            if t.size != size {
+        if shown && self.tab(&tab).is_some_and(|t| t.size != size) {
+            self.close_lists(|t, _| t == tab);
+            if let Some(t) = self.tab_mut(&tab) {
                 t.level = 0;
+                t.size = size;
             }
-            t.size = size;
         }
         self.tend(&tab);
     }
@@ -655,6 +662,110 @@ impl Run {
         }
     }
 
+    // --- The lists of <select>s ---
+
+    /// A page tells of a list of the document `world`: that it is open, or not any more.
+    fn on_list(&mut self, tab: &str, world: i64, mut told: Value) {
+        let Some(n) = told["n"].as_i64() else { return };
+        let Some(t) = self.tab(tab) else { return };
+        let Some(page) = t.target.as_ref().map(|t| Page {
+            cdp: t.cdp.clone(),
+            session: t.session.clone(),
+            world,
+        }) else {
+            return;
+        };
+        let here = t.list.as_ref().filter(|l| l.page.world == world);
+        let list = match told.get_mut("list").map(Value::take) {
+            // One that was closed here meanwhile is not it.
+            None if here.is_some_and(|l| l.n == n) => return self.close_lists(|t, _| t == tab),
+            None => return,
+            Some(l) => serde_json::from_value::<BrowserSelectList>(l).ok(),
+        };
+        // It is for who pressed something just now, or has the one it takes the place of.
+        let view = if told["again"] == true {
+            here.map(|l| l.view.clone())
+        } else {
+            let pressed = t.touched.as_ref().filter(|(_, at)| at.elapsed() < PRESSED);
+            pressed.map(|(v, _)| v.clone())
+        };
+        let view = view.filter(|v| {
+            self.views
+                .get(v)
+                .is_some_and(|v| v.shown && v.tab.as_deref() == Some(tab))
+        });
+        self.close_lists(|t, _| t == tab);
+        let (Some(view), Some(list)) = (view, list) else {
+            tokio::spawn(async move { page.choose(n, None).await });
+            return;
+        };
+        self.lists += 1;
+        let id = format!("{}-{}", self.ctx.made, self.lists);
+        let disabled = list.options.iter().map(|o| o.disabled == Some(true)).collect();
+        if let Some(t) = self.tab_mut(tab) {
+            t.list = Some(List {
+                id: id.clone(),
+                view: view.clone(),
+                page,
+                n,
+                disabled,
+            });
+        }
+        self.send(DaemonToHub::BrowserSelect {
+            id,
+            list: Some(list),
+            tab: tab.into(),
+            view,
+        });
+    }
+
+    /// Closes the open lists that `which` (of the tab's ID and the list) takes, in the page and in the app. (An agent
+    /// that begins to operate a tab closes its list: 4rtofl/Gasho.Daemon#430.)
+    fn close_lists(&mut self, which: impl Fn(&str, &List) -> bool) {
+        for t in &mut self.tabs {
+            let id = &t.id;
+            let Some(l) = t.list.take_if(|l| which(id, l)) else {
+                continue;
+            };
+            if self.views.contains_key(&l.view) {
+                (self.ctx.send)(DaemonToHub::BrowserSelect {
+                    id: l.id.clone(),
+                    list: None,
+                    tab: t.id.clone(),
+                    view: l.view.clone(),
+                });
+            }
+            tokio::spawn(async move { l.page.choose(l.n, None).await });
+        }
+    }
+
+    fn choose(&mut self, view: String, tab: &str, id: &str, selected: Option<Vec<Int>>) {
+        let list = self
+            .tab_mut(tab)
+            .and_then(|t| t.list.take_if(|l| l.id == id && l.view == view));
+        // Closed meanwhile.
+        let Some(l) = list else { return };
+        let choice = selected.map(|s| match s[..] {
+            [n] => usize::try_from(n.0).ok().filter(|n| l.disabled.get(*n) == Some(&false)),
+            _ => None,
+        });
+        let send = self.ctx.send.clone();
+        tokio::spawn(async move {
+            let chosen = l.page.choose(l.n, choice.flatten()).await;
+            // Given up, or chosen.
+            if choice.is_none() || (chosen && choice.flatten().is_some()) {
+                return;
+            }
+            send(DaemonToHub::BrowserRefused {
+                error: "それは選べませんでした。もう一度開いて選んでください。".into(),
+                message: "browser.select.choose".into(),
+                request_id: None,
+                seq: None,
+                view: Some(view),
+            });
+        });
+    }
+
     // --- The tabs ---
 
     fn tab(&self, id: &str) -> Option<&Tab> {
@@ -682,6 +793,7 @@ impl Run {
         let Some(at) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        self.close_lists(|t, _| t == id);
         self.tabs.remove(at);
         let next = self.tabs.get(at).or(self.tabs.last()).map(|t| t.id.clone());
         if self.last_tab.as_deref() == Some(id) {
@@ -1011,6 +1123,7 @@ impl Run {
                 t.latest = None;
                 target.world = None;
                 t.fail((Kind::Crashed, "ページが落ちました。読み直してください。".into()));
+                self.close_lists(|t, _| t == id);
             }
             "Runtime.executionContextCreated" => {
                 let c = &p["context"];
@@ -1026,19 +1139,24 @@ impl Run {
             }
             "Runtime.executionContextsCleared" => {
                 target.world = None;
-                return;
+                return self.close_lists(|t, _| t == id);
             }
             "Runtime.executionContextDestroyed" => {
-                if target.world.is_some() && target.world == p["executionContextId"].as_i64() {
+                let gone = p["executionContextId"].as_i64();
+                if target.world == gone {
                     target.world = None;
                 }
-                return;
+                return self.close_lists(|t, l| t == id && Some(l.page.world) == gone);
             }
             "Runtime.bindingCalled" if p["name"] == TELL => {
-                let told: Value = p["payload"]
+                let mut told: Value = p["payload"]
                     .as_str()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_default();
+                if let Some(select) = told.get_mut("select").map(Value::take) {
+                    let world = p["executionContextId"].as_i64().unwrap_or_default();
+                    return self.on_list(id, world, select);
+                }
                 if let Some(title) = told["title"].as_str() {
                     t.set_title(title);
                 } else {
@@ -1098,6 +1216,7 @@ impl Run {
         match m {
             H::BrowserClose { .. } => {
                 if let Some(tab) = self.views.shift_remove(&view).and_then(|v| v.tab) {
+                    self.close_lists(|_, l| l.view == view);
                     self.tend(&tab);
                 }
             }
@@ -1105,6 +1224,9 @@ impl Run {
                 if let Some(v) = self.views.get_mut(&view) {
                     v.shown = shown;
                     v.again();
+                }
+                if !shown {
+                    self.close_lists(|_, l| l.view == view);
                 }
                 self.take_size(&view);
                 self.deliver(&view);
@@ -1124,6 +1246,9 @@ impl Run {
                     v.acked(seq.0);
                 }
                 self.deliver(&view);
+            }
+            H::BrowserRefused { message, .. } if message == "browser.select" => {
+                self.close_lists(|_, l| l.view == view);
             }
             H::BrowserRefused { message, seq, .. } => {
                 if message != "browser.frame" {
@@ -1175,7 +1300,12 @@ impl Run {
                 Ok(url) => self.go(&tab, url),
             },
             H::BrowserHistory { action, tab, .. } => self.history(&view, &tab, action),
+            H::BrowserSelectChoose { id, selected, tab, .. } => self.choose(view, &tab, &id, selected),
             H::BrowserInput { input, tab, .. } => {
+                let down = BrowserInputAction::Down;
+                if matches!(input, BrowserInput::Mouse { action, .. } if action == down) {
+                    self.close_lists(|t, l| t == tab && l.view == view);
+                }
                 let pressed = matches!(
                     input,
                     BrowserInput::Mouse {

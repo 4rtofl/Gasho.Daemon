@@ -162,6 +162,7 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 | BrowserConsoleEntry.at | `now_ms()` | daemon/src/browser/tab.rs |
 | BrowserPort.port | OS の一覧の番号（u16） | daemon/src/browser/ports.rs |
 | browser.frame の seq・width・height | 数え上げと、JPEG の頭に書かれた大きさ | daemon/src/browser/view.rs |
+| BrowserSelectList.selected、browser.select.choose の selected | `options` の中の位置 | daemon/src/browser/page.js |
 | browser.cursor の inMs | gasho-daemon が決めるミリ秒 | 4rtofl/Gasho.Daemon#430 で送る |
 | browser.open・browser.resize の width・height、browser.frame.ack の seq、BrowserInput の clicks・selectionStart・selectionEnd | アプリの値。gasho-hub が整数か確かめる | Gasho.Hub の docs/browser.md |
 

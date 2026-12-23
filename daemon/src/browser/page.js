@@ -5,10 +5,12 @@
 // Runs in every page, in a world of its own (Page.addScriptToEvaluateOnNewDocument with worldName): the page sees none
 // of it and cannot change it. page.rs calls `gasho`, and hears what `gashoTell` (there in this world alone) is given.
 // The page's elements are read, and nothing of a field's value leaves but what the person selected in one (never in a
-// password's).
+// password's) and the choices of a <select> that the person opened.
 (() => {
   const FIELDS = "input:not([type=button i]):not([type=submit i]):not([type=reset i]), textarea, select, [contenteditable]";
-  const clip = (s, n) => (s.length > n ? s.slice(0, n) : s);
+  // Half a pair of surrogates would not be read as JSON.
+  const whole = (s) => s.replace(/[\ud800-\udbff]$/, "").toWellFormed();
+  const clip = (s, n) => whole(s.length > n ? s.slice(0, n) : s);
 
   // The rectangle of `el` in the coordinates of the outermost document: with the place of each iframe around it.
   const rectOf = (el, r = el.getBoundingClientRect()) => {
@@ -168,11 +170,168 @@
       text = String(s ?? "") || String(s?.anchorNode?.shadowRoot?.getSelection?.() ?? "");
     }
     const truncated = text.length > limit;
-    if (truncated) text = text.slice(0, limit).replace(/[\ud800-\udbff]$/, "");
-    return { text, truncated };
+    return { text: clip(text, limit), truncated };
   };
 
-  globalThis.gasho = { at, describe, rects, reveal, selection };
+  // --- The list of a <select> ---
+  // Chromium opens it in a window that is in no picture. It is kept from opening, and the app is told what is in it.
+
+  // The Gasho server passes on so many options, and messages of 1 MB.
+  const OPTIONS = 5000;
+  const BYTES = 900_000;
+  // The list the person has open: its number, its <select>, the <option> of each choice told of, and how it ends.
+  let list = null;
+  let lists = 0;
+
+  // Whether Chromium opens a window of `el`'s own for its list: not when it is in the page, as any of several choices is.
+  const opens = (el) => {
+    if (!el || el.multiple || el.size > 1 || el.matches(":disabled") || !rectOf(el)) return false;
+    const drawn = (of) => getComputedStyle(el, of).appearance === "base-select";
+    return !(drawn() && drawn("::picker(select)"));
+  };
+
+  const choices = (el) => {
+    const options = [];
+    const of = [];
+    const hidden = (e) => e.hidden || getComputedStyle(e).display === "none";
+    let truncated = false;
+    let bytes = 0;
+    let last = null;
+    let without = false;
+    for (const o of el.options) {
+      const group = o.closest("optgroup");
+      if (group !== last) [last, without] = [group, !!group && hidden(group)];
+      if (without || hidden(o)) continue;
+      const option = { label: clip(o.label, 300) };
+      if (group?.label) option.group = clip(group.label, 100);
+      if (o.disabled || group?.disabled) option.disabled = true;
+      bytes += new Blob([JSON.stringify(option)]).size + 1;
+      if (options.length === OPTIONS || bytes > BYTES) {
+        truncated = true;
+        break;
+      }
+      options.push(option);
+      of.push(o);
+    }
+    return { options, of, truncated };
+  };
+
+  const drop = () => {
+    list?.end();
+    list = null;
+  };
+
+  // `again`: in place of the one that is open, whose choices changed.
+  const show = (el, again) => {
+    drop();
+    const { options, of, truncated } = choices(el);
+    if (!options.length || !globalThis.gashoTell) return again && gashoTell(JSON.stringify({ select: { n: lists } }));
+    const rect = rectOf(el);
+    const [at, was] = [JSON.stringify(rect), JSON.stringify(options)];
+    const n = ++lists;
+    // It ends as the page takes its <select> away or moves it.
+    const look = () => {
+      if (el.isConnected && !el.matches(":disabled") && JSON.stringify(rectOf(el)) === at) return;
+      drop();
+      gashoTell(JSON.stringify({ select: { n } }));
+    };
+    let due = 0;
+    const changed = () => {
+      due = 0;
+      const now = choices(el);
+      if (JSON.stringify(now.options) !== was) show(el, true);
+      else list.of = now.of;
+    };
+    const seen = new MutationObserver(() => {
+      due ||= setTimeout(changed, 250);
+    });
+    seen.observe(el, { childList: true, attributes: true, characterData: true, subtree: true });
+    const looks = setInterval(look, 200);
+    const end = () => {
+      clearInterval(looks);
+      clearTimeout(due);
+      seen.disconnect();
+    };
+    list = { n, el, of, end };
+    const told = { rect, options, selected: of.flatMap((o, i) => (o.selected ? [i] : [])) };
+    if (truncated) told.truncated = true;
+    gashoTell(JSON.stringify({ select: { n, again: !!again, list: told } }));
+  };
+
+  // Ends the list `n`, with the choice `i` or none (null). False: that cannot be chosen any more.
+  const choose = (n, i) => {
+    if (list?.n !== n) return i === null;
+    const { el, of } = list;
+    drop();
+    if (i === null) return true;
+    const o = of[i];
+    const there = el.isConnected && !el.matches(":disabled") && [...el.options].includes(o);
+    if (!there || o.disabled || o.closest("optgroup")?.disabled) return false;
+    if (o.selected) return true;
+    o.selected = true;
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+
+  // Calls `f` in place of what Chromium does for an event, once every listener of the page has had it and none has
+  // prevented that.
+  const instead = (e, f) => {
+    const path = e.composedPath();
+    let done = false;
+    const heard = (now) => {
+      if (now !== e || done || !(e.currentTarget === window || e.cancelBubble)) return;
+      done = true;
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      f();
+    };
+    for (const n of path) n.addEventListener(e.type, heard);
+    setTimeout(() => path.forEach((n) => n.removeEventListener(e.type, heard)));
+  };
+
+  // One that opened all the same: the page opened it (showPicker), or let nobody else hear the event.
+  const opened = () => {
+    let el = null;
+    try {
+      el = document.querySelector("select:open") ?? [focused()].find((f) => f?.matches("select:open"));
+    } catch {}
+    if (!opens(el)) return;
+    // Without the focus, its window closes.
+    el.focus({ preventScroll: true });
+    el.blur();
+    el.focus({ preventScroll: true });
+    show(el);
+  };
+
+  const mac = navigator.platform.startsWith("Mac");
+  // When a letter was last typed: a space soon after it is one of what is typed to find a choice.
+  let letter = -Infinity;
+  const asks = (e) => {
+    const arrow = e.key === "ArrowDown" || e.key === "ArrowUp";
+    if (e.type === "mousedown") return e.button === 0;
+    if (e.type === "keydown") return (arrow && (e.altKey || mac)) || e.key === "F4";
+    if (e.key === "Enter") return true;
+    if (e.key === " ") return e.timeStamp - letter > 1000;
+    letter = e.timeStamp;
+    return false;
+  };
+  for (const type of ["mousedown", "keydown", "keypress", "click"]) {
+    const on = (e) => {
+      if (!e.isTrusted) return;
+      const el = e.composedPath().find((n) => n.localName === "select");
+      if (type !== "click" && el && asks(e) && opens(el)) {
+        instead(e, () => {
+          el.focus({ preventScroll: true });
+          show(el);
+        });
+      }
+      setTimeout(opened);
+    };
+    addEventListener(type, on, true);
+  }
+
+  globalThis.gasho = { at, choose, describe, rects, reveal, selection };
 
   // The page's title, once it has one and whenever it changes.
   if (window === top) {

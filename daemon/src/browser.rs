@@ -170,6 +170,7 @@ fn view_of(m: &HubToDaemon) -> Option<&str> {
         | H::BrowserMarksSet { view, .. }
         | H::BrowserConsoleGet { view, .. }
         | H::BrowserSelectionGet { view, .. }
+        | H::BrowserSelectChoose { view, .. }
         | H::BrowserPortsGet { view, .. }
         | H::BrowserDataClear { view, .. }
         | H::BrowserControl { view, .. }
