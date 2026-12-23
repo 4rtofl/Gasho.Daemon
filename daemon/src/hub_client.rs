@@ -11,6 +11,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
 use tokio::sync::mpsc;
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
@@ -21,6 +22,11 @@ use crate::log;
 const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
 /// Hook events kept while disconnected, at most.
 const MAX_QUEUED: usize = 500;
+/// How long a connection may take to open: what takes the TCP connection may never answer.
+const OPEN_WITHIN: Duration = Duration::from_secs(30);
+/// How long a connection may bring nothing before it is taken to be gone. The Gasho server pings every 30 seconds and
+/// cuts a connection whose pong does not come within 30 more, so one that it keeps is never silent this long.
+const SILENT_FOR: Duration = Duration::from_secs(90);
 
 /// What the connection tells the daemon.
 pub enum HubEvent {
@@ -148,13 +154,14 @@ pub async fn opens(server: &str) -> bool {
     let Ok(url) = crate::config::daemon_url(server) else {
         return false;
     };
-    let opened = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url)).await;
+    let opened = timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url)).await;
     matches!(opened, Ok(Ok(_)))
 }
 
 /// Connects to `url` and keeps connecting; `hello` is the first message of each connection. Events go to `events`;
 /// on `Ready`, the daemon sends what it rebuilds, then `flush_queued`. With `follow`, a URL that opens no WebSocket
-/// is looked up again (`Follow`); without it, or when there is no answer, it keeps connecting to the same URL.
+/// is looked up again (`Follow`); without it, or when there is no answer, it keeps connecting to the same URL. A
+/// connection that does not open in `OPEN_WITHIN`, or that brings nothing for `SILENT_FOR`, is left for a new one.
 pub fn connect(
     c: Connector,
     url: String,
@@ -177,52 +184,67 @@ pub fn connect(
         loop {
             let target = trying.as_ref().map_or_else(|| url.clone(), |(_, ws)| ws.clone());
             let mut opened = false;
-            let close = match tokio_tungstenite::connect_async(target.as_str()).await {
-                Ok((ws, _)) => {
+            let close = match timeout(OPEN_WITHIN, tokio_tungstenite::connect_async(target.as_str())).await {
+                Ok(Ok((ws, _))) => {
                     opened = true;
                     let (mut write, mut read) = ws.split();
                     let mut close: Option<(u16, String)> = None;
+                    let mut gone_at = Instant::now() + SILENT_FOR;
+                    let log_gone = || log!("hub: nothing came from {target} for {} seconds", SILENT_FOR.as_secs());
                     if write.send(Message::text(hello.clone())).await.is_ok() {
                         loop {
                             tokio::select! {
-                                frame = read.next() => match frame {
-                                    Some(Ok(Message::Text(text))) => {
-                                        // A message that is no JSON, or not one of the protocol's, is left alone.
-                                        let Ok(msg) = serde_json::from_str::<HubToDaemon>(&text) else { continue };
-                                        if matches!(msg, HubToDaemon::Welcome) {
-                                            // Anything still in the channel belongs to the connection before.
-                                            while out_rx.try_recv().is_ok() {}
-                                            h.pending.store(0, Ordering::SeqCst);
-                                            h.ready.store(true, Ordering::SeqCst);
-                                            backoff = Duration::from_secs(1);
-                                            told = None;
-                                            log!("hub: connected to {target}");
-                                            if let (Some((server, ws)), Some(f)) = (trying.take(), follow.as_mut()) {
-                                                log!("hub: the Gasho server moved from {} to {server}", f.server);
-                                                (f.moved)(&server);
-                                                f.server = server;
-                                                url = ws;
-                                            }
-                                            let _ = events.send(HubEvent::Ready);
-                                        } else {
-                                            let _ = events.send(HubEvent::Message(Box::new(msg)));
-                                        }
-                                    }
-                                    Some(Ok(Message::Close(frame))) => {
-                                        close = frame.map(|f| (u16::from(f.code), f.reason.to_string()));
+                                frame = timeout_at(gone_at, read.next()) => {
+                                    let Ok(frame) = frame else {
+                                        log_gone();
                                         break;
+                                    };
+                                    gone_at = Instant::now() + SILENT_FOR;
+                                    match frame {
+                                        Some(Ok(Message::Text(text))) => {
+                                            // A message that is no JSON, or not one of the protocol's, is left alone.
+                                            let Ok(msg) = serde_json::from_str::<HubToDaemon>(&text) else { continue };
+                                            if matches!(msg, HubToDaemon::Welcome) {
+                                                // Anything still in the channel belongs to the connection before.
+                                                while out_rx.try_recv().is_ok() {}
+                                                h.pending.store(0, Ordering::SeqCst);
+                                                h.ready.store(true, Ordering::SeqCst);
+                                                backoff = Duration::from_secs(1);
+                                                told = None;
+                                                log!("hub: connected to {target}");
+                                                if let (Some((server, ws)), Some(f)) = (trying.take(), follow.as_mut()) {
+                                                    log!("hub: the Gasho server moved from {} to {server}", f.server);
+                                                    (f.moved)(&server);
+                                                    f.server = server;
+                                                    url = ws;
+                                                }
+                                                let _ = events.send(HubEvent::Ready);
+                                            } else {
+                                                let _ = events.send(HubEvent::Message(Box::new(msg)));
+                                            }
+                                        }
+                                        Some(Ok(Message::Close(frame))) => {
+                                            close = frame.map(|f| (u16::from(f.code), f.reason.to_string()));
+                                            break;
+                                        }
+                                        Some(Ok(_)) => {}
+                                        Some(Err(_)) | None => break,
                                     }
-                                    Some(Ok(_)) => {}
-                                    Some(Err(_)) | None => break,
-                                },
+                                }
                                 text = out_rx.recv(), if h.connected() => {
                                     let Some(text) = text else { return };
                                     let len = text.len();
-                                    let sent = write.send(Message::text(text)).await;
+                                    // Nothing is read while it is sent, so the limit is on this too.
+                                    let sent = timeout_at(gone_at, write.send(Message::text(text))).await;
                                     // Not below 0: what the welcome above dropped was counted out already.
                                     let _ = h.pending.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
-                                    if sent.is_err() {
-                                        break;
+                                    match sent {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(_)) => break,
+                                        Err(_) => {
+                                            log_gone();
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -230,7 +252,7 @@ pub fn connect(
                     }
                     close
                 }
-                Err(_) => None,
+                Ok(Err(_)) | Err(_) => None,
             };
             let was_ready = h.ready.swap(false, Ordering::SeqCst);
             let (code, reason) = close.unwrap_or((u16::from(CloseCode::Abnormal), String::new()));
@@ -344,12 +366,13 @@ mod tests {
         (base, paths)
     }
 
-    /// A fake Gasho server: each connection's first message (hello) is recorded, then it is answered by `answer`, one
-    /// per connection in turn (the last one again): welcome and keep it open, welcome and close it once the test
-    /// says so (the `Notify` returned), or close it with a code.
+    /// A fake Gasho server: what each connection says is recorded, hello first, and hello is answered by `answer`, one
+    /// per connection in turn (the last one again): welcome and keep it open (with no ping), welcome and read nothing
+    /// more, welcome and close it once the test says so (the `Notify` returned), or close it with a code.
     #[derive(Clone, Copy)]
     enum Answer {
         Welcome,
+        WelcomeThenStall,
         WelcomeThenClose,
         Close(u16),
     }
@@ -385,15 +408,22 @@ mod tests {
                         Answer::Close(code) => {
                             let _ = ws.send(close(code)).await;
                         }
-                        Answer::Welcome | Answer::WelcomeThenClose => {
+                        Answer::Welcome | Answer::WelcomeThenStall | Answer::WelcomeThenClose => {
                             let _ = ws.send(Message::text(r#"{"type":"welcome"}"#)).await;
+                            if matches!(answer, Answer::WelcomeThenStall) {
+                                std::future::pending::<()>().await;
+                            }
                             if matches!(answer, Answer::WelcomeThenClose) {
                                 closing.notified().await;
                                 let _ = ws.send(close(1001)).await;
                             }
                         }
                     }
-                    while let Some(Ok(_)) = ws.next().await {}
+                    while let Some(Ok(m)) = ws.next().await {
+                        if let Message::Text(t) = m {
+                            seen.lock().unwrap().push(t.to_string());
+                        }
+                    }
                 });
             }
         });
@@ -443,6 +473,94 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("timed out waiting for {what}");
+    }
+
+    /// Moves tokio's clock on by `d`. It runs again at once: left paused, it would run ahead of the sockets.
+    async fn time_passes(d: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(d).await;
+        tokio::time::resume();
+    }
+
+    fn hook(summary: String) -> DaemonToHub {
+        let event = serde_json::json!({ "at": 1, "event": "Stop", "sessionId": "s1", "summary": summary });
+        DaemonToHub::Hook {
+            event: serde_json::from_value(event).unwrap(),
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 1 and 4
+    #[tokio::test]
+    async fn a_gasho_server_that_falls_silent_is_connected_to_again_and_gets_the_hook_events_kept_meanwhile() {
+        let (hub_url, said, _) = fake_hub(vec![Answer::Welcome]).await;
+        let (hub, mut rx, _) = start(&hub_url);
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        time_passes(Duration::from_secs(120)).await;
+        until("the silent connection to be left", || !hub.connected()).await;
+        hub.send(hook("kept".into()));
+
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        assert!(hub.connected());
+        hub.flush_queued();
+        until("the hook event kept", || said.lock().unwrap().len() >= 3).await;
+        let said = said.lock().unwrap();
+        assert!(said[1].contains(r#""type":"hello""#), "{said:?}");
+        assert!(said[2].contains(r#""summary":"kept""#), "{said:?}");
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 1: while a message is being sent, too
+    #[tokio::test]
+    async fn a_gasho_server_that_falls_silent_while_a_message_is_sent_to_it_is_connected_to_again() {
+        let (hub_url, _, _) = fake_hub(vec![Answer::WelcomeThenStall, Answer::Welcome]).await;
+        let (hub, mut rx, _) = start(&hub_url);
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        // More than the sockets hold: the rest waits for the Gasho server to read.
+        hub.send(hook("x".repeat(64 << 20)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(hub.pending() > 0);
+
+        time_passes(Duration::from_secs(120)).await;
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 2
+    #[tokio::test]
+    async fn a_gasho_server_that_only_pings_is_kept() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (hub, mut rx, _) = start(&format!("http://{}", l.local_addr().unwrap()));
+        let (s, _) = l.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+        ws.send(Message::text(r#"{"type":"welcome"}"#)).await.unwrap();
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        // The Gasho server pings every 30 seconds; the last one comes after two that were missed.
+        for wait in [30, 30, 30, 30, 85] {
+            time_passes(Duration::from_secs(wait)).await;
+            ws.send(Message::Ping(Default::default())).await.unwrap();
+            // The pong: the ping was read before more time passes.
+            let answer = ws.next().await;
+            assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
+        }
+        assert!(hub.connected());
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 3
+    #[tokio::test]
+    async fn a_server_that_takes_the_connection_and_answers_nothing_is_connected_to_again() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = crate::config::daemon_url(&format!("http://{}", l.local_addr().unwrap())).unwrap();
+        let (_hub, connector) = new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        connect(connector, url, hello(), tx, None);
+
+        // Kept open, and never answered.
+        let _first = l.accept().await.unwrap();
+        time_passes(Duration::from_secs(60)).await;
+        let again = tokio::time::timeout(Duration::from_secs(15), l.accept()).await;
+        assert!(again.is_ok(), "it does not connect again");
     }
 
     #[tokio::test]
