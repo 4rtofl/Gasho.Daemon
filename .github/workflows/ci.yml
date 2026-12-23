@@ -165,7 +165,9 @@ jobs:
           - command: clippy
             run: cargo clippy --workspace --all-targets --locked -- -D warnings
           - command: test
-            run: cargo test --workspace --locked -- --test-threads=16
+            run: |
+              cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
+              cargo test --workspace --locked browser::tests:: -- --test-threads=4
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -228,9 +230,11 @@ jobs:
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
-      # cores.
+      # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
       - name: test
-        run: cargo test --workspace --locked -- --test-threads=16
+        run: |
+          cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
+          cargo test --workspace --locked browser::tests:: -- --test-threads=4
       # Node.js only for the scripts: native.ts, next-release.ts, sign.ts, pack.ts and the checks.
       - if: env.PR == 'true'
         uses: actions/setup-node@v4
