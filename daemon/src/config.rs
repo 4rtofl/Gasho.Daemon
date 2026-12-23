@@ -8,7 +8,7 @@
 use std::fs;
 use std::io::Write;
 use std::net::IpAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -57,20 +57,36 @@ pub fn load_credentials(file: &Path) -> Result<Credentials, String> {
     })
 }
 
+/// Writes a file beside `file` and renames it over, so that a save that fails, or ends on the way, leaves the
+/// registration before. Through a link, the file it links to is replaced.
 pub fn save_credentials(file: &Path, c: &Credentials) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     }
     let mut text = serde_json::to_string_pretty(c).map_err(std::io::Error::other)?;
     text.push('\n');
+    // A link to a file not there yet is written through too.
+    let file = fs::canonicalize(file).unwrap_or_else(|_| match (fs::read_link(file), file.parent()) {
+        (Ok(to), Some(dir)) => dir.join(to),
+        _ => file.to_path_buf(),
+    });
+    // A name of this process: `gasho-daemon register` may save while the running gasho-daemon does (move_server).
+    let mut tmp = file.clone().into_os_string();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    // What a process of the same id left, with whatever mode it has.
+    let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
-        .open(file)?;
-    f.write_all(text.as_bytes())?;
-    fs::set_permissions(file, fs::Permissions::from_mode(0o600))
+        .open(&tmp)?;
+    f.write_all(text.as_bytes())
+        .and_then(|()| f.sync_all())
+        .and_then(|()| fs::rename(&tmp, &file))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
 }
 
 /// The scheme, the host (and port) and the path of a URL, as `new URL` splits it; without the query and the fragment.
@@ -583,6 +599,8 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -888,7 +906,7 @@ mod tests {
         assert_eq!(load_credentials(&file).unwrap().name, "");
     }
 
-    // 4rtofl/Gasho.Epic#1626: the registration before was emptied first, and lost when the new one could not be written.
+    // 4rtofl/Gasho.Epic#1626: the registration before was emptied first, and lost when the new one was not written.
     #[test]
     fn a_registration_that_cannot_be_saved_or_is_cut_short_leaves_the_one_before() {
         use std::os::unix::process::ExitStatusExt;
