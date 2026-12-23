@@ -82,12 +82,10 @@ impl PartHost for FakeHost {
 
 /// A claude that says the folder it runs in, its arguments and its stdin.
 fn fake_claude(dir: &std::path::Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join("my-claude");
-    std::fs::write(&claude, "#!/bin/sh\necho \"cwd=$(pwd -P) args=$* stdin=$(cat)\"\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&claude, "#!/bin/sh\necho \"cwd=$(pwd -P) args=$* stdin=$(cat)\"\n");
     claude.to_string_lossy().into_owned()
 }
 

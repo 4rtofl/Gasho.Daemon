@@ -281,20 +281,26 @@ mod tests {
         let mut cfg = config(dir.path());
         // In place of this program: says what the mock would read.
         let program = dir.path().join("gasho-daemon");
-        write_file(
+        crate::util::write_program(
             &program,
             &format!("#!/bin/sh\nprintf '%s\\n' \"${HOME_ENV}\" \"${FOLDER_ENV}\" \"$*\"\n"),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let home = prepare(&mut cfg, &program, "/w/見本 's").unwrap();
-        let out = std::process::Command::new(&cfg.claude_bin)
-            .arg("-p")
-            .env_clear()
-            .envs(crate::managed::clean_env(&[("PATH".into(), "/usr/bin:/bin".into())]))
-            .output()
-            .unwrap();
+        let out = loop {
+            let out = std::process::Command::new(&cfg.claude_bin)
+                .arg("-p")
+                .env_clear()
+                .envs(crate::managed::clean_env(&[("PATH".into(), "/usr/bin:/bin".into())]))
+                .output();
+            match out {
+                // prepare writes the command in this process, not as crate::util::write_program does: a child that
+                // another test starts may have it open to write, until its exec.
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                out => break out.unwrap(),
+            }
+        };
         assert!(out.status.success(), "{out:?}");
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),

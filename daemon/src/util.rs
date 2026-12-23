@@ -59,12 +59,20 @@ macro_rules! log {
 #[cfg(test)]
 pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Writes `text` to `file`, as a program that a test runs at once.
+/// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
+/// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
+/// write ("Text file busy", 4rtofl/Gasho.Epic#1590).
 #[cfg(test)]
 pub fn write_program(file: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(file, text).unwrap();
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    use std::io::Write;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(file)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "{}", file.display());
 }
 
 /// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
