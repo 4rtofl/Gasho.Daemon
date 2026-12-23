@@ -978,10 +978,13 @@ impl Run {
                 };
                 // Without a failure, the document tells that it came.
                 let Some(why) = failed else { return };
-                t.going = None;
+                let to = t.going.take();
                 t.loading = false;
-                // Stopped, or a download: it stays where it was.
+                // Stopped, or a download: it stays where it was. Else Chromium's page of the error comes at that address.
                 if !why.contains("ERR_ABORTED") {
+                    if let Some(to) = to {
+                        t.at = to;
+                    }
                     t.fail(address::why(&why));
                 }
                 self.changed();
