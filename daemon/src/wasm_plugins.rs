@@ -44,7 +44,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::github::GitHubProxy;
 use crate::log;
 #[cfg(test)]
-use imports::{BAD_CWD, NO_HUB, NO_PROCESS, NOT_A_COMMAND, READ_ONLY};
+use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
 use imports::{PartCtx, PartState};
 
 /// A part that ends this many times within the window is not started again (until it is changed).
@@ -133,6 +133,9 @@ impl Fail {
         }
     }
 }
+
+/// What a hub part's method returned (hub.call), or why it failed, for the person.
+pub(crate) type HubAnswer = Result<Option<Value>, String>;
 
 type Reply<T> = oneshot::Sender<Result<T, Fail>>;
 
@@ -232,7 +235,10 @@ struct Inner {
     serial: u64,
     closed: bool,
     shared_asks: HashMap<String, oneshot::Sender<Option<String>>>,
+    hub_asks: HashMap<String, oneshot::Sender<HubAnswer>>,
     next_ask: u64,
+    /// The Gasho server relays hub.call to the hub parts (hub.features "plugin.hub"): forgotten at each welcome.
+    relays_hub_calls: bool,
 }
 
 pub struct WasmPlugins {
@@ -516,6 +522,9 @@ impl WasmPlugins {
                 return;
             };
             slot.starting = None;
+            // What `update` changed while it was starting is only in the slot: told in the same lock, so that none is
+            // missed.
+            Self::tell(&part, &entry, &slot.entry);
             slot.part = Some(part.clone());
             slot.failed = None;
         }
@@ -985,6 +994,38 @@ impl WasmPlugins {
         }
     }
 
+    /// Whether the Gasho server relays hub.call to the plugins' hub parts (hub.features "plugin.hub").
+    pub fn relays_hub_calls(&self, on: bool) {
+        self.inner.lock().unwrap().relays_hub_calls = on;
+    }
+
+    /// A plugin.hub.call to send: its requestId, and the answer; none when the Gasho server relays none.
+    pub(crate) fn ask_hub(&self) -> Option<(String, oneshot::Receiver<HubAnswer>)> {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.relays_hub_calls {
+            return None;
+        }
+        inner.next_ask += 1;
+        let id = format!("wasm-hub-{}", inner.next_ask);
+        let (tx, rx) = oneshot::channel();
+        inner.hub_asks.insert(id.clone(), tx);
+        Some((id, rx))
+    }
+
+    pub(crate) fn forget_hub(&self, request_id: &str) {
+        self.inner.lock().unwrap().hub_asks.remove(request_id);
+    }
+
+    /// plugin.hub.result: what the hub part's method returned, or why it failed (for the person).
+    pub fn hub_result(&self, request_id: &str, result: Option<Value>, error: Option<String>) {
+        if let Some(tx) = self.inner.lock().unwrap().hub_asks.remove(request_id) {
+            let _ = tx.send(match error {
+                Some(e) => Err(e),
+                None => Ok(result),
+            });
+        }
+    }
+
     /// Stops every part, as gasho-daemon is stopping; none starts again.
     pub async fn stop_all(&self) {
         let parts: Vec<Arc<Part>> = {
@@ -1289,12 +1330,18 @@ pub fn view_of(host: &dyn PartHost, v: &gasho_protocol::PluginViewContext, sessi
     }
 }
 
-/// GET <origin>/plugins/<id>/components/<sha256>, with this machine's credentials.
-pub fn http_fetch(origin: String, machine_id: String, token: String) -> Fetch {
+/// GET <origin>/plugins/<id>/components/<sha256>, with this machine's credentials; the origin is the http(s) one of the
+/// Gasho server whose WebSocket is `hub_url`.
+pub fn http_fetch(hub_url: &str, machine_id: String, token: String) -> Fetch {
+    let server = crate::config::server_url(hub_url);
     Arc::new(move |id: String, sha: String| {
-        let url = format!("{origin}/plugins/{id}/components/{sha}");
+        let url = server
+            .as_ref()
+            .map(|origin| format!("{origin}/plugins/{id}/components/{sha}"))
+            .map_err(|e| format!("component を受け取れませんでした：{e}"));
         let auth = format!("Bearer {machine_id}.{token}");
         Box::pin(async move {
+            let url = url?;
             tokio::task::spawn_blocking(move || {
                 let agent = ureq::Agent::config_builder()
                     .http_status_as_error(false)
@@ -1362,8 +1409,9 @@ fn max_rss() -> u64 {
 
 /// `gasho-daemon wasm-check <component.wasm> [count]`: runs a component as a daemon part, in a folder of its own that is
 /// removed after, calls its method "echo" and draws its view "ok", and says what it answered and how much memory it
-/// took (the most this process had, before and after `count` parts, 1 when absent). For CI (the signed gasho-daemon of
-/// darwin-arm64 runs wasmtime's code: the entitlement allow-jit) and for measuring.
+/// took (the most this process had, before and after `count` parts, 1 when absent). For CI and a Mac with System
+/// Integrity Protection on (the signed gasho-daemon of darwin-arm64 runs wasmtime's code: its entitlements,
+/// scripts/gasho-daemon.entitlements) and for measuring.
 pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
     let file = args.first().ok_or("gasho-daemon wasm-check <component.wasm> [count]")?;
     let count: usize = args

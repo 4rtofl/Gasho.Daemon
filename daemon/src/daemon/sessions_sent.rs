@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(lists(&mut sent), [json!(["sessions", null, ["b", "a"]])]);
 
         d.on_hub_message(HubToDaemon::HubFeatures {
-            features: vec![SESSIONS_CHANGED.into()],
+            features: vec![gasho_protocol::HubFeature::SessionsChanged],
         });
         track("b", 4);
         d.emit_sessions();
@@ -358,5 +358,51 @@ mod tests {
         track("a", 6);
         d.emit_sessions();
         assert_eq!(lists(&mut sent), [json!(["sessions", null, ["a"]])]);
+    }
+
+    // It says it takes plugin.request's caller (4rtofl/Gasho.Epic#1176): a Gasho server sends a hub part's daemons.call
+    // only to a working server that says so, since an older one would run it as a call of the app.
+    #[tokio::test]
+    async fn gasho_daemon_says_it_takes_the_caller_of_plugin_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let mut capabilities = Value::Null;
+        while let Ok(m) = sent.try_recv() {
+            let m: Value = serde_json::from_str(&m).unwrap();
+            if m["type"] == "capabilities" {
+                capabilities = m;
+            }
+        }
+        assert_eq!(capabilities["canTakePluginCaller"], json!(true));
+    }
+
+    // The daemon parts' hub.call goes to the Gasho server only while it says it relays it (hub.features "plugin.hub"),
+    // not by its version: an older one, which says nothing, gets none, and nor does one that says only other things.
+    #[tokio::test]
+    async fn hub_call_goes_to_the_gasho_server_only_while_it_says_it_relays_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _sent) = make(dir.path());
+        let w = d.plugins.component_host().unwrap().clone();
+        let relays = || match w.ask_hub() {
+            Some((id, _)) => {
+                w.forget_hub(&id);
+                true
+            }
+            None => false,
+        };
+        d.on_ready();
+        assert!(!relays());
+        d.on_hub_message(HubToDaemon::HubFeatures {
+            features: vec![gasho_protocol::HubFeature::SessionsChanged],
+        });
+        assert!(!relays());
+        d.on_hub_message(HubToDaemon::HubFeatures {
+            features: vec![gasho_protocol::HubFeature::PluginHub],
+        });
+        assert!(relays());
+        // Connected again: none until the Gasho server says it again.
+        d.on_ready();
+        assert!(!relays());
     }
 }

@@ -8,6 +8,7 @@
 # job, darwin-arm64: GitHub runs few macOS runners at once for the organization's repositories, and each job waits for
 # one. In a pull request, it goes on to build the release's files for darwin-arm64 (with a profile lighter than the
 # release's) and to check its tarball, install.sh and the update; on main, it runs the lints and the tests alone.
+# A draft pull request does not run it (4rtofl/Gasho.Epic#1435): it runs when the draft is made ready for review.
 #
 # The Rust jobs keep their target/ (the crates they depend on, not the workspace's own) with Swatinem/rust-cache, under
 # a key of each job: only a run on main saves it, and a pull request reads main's. A key is made again when Cargo.lock
@@ -16,6 +17,8 @@ name: CI
 
 on:
   pull_request:
+    # ready_for_review (not a default type): the macOS job, which a draft does not run, runs then without a push.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -76,9 +79,11 @@ jobs:
 
   # The design in .ael/ (AEL, https://ael.sh/; 4rtofl/Gasho.Epic#1200) against the code, by its syntax trees and without
   # a model. Not a required check of main's ruleset yet: it runs two weeks first, and another issue decides.
-  # A pull request checks the merge with its base's tip: --allow-spec-edit lets an edit of .ael/ be checked with the
-  # code, since whether to take it is decided by a person's review of the Epic's pull request, not here. ael diff fails
-  # on a breaking change of the design. main checks the whole of it. Last, whatever came before, `ael pin` writes
+  # A pull request checks the merge commit it checks out against that commit's first parent (HEAD^1), the base the merge
+  # was made on: the base branch's tip may have moved on while the job waited for a runner (4rtofl/Gasho.Epic#1456).
+  # --allow-spec-edit lets an edit of .ael/ be checked with the code, since whether to take it is decided by a person's
+  # review of the Epic's pull request, not here. ael diff fails on a breaking change of the design. main checks the
+  # whole of it. Last, whatever came before, `ael pin` writes
   # .ael/ael.pins again for the artifact ael-pins (CONTRIBUTING.md, "AEL"): its hashes are made by ael alone, and ael
   # does not run on the machines of this repository's sessions.
   ael:
@@ -115,15 +120,16 @@ jobs:
       - name: ael check (pull request)
         if: github.event_name == 'pull_request'
         env:
-          BASE: origin/${{ github.base_ref }}
+          BASE: HEAD^1
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$BASE" HEAD
+          # The merge commit and the base it is compared with, for the log.
+          git log --no-walk=unsorted --format='%H %s' HEAD "$BASE"
           ael check --allow-spec-edit --incremental --base "$BASE" --strict </dev/null
       - name: ael diff (pull request)
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install.outcome == 'success' }}
         env:
-          BASE: origin/${{ github.base_ref }}
+          BASE: HEAD^1
         # Against a base without .ael/ (the pull request that brings it in), every `[ael] ignore` pattern of kcl.mod
         # counts as a breaking change, so --fail-on-breaking would always fail: there, the diff is only shown, and
         # whether to take the first spec is decided by a person's review of the Epic's pull request.
@@ -169,13 +175,18 @@ jobs:
           workspaces: |
             .
             wasm-host/probe
-      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
-      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+            plugin-host/probe
+      # The tests' components of the plugins of plugin API 2, for wasm32-wasip3: a daemon part (wasm-host/probe), which
+      # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE), and a hub part (plugin-host/probe),
+      # which gasho-plugin-host's run, and wasm_plugins.rs's with gasho-plugin-host (GASHO_HUB_PROBE). The tests fail
+      # without them in CI.
       - if: matrix.command == 'test'
-        name: the tests' component
+        name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       - run: ${{ matrix.run }}
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
@@ -187,8 +198,14 @@ jobs:
   # scripts/sign.ts) as a release is with Developer ID: the hardened runtime and the identifiers, for the checks to run
   # them so. Apple's secrets are the release's alone. A step that fails shows in the job's steps; each check runs when
   # what it checks was built, whatever the one before it did.
+  #
+  # A draft pull request skips it, under another name: GitHub counts a skipped job as a success, and darwin-arm64 is a
+  # required check, so under its own name the pull request would merge as soon as it is no longer a draft, without macOS.
+  # GitHub does not evaluate the name of a job it skips: the check's name is the expression's own text, which is not
+  # darwin-arm64 either. So the name must stay an expression.
   darwin:
-    name: darwin-arm64
+    name: ${{ github.event.pull_request.draft && 'macOS (not in a draft)' || 'darwin-arm64' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     env:
       PR: ${{ github.event_name == 'pull_request' }}
@@ -200,14 +217,16 @@ jobs:
           workspaces: |
             .
             wasm-host/probe
+            plugin-host/probe
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
-      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
-      - name: the tests' component
+      # The tests' components of the plugins of plugin API 2 (as the job test (linux-x64) builds them).
+      - name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores.
       - name: test
@@ -231,21 +250,57 @@ jobs:
           GASHO_SIGNING=ad-hoc node scripts/next-release.ts --platform darwin-arm64 --out dist/releases
         env:
           GASHO_CARGO_PROFILE: ci
-      # The signed gasho-daemon (the hardened runtime, with the entitlement allow-jit: scripts/gasho-daemon.entitlements)
-      # runs the code wasmtime compiles: the tests' component, as a daemon part.
+      # The signed gasho-daemon (the hardened runtime, with the entitlements of scripts/gasho-daemon.entitlements) runs
+      # the code wasmtime compiles: the tests' component, as a daemon part. This Mac runs it without the entitlement
+      # allow-unsigned-executable-memory too, which a Mac with System Integrity Protection on does not
+      # (4rtofl/Gasho.Epic#1319): csrutil says which this one is, sign.test.ts checks the entitlements, and
+      # docs/wasm-plugins.md says how to run this on a Mac of one's own.
       - if: steps.build.outcome == 'success'
         name: the signed gasho-daemon runs a component
         run: |
+          csrutil status
           codesign -d --entitlements - native/darwin-arm64/gasho-daemon
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE"
           # How much more memory each part takes: 10 of them at once against 1 (the PR says it).
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE" 10
+      # gasho-plugin-host, signed as gasho-daemon is (sign.ts: the hardened runtime, its identifier and the entitlements
+      # of scripts/gasho-daemon.entitlements), runs the tests' hub part (4rtofl/Gasho.Epic#1176). As for gasho-daemon,
+      # this Mac runs it without allow-unsigned-executable-memory too (4rtofl/Gasho.Epic#1319; docs/plugin-host.md says
+      # how to run it on a Mac with System Integrity Protection on). It is no program of this release: Gasho.Hub's
+      # release builds it from this source and signs it with Developer ID itself.
+      - if: steps.build.outcome == 'success'
+        name: the signed gasho-plugin-host runs a hub part
+        run: |
+          cargo build --profile ci --locked -p gasho-plugin-host --target aarch64-apple-darwin
+          mkdir -p dist/plugin-host
+          cp target/aarch64-apple-darwin/ci/gasho-plugin-host dist/plugin-host/
+          GASHO_SIGNING=trial node scripts/sign.ts dist/plugin-host gasho-plugin-host
+          codesign -d --entitlements - dist/plugin-host/gasho-plugin-host
+          dist/plugin-host/gasho-plugin-host --version
+          dist/plugin-host/gasho-plugin-host check "$GASHO_HUB_PROBE"
+          cp "$GASHO_HUB_PROBE" dist/plugin-host/
       # For the package job, which packs the release of both machines.
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: native-darwin-arm64
           path: native/
+          if-no-files-found: error
+          retention-days: 3
+      # The signed gasho-plugin-host and the tests' hub part, to run on a Mac with System Integrity Protection on.
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-host-darwin-arm64
+          path: dist/plugin-host/
+          if-no-files-found: error
+          retention-days: 3
+      # The tests' component, to run the signed gasho-daemon with on a Mac with System Integrity Protection on.
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-probe
+          path: ${{ env.GASHO_WASM_PROBE }}
           if-no-files-found: error
           retention-days: 3
       # darwin-arm64's tarball alone, as the release packs and checks it on macOS (release.yml); the release of both
@@ -317,7 +372,7 @@ jobs:
   # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with
   # manifest.json (scripts/pack.ts), and checked as install.sh and an update read them, running Linux's
   # (scripts/check-release.ts). darwin-arm64's is run and checked in the job darwin. On main, where the job darwin
-  # builds nothing, the release has Linux's alone.
+  # builds nothing, and in a draft pull request, which skips it, the release has Linux's alone.
   native:
     name: native (linux-x64)
     runs-on: ubuntu-latest
@@ -332,6 +387,15 @@ jobs:
       # The static build for Linux links with musl.
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: node scripts/native.ts linux-x64
+      # gasho-plugin-host as Gasho.Hub's release builds it for linux-x64 (the release's profile, musl), and its size (the
+      # job's summary): it runs the tests' hub part.
+      - name: gasho-plugin-host
+        run: |
+          cargo build --release --locked -p gasho-plugin-host --target x86_64-unknown-linux-musl
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
+          bin=target/x86_64-unknown-linux-musl/release/gasho-plugin-host
+          "$bin" check plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm
+          printf '| gasho-plugin-host (linux-x64) | %s bytes | gzip -9: %s bytes |\n' "$(wc -c <"$bin")" "$(gzip -9c "$bin" | wc -c)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: native-linux-x64
@@ -342,10 +406,14 @@ jobs:
   package:
     name: package
     needs: [native, darwin]
+    # Without this, a skipped darwin (a draft) would skip this job too; a darwin that failed still does.
+    if: >-
+      ${{ !cancelled() && needs.native.result == 'success' &&
+      (needs.darwin.result == 'success' || github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     env:
-      # Both machines in a pull request; Linux's alone on main (see native).
-      GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && '1' || '' }}
+      # Both machines in a pull request; Linux's alone on main and in a draft (see native).
+      GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -367,9 +435,11 @@ jobs:
   tarball:
     name: tarball (linux-x64)
     needs: package
+    # A job skipped before package (darwin, in a draft) would skip this one too.
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     runs-on: ubuntu-latest
     env:
-      GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && '1' || '' }}
+      GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -388,6 +458,7 @@ jobs:
   install:
     name: install.sh (linux-x64)
     needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' }} # as tarball
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

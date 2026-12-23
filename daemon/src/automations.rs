@@ -265,7 +265,10 @@ fn placeholders(prompt: &str) -> Vec<&str> {
     found
 }
 
-/// The prompt with the event's values in place of its placeholders.
+/// The prompt with the event's values in place of its placeholders. What a run sends is a text for the agent, and what
+/// Claude Code makes of an input goes by its start: a value that comes at the start loses its leading symbols and
+/// spaces, and so does the prompt's text after values that came to nothing (the same rule as the templates of
+/// Gasho.Plugins' github-review). What the prompt itself starts with is kept ("/a-skill {number}").
 pub fn fill(prompt: &str, e: &Event) -> String {
     let value = |p: &str| match p {
         "number" => e.number.map(|n| n.to_string()),
@@ -279,25 +282,37 @@ pub fn fill(prompt: &str, e: &Event) -> String {
         _ => None,
     };
     let mut out = String::new();
+    // Whether a placeholder was filled in: up to the first one, the text is the prompt's own start.
+    let mut filled = false;
+    let put = |out: &mut String, s: &str, filled: bool| {
+        let starts = filled && out.trim().is_empty();
+        out.push_str(if starts {
+            s.trim_start_matches(|c: char| !c.is_alphanumeric())
+        } else {
+            s
+        });
+    };
     let mut rest = prompt;
     while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
+        put(&mut out, &rest[..open], filled);
         let after = &rest[open + 1..];
         match after.find('}').filter(|&close| PLACEHOLDERS.contains(&&after[..close])) {
             Some(close) => {
                 // In one pass, so that a value is not filled in again; the values are typed into the session's
                 // terminal, so they bring no control characters.
                 let v = value(&after[..close]).unwrap_or_default();
-                out.extend(v.chars().filter(|c| !c.is_control()));
+                let v: String = v.chars().filter(|c| !c.is_control()).collect();
+                filled = true;
+                put(&mut out, &v, filled);
                 rest = &after[close + 1..];
             }
             None => {
-                out.push('{');
+                put(&mut out, "{", filled);
                 rest = after;
             }
         }
     }
-    out.push_str(rest);
+    put(&mut out, rest, filled);
     out
 }
 

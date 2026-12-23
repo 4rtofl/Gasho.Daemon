@@ -448,7 +448,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         let mut hooks = guard_hooks(&[HOST.into(), "worktree-guard-hook".into()]);
         hooks.extend(crate::session_args::question_hooks(
             &[HOST.into(), "question-hook".into()],
-            0,
+            &f.dir.join("hooks-0.sock"),
         ));
         assert_eq!(
             settings_of(&s.args),
@@ -460,8 +460,8 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         );
         assert_eq!(s.file, f.claude);
         assert_eq!(
-            s.env.get("GASHO_STATUSLINE_URL").map(String::as_str),
-            Some("http://127.0.0.1:0/statusline")
+            s.env.get("GASHO_HOOK_SOCKET").map(PathBuf::from),
+            Some(f.dir.join("hooks-0.sock"))
         );
         assert_eq!(s.env.get("GASHO_STATUSLINE_COMMAND"), None);
         // Its temporary files go to the daemon's own folder.
@@ -1251,7 +1251,7 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         );
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: Some(EffortLevel::High),
-            model: Some(SessionModel::Opus),
+            model: Some(SessionModel("opus".into())),
         });
         let args = launch().await;
         assert_eq!(args[1..5], ["--model", "opus", "--effort", "high"]);
@@ -1273,11 +1273,43 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         // Forgotten at the next welcome, after which a Gasho server that has them says them again.
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: Some(EffortLevel::High),
-            model: Some(SessionModel::Opus),
+            model: Some(SessionModel("opus".into())),
         });
         d.launch_on_ready();
         assert!(!launch().await.iter().any(|a| a == "--model"));
+        // 4rtofl/Gasho.Epic#1159: another of Claude Code's models (its value in the account's list) as the default, and
+        // asked for.
+        d.on_launch_message(HubToDaemon::LaunchDefaults {
+            effort: None,
+            model: Some(SessionModel("claude-mythos-5-2".into())),
+        });
+        assert_eq!(launch().await[1..3], ["--model", "claude-mythos-5-2"]);
+        assert_eq!(
+            launch_at(json!({ "model": "claude-opus-4-8" })).await[1..3],
+            ["--model", "claude-opus-4-8"]
+        );
+        // A value `--model` cannot take, and "default" (Claude Code's own), start without it.
+        for no in ["-x", "a b", "", "default"] {
+            d.on_launch_message(HubToDaemon::LaunchDefaults {
+                effort: None,
+                model: Some(SessionModel(no.into())),
+            });
+            assert!(!launch().await.iter().any(|a| a == "--model"), "{no:?}");
+        }
     });
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn a_session_launched_from_a_screen_starts_with_the_model_asked_for_an_alias_or_another_of_claude_codes() {
+    assert_eq!(
+        launch_model(Some(SessionModel("claude-mythos-5-2".into()))).as_deref(),
+        Some("claude-mythos-5-2")
+    );
+    assert_eq!(launch_model(Some(SessionModel("opus".into()))).as_deref(), Some("opus"));
+    assert_eq!(launch_model(Some(SessionModel("default".into()))), None);
+    assert_eq!(launch_model(Some(SessionModel("--settings".into()))), None);
+    assert_eq!(launch_model(None), None);
 }
 
 #[test]
@@ -1986,6 +2018,8 @@ struct ClaudeState {
     /// The box is in shell mode: a paste into the empty box that starts with "!" puts it there, without the "!" (Claude
     /// Code 2.1.339), and it stays there, empty or not, until Enter runs what it holds or Backspace leaves it empty.
     shell: bool,
+    /// Any paste into the empty box puts it in shell mode, whatever it starts with.
+    shell_on_paste: bool,
     /// What Enter ran in the shell, from the box in shell mode.
     ran: Vec<String>,
     conversation: Vec<String>,
@@ -2017,6 +2051,8 @@ struct ClaudeState {
     open: Option<(Opens, String, usize)>,
     /// Claude Code's file of the session, written as a panel opens and closes.
     file: Option<PathBuf>,
+    /// Claude Code can be started: it writes `file` with its id, idle, at once.
+    starts: bool,
     /// The keys pressed, in order.
     pressed: Vec<String>,
     /// How many times the screen was read.
@@ -2088,6 +2124,10 @@ impl ClaudeState {
             }
             let Some(k) = self.queue.pop_front() else { return };
             match k {
+                TypedKey::Paste(t) if self.shell_on_paste && self.box_text.is_empty() => {
+                    self.shell = true;
+                    self.box_text = t;
+                }
                 // Behind the question, Claude Code 2.1.337 puts what is typed into the prompt box.
                 TypedKey::Paste(t) => match t.strip_prefix('!') {
                     Some(rest) if self.box_text.is_empty() && !self.shell && self.question.is_none() => {
@@ -2335,7 +2375,14 @@ impl FakeClaude {
 
 impl SessionTerminal for FakeClaude {
     fn start(&self, _: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
-        Box::pin(async { Err("no".to_string()) })
+        let s = self.s();
+        let started = if s.starts {
+            s.write_file("idle", None);
+            Ok(own_pid())
+        } else {
+            Err("no".to_string())
+        };
+        Box::pin(async move { started })
     }
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
@@ -2845,7 +2892,7 @@ fn while_claude_works_nothing_is_typed_and_an_input_reports_only_its_own_outcome
                 SID,
                 "後の指示",
                 Switches {
-                    model: Some(SessionModel::Opus),
+                    model: Some(SessionModel("opus".into())),
                     ..Switches::default()
                 },
                 Vec::new(),
@@ -2975,6 +3022,124 @@ fn in_an_ordinary_session_a_text_starting_with_an_exclamation_mark_still_runs_in
         assert_eq!(c.submitted(), Vec::<String>::new());
         let r = d.input("r", SID, "!", Switches::default(), Vec::new()).await;
         assert!(r.error.unwrap().contains("実行するコマンド"));
+    });
+}
+
+// ---- the texts of the automations (4rtofl/Gasho.Epic#1424) ----
+
+/// An automation's text, sent to the session as its run sends it (daemon/automations.rs).
+async fn automation_input(d: &Arc<Daemon>, text: &str) -> CommandResult {
+    d.input_from("a", SID, text, Switches::default(), Vec::new(), InputFrom::Automation)
+        .await
+}
+
+#[test]
+fn an_automation_whose_text_starts_with_an_exclamation_mark_starts_a_session_that_gets_it_as_a_message() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        {
+            let mut s = c.s();
+            s.file = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+            s.starts = true;
+        }
+        let (d, _sent) = f.daemon(c.clone());
+        let added = d
+            .on_automation_control(
+                "automation.add",
+                &json!({ "automation": {
+                    "name": "朝のまとめ",
+                    "trigger": { "type": "schedule", "at": "09:00" },
+                    "folder": { "type": "path", "path": folder_of(&f) },
+                    "prompt": "!git status を見て",
+                } }),
+            )
+            .await;
+        assert_eq!(added["ok"], json!(true), "{added}");
+        // Run from a screen: its session starts, and the text is typed into it.
+        d.on_hub_message(gasho_protocol::HubToDaemon::AutomationRun {
+            request_id: "r".into(),
+            id: added["automation"]["id"].as_str().unwrap().into(),
+        });
+        until("the automation's text to be sent", || {
+            !c.submitted().is_empty() || !c.ran().is_empty()
+        })
+        .await;
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(c.submitted(), [" !git status を見て"]);
+    });
+}
+
+#[test]
+fn an_automations_text_goes_to_an_ordinary_session_as_a_message_and_its_skill_as_it_is() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        for text in ["!touch x", "  !ls -a\n!rm y", "!", "/epic-review 12", "PR #12 を見て"] {
+            let r = automation_input(&d, text).await;
+            assert!(r.ok, "{text:?} {:?}", r.error);
+        }
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(
+            c.submitted(),
+            [" !touch x", " !ls -a\n!rm y", " !", "/epic-review 12", "PR #12 を見て"]
+        );
+    });
+}
+
+#[test]
+fn an_automations_text_is_typed_only_into_a_box_that_takes_messages() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        // Left in shell mode, empty: the box is brought back to messages first.
+        c.s().shell = true;
+        let r = automation_input(&d, "PR #12 を見て").await;
+        assert_eq!((r.ok, r.queued), (true, Some(false)), "{:?}", r.warning);
+        assert_eq!(c.submitted(), ["PR #12 を見て"]);
+        // In shell mode once the text is in: no Enter is pressed, the box is emptied, and the text waits.
+        c.s().shell_on_paste = true;
+        let r = automation_input(&d, "PR #13 を見て").await;
+        assert_eq!((r.ok, r.queued), (true, Some(true)));
+        {
+            let s = c.s();
+            assert_eq!((s.box_text.as_str(), s.shell), ("", false));
+        }
+        // The next try looks at the box in the same way, and sends the text once the box takes it as a message.
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        until("the text to wait again", || d.managed().pending(SID) == 1).await;
+        assert_eq!(c.submitted(), ["PR #12 を見て"]);
+        c.s().shell_on_paste = false;
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        until("the text to be sent", || c.submitted().len() == 2).await;
+        assert_eq!(c.submitted(), ["PR #12 を見て", "PR #13 を見て"]);
+        assert_eq!(c.ran(), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_runs() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let r = d.input("r", SID, "!git status", Switches::default(), Vec::new()).await;
+        assert!(r.ok, "{:?}", r.error);
+        // `gasho-daemon session send`, as the control socket has it.
+        let r = d
+            .on_control(json!({ "op": "session.input", "sessionId": SID, "text": "!git log" }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        d.start_scheduled();
+        let r = d.schedule_create(SID, "!git diff", crate::util::now_ms() + 200);
+        assert!(r.ok, "{:?}", r.error);
+        until("the scheduled command to run", || c.ran().len() == 3).await;
+        assert_eq!(c.ran(), ["git status", "git log", "git diff"]);
+        assert_eq!(c.submitted(), Vec::<String>::new());
     });
 }
 

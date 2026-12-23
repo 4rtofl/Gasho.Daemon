@@ -574,7 +574,7 @@ impl Daemon {
                 prompt,
                 Switches::default(),
                 Vec::new(),
-                InputFrom::Control,
+                InputFrom::Automation,
             )
             .await;
         Ok((

@@ -308,7 +308,7 @@ fn make(
         s.models = Some(Models {
             at: Int(now_ms()),
             options: vec![ModelOption {
-                id: SessionModel::Haiku,
+                id: SessionModel("haiku".into()),
                 name: "Haiku 5.5".into(),
             }],
         });

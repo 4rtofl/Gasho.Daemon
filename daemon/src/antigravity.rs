@@ -132,6 +132,10 @@ pub struct Flavor {
     /// codex_map.rs names them and told as hooks (PreToolUse, PostToolUse), a subagent as a call of Agent and work in the
     /// background, a compaction marked.
     pub as_codex: bool,
+    /// The rawInput of a permission it asks for names the MCP server the tool is of (agy's ServerName): a call of a tool
+    /// of Gasho's MCP server is told by it, and allowed once without asking the person (gasho_tool_allowed). Else the
+    /// person is asked about every permission.
+    pub names_mcp_server: bool,
 }
 
 pub static ANTIGRAVITY: Flavor = Flavor {
@@ -148,6 +152,7 @@ pub static ANTIGRAVITY: Flavor = Flavor {
     options: false,
     shell: false,
     as_codex: false,
+    names_mcp_server: true,
 };
 
 pub static QWEN: Flavor = Flavor {
@@ -164,6 +169,7 @@ pub static QWEN: Flavor = Flavor {
     options: false,
     shell: false,
     as_codex: false,
+    names_mcp_server: false,
 };
 
 impl Flavor {
@@ -2115,9 +2121,15 @@ impl AgySessions {
         stopped
     }
 
-    /// The inputs still to be sent (an update waits for them).
+    /// The inputs still to be sent: an update waits for them. A hibernated session's are saved with it, unless it is
+    /// coming back and they are about to be sent.
     pub fn waiting_inputs(&self) -> usize {
-        self.lock().sessions.values().map(|s| s.saved.queue.len()).sum()
+        self.lock()
+            .sessions
+            .values()
+            .filter(|s| !s.hibernated || s.opening.is_some())
+            .map(|s| s.saved.queue.len())
+            .sum()
     }
 
     pub fn sessions(&self) -> Vec<SessionInfo> {
@@ -3652,9 +3664,10 @@ impl AgySessions {
         method: &str,
         params: &Map<String, Value>,
     ) {
-        // Gasho's own tools are not asked for here: gasho-daemon asks the person about the screen tools itself
-        // (senju.rs), and the others change nothing.
-        if method == "session/request_permission"
+        // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (names_mcp_server):
+        // gasho-daemon asks the person about the screen tools itself (senju.rs), and the others change nothing.
+        if self.o.flavor.names_mcp_server
+            && method == "session/request_permission"
             && let Some(option) = gasho_tool_allowed(params)
         {
             rpc.respond(
@@ -4578,11 +4591,10 @@ fn servers_of(mcp: Option<&GashoMcp>) -> Value {
 }
 
 /// The option that allows a call of a tool of Gasho's MCP server once, when agy asks for one (its rawInput's
-/// ServerName is Gasho's): such a call is not asked for.
+/// ServerName is Gasho's): such a call is not asked for. Only for a flavor with `names_mcp_server`.
 pub(crate) fn gasho_tool_allowed(params: &Map<String, Value>) -> Option<String> {
     let input = params.get("toolCall")?.get("rawInput")?;
-    // agy's ServerName, codex-acp's server.
-    if str_at(input, "ServerName").or_else(|| str_at(input, "server")) != Some(crate::mcp::SERVER_NAME) {
+    if str_at(input, "ServerName") != Some(crate::mcp::SERVER_NAME) {
         return None;
     }
     params

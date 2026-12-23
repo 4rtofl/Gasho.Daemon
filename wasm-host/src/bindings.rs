@@ -2,10 +2,11 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The bindings of world gasho:plugin/daemon-plugin, made from the copy of Gasho.Plugins' WIT in ../wit (README.md).
-// WASI's interfaces are wasmtime-wasi's (p3); the resources the host makes are the types of core.rs and of the host
-// that runs the part (`Child`, for one). Every import may trap (an error of the host, which ends the part); the
-// exports are called concurrently (inside Store::run_concurrent), as WASI 0.3's async needs.
+// The bindings of world gasho:plugin/daemon-plugin (and, in `hub`, of gasho:plugin/hub-plugin), made from the copy of
+// Gasho.Plugins' WIT in ../wit (README.md). WASI's interfaces are wasmtime-wasi's (p3); the resources the host makes
+// are the types of core.rs and of the host that runs the part (`Child`, for one). Every import may trap (an error of
+// the host, which ends the part); the exports are called concurrently (inside Store::run_concurrent), as WASI 0.3's
+// async needs.
 wasmtime::component::bindgen!({
     path: "wit",
     world: "gasho:plugin/daemon-plugin",
@@ -33,3 +34,28 @@ wasmtime::component::bindgen!({
 
 pub use self::exports::gasho::plugin as export;
 pub use self::gasho::plugin as import;
+
+/// The bindings of world gasho:plugin/hub-plugin (gasho-plugin-host). The interfaces it shares with daemon-plugin are
+/// those above (`with`), so that a tree, a session or a view's context is the same type in both, and core.rs serves
+/// them alike; `hub-host` and `daemons` are its own, with a working server of core.rs.
+pub mod hub {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "gasho:plugin/hub-plugin",
+        imports: { default: trappable },
+        exports: { default: async | store },
+        with: {
+            "wasi": wasmtime_wasi::p3::bindings,
+            "gasho:plugin/types": crate::bindings::gasho::plugin::types,
+            "gasho:plugin/ui-types": crate::bindings::gasho::plugin::ui_types,
+            "gasho:plugin/parts": crate::bindings::gasho::plugin::parts,
+            "gasho:plugin/shared": crate::bindings::gasho::plugin::shared,
+            "gasho:plugin/ui-host": crate::bindings::gasho::plugin::ui_host,
+            "gasho:plugin/daemons.working-server": crate::core::WorkingServer,
+        },
+        require_store_data_send: true,
+    });
+
+    pub use self::exports::gasho::plugin as export;
+    pub use self::gasho::plugin as import;
+}

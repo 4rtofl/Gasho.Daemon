@@ -41,6 +41,8 @@ interface Made {
   releases: string;
   script: string;
   log: string;
+  /** The GASHO_CODE its gasho-daemon was run with. */
+  code: string;
 }
 
 /** A release of `version` for this machine in <dir>/releases/<version>/, and its install.sh. */
@@ -48,10 +50,11 @@ function makeRelease(version: string, o: { exit?: number; badSha?: boolean } = {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-install-test-"));
   made.push(dir);
   const log = path.join(dir, "ran.log");
+  const code = path.join(dir, "code.log");
   const unpacked = path.join(dir, "unpacked");
   fs.mkdirSync(path.join(unpacked, "claude-plugin"), { recursive: true });
   // Says how it was run.
-  fs.writeFileSync(path.join(unpacked, "gasho-daemon"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\nexit ${o.exit ?? 0}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(unpacked, "gasho-daemon"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\nprintf '%s' "$GASHO_CODE" > "${code}"\nexit ${o.exit ?? 0}\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(unpacked, "gasho-terminal-host"), "#!/bin/sh\n", { mode: 0o755 });
   const releases = path.join(dir, "releases");
   fs.mkdirSync(path.join(releases, version), { recursive: true });
@@ -62,7 +65,7 @@ function makeRelease(version: string, o: { exit?: number; badSha?: boolean } = {
   const sha = o.badSha ? "0".repeat(64) : crypto.createHash("sha256").update(fs.readFileSync(tarball)).digest("hex");
   const script = path.join(dir, "install.sh");
   fs.writeFileSync(script, installScript(template, { version, platforms: { [here]: { file, sha256: sha, size: 0 } } }));
-  return { dir, releases, script, log };
+  return { dir, releases, script, log, code };
 }
 
 function runScript(m: Made, args: string[], env: Record<string, string> = {}) {
@@ -87,6 +90,25 @@ test("install.sh downloads the release of this machine, checks it, and runs its 
   assert.deepEqual(fs.readFileSync(m.log, "utf8").split("\n"), ["install", "--server", "http://gasho:7740", "--code", "123 456", ""]);
   // The temporary folder is gone.
   assert.deepEqual(fs.readdirSync(path.join(m.dir, "tmp")), []);
+});
+
+test("install.sh hands the code in GASHO_CODE to gasho-daemon install, in no argument and to nothing else it starts", { skip: !supported }, () => {
+  const m = makeRelease("1.0.0");
+  // What install.sh starts, each writing down the GASHO_CODE it was started with before it runs.
+  const bin = path.join(m.dir, "bin");
+  const started = path.join(m.dir, "started.log");
+  fs.mkdirSync(bin);
+  for (const tool of ["curl", "tar", "uname", "mktemp"]) {
+    const real = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\necho "${tool} \${GASHO_CODE-unset}" >> "${started}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  }
+  const r = runScript(m, ["--server", "http://gasho:7740"], { GASHO_CODE: "123 456", PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(fs.readFileSync(m.log, "utf8").split("\n"), ["install", "--server", "http://gasho:7740", ""]);
+  assert.equal(fs.readFileSync(m.code, "utf8"), "123 456");
+  assert.doesNotMatch(r.stdout + r.stderr, /123 456/);
+  const lines = fs.readFileSync(started, "utf8").trim().split("\n");
+  assert.deepEqual([...new Set(lines)].sort(), ["curl unset", "mktemp unset", "tar unset", "uname unset"]);
 });
 
 test("install.sh ends as gasho-daemon install ends, and cleans up", { skip: !supported }, () => {

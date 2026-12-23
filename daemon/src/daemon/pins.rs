@@ -116,8 +116,7 @@ impl Daemon {
             .managed()
             .find(session_id)
             .map_or_else(|| session_id.to_string(), |m| m.session_id.clone());
-        let listed =
-            self.state.lock().unwrap().tracked.contains_key(&id) || self.codex.has(&id) || self.antigravity.has(&id);
+        let listed = self.state.lock().unwrap().tracked.contains_key(&id) || self.codex.has(&id) || self.acp_has(&id);
         if !listed {
             return error("このセッションは一覧にありません。");
         }
@@ -130,7 +129,7 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use gasho_protocol::HubToDaemon;
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
@@ -177,7 +176,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (d, mut sent) = listing(dir.path());
         let (unknown, _) = pin(&d, &mut sent, "nope", true).await;
-        assert_eq!(unknown["ok"], false, "{unknown}");
+        assert_eq!(
+            unknown,
+            json!({ "ok": false, "error": "このセッションは一覧にありません。" })
+        );
         let (ok, sessions) = pin(&d, &mut sent, "s1", true).await;
         assert_eq!(ok["ok"], true, "{ok}");
         assert_eq!(sessions[0]["pinned"], true, "{sessions}");
@@ -189,6 +191,37 @@ mod tests {
         let (unpinned, sessions) = pin(&d, &mut sent, "s1", false).await;
         assert_eq!(unpinned["ok"], true, "{unpinned}");
         assert!(sessions[0].get("pinned").is_none(), "{sessions}");
+    }
+
+    // 4rtofl/Gasho.Daemon#417
+    #[tokio::test]
+    async fn a_session_of_qwen_code_or_of_codex_over_codex_acp_is_pinned_and_unpinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = listing(dir.path());
+        // Listed from what was kept of them, as when gasho-daemon starts again: no agent runs.
+        for (id, file, sessions) in [
+            ("q1", "qwen-sessions.json", &d.qwen),
+            ("c1", "codex-acp-sessions.json", &d.codex_acp),
+        ] {
+            let kept = json!([{ "sessionId": id, "cwd": "/x", "launchedAt": 1 }]);
+            std::fs::write(dir.path().join(file), kept.to_string()).unwrap();
+            sessions.load().await;
+        }
+        let listed = |sessions: &Value, id: &str| {
+            let all = sessions.as_array().expect("the sessions sent");
+            all.iter().find(|s| s["sessionId"] == id).expect("listed").clone()
+        };
+        for (id, agent) in [("q1", "qwen"), ("c1", "codex")] {
+            let (ok, sessions) = pin(&d, &mut sent, id, true).await;
+            assert_eq!(ok, json!({ "ok": true }), "{agent}");
+            let s = listed(&sessions, id);
+            assert_eq!(s["agent"], agent);
+            assert_eq!(s["pinned"], true, "{s}");
+            let (ok, sessions) = pin(&d, &mut sent, id, false).await;
+            assert_eq!(ok, json!({ "ok": true }), "{agent}");
+            let s = listed(&sessions, id);
+            assert!(s.get("pinned").is_none(), "{s}");
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@
 //! - `tree`: the checks of a view's tree, and its JSON.
 //! - `streams`: the streams of the commands a part talks with.
 //! - `groups`: which call an import comes from (whether it may write).
-//! - `bindings`: world gasho:plugin/daemon-plugin.
+//! - `bindings`: world gasho:plugin/daemon-plugin, and gasho:plugin/hub-plugin (`bindings::hub`).
 pub mod bindings;
 pub mod cache;
 pub mod core;

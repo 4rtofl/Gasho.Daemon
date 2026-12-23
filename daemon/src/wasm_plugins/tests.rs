@@ -17,7 +17,9 @@ use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, Session, ViewContext};
 use gasho_wasm_host::watch::{MEMORY_EXCEEDED, TIMED_OUT};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, mpsc};
 
 use super::*;
 use crate::plugin_host::testing::fake_gh;
@@ -93,14 +95,24 @@ struct H {
     plugins: Arc<WasmPlugins>,
     sent: mpsc::UnboundedReceiver<DaemonToHub>,
     fetched: Arc<AtomicUsize>,
+    /// The component is got once this has a permit.
+    gate: Arc<Semaphore>,
     sha: String,
     dir: tempfile::TempDir,
 }
 
 fn harness(bytes: Vec<u8>) -> H {
+    let h = held_harness(bytes);
+    h.gate.add_permits(1);
+    h
+}
+
+/// A harness whose parts stay starting (their component is not got) until `gate` is given a permit.
+fn held_harness(bytes: Vec<u8>) -> H {
     let dir = tempfile::tempdir().unwrap();
     let (tx, sent) = mpsc::unbounded_channel();
     let fetched = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Semaphore::new(0));
     let sha = cache::sha256_hex(&bytes);
     let bytes = Arc::new(bytes);
     let plugins = WasmPlugins::new(WasmOptions {
@@ -114,11 +126,14 @@ fn harness(bytes: Vec<u8>) -> H {
             let _ = tx.send(m);
         }),
         fetch: {
-            let fetched = fetched.clone();
+            let (fetched, gate) = (fetched.clone(), gate.clone());
             Arc::new(move |_id, _sha| {
                 fetched.fetch_add(1, Ordering::SeqCst);
-                let bytes = bytes.clone();
-                Box::pin(async move { Ok(bytes.to_vec()) })
+                let (bytes, gate) = (bytes.clone(), gate.clone());
+                Box::pin(async move {
+                    let _open = gate.acquire().await.unwrap();
+                    Ok(bytes.to_vec())
+                })
             })
         },
         host: Arc::new(FakeHost {
@@ -132,6 +147,7 @@ fn harness(bytes: Vec<u8>) -> H {
         plugins,
         sent,
         fetched,
+        gate,
         sha,
         dir,
     }
@@ -199,6 +215,34 @@ impl H {
             .map(|v| v.unwrap_or(Value::Null))
     }
 
+    /// Starts `was` and, while it is starting, gives `now` in its place; then lets it run.
+    async fn change_while_starting(&self, was: DaemonPluginEntry, now: DaemonPluginEntry) {
+        let id = was.id.clone();
+        self.plugins.update(vec![was]);
+        // Its component is asked for once the entry it starts with has been taken.
+        crate::plugin_host::testing::until(|| self.fetched.load(Ordering::SeqCst) == 1).await;
+        self.plugins.update(vec![now]);
+        self.gate.add_permits(1);
+        self.running(&id).await;
+    }
+
+    /// What lifecycle.changed told the part of `entry` (the one it has now), in order, until now: a shared value set
+    /// here is told after all of it.
+    async fn told(&self, mut entry: DaemonPluginEntry) -> Vec<Value> {
+        let id = entry.id.clone();
+        entry.shared.insert("last".into(), json!(true));
+        self.plugins.update(vec![entry]);
+        for _ in 0..200 {
+            let told = self.call(&id, "changed", json!({}), false).await.unwrap();
+            let told = told.as_array().unwrap();
+            if let Some(i) = told.iter().position(|t| t == &json!({"what": "shared", "key": "last"})) {
+                return told[..i].to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{id} was not told of the last change");
+    }
+
     fn view(&self, id: &str) -> ViewContext {
         ViewContext {
             slot: "session-panel".into(),
@@ -249,6 +293,42 @@ async fn a_component_whose_sha256_does_not_match_is_not_run() {
     );
     let e = h.call("probe", "echo", json!({}), false).await.unwrap_err();
     assert_eq!(e.error, cache::SHA256_MISMATCH);
+}
+
+// 4rtofl/Gasho.Epic#1254: gasho-daemon knows the Gasho server by the URL of its WebSocket.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_is_got_over_http_from_the_server_of_the_websocket() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub_url = format!("ws://{}/ws/daemon", l.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut req = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut buf).await.unwrap() {
+                0 => break,
+                n => req.extend_from_slice(&buf[..n]),
+            }
+        }
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\nconnection: close\r\n\r\ncomponent")
+            .await
+            .unwrap();
+        String::from_utf8(req).unwrap()
+    });
+    let sha = cache::sha256_hex(b"component");
+    let fetch = http_fetch(&hub_url, "m1".into(), "secret".into());
+    let got = fetch("word-meaning".into(), sha.clone()).await.unwrap();
+    assert_eq!(got, b"component");
+    let req = server.await.unwrap();
+    assert!(
+        req.starts_with(&format!("GET /plugins/word-meaning/components/{sha} HTTP/1.1\r\n")),
+        "{req}"
+    );
+    assert!(
+        req.to_ascii_lowercase()
+            .contains("\r\nauthorization: bearer m1.secret\r\n"),
+        "{req}"
+    );
 }
 
 // 完了の条件 4: a method is called as plugin.request is, with its caller, and answers; github.write is refused in a
@@ -613,5 +693,387 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
         h.call("probe", "shared-get", json!({"key": "k"}), false).await.unwrap()["value"],
         2
     );
-    assert_eq!(h.call("probe", "hub", json!({}), false).await.unwrap()["user"], NO_HUB);
+    assert_eq!(
+        h.call("probe", "hub", json!({}), false).await.unwrap()["user"],
+        NOT_RELAYED
+    );
+}
+
+// 4rtofl/Gasho.Epic#1478: settings changed while the part is starting are those it reads once it runs, and it is told
+// once.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_changed_while_a_part_starts_reach_it() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let mut was = entry("probe", &h.sha, &[], &[]);
+    was.settings.insert("mode".into(), json!("a"));
+    let mut now = was.clone();
+    now.settings.insert("mode".into(), json!("b"));
+    h.change_while_starting(was, now.clone()).await;
+    assert_eq!(
+        h.call("probe", "info", json!({}), false).await.unwrap()["settings"],
+        json!({"mode": "b"})
+    );
+    assert_eq!(h.told(now).await, [json!({"what": "settings", "key": null})]);
+}
+
+// 4rtofl/Gasho.Epic#1478: so are the shared values added, changed and removed meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_values_changed_while_a_part_starts_reach_it() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let mut was = entry("probe", &h.sha, &[], &[]);
+    for k in ["kept", "changed", "removed"] {
+        was.shared.insert(k.into(), json!(1));
+    }
+    let mut now = was.clone();
+    now.shared.insert("changed".into(), json!(2));
+    now.shared.insert("added".into(), json!(3));
+    now.shared.remove("removed");
+    h.change_while_starting(was, now.clone()).await;
+    for (k, v) in [
+        ("kept", json!(1)),
+        ("changed", json!(2)),
+        ("added", json!(3)),
+        ("removed", Value::Null),
+    ] {
+        let r = h.call("probe", "shared-get", json!({"key": k}), false).await.unwrap();
+        assert_eq!(r["value"], v, "{k}");
+    }
+    let mut told: Vec<String> = h
+        .told(now)
+        .await
+        .iter()
+        .map(|t| format!("{} {}", t["what"].as_str().unwrap(), t["key"].as_str().unwrap()))
+        .collect();
+    told.sort();
+    assert_eq!(told, ["shared added", "shared changed", "shared removed"]);
+}
+
+// 4rtofl/Gasho.Epic#1478: a part whose entry comes again unchanged while it starts is told nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_is_told_nothing_when_nothing_changed_while_it_started() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let mut e = entry("probe", &h.sha, &[], &[]);
+    e.settings.insert("mode".into(), json!("a"));
+    e.shared.insert("k".into(), json!(1));
+    h.change_while_starting(e.clone(), e.clone()).await;
+    assert_eq!(h.told(e).await, Vec::<Value>::new());
+}
+
+// 完了の条件 6: the daemon part's hub.call goes to the Gasho server (plugin.hub.call) when it relays it (hub.features
+// "plugin.hub"), and gives the part the hub part's answer (plugin.hub.result); a Gasho server that does not say so (an
+// older one) gets none, and the part is told that it cannot pass the call on.
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_call_goes_through_the_gasho_server_to_the_hub_part() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    assert_eq!(
+        h.call("probe", "hub", json!({}), false).await.unwrap()["user"],
+        NOT_RELAYED
+    );
+
+    h.plugins.relays_hub_calls(true);
+    let ask = |plugins: Arc<WasmPlugins>| {
+        tokio::spawn(async move {
+            plugins
+                .request(
+                    "probe",
+                    None,
+                    "hub".into(),
+                    Some(json!({})),
+                    Duration::from_secs(15),
+                    false,
+                    "app",
+                )
+                .await
+        })
+    };
+    let call = ask(h.plugins.clone());
+    let request_id = loop {
+        if let Some(DaemonToHub::PluginHubCall {
+            request_id,
+            plugin,
+            method,
+            params,
+        }) = h.sent.recv().await
+        {
+            assert_eq!((plugin.as_str(), method.as_str()), ("probe", "x"));
+            assert_eq!(params, Some(json!({})));
+            break request_id;
+        }
+    };
+    h.plugins.hub_result(&request_id, Some(json!({"from": "hub"})), None);
+    let r = call.await.unwrap().unwrap().unwrap();
+    assert_eq!(r["result"], json!({"from": "hub"}).to_string());
+
+    // An error of the Gasho server (or of the hub part) is the part's user error.
+    let call = ask(h.plugins.clone());
+    let request_id = loop {
+        if let Some(DaemonToHub::PluginHubCall { request_id, .. }) = h.sent.recv().await {
+            break request_id;
+        }
+    };
+    h.plugins
+        .hub_result(&request_id, None, Some("hub の part が動いていません。".into()));
+    assert_eq!(
+        call.await.unwrap().unwrap().unwrap()["user"],
+        "hub の part が動いていません。"
+    );
+
+    h.plugins.relays_hub_calls(false);
+    assert_eq!(
+        h.call("probe", "hub", json!({}), false).await.unwrap()["user"],
+        NOT_RELAYED
+    );
+}
+
+/// The tests' hub part (plugin-host/probe, GASHO_HUB_PROBE); none (and a note) where it was not built.
+fn hub_probe() -> Option<Vec<u8>> {
+    match std::env::var("GASHO_HUB_PROBE") {
+        Ok(p) => Some(std::fs::read(&p).unwrap_or_else(|e| panic!("{p}: {e}"))),
+        Err(_) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI builds the probe: GASHO_HUB_PROBE is missing"
+            );
+            eprintln!("no GASHO_HUB_PROBE: the hub part is not run (plugin-host/README.md)");
+            None
+        }
+    }
+}
+
+/// gasho-plugin-host as cargo built it with these tests (cargo test --workspace builds it for its own tests), the
+/// newest: in a folder above the tests' executable (target/debug), its deps/, or where cargo builds it
+/// (target/debug/build/gasho-plugin-host/<hash>/out/), named gasho-plugin-host or gasho-plugin-host-<hash>;
+/// GASHO_PLUGIN_HOST names another. None (and a note) where it is not there.
+fn plugin_host() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("GASHO_PLUGIN_HOST") {
+        return Some(p.into());
+    }
+    let exe = std::env::current_exe().unwrap();
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for d in exe.ancestors().skip(1).take(6) {
+        dirs.push(d.to_path_buf());
+        dirs.push(d.join("deps"));
+        if let Ok(builds) = std::fs::read_dir(d.join("build").join("gasho-plugin-host")) {
+            dirs.extend(builds.flatten().map(|b| b.path().join("out")));
+        }
+    }
+    let is_it = |name: &str| {
+        name == "gasho-plugin-host"
+            || name
+                .strip_prefix("gasho-plugin-host-")
+                .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let newest = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|e| e.flatten())
+        .filter(|e| e.file_name().to_str().is_some_and(is_it))
+        .filter_map(|e| {
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((m.modified().ok()?, e.path()))
+        })
+        .max()
+        .map(|(_, p)| p);
+    if newest.is_some() {
+        return newest;
+    }
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "CI builds gasho-plugin-host (cargo test --workspace): it is not in a folder above {}",
+        exe.display()
+    );
+    eprintln!(
+        "no gasho-plugin-host above {}: the hub part is not run (cargo test --workspace)",
+        exe.display()
+    );
+    None
+}
+
+/// gasho-plugin-host, started as gasho-hub starts it (its socket at fd 3), and spoken to in lines of JSON.
+struct PluginHost {
+    _child: tokio::process::Child,
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>,
+    writer: tokio::net::unix::OwnedWriteHalf,
+}
+
+impl PluginHost {
+    async fn start(bin: &std::path::Path, cache_dir: &std::path::Path) -> Self {
+        use std::os::fd::AsRawFd as _;
+        use tokio::io::AsyncBufReadExt as _;
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = theirs.as_raw_fd();
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.arg("--cache-dir")
+            .arg(cache_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .kill_on_drop(true);
+        // SAFETY: only dup2 and fcntl between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if fd == 3 {
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                } else if libc::dup2(fd, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().unwrap();
+        drop(theirs);
+        ours.set_nonblocking(true).unwrap();
+        let (r, writer) = tokio::net::UnixStream::from_std(ours).unwrap().into_split();
+        let mut host = Self {
+            _child: child,
+            lines: tokio::io::BufReader::new(r).lines(),
+            writer,
+        };
+        host.until(|m| m["type"] == "hello", Duration::from_secs(10)).await;
+        host
+    }
+
+    async fn send(&mut self, m: Value) {
+        use tokio::io::AsyncWriteExt as _;
+        let mut line = m.to_string();
+        line.push('\n');
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    /// The first message `want` takes, within `wait` (the others are dropped).
+    async fn until(&mut self, want: impl Fn(&Value) -> bool, wait: Duration) -> Value {
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            let line = match tokio::time::timeout_at(until, self.lines.next_line()).await {
+                Ok(Ok(Some(l))) => l,
+                Ok(r) => panic!("gasho-plugin-host closed the socket: {r:?}"),
+                Err(_) => panic!("gasho-plugin-host said no such message within {wait:?}"),
+            };
+            let m: Value = serde_json::from_str(&line).unwrap();
+            if want(&m) {
+                return m;
+            }
+        }
+    }
+}
+
+// 完了の条件 6, from one end to the other: the daemon part's hub.call reaches the hub part that gasho-plugin-host runs,
+// passed on as gasho-hub passes it (plugin.hub.call to plugin.request with the caller "daemon" and the working server;
+// plugin.response to plugin.hub.result), and the daemon part gets what the hub part's method answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_call_reaches_the_hub_part_that_gasho_plugin_host_runs() {
+    let Some(bytes) = probe() else { return };
+    let Some(hub_bytes) = hub_probe() else { return };
+    let Some(bin) = plugin_host() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    h.plugins.relays_hub_calls(true);
+
+    let mut hub = PluginHost::start(&bin, &h.dir.path().join("hub-cache")).await;
+    let wasm = h.dir.path().join("hub.wasm");
+    std::fs::write(&wasm, &hub_bytes).unwrap();
+    hub.send(json!({
+        "type": "daemons",
+        "machines": [{"id": "m1", "name": "test", "online": true, "plugins": {}}],
+        "sessions": [],
+        "worktrees": [],
+    }))
+    .await;
+    hub.send(json!({
+        "type": "plugin.start", "plugin": "probe", "version": "1.0.0", "api": "2.0",
+        "sha256": cache::sha256_hex(&hub_bytes), "path": wasm, "dataDir": h.dir.path().join("hub-data/probe"),
+        "settings": {}, "shared": {},
+    }))
+    .await;
+    hub.until(
+        |m| {
+            m["type"] == "plugin.status"
+                && m["plugins"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|s| s["id"] == "probe" && s["state"] == "running"))
+        },
+        Duration::from_secs(240),
+    )
+    .await;
+
+    let plugins = h.plugins.clone();
+    let call = tokio::spawn(async move {
+        plugins
+            .request(
+                "probe",
+                None,
+                "hub".into(),
+                Some(json!({"method": "echo", "params": {"from": "daemon"}})),
+                Duration::from_secs(60),
+                false,
+                "app",
+            )
+            .await
+    });
+    // What gasho-hub does with it.
+    let (request_id, method, params) = loop {
+        if let Some(DaemonToHub::PluginHubCall {
+            request_id,
+            plugin,
+            method,
+            params,
+        }) = h.sent.recv().await
+        {
+            assert_eq!(plugin, "probe");
+            break (request_id, method, params);
+        }
+    };
+    hub.send(json!({
+        "type": "plugin.request", "requestId": "h1", "plugin": "probe", "method": method, "params": params,
+        "timeoutMs": 30_000, "caller": "daemon", "machine": "m1",
+    }))
+    .await;
+    let r = hub
+        .until(
+            |m| m["type"] == "plugin.response" && m["requestId"] == "h1",
+            Duration::from_secs(60),
+        )
+        .await;
+    h.plugins.hub_result(
+        &request_id,
+        r.get("result").cloned(),
+        r.get("error").and_then(Value::as_str).map(str::to_string),
+    );
+    let r = call.await.unwrap().unwrap().unwrap();
+    let echo: Value = serde_json::from_str(r["result"].as_str().unwrap()).unwrap();
+    assert_eq!(echo["params"], json!({"from": "daemon"}));
+    assert_eq!(echo["caller"], "daemon");
+    assert_eq!(echo["machine"], "m1");
+}
+
+// A call that the Gasho server sends with a caller (daemons.call of the hub part: "hub") gets it as call-context.caller.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_from_the_hub_part_has_the_caller_hub() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let r = h
+        .plugins
+        .request(
+            "probe",
+            None,
+            "echo".into(),
+            Some(json!({})),
+            Duration::from_secs(15),
+            false,
+            "hub",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r["caller"], "hub");
 }

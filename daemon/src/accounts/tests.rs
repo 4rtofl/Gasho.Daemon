@@ -11,6 +11,9 @@ use std::time::Duration;
 
 use super::*;
 
+/// Logging in again to an account that is listed (4rtofl/Gasho.Epic#1446).
+mod again;
+
 /// What `claude auth login` wrote to its terminal (Claude Code 2.1.339), with another URL.
 const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u{7}\u{1b}[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ";
 
@@ -18,9 +21,11 @@ const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the 
 const SECRET: &str = "sk-ant-oat01-GashoTestSecretToken";
 
 /// A fake `claude`: `auth login` asks for a code until one starting with "good" logs it in (into .credentials.json,
-/// with the email address it is given) or "fail" makes it fail; `auth status` and `auth logout` use the same file, and
-/// `auth status` tells the plan in the file `plan` ("max" without it). The folder is CLAUDE_CONFIG_DIR, or `home` without
-/// it.
+/// with the email address it is given, and its account into .claude.json) or "fail" makes it fail; `auth status` and
+/// `auth logout` use the same file, and `auth status` tells the plan in the file `plan` ("max" without it). The folder is
+/// CLAUDE_CONFIG_DIR, or `home` without it. A code "id:<account>:<organization>:<token>" logs it in to that account of
+/// same@example.com, with that token; `auth token` shows the login. While the folder `keychain` is in `dir`, the login is
+/// kept there instead of .credentials.json, under a name made from the text of CLAUDE_CONFIG_DIR, as macOS's Keychain has it.
 fn fake_claude(dir: &Path, home: &Path) -> String {
     let file = dir.join("claude");
     let prompt = CLAUDE_LOGIN_OUTPUT
@@ -33,6 +38,8 @@ fn fake_claude(dir: &Path, home: &Path) -> String {
     let script = format!(
         r#"#!/bin/sh
 D="${{CLAUDE_CONFIG_DIR:-{home}}}"
+C="$D/.credentials.json"
+[ -d '{dir}/keychain' ] && C="{dir}/keychain/$(printf %s "${{CLAUDE_CONFIG_DIR-none}}" | cksum | cut -d' ' -f1)"
 printf '%s %s|%s\n' "$1" "$2" "${{CLAUDE_CONFIG_DIR-none}}" >> '{log}'
 case "$1 $2" in
 "auth login")
@@ -42,24 +49,39 @@ case "$1 $2" in
     IFS= read -r code || exit 1
     code=$(printf %s "$code" | tr -d '\r')
     case "$code" in
-      good*) printf '{{"email":"%s","accessToken":"{secret}"}}' "$code@example.com" > "$D/.credentials.json"; mkdir -p "$D/backups"; echo 'Login successful.'; exit 0;;
+      id:*) rest=${{code#id:}}; account=${{rest%%:*}}; rest=${{rest#*:}}
+        printf '{{"email":"same@example.com","accessToken":"%s"}}' "${{rest#*:}}" > "$C"
+        printf '{{"oauthAccount":{{"emailAddress":"same@example.com","accountUuid":"%s","organizationUuid":"%s","planDisplayName":"Ultra"}}}}' "$account" "${{rest%%:*}}" > "$D/.claude.json"
+        exit 0;;
+      good*) printf '{{"email":"%s","accessToken":"{secret}"}}' "$code@example.com" > "$C"
+        printf '{{"oauthAccount":{{"emailAddress":"%s"}},"userID":"its own","hasSeenTasksHint":false}}' "$code@example.com" > "$D/.claude.json"
+        chmod 600 "$D/.claude.json"; mkdir -p "$D/backups"; echo 'Login successful.'; exit 0;;
       fail) echo 'OAuth error: invalid_grant'; exit 1;;
       *) echo 'Invalid code';;
     esac
   done;;
 "auth status")
-  if [ -f "$D/.credentials.json" ]; then
-    email=$(sed 's/.*"email":"\([^"]*\)".*/\1/' "$D/.credentials.json")
+  if [ -f "$C" ]; then
+    email=$(sed 's/.*"email":"\([^"]*\)".*/\1/' "$C")
     plan=max; [ -f "$D/plan" ] && plan=$(cat "$D/plan")
     printf '{{"loggedIn":true,"email":"%s","subscriptionType":"%s"}}\n' "$email" "$plan"
   else
     printf '{{"loggedIn":false}}\n'; exit 1
   fi;;
-"auth logout") rm -f "$D/.credentials.json";;
+"auth logout") rm -f "$C";;
+"auth token") cat "$C";;
 "--version ") echo '2.1.339 (Claude Code)';;
+"-p --input-format")
+  IFS= read -r line || exit 1
+  case "$line" in *'"subtype":"initialize"'*) ;; *) exit 1;; esac
+  name=$(basename "$D")
+  pwd > "$D/models-cwd-$name"
+  [ -f "$D/models-$name.jsonl" ] || exit 1
+  cat "$D/models-$name.jsonl";;
 esac
 "#,
         home = home.display(),
+        dir = dir.display(),
         log = dir.join("claude-calls.log").display(),
         secret = SECRET
     );
@@ -80,7 +102,9 @@ fn claude_calls(t: &Setup) -> Vec<String> {
 /// A fake `codex`: its app-server on stdio answers initialize, account/read (auth.json with an email address),
 /// account/rateLimits/read without params (the share used in the file `used`, no limits without it), and
 /// a device code login, which ends once the file `approve` is in `dir` (writing a database of its own beside auth.json,
-/// as Codex does); `logout` takes auth.json away.
+/// as Codex does); `logout` takes auth.json away. The login is what `approve` holds, when it holds something: with a
+/// "user" and a "workspace", account/read names them (the workspace only to a client of the experimental API, as Codex
+/// 0.170.0 does), and with "expired" it fails, as Codex's does once the login is refused.
 fn fake_codex(dir: &Path, home: &Path) -> String {
     let file = dir.join("codex");
     let script = format!(
@@ -94,13 +118,16 @@ app-server)
   while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/^{{"id":\([0-9]*\),.*/\1/p')
     case "$line" in
-      *'"method":"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
+      *'"method":"initialize"'*)
+        case "$line" in *'"experimentalApi":true'*) X=1;; esac
+        echo "{{\"id\":$id,\"result\":{{}}}}";;
       *'"method":"account/login/start"'*)
         echo "{{\"id\":$id,\"result\":{{\"type\":\"chatgptDeviceCode\",\"loginId\":\"L1\",\"verificationUrl\":\"https://auth.openai.com/codex/device\",\"userCode\":\"ABCD-1234\"}}}}"
         echo '{{"method":"account/login/completed","params":{{"loginId":"other","success":true,"error":null}}}}'
         ( while [ ! -f '{dir}/approve' ]; do sleep 0.05; done
           echo db > "$H/state_5.sqlite"
           echo '{{"email":"codex@example.com","tokens":{{"access_token":"{secret}"}}}}' > "$H/auth.json"
+          [ -s '{dir}/approve' ] && cat '{dir}/approve' > "$H/auth.json"
           echo '{{"method":"account/login/completed","params":{{"loginId":"L1","success":true,"error":null}}}}' ) & ;;
       *'"method":"account/rateLimits/read","params":null'*)
         if [ -f "$H/used" ]; then
@@ -110,8 +137,16 @@ app-server)
         fi;;
       *'"method":"account/login/cancel"'*) echo "{{\"id\":$id,\"result\":{{\"status\":\"canceled\"}}}}";;
       *'"method":"account/read"'*)
-        if [ -f "$H/auth.json" ]; then
-          echo "{{\"id\":$id,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"email\":\"codex@example.com\",\"planType\":\"plus\",\"workspaceName\":null}},\"userId\":null,\"requiresOpenaiAuth\":true}}}}"
+        user=null; routing=
+        if grep -q '"user"' "$H/auth.json" 2>/dev/null; then
+          user=$(sed 's/.*"user":\("[^"]*"\).*/\1/' "$H/auth.json")
+          workspace=$(sed 's/.*"workspace":\("[^"]*"\).*/\1/' "$H/auth.json")
+          [ -n "$X" ] && routing="\"workspaceRouting\":{{\"chatgptAccountId\":$workspace,\"backendOrigin\":\"https://example.com\",\"accountRoutingOverride\":\"NO_CONSTRAINT\"}},"
+        fi
+        if grep -q expired "$H/auth.json" 2>/dev/null; then
+          echo "{{\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"workspace routing discovery unauthorized (401)\"}}}}"
+        elif [ -f "$H/auth.json" ]; then
+          echo "{{\"id\":$id,\"result\":{{$routing\"account\":{{\"type\":\"chatgpt\",\"email\":\"codex@example.com\",\"planType\":\"plus\",\"workspaceName\":null}},\"userId\":$user,\"requiresOpenaiAuth\":true}}}}"
         else
           echo "{{\"id\":$id,\"result\":{{\"account\":null,\"userId\":null,\"requiresOpenaiAuth\":true}}}}"
         fi;;
@@ -427,6 +462,7 @@ async fn home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_o
             default: true,
             email: Some("home@example.com".into()),
             id: HOME.into(),
+            model_catalog: None,
             plan: Some("max".into()),
             status: AgentStatus::Available,
         }]
@@ -755,6 +791,180 @@ const API_URL: &str = "https://api.example.com/anthropic";
 
 fn api_conn(tokens: Option<u64>) -> ApiConn {
     ApiConn::checked("Local Qwen", API_URL, "qwen3-coder", tokens).unwrap()
+}
+
+/// What the person answered Claude Code at its first start with "home" (Claude Code 2.1.355).
+fn first_start_answers() -> Value {
+    json!({
+        "hasCompletedOnboarding": true,
+        "lastOnboardingVersion": "2.1.330",
+        "hasCompletedClaudeInChromeOnboarding": true,
+        "claudeInChromeDefaultEnabled": false,
+        "hasSeenAutoModeEntryWarning": true,
+        "hasSeenAutoModeOutsideReadPrompt": true,
+        "hasSeenTasksHint": true,
+        "lastReleaseNotesSeen": "2.1.355",
+        "lastClawdEntranceVersion": "2.1.355",
+        "autoUpdates": false,
+        "autoUpdatesProtectedForNative": true,
+        "installMethod": "native",
+        "officialMarketplaceAutoInstallAttempted": true,
+        "officialMarketplaceAutoInstalled": true,
+        "opusProMigrationComplete": true,
+        "hasUsedRemoteControl": true,
+    })
+}
+
+/// `a` with the entries of `b`, which win.
+fn with(a: &Value, b: &Value) -> Value {
+    let mut all = a.as_object().unwrap().clone();
+    all.extend(b.as_object().unwrap().clone());
+    Value::Object(all)
+}
+
+/// Writes the .claude.json of "home": `answers`, and what is home's account's alone. Gives its text.
+fn write_home_claude_json(t: &Setup, answers: &Value) -> String {
+    let account = json!({
+        "oauthAccount": { "emailAddress": "home@example.com" },
+        "userID": "home's",
+        "machineID": "home's",
+        "projects": { "/home/me/x": { "hasTrustDialogAccepted": true } },
+        "cachedGrowthBookFeatures": { "x": true },
+        "numStartups": 12,
+    });
+    let text = with(answers, &account).to_string();
+    std::fs::write(t.path(".claude.json"), &text).unwrap();
+    text
+}
+
+fn json_of(file: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+}
+
+/// An account of Claude Code saved before, whose .claude.json is `own`. Gives the accounts as gasho-daemon reads them
+/// at its start, the account's id and its .claude.json.
+fn account_saved_before(t: &Setup, own: &str) -> (Arc<Accounts>, &'static str, PathBuf) {
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let dir = t.path("state/accounts/claude").join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(".claude.json");
+    std::fs::write(&file, own).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(
+        t.path("state/accounts.json"),
+        json!({ "claude": { "default": ID, "accounts": [ID] } }).to_string(),
+    )
+    .unwrap();
+    (t.reload(), ID, file)
+}
+
+// 4rtofl/Gasho.Epic#1325: without them, its sessions stop at the screens of Claude Code's first start.
+#[tokio::test]
+async fn an_account_logged_in_gets_homes_answers_to_the_first_start_and_keeps_what_its_login_wrote() {
+    let t = Setup::new();
+    let home = write_home_claude_json(&t, &first_start_answers());
+    let login = t.accounts.login_start(Agent::Claude).await.unwrap();
+    t.accounts.login_code(&login.login_id, "good3").await.unwrap();
+    let id = t.listed(Agent::Claude).accounts[1].id.clone();
+    let file = t.accounts.claude_json(&id);
+    // What the login wrote (fake_claude) wins, also over an answer; nothing else of home's is there.
+    let own = json!({
+        "oauthAccount": { "emailAddress": "good3@example.com" },
+        "userID": "its own",
+        "hasSeenTasksHint": false,
+    });
+    assert_eq!(json_of(&file), with(&first_start_answers(), &own));
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(std::fs::read_to_string(t.path(".claude.json")).unwrap(), home);
+}
+
+// 4rtofl/Gasho.Epic#1325
+#[tokio::test]
+async fn an_api_connection_gets_homes_answers_to_the_first_start() {
+    let t = Setup::new();
+    let home = write_home_claude_json(&t, &first_start_answers());
+    let id = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    let file = t.accounts.claude_json(&id);
+    assert_eq!(json_of(&file), first_start_answers());
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(std::fs::read_to_string(t.path(".claude.json")).unwrap(), home);
+}
+
+// 4rtofl/Gasho.Epic#1325
+#[tokio::test]
+async fn an_account_saved_before_gets_homes_answers_before_a_session_starts_and_keeps_its_own_values() {
+    let t = Setup::new();
+    let home = write_home_claude_json(&t, &first_start_answers());
+    let own = json!({
+        "oauthAccount": { "emailAddress": "its@example.com" },
+        "userID": "its own",
+        "projects": { "/home/me/y": { "hasTrustDialogAccepted": true } },
+        "cachedGrowthBookFeatures": {},
+        "claudeInChromeDefaultEnabled": true,
+        "lastReleaseNotesSeen": "2.1.340",
+    });
+    let (accounts, id, file) = account_saved_before(&t, &own.to_string());
+
+    // A start with "home" changes neither.
+    accounts.prepare(Agent::Claude, HOME);
+    assert_eq!(json_of(&file), own);
+    assert_eq!(std::fs::read_to_string(t.path(".claude.json")).unwrap(), home);
+
+    accounts.prepare(Agent::Claude, id);
+    assert_eq!(json_of(&file), with(&first_start_answers(), &own));
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(std::fs::read_to_string(t.path(".claude.json")).unwrap(), home);
+    // Nothing is left beside it.
+    let left = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".claude.json"))
+        .count();
+    assert_eq!(left, 1);
+
+    // With every answer there, the file is not written again: Claude Code may be running with it.
+    let inode = || std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&file).unwrap());
+    let before = inode();
+    accounts.prepare(Agent::Claude, id);
+    assert_eq!(inode(), before);
+}
+
+// 4rtofl/Gasho.Epic#1325
+#[tokio::test]
+async fn an_answer_home_does_not_have_is_not_added_and_a_claude_json_that_cannot_be_read_stops_no_start() {
+    let t = Setup::new();
+    let own = r#"{"userID":"its own"}"#;
+    let (accounts, id, file) = account_saved_before(&t, own);
+    let env = [(
+        "CLAUDE_CONFIG_DIR".to_string(),
+        file.parent().unwrap().to_string_lossy().into_owned(),
+    )];
+    // home's is not there, is not JSON, is not an object, cannot be read as a file.
+    assert_eq!(accounts.prepare(Agent::Claude, id), env);
+    for text in ["", r#"{"hasCompletedOnboarding":"#, "[true]"] {
+        std::fs::write(t.path(".claude.json"), text).unwrap();
+        assert_eq!(accounts.prepare(Agent::Claude, id), env);
+    }
+    std::fs::remove_file(t.path(".claude.json")).unwrap();
+    std::fs::create_dir(t.path(".claude.json")).unwrap();
+    assert_eq!(accounts.prepare(Agent::Claude, id), env);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), own);
+    std::fs::remove_dir(t.path(".claude.json")).unwrap();
+
+    // Only the answers it has are added.
+    let done = json!({ "hasCompletedOnboarding": true });
+    write_home_claude_json(&t, &done);
+    assert_eq!(accounts.prepare(Agent::Claude, id), env);
+    assert_eq!(json_of(&file), with(&done, &json!({ "userID": "its own" })));
+
+    // The account's own, when it cannot be read, is left as it is; when it is not there, it is made.
+    std::fs::write(&file, "{ broken").unwrap();
+    assert_eq!(accounts.prepare(Agent::Claude, id), env);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(accounts.prepare(Agent::Claude, id), env);
+    assert_eq!(json_of(&file), done);
+    assert_eq!(mode(&file), 0o600);
 }
 
 /// Every file under `dir` (without following links) that holds `text`.
@@ -1172,6 +1382,136 @@ async fn logging_antigravity_out_forgets_an_added_account_and_logs_home_out_of_i
         t.listed(Agent::Antigravity).accounts[0].status,
         AgentStatus::LoginRequired
     );
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[tokio::test]
+async fn the_models_claude_code_offers_each_account_are_read_from_its_initialize_reply_and_read_again_a_day_later() {
+    use crate::model_catalog::tests::{MODELS_2_1_353, catalog_2_1_353, reply};
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const HOUR: i64 = 3_600_000;
+    let t = Setup::new();
+    // "home" answers with the models of Claude Code 2.1.353; the account added from Gasho cannot answer yet.
+    std::fs::write(
+        t.path("claude-home/models-claude-home.jsonl"),
+        format!("{}\n", reply(MODELS_2_1_353)),
+    )
+    .unwrap();
+    let dir = t.path("state/accounts/claude").join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".credentials.json"), r#"{"email":"other@example.com"}"#).unwrap();
+    std::fs::write(
+        t.path("state/accounts.json"),
+        format!(r#"{{"claude":{{"default":"home","accounts":["{ID}"]}}}}"#),
+    )
+    .unwrap();
+    let accounts = t.reload();
+    accounts.refresh(Agent::Claude).await;
+    let reads = || {
+        claude_calls(&t)
+            .iter()
+            .filter(|c| c.starts_with("-p --input-format|"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let told = |id: &str| {
+        accounts
+            .machine(true, false, false)
+            .claude
+            .unwrap()
+            .accounts
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap()
+            .model_catalog
+    };
+    // Nothing is read until asked for.
+    assert_eq!(told(HOME), None);
+    assert!(reads().is_empty());
+
+    let now = 1_766_000_000_000;
+    assert!(accounts.refresh_catalogs(now).await);
+    let home = told(HOME).unwrap();
+    assert_eq!(home, catalog_2_1_353());
+    assert!(
+        home.iter()
+            .any(|m| m.value == "claude-mythos-5-2" && m.display_name == "Mythos 5.2")
+    );
+    assert_eq!(accounts.catalog(HOME), Some(home));
+    // The one that could not answer has none: its sessions go on with the five of the /model picker.
+    assert_eq!(told(ID), None);
+    assert_eq!(accounts.catalog(ID), None);
+    // Each was asked with its own CLAUDE_CONFIG_DIR ("home" with none), in an empty folder of gasho-daemon's own.
+    assert_eq!(
+        reads(),
+        [
+            "-p --input-format|none".to_string(),
+            format!("-p --input-format|{}", dir.display())
+        ]
+    );
+    let cwd = std::fs::read_to_string(t.path("claude-home/models-cwd-claude-home")).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(cwd.trim()).unwrap(),
+        std::fs::canonicalize(t.path("state/model-catalog")).unwrap()
+    );
+
+    // Half an hour later, nothing is asked again; an hour later, only the one that could not answer.
+    assert!(!accounts.refresh_catalogs(now + HOUR / 2).await);
+    assert_eq!(reads().len(), 2);
+    std::fs::write(
+        dir.join(format!("models-{ID}.jsonl")),
+        format!("{}\n", reply(MODELS_2_1_353)),
+    )
+    .unwrap();
+    assert!(accounts.refresh_catalogs(now + HOUR + 1).await);
+    assert_eq!(reads().len(), 3);
+    assert_eq!(told(ID), Some(catalog_2_1_353()));
+
+    // A day later, each is asked again; the same models are no change.
+    assert!(!accounts.refresh_catalogs(now + 26 * HOUR).await);
+    assert_eq!(reads().len(), 5);
+
+    // Logged in with another claude.ai account: asked again at once, and what it offers now is told.
+    std::fs::write(
+        t.path("claude-home/.credentials.json"),
+        r#"{"email":"cvp-off@example.com"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        t.path("claude-home/models-claude-home.jsonl"),
+        format!(
+            "{}\n",
+            reply(r#"[{"value": "default", "displayName": "Default (recommended)"}, {"value": "opus", "displayName": "Opus 5.5"}]"#)
+        ),
+    )
+    .unwrap();
+    accounts.refresh(Agent::Claude).await;
+    assert!(accounts.refresh_catalogs(now + 26 * HOUR + 1).await);
+    assert_eq!(reads().len(), 6);
+    let home = told(HOME).unwrap();
+    assert!(!home.iter().any(|m| m.display_name.starts_with("Mythos")));
+    assert_eq!(home.len(), 2);
+
+    // Logged out: forgotten.
+    std::fs::remove_file(t.path("claude-home/.credentials.json")).unwrap();
+    accounts.refresh(Agent::Claude).await;
+    assert!(accounts.refresh_catalogs(now + 26 * HOUR + 2).await);
+    assert_eq!(told(HOME), None);
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[tokio::test]
+async fn an_api_connection_is_never_asked_for_claude_code_s_models() {
+    let t = Setup::new();
+    let id = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    t.accounts.refresh(Agent::Claude).await;
+    t.accounts.refresh_catalogs(1).await;
+    assert!(
+        !claude_calls(&t)
+            .iter()
+            .any(|c| c.starts_with("-p --input-format|") && c.contains(&id))
+    );
+    assert_eq!(t.accounts.catalog(&id), None);
 }
 
 // 4rtofl/Gasho.Epic#1069: the person says which accounts of Claude Code are in the Cyber Verification Program.

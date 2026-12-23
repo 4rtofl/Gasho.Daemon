@@ -62,6 +62,7 @@ mod managed;
 mod mcp;
 mod media;
 mod mock_agents;
+mod model_catalog;
 mod models;
 mod permissions;
 mod plan_usage;
@@ -101,7 +102,7 @@ use std::sync::Arc;
 
 use crate::account_cli::{ACCOUNT_USAGE, AccountCliIo, account_command};
 use crate::automation_cli::{AUTOMATION_USAGE, AutomationCliIo, automation_command};
-use crate::config::{credentials_path, load_config, load_credentials, register, save_credentials};
+use crate::config::{CODE_ENV, credentials_path, load_config, load_credentials, register, save_credentials};
 use crate::control::{
     REQUEST_WAIT, SESSION_USAGE, SessionCliIo, WORKTREE_USAGE, WorktreeCliIo, boxed, caller_session_id,
     control_request, control_socket_of, session_command, worktree_command,
@@ -121,11 +122,13 @@ const SETTING_USAGE: &str = settings::USAGE;
 fn usage(command: &str) -> String {
     format!(
         "usage: {command} <command>
-  install [--server URL --code CODE [--name NAME]]
+  install [--server URL --code CODE [--name NAME] [--allow-http]]
                                                    install this release in a folder of its own and keep it running
                                                    (a systemd user service on Linux, a launchd agent on macOS),
                                                    taking over from the version installed; install.sh runs it
-  register --server URL --code CODE [--name NAME]  register this working server with the Gasho server
+  register --server URL --code CODE [--name NAME] [--allow-http]
+                                                   register this working server with the Gasho server; an http URL of
+                                                   a public IP address only with --allow-http
   run                                              start the daemon
   doctor                                           check what the daemon needs on this machine
   service install                                  write the file that keeps the installed version running again,
@@ -154,6 +157,7 @@ fn usage(command: &str) -> String {
                                                    set_steps); the sessions Gasho starts are given it
   version                                          print the version
 
+install and register take the code from {CODE_ENV} too, when there is no --code.
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
 Settings such as {SECRET_ENV} can go in daemon.env beside it (NAME=value per line); every command reads it.
 The hooks send {SECRET_ENV} (if set) as daemon.env has it when they run; the daemon checks it.",
@@ -310,11 +314,11 @@ fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<
 }
 
 /// Registers with the Gasho server and saves the registration.
-fn register_with(server: &str, code: &str, name: Option<String>) -> Result<(), String> {
+fn register_with(server: &str, code: &str, name: Option<String>, allow_http: bool) -> Result<(), String> {
     let name = name
         .or_else(|| std::env::var("GASHO_MACHINE").ok())
         .unwrap_or_else(hostname);
-    let creds = register(server, code, &name)?;
+    let creds = register(server, code, &name, allow_http)?;
     let file = credentials_path();
     save_credentials(&file, &creds).map_err(|e| format!("{}: {e}", file.display()))?;
     println!(
@@ -322,15 +326,22 @@ fn register_with(server: &str, code: &str, name: Option<String>) -> Result<(), S
         creds.name, creds.machine_id, creds.server
     );
     println!("saved to {}", file.display());
+    if let Some(notice) = config::http_notice(&creds.server) {
+        println!("{notice}");
+    }
     Ok(())
 }
 
-/// Whether the daemon's hook server answers (it runs), waiting up to `wait` for it.
-async fn wait_listening(wait: std::time::Duration) -> bool {
+/// Whether the daemon's hook server answers (it runs), waiting up to `wait` for it. `older`: a version that may be from
+/// before the hook socket, and listens on the port alone.
+async fn wait_listening(wait: std::time::Duration, older: bool) -> bool {
     let Ok(port) = config::hook_port() else { return false };
+    let socket = hooks::hook_socket_of(&state_dir(), port);
     let until = tokio::time::Instant::now() + wait;
     loop {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+        if tokio::net::UnixStream::connect(&socket).await.is_ok()
+            || (older && tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok())
+        {
             return true;
         }
         if tokio::time::Instant::now() >= until {
@@ -340,9 +351,9 @@ async fn wait_listening(wait: std::time::Duration) -> bool {
     }
 }
 
-/// `install` (installer.rs): run from what install.sh unpacked.
-async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, String> {
-    let a = installer::parse_args(args).map_err(|e| format!("{e}\n\n{}", usage(PROGRAM_NAME)))?;
+/// `install` (installer.rs): run from what install.sh unpacked. `env_code` is the registration code of the environment.
+async fn install_release(args: &[String], env_code: Option<String>, layout: &Layout) -> Result<ExitCode, String> {
+    let a = installer::parse_args(args, env_code).map_err(|e| format!("{e}\n\n{}", usage(PROGRAM_NAME)))?;
     let version = DAEMON_VERSION;
     let command = PROGRAM_NAME;
     let file = service_file_or_err(command)?;
@@ -353,7 +364,7 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
 
     // Registered first: a wrong code changes nothing.
     if let (Some(server), Some(code)) = (&a.server, &a.code) {
-        register_with(server, code, a.name.clone())?;
+        register_with(server, code, a.name.clone(), a.allow_http)?;
     }
     let registered = load_credentials(&credentials_path()).is_ok();
 
@@ -422,7 +433,7 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
                     );
                     println!("see the log: {}", installer::log_hint(&home));
                     // The version before starts once the service manager starts it again (systemd waits 5 s).
-                    wait_listening(std::time::Duration::from_secs(30)).await;
+                    wait_listening(std::time::Duration::from_secs(30), true).await;
                     code = ExitCode::from(installer::EXIT_ROLLED_BACK);
                 }
                 None => {
@@ -440,7 +451,7 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
             if registered {
                 installer::activate(&file)?;
                 println!("gasho-daemon {version} runs as a service");
-                wait_listening(std::time::Duration::from_secs(15)).await;
+                wait_listening(std::time::Duration::from_secs(15), false).await;
             } else {
                 println!(
                     "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7740 --code <code>"
@@ -610,10 +621,21 @@ async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup:
     let service_file = setup::service_file(&home_dir());
     let node = self_update::node_of();
     let host = native_host();
+    let hook_port = config::hook_port()?;
+    let hook_socket = hooks::hook_socket_of(&state_dir(), hook_port);
+    let status = control_request(
+        &control_socket_of(&state_dir()),
+        &serde_json::json!({ "op": "daemon.status" }),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .ok();
     let input = setup::DoctorInput {
         claude_bin: &claude_bin,
         gh_bin: &gh_bin,
-        hook_port: config::hook_port()?,
+        hook_port,
+        hook_socket: &hook_socket,
+        status: status.as_ref(),
         settings_file: &settings_file,
         service_file: service_file.as_deref(),
         command,
@@ -651,6 +673,8 @@ fn main() -> ExitCode {
     {
         eprintln!("could not read {}: {e}", file.display());
     }
+    // For `install` and `register`; no command hands it on to what it starts.
+    let env_code = config::take_code();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
     // service runs.
@@ -666,10 +690,11 @@ fn main() -> ExitCode {
     };
     let result: Result<ExitCode, String> = match args.first().map(String::as_str).unwrap_or("run") {
         "register" => (|| {
-            let (Some(server), Some(code)) = (opt("--server"), opt("--code")) else {
+            let (Some(server), Some(code)) = (opt("--server"), opt("--code").or(env_code)) else {
                 return Err(usage());
             };
-            register_with(&server, &code, opt("--name"))?;
+            let allow_http = args.iter().any(|a| a == "--allow-http");
+            register_with(&server, &code, opt("--name"), allow_http)?;
             // Installed by `gasho-daemon install` without a registration: its service starts now.
             if let Some(file) = setup::service_file(&home_dir()).filter(|f| f.exists())
                 && self_update::current_version(&layout).is_some()
@@ -679,7 +704,7 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         })(),
-        "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], &layout))),
+        "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], env_code, &layout))),
         "run" => {
             if cfg!(target_os = "macos") && matches!(install, Install::Managed { .. }) && self_update::run_as_service()
             {
@@ -713,7 +738,10 @@ fn main() -> ExitCode {
                 };
                 let mut input = Vec::new();
                 let _ = std::io::stdin().read_to_end(&mut input);
-                if let Some(reply) = hooks::relay(url, &input, secret.as_deref()) {
+                let session = std::env::var_os(hooks::SOCKET_ENV).map(PathBuf::from);
+                let reply = hooks::relay_socket(url, session, &state_dir())
+                    .and_then(|socket| hooks::relay(&socket, &input, secret.as_deref()));
+                if let Some(reply) = reply {
                     let mut out = std::io::stdout();
                     let _ = out.write_all(&reply);
                     let _ = out.flush();

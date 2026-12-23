@@ -15,7 +15,7 @@
 // - "spin": a loop that never ends; "alloc": params.mb megabytes, touched.
 // - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
-// - "hub": hub.call("x", "{}").
+// - "hub": hub.call(params.method, params.params): "x" and {} where they are not given.
 // - "changed": what lifecycle.changed was told, in order.
 // - "log": host.log, and a line on stdout and stderr.
 //
@@ -25,6 +25,7 @@
 // answers with "probe: <session id>".
 use std::cell::RefCell;
 use std::io::Write as _;
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -43,9 +44,8 @@ use gasho::plugin::{github, host, hub, process, shared, ui_host};
 
 struct Probe;
 
-thread_local! {
-    static CHANGED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
-}
+// A static, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
+static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -89,7 +89,7 @@ impl lifecycle::Guest for Probe {
     async fn stop() {}
 
     fn changed(what: String, key: Option<String>) {
-        CHANGED.with(|c| c.borrow_mut().push(json!({"what": what, "key": key})));
+        CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
     }
 }
 
@@ -223,11 +223,15 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             Ok(v) => json!({"value": v.and_then(|v| serde_json::from_str::<Value>(&v).ok())}),
             Err(e) => plugin_error(e),
         },
-        "hub" => match hub::call("x".into(), "{}".into()).await {
-            Ok(v) => json!({"result": v}),
-            Err(e) => plugin_error(e),
-        },
-        "changed" => CHANGED.with(|c| Value::Array(c.borrow().clone())),
+        "hub" => {
+            let method = p.get("method").and_then(Value::as_str).unwrap_or("x").to_string();
+            let params = p.get("params").cloned().unwrap_or_else(|| json!({})).to_string();
+            match hub::call(method, params).await {
+                Ok(v) => json!({"result": v}),
+                Err(e) => plugin_error(e),
+            }
+        }
+        "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
         "log" => {
             host::log(LogLevel::Warn, "probe: host.log");
             println!("probe: stdout");

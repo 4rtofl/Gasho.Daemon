@@ -91,6 +91,16 @@ pub struct Worktree {
     pub sessions: Vec<String>,
 }
 
+/// A working server, as the Gasho server knows it (daemons.working-server of world hub-plugin).
+#[derive(Clone, Debug, Default)]
+pub struct WorkingServer {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    /// The version of the plugin enabled there.
+    pub plugin_version: Option<String>,
+}
+
 /// A call of methods.call.
 #[derive(Clone, Debug, Default)]
 pub struct CallContext {
