@@ -266,6 +266,7 @@ impl Runs {
         };
         writer.abort();
         // What it started may still hold its output open: the rest of its group is stopped too.
+        let stop_reading = readers.each_ref().map(JoinHandle::abort_handle);
         let [out, err] = readers;
         let read_all = async {
             let _ = out.await;
@@ -280,6 +281,11 @@ impl Runs {
                     "plugin {}: the output of {pid} is still open; not read any longer",
                     self.plugin
                 );
+                for reader in &stop_reading {
+                    reader.abort();
+                }
+                // Waited for, as an aborted task may still be sending what it has read: no run.output after run.exit.
+                read_all.await;
             }
         }
         Ok(status.code())
