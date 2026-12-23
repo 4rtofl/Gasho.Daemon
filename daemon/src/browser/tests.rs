@@ -722,6 +722,106 @@ async fn addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_fo
     assert_eq!(bad, [""; 0]);
 }
 
+/// Whether it is the one that is downloaded: it has no code that opens another program.
+fn is_shell(program: &Path) -> bool {
+    program.ends_with("chrome-headless-shell")
+}
+
+/// An xdg-open in `shim` that writes down what it is to open.
+fn noting_xdg_open(shim: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (file, log) = (shim.join("xdg-open"), shim.join("opened"));
+    std::fs::create_dir_all(shim).unwrap();
+    std::fs::write(&file, format!("#!/bin/sh\necho \"$1\" >>'{}'\n", log.display())).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    log
+}
+
+// 6: a script that goes to mailto: is no link, and Chromium asks nobody before it opens the mail program.
+#[tokio::test]
+async fn a_page_that_goes_to_a_mail_address_opens_no_program() {
+    let s = site(&[(
+        "/",
+        "<!doctype html><title>home</title><body style='height: 600px' onclick=\"location.href = 'mailto:a@example.com'; setTimeout(() => document.title = 'stayed', 1500)\">",
+    )]);
+    let home = format!("{}/", s.url);
+    let Some(mut rig) = Rig::new().await else { return };
+    let opened = noting_xdg_open(&rig.dir.path().join("browser/shim"));
+    rig.open("v", "s", Some(home.clone())).await;
+    rig.loaded("v").await;
+    rig.click(50, 50);
+    let shell = is_shell(&program().unwrap());
+    if cfg!(target_os = "macos") && !shell {
+        // Chromium itself refuses, before it looks for a program. What it shows instead can be left.
+        let refused = |s: &State| {
+            let t = s.shown();
+            t.url == "mailto:a@example.com"
+                && t.can_back == Some(true)
+                && t.error
+                    .as_ref()
+                    .is_some_and(|e| (e.kind, e.text.as_str()) == (Kind::Blocked, address::ONLY_WEB))
+        };
+        rig.state("v", "it is refused", refused).await;
+        let tab = rig.states["v"].tab.clone();
+        rig.ask("v", "history", json!({ "tab": tab, "action": "back" }));
+        rig.state("v", "the page again", |s| {
+            s.shown().url == home && s.shown().title == "home" && s.shown().error.is_none()
+        })
+        .await;
+    } else {
+        // It stays, and what is run is the xdg-open of the shim, not the machine's.
+        rig.title("stayed").await;
+        assert_eq!(rig.states["v"].shown().url, home);
+        assert_eq!(opened.exists(), !shell);
+    }
+}
+
+// 6: the setting that stops it where no xdg-open stands between, seen where one tells what is opened.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_setting_keeps_chromium_from_opening_a_mail_program() {
+    let Some(program) = program().filter(|p| !is_shell(p)) else {
+        return;
+    };
+    // By itself, with no click.
+    let s = site(&[(
+        "/",
+        "<!doctype html><script>location.href = 'mailto:a@example.com'</script>",
+    )]);
+    let env = ["PATH", "HOME"]
+        .map(|k| (k.to_string(), std::env::var(k).unwrap()))
+        .into_iter()
+        .collect();
+    for barred in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, shim) = (dir.path().join("data"), dir.path().join("shim"));
+        let opened = noting_xdg_open(&shim);
+        if barred {
+            process::bar_mail(&data).unwrap();
+        }
+        let (chromium, _events) = process::start(&program, &data, &shim, &env).await.unwrap();
+        let page = json!({ "url": format!("{}/", s.url) });
+        chromium.cdp.call(None, "Target.createTarget", page).await.unwrap();
+        let end = Instant::now() + WAIT;
+        loop {
+            assert!(Instant::now() < end, "neither opened nor refused; barred: {barred}");
+            let targets = chromium.cdp.call(None, "Target.getTargets", json!({})).await.unwrap();
+            let refused = targets["targetInfos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["url"] == "mailto:a@example.com");
+            if (barred && refused) || opened.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(opened.exists(), !barred);
+        chromium.end().await;
+    }
+}
+
 // 7, 13
 #[tokio::test]
 async fn a_chromium_that_is_missing_or_does_not_start_is_told_with_the_reason() {

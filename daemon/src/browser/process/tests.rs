@@ -33,3 +33,25 @@ async fn one_that_does_not_start_says_why() {
     let r = start(&dir.path().join("none"), &dir.path().join("data"), dir.path(), &env).await;
     assert!(r.is_err());
 }
+
+// 6
+#[test]
+fn the_setting_against_mail_programs_leaves_the_others_as_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Default/Preferences");
+    let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap();
+    let barred = json!({ "url_blocklist": ["mailto:*"] });
+    // None yet, those of an earlier run, and a file that is broken, which Chromium does not read either.
+    bar_mail(dir.path()).unwrap();
+    assert_eq!(read(), json!({ "policy": barred }));
+    std::fs::write(&file, r#"{"a":{"b":[1]},"policy":{"c":true}}"#).unwrap();
+    bar_mail(dir.path()).unwrap();
+    let all = json!({ "a": { "b": [1] }, "policy": { "c": true, "url_blocklist": ["mailto:*"] } });
+    assert_eq!(read(), all);
+    bar_mail(dir.path()).unwrap();
+    assert_eq!(read(), all);
+    std::fs::write(&file, "{").unwrap();
+    bar_mail(dir.path()).unwrap();
+    assert_eq!(read(), json!({ "policy": barred }));
+    assert_eq!(std::fs::read_dir(dir.path().join("Default")).unwrap().count(), 1);
+}
