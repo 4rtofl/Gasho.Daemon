@@ -804,19 +804,16 @@ mod tests {
         RegisteredRepos::new(file.clone()).register(&a).await.unwrap();
         assert_eq!(saved(&file).await, [s(&a)]);
 
-        let (_, module) = module_path!().split_once("::").unwrap();
-        let test = format!("{module}::a_save_that_fails_or_is_cut_short_leaves_the_list_as_it_was");
-        for (trap, code, signal) in [("trap '' XFSZ; ", Some(0), None), ("", None, Some(libc::SIGXFSZ))] {
-            let out = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(format!("{trap}ulimit -f 0; exec \"$0\" \"$@\""))
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", &test])
-                .env(DIR, &root)
-                .output()
-                .unwrap();
+        for (cut_short, code, signal) in [(false, Some(0), None), (true, None, Some(libc::SIGXFSZ))] {
+            let out = crate::util::test_again_with_little_room(
+                module_path!(),
+                "a_save_that_fails_or_is_cut_short_leaves_the_list_as_it_was",
+                0,
+                cut_short,
+                (DIR, &root),
+            );
             assert_eq!((out.status.code(), out.status.signal()), (code, signal), "{out:?}");
-            assert_eq!(saved(&file).await, [s(&a)], "{trap:?}");
+            assert_eq!(saved(&file).await, [s(&a)], "cut short: {cut_short}");
         }
 
         // Where it can be written again, the next save writes the whole list.

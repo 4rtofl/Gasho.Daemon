@@ -5,8 +5,10 @@
 // The hook socket (4rtofl/Gasho.Epic#1425) with gasho-daemon as a process: `gasho-daemon run` without an agent and
 // without a Gasho server, and `gasho-daemon hooks relay <url>` as Claude Code runs the hooks "hooks install" wrote.
 // Another program has the port of the URL all along. The HTTP hooks an older "hooks install" wrote become such commands
-// when gasho-daemon starts (4rtofl/Gasho.Epic#1555), in a settings file of the test's own (GASHO_CLAUDE_DIR).
-use std::io::{Read, Write};
+// when gasho-daemon starts (4rtofl/Gasho.Epic#1555), in a settings file of the test's own (GASHO_CLAUDE_DIR). And its
+// log, which goes to the stdout of the process, where the tests of the crate have the test harness's
+// (4rtofl/Gasho.Epic#1626).
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -150,13 +152,18 @@ impl Home {
 
     /// `gasho-daemon run`, once its hook socket answers.
     fn run(&self) -> Running {
+        self.run_logging_to(None)
+    }
+
+    /// `run`, with its log on `stdout` in place of the file of Running::log.
+    fn run_logging_to(&self, stdout: Option<Stdio>) -> Running {
         let log = self.dir.join("log");
         let out = std::fs::File::create(&log).unwrap();
         let child = self
             .command(&["run"])
             .stdin(Stdio::null())
             .stderr(out.try_clone().unwrap())
-            .stdout(out)
+            .stdout(stdout.unwrap_or_else(|| out.into()))
             .spawn()
             .unwrap();
         let mut r = Running { child, log };
@@ -389,6 +396,72 @@ fn a_second_gasho_daemon_with_the_same_state_folder_does_not_start_and_the_first
         second.log()
     );
     assert!(UnixStream::connect(home.socket()).is_ok());
+}
+
+/// What gasho-daemon answers on its control socket to what `gasho-daemon update` asks.
+fn status(home: &Home) -> Value {
+    let mut c = until("gasho-daemon's control socket", || {
+        UnixStream::connect(home.state().join("control.sock")).ok()
+    });
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    c.write_all(b"{\"op\":\"daemon.status\"}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(c).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+}
+
+// 4rtofl/Gasho.Epic#1626: a line of the log that could not be written (a full disk) ended gasho-daemon, and again at
+// each start.
+#[test]
+fn gasho_daemon_goes_on_when_its_log_cannot_be_written() {
+    let home = Home::new("unread", free_port());
+    let (read, write) = std::io::pipe().unwrap();
+    drop(read);
+    let mut daemon = home.run_logging_to(Some(write.into()));
+    assert_eq!(status(&home)["ok"], json!(true));
+    // It logs again as it goes on: a permission request that it holds, then the prompt that ends it.
+    let relay = || home.command(&["hooks", "relay", &format!("http://127.0.0.1:{}/hooks", home.port)]);
+    let asked = hook(
+        "PermissionRequest",
+        json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } }),
+    );
+    let mut held = start_hook(relay(), &asked);
+    let prompt = hook("UserPromptSubmit", json!({ "prompt": "go on" }));
+    // Again until it ends: the first prompt may come before the request, and no log tells when that is held.
+    until("the end of the permission request", || {
+        assert_eq!(ended(start_hook(relay(), &prompt)), (true, String::new()));
+        held.try_wait().unwrap()
+    });
+    assert_eq!(ended(held), (true, String::new()));
+    assert_eq!(status(&home)["ok"], json!(true));
+    assert!(daemon.child.try_wait().unwrap().is_none(), "{}", daemon.log());
+}
+
+// Every command reads daemon.env first, `run` as the service does too, whose stderr goes to the file of its log.
+#[test]
+fn a_daemon_env_that_cannot_be_read_ends_nothing_when_that_cannot_be_written_either() {
+    let home = Home::new("env", free_port());
+    std::fs::write(home.state().join("daemon.env"), b"A=\xff\n").unwrap();
+    let (read, write) = std::io::pipe().unwrap();
+    drop(read);
+    let out = home
+        .command(&["version"])
+        .stdin(Stdio::null())
+        .stderr(write)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn a_line_of_the_log_has_its_time_and_gasho_daemon_before_what_it_says() {
+    let home = Home::new("line", free_port());
+    let daemon = home.run_past_its_hooks();
+    let line = regex::Regex::new(
+        r"(?m)^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[gasho-daemon\] machine m, Gasho server ws://127\.0\.0\.1:1/ws/daemon$",
+    )
+    .unwrap();
+    assert!(line.is_match(&daemon.log()), "{}", daemon.log());
 }
 
 /// A port of 127.0.0.1 that nothing listens on.

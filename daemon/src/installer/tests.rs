@@ -281,6 +281,34 @@ fn the_service_s_file_is_written_when_it_changes_and_the_one_before_kept() {
     );
 }
 
+// 4rtofl/Gasho.Epic#1626
+#[test]
+fn a_service_s_file_that_cannot_be_written_whole_stays_as_it_was() {
+    const DIR: &str = "GASHO_TEST_SERVICE_FILE_DIR";
+    if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+        // More than the block there is room for, which is enough for the .bak of the one before.
+        write_service_file(&dir.join("gasho-daemon.service"), &"x".repeat(8192)).unwrap_err();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gasho-daemon.service");
+    std::fs::write(&file, "before\n").unwrap();
+    let out = crate::util::test_again_with_little_room(
+        module_path!(),
+        "a_service_s_file_that_cannot_be_written_whole_stays_as_it_was",
+        1,
+        false,
+        (DIR, dir.path()),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before\n");
+    assert_eq!(
+        listing(dir.path()),
+        vec!["gasho-daemon.service", "gasho-daemon.service.bak"]
+    );
+}
+
 #[test]
 fn the_copy_is_put_in_place_before_the_agent_that_starts_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
@@ -406,6 +434,51 @@ fn the_service_managers_commands_run_in_turn_and_one_that_fails_stops_them_with_
     assert!(error.starts_with("/bin/sh -c exit 1 sh "), "{error}");
     assert!(error.contains("exit status: 1"), "{error}");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "one\ntwo\n");
+}
+
+// 4rtofl/Gasho.Epic#1626: the record was written after `current` was switched, and what failed there undid nothing.
+#[test]
+fn a_take_over_that_fails_leaves_the_version_before_its_records_and_its_service_s_file() {
+    const RECORD: &str = "{\"from\":\"0.40.0\",\"to\":\"0.41.0\",\"at\":1}\n";
+    for what in ["the record", "the switch", "the start"] {
+        let dir = tempfile::tempdir().unwrap();
+        let l = layout_in(&dir.path().join("daemon"));
+        typescript(&l, "0.41.0");
+        unpacked(&version_dir(&l, "1.0.0"), "1.0.0");
+        switch_to(&l, "0.41.0").unwrap();
+        let file = dir.path().join("gasho-daemon.service");
+        std::fs::write(&file, "before\n").unwrap();
+        if what == "the record" {
+            // A folder at its place.
+            std::fs::create_dir_all(l.update_file.join("x")).unwrap();
+        } else {
+            std::fs::write(&l.update_file, RECORD).unwrap();
+        }
+        if what == "the switch" {
+            // A folder where switch_to makes the link aside.
+            std::fs::create_dir_all(l.root.join(format!("current.{}/x", std::process::id()))).unwrap();
+        }
+        let started = std::cell::RefCell::new(Vec::new());
+        let activate = |f: &Path| -> Result<(), String> {
+            started.borrow_mut().push(std::fs::read_to_string(f).unwrap());
+            Err("refused".into())
+        };
+        let error = take_over(&l, &file, "now\n", "0.41.0", "1.0.0", 1_000, &activate).unwrap_err();
+        assert!(error.contains("so gasho-daemon 0.41.0 stays: "), "{what}: {error}");
+        assert_eq!(current_version(&l).as_deref(), Some("0.41.0"), "{what}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before\n", "{what}");
+        assert!(!l.trial_file.exists(), "{what}");
+        if what != "the record" {
+            assert_eq!(std::fs::read_to_string(&l.update_file).unwrap(), RECORD, "{what}");
+        }
+        // The service manager is asked only once all is written, and then given the file before again.
+        let asked: &[&str] = if what == "the start" {
+            &["now\n", "before\n"]
+        } else {
+            &[]
+        };
+        assert_eq!(*started.borrow(), asked, "{what}");
+    }
 }
 
 /// A stand-in for launchctl (self-update.test.ts): the agent it has loaded is the file `loaded` beside it (a copy of the
