@@ -132,11 +132,12 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - プログラム：名前は、gasho-daemon の `PATH` の絶対パスの項目だけから探し、絶対パスで起動する。相対の項目は見ないので、`cwd` に同じ名前のファイルがあっても動かない。無ければ `not-found` の誤り。`GASHO_CLAUDE_BIN` などのパスは、そのまま使う（相対のパスは gasho-daemon の作業フォルダーから）。動かしたコマンドに渡す `PATH` も、絶対パスの項目だけにする
 - `env`：`GIT_OPTIONAL_LOCKS`・`LC_ALL`・`LANG`・`NO_COLOR` だけ。ほかの名前が 1 つでもあれば、起動せずに誤りを返す。gasho-daemon から引き継ぐ環境は、`PATH` のほかは変えない（CLI のログインに要る）
 - `cwd`：data-dir（既定）とその中、Gasho が示すフォルダーとその中、セッションのフォルダー。許すフォルダーと渡されたパスの両方の `..` と symlink を解いて比べ、解いたパスで起動する。相対のパスと、無いフォルダーは断る
+- `process.run` の `max-output`：stdout と stderr のそれぞれで、省くと 8 MB、大きくても 64 MB まで（それより大きい値は 64 MB とみなす）。超えるとコマンドを止めて、「… の出力が … バイトを超えました。」の誤りを返す
 
 ### GitHub への書き込み（`github.write`・`github.write-noted`）
 
 - できるのは、kind が write のメソッドの呼び出しの中と、2.2 の component では、利用者が画面で操作したとき（`ui-2` の `view.handle` と `contribution-event`）の中だけ。`render`・`contributions`・kind が read のメソッド・`run`・`session-stopped` からは断る。2.1 までのプラグインの `handle` からも断る
-- どの呼び出しから来たかは、wasmtime の task group で見分ける。`handle` が答えたあとに残した仕事からは、もう書けない
+- どの呼び出しから来たかは、wasmtime の task group で見分ける。許しは、メソッドが答えたとき（成功でも誤りでも）か `timeoutSeconds` が過ぎたとき、画面の操作では `handle`・`contribution-event` が答えたときか 60 秒が過ぎたときに終わり、残った task からは断る。その前に始めた書き込みは、終わるまで続けて結果を返す
 - 操作の記録のために `plugin.operation` を送る。画面の操作からの書き込みは、そのすべて。kind が write のメソッドからは `write-noted` だけ（呼び出しそのものは、Gasho サーバーが記録する）。gh を動かす直前に送るので、失敗した書き込みも残る。`requestId` は、元の `plugin.view.event` か `plugin.request` のもの
 - `summary` は、`write-noted` の文か、gh のコマンドを 1 行にしたもの（引数は 60 文字ずつ、全部で 200 文字まで）
 

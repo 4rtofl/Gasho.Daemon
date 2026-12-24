@@ -7,6 +7,7 @@
 // changed before the next ones (ui-2 only: view.update), and dropped once it is closed and no call into it is under way.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use serde_json::Value;
 use wasmtime::component::{
@@ -19,6 +20,7 @@ use crate::bindings::{export, import, ui_1};
 use crate::core::{Core, Session, ViewContext, Worktree};
 use crate::groups::{Groups, Write};
 use crate::screens::Screen;
+use crate::watch::HANDLE_LIMIT;
 use crate::{tree, tree_2};
 
 /// In place of a tree that the app cannot draw.
@@ -158,7 +160,7 @@ impl Handlers {
     }
 }
 
-/// Calls a handler, which may write to GitHub until it has answered when `write` says so.
+/// Calls a handler, which may write to GitHub until it has answered (or its time has passed) when `write` says so.
 async fn call_handler<T, P>(
     a: &Accessor<T>,
     f: TypedFunc<P, Handled>,
@@ -170,12 +172,10 @@ where
     P: ComponentNamedList + Lower + 'static,
 {
     let call = a.with(|s| f.start_call_concurrent(s, params))?;
-    let group = call.group();
-    let marked = write.map(|(groups, w)| (groups, groups.allow_write(group, w)));
+    let may_write = write.map(|(groups, w)| groups.allow_write(call.group(), Instant::now() + HANDLE_LIMIT, w));
     let r = f.finish_call_concurrent(a, call).await;
-    if let Some((groups, w)) = marked {
-        groups.end_write(group, &w);
-    }
+    // The tasks it leaves behind are of its group, and go on.
+    drop(may_write);
     Ok(r?.0)
 }
 

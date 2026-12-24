@@ -7,8 +7,12 @@
 // "write", or, since plugin API 2.2, what the person did in a view), and an import (github.write) asks whether the group
 // running now is one of them. The guest cannot change the group it runs in, so a read method cannot write by calling from
 // a task of its own.
+//
+// A group lives as long as the tasks it started, past the answer of its call and past the time the call had: so the
+// permission ends by itself, with the MayWrite of the call or at its deadline, whichever comes first.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use wasmtime::Result;
 use wasmtime::component::{TaskGroupHook, TaskGroupId};
@@ -25,7 +29,15 @@ pub struct Write {
 #[derive(Default)]
 struct State {
     current: Option<TaskGroupId>,
-    writes: HashMap<TaskGroupId, Arc<Write>>,
+    writes: HashMap<TaskGroupId, Allowed>,
+    serial: u64,
+}
+
+/// The permission of a group's call.
+struct Allowed {
+    serial: u64,
+    until: Instant,
+    write: Arc<Write>,
 }
 
 /// The groups of a store (Groups::hook), and those that may write.
@@ -46,27 +58,45 @@ impl Groups {
         }
     }
 
-    /// The call of `group` may write until it ends, with the tasks it left, or until `end_write`.
-    pub fn allow_write(&self, group: TaskGroupId, write: Write) -> Arc<Write> {
-        let write = Arc::new(write);
-        self.state.lock().unwrap().writes.insert(group, write.clone());
-        write
-    }
-
-    /// The tasks that the call of `group` left may not write any more. `write`: what allow_write gave, as the group's id
-    /// may be another call's by now.
-    pub fn end_write(&self, group: TaskGroupId, write: &Arc<Write>) {
+    /// The call of `group`, which came of `write`, may write until `until`, while the MayWrite is kept: drop it once the
+    /// call has answered.
+    pub fn allow_write(&self, group: TaskGroupId, until: Instant, write: Write) -> MayWrite {
         let mut s = self.state.lock().unwrap();
-        if s.writes.get(&group).is_some_and(|w| Arc::ptr_eq(w, write)) {
-            s.writes.remove(&group);
+        s.serial += 1;
+        let serial = s.serial;
+        let write = Arc::new(write);
+        s.writes.insert(group, Allowed { serial, until, write });
+        MayWrite {
+            state: self.state.clone(),
+            group,
+            serial,
         }
     }
 
     /// What the code running now came of, when it is of a call that may write: asked when an import is called, before it
-    /// waits.
+    /// waits. What was begun then goes on when the permission ends.
     pub fn may_write(&self) -> Option<Arc<Write>> {
         let s = self.state.lock().unwrap();
-        s.writes.get(&s.current?).cloned()
+        let allowed = s.writes.get(&s.current?)?;
+        (Instant::now() < allowed.until).then(|| allowed.write.clone())
+    }
+}
+
+/// The permission of a call to write (Groups::allow_write): it ends when this is dropped.
+#[must_use]
+pub struct MayWrite {
+    state: Arc<Mutex<State>>,
+    group: TaskGroupId,
+    serial: u64,
+}
+
+impl Drop for MayWrite {
+    fn drop(&mut self) {
+        let mut s = self.state.lock().unwrap();
+        // The group may have ended, and its id be of another call by now: that one keeps its permission.
+        if s.writes.get(&self.group).is_some_and(|w| w.serial == self.serial) {
+            s.writes.remove(&self.group);
+        }
     }
 }
 
