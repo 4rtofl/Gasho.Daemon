@@ -11,8 +11,11 @@
 // traps (past a limit, or a bug of its own) is failed with why, and started again later, as daemon.js is; the others go
 // on. Calls come as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
 // (hooks.session-stopped), and as the views' messages (plugin.view.*: ui).
+mod data_files;
+mod gh_args;
 mod imports;
 mod redraws;
+mod run_rules;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
