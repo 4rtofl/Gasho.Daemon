@@ -350,10 +350,13 @@ fn holders(at: u32) -> Vec<(&'static str, Part)> {
             Part::Group(Group {
                 id: s("g"),
                 title: s("G"),
+                subtitle: o("m"),
+                tooltip: o("tooltip"),
                 icon: an_icon(),
                 collapsed: true,
                 children: one(),
                 on_drop: o("drop"),
+                launch: Some(a_worktree()),
             }),
         ),
     ]
@@ -821,6 +824,35 @@ fn the_json_is_that_of_the_wit_and_of_the_protocol() {
     }
     let read: gasho_protocol::PluginTree2 = serde_json::from_value(json.clone()).unwrap();
     assert_eq!(serde_json::to_value(read).unwrap(), json);
+}
+
+// 9: beside the title of a group, and where its "+" starts a session; one without them is as before.
+#[test]
+fn a_group_has_its_subtitle_its_tooltip_and_where_it_starts_a_session() {
+    let mut group = Group {
+        id: s("g"),
+        title: s("G"),
+        subtitle: o("m"),
+        tooltip: o("m:/w"),
+        icon: None,
+        collapsed: false,
+        children: vec![],
+        on_drop: None,
+        launch: Some(a_worktree()),
+    };
+    let json = |g: &Group| to_json(&nodes(vec![Part::Group(g.clone())]))["nodes"][0]["part"]["val"].clone();
+    assert_eq!(
+        json(&group),
+        json!({
+            "id": "g", "title": "G", "subtitle": "m", "tooltip": "m:/w", "collapsed": false, "children": [],
+            "launch": {"machine": "m", "path": "/w"},
+        })
+    );
+    (group.subtitle, group.tooltip, group.launch) = (None, None, None);
+    assert_eq!(
+        json(&group),
+        json!({"id": "g", "title": "G", "collapsed": false, "children": []})
+    );
 }
 
 // 5: the values that came with 2.2, and those of before.

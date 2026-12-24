@@ -930,7 +930,9 @@ async fn views_contributions_and_shared_values_go_over_the_socket() {
     let t = h.take(|m| m["requestId"] == "c1", Duration::from_secs(10)).await;
     let nodes = t["tree"]["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 3);
-    assert_eq!(nodes[2]["part"]["tag"], "group");
+    // As before 2.2, which added to the group of revision 2 only (4rtofl/Gasho.Daemon#474, 9).
+    let group = json!({"id": "all", "title": "all", "collapsed": false, "children": [0, 1]});
+    assert_eq!(nodes[2]["part"], json!({"tag": "group", "val": group}));
     assert_eq!(nodes[0]["part"]["val"], json!({"machine": "m1", "sessionId": "s1"}));
 
     h.call("probe", "invalidate", json!({"instance": "i1"})).await.unwrap();
