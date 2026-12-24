@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// What the other interfaces share.
 ///
@@ -83,6 +83,29 @@ interface types {
     github: func() -> option<github-repo>;
     branch: func() -> option<string>;
     repos: func() -> list<session-repo>;
+    /// What its conversation is about, as its agent or Gasho titled it.
+    @since(version = 2.2.0)
+    title: func() -> option<string>;
+    @since(version = 2.2.0)
+    started-at: func() -> option<timestamp>;
+    /// When the person or the agent last did something in it.
+    @since(version = 2.2.0)
+    last-activity-at: func() -> option<timestamp>;
+    /// The messages sent to it that wait for it to become idle.
+    @since(version = 2.2.0)
+    pending-inputs: func() -> u32;
+    /// What its agent runs in the background: shells, monitors, subagents, workflows.
+    @since(version = 2.2.0)
+    background: func() -> u32;
+    /// What it said it waits for before it goes on by itself (`gasho-daemon session wait`).
+    @since(version = 2.2.0)
+    awaiting: func() -> option<string>;
+    /// The ids its conversation had before this one, the oldest first: /clear, say, gives it a new one.
+    @since(version = 2.2.0)
+    previous-ids: func() -> list<string>;
+    /// The model it runs with, as its agent names it.
+    @since(version = 2.2.0)
+    model: func() -> option<string>;
   }
 
   /// A worktree, as it stood when it was read.

@@ -1,0 +1,46 @@
+package gasho:plugin@2.1.0;
+
+/// This plugin's hub part, on the Gasho server. gasho-plugin-host runs it beside gasho-hub, which it asks for all
+/// that follows.
+interface hub-host {
+  use types.{json, log-level};
+
+  /// The plugin's id (gasho-plugin.json `id`).
+  id: func() -> string;
+  /// The version that runs (gasho-plugin.json `version`).
+  version: func() -> string;
+  /// The plugin API this Gasho server serves ("2.3"). What is @since a newer one is not there.
+  api: func() -> string;
+  /// The values of the settings with scope "hub" (one value on the Gasho server), defaults included: a JSON object.
+  settings: func() -> json;
+  /// The plugin's own folder on the Gasho server (an absolute path), kept across its versions. wasi:filesystem opens
+  /// it, and nothing else.
+  data-dir: func() -> string;
+  /// Writes to gasho-hub's log, with the plugin's id. What the plugin writes to stdout and stderr goes there too.
+  log: func(level: log-level, message: string);
+}
+
+/// The working servers, as the Gasho server knows them, and this plugin's daemon part on each: for the hub part and
+/// the app part.
+interface daemons {
+  use types.{json, machine-info, plugin-error, session, worktree};
+
+  /// A working server that has connected to the Gasho server.
+  resource working-server {
+    machine: func() -> machine-info;
+    /// Connected now.
+    online: func() -> bool;
+    /// The version of this plugin enabled there: none where it is not.
+    plugin-version: func() -> option<string>;
+  }
+
+  all: func() -> list<working-server>;
+  /// The sessions of all working servers (session.machine says whose).
+  sessions: func() -> list<session>;
+  /// The worktrees of all working servers.
+  worktrees: func() -> list<worktree>;
+  /// Calls a method of this plugin's daemon part on a working server: methods.call there, with the caller "hub" (from
+  /// the hub part) or "app" (from the app part). Fails with a user error when the working server is not connected, or
+  /// the plugin is not enabled there.
+  call: async func(machine: string, method: string, params: json) -> result<json, plugin-error>;
+}

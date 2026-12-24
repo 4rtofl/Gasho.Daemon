@@ -24,6 +24,8 @@ use tokio::sync::{Semaphore, mpsc};
 use super::*;
 use crate::plugin_host::testing::fake_gh;
 
+mod parts_2;
+
 /// The tests' component; none (and a note) where it was not built.
 fn probe() -> Option<Vec<u8>> {
     built("GASHO_WASM_PROBE")
@@ -32,6 +34,11 @@ fn probe() -> Option<Vec<u8>> {
 /// The same built against plugin API 2.0's WIT, as the plugins released for it are.
 fn probe_2_0() -> Option<Vec<u8>> {
     built("GASHO_WASM_PROBE_2_0")
+}
+
+/// And against plugin API 2.1's: its views are of revision 1 of the parts, as 2.0's.
+fn probe_2_1() -> Option<Vec<u8>> {
+    built("GASHO_WASM_PROBE_2_1")
 }
 
 fn built(var: &str) -> Option<Vec<u8>> {
@@ -344,9 +351,9 @@ impl H {
             id: id.into(),
             app: AppInfo {
                 kind: "web".into(),
-                revision: 1,
-                narrow: false,
+                revision: 2,
                 settings: "{}".into(),
+                ..Default::default()
             },
             ..Default::default()
         }
@@ -639,7 +646,7 @@ async fn memory_past_512_mb_fails_only_that_plugin() {
 // 完了の条件 9: a tree that names a node not before it, holds one twice, or is too large is not sent: an error.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
-    let Some(bytes) = probe() else { return };
+    let Some(bytes) = probe_2_1() else { return };
     let h = harness(bytes);
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     h.running("probe").await;
@@ -647,7 +654,7 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
         let e = h.plugins.render("probe", id.into(), h.view(id)).await.unwrap_err();
         assert!(e.contains(said), "{id}: {e}");
     }
-    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
+    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap().tree;
     assert_eq!(
         t["nodes"][0]["part"],
         json!({"tag": "text", "val": {"text": "instance v1", "style": "normal", "tone": "neutral", "selectable": false}})
@@ -663,7 +670,7 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
         .await
         .unwrap();
     assert_eq!(screen, vec![json!({"type": "toast", "message": "probe: k"})]);
-    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
+    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap().tree;
     assert_eq!(t["nodes"][2]["part"]["val"]["text"], "clicks 1");
     h.plugins.close("probe", "v1".into());
     let e = h
@@ -683,49 +690,53 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
 // other views go on meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends() {
-    let Some(bytes) = probe() else { return };
-    let h = harness(bytes);
-    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
-    h.running("probe").await;
-    for v in ["v1", "v2"] {
-        h.plugins.render("probe", v.into(), h.view("ok")).await.unwrap();
-    }
-    let waiting = h.event("v1", "wait");
-    h.answers("waiting", json!(1)).await;
-    h.plugins.close("probe", "v1".into());
-    // For the screen it is closed at once.
-    assert_eq!(h.event("v1", "toast").await.unwrap(), Err(NO_VIEW.into()));
-    assert_eq!(
-        h.event("v2", "toast").await.unwrap(),
-        Ok(vec![json!({"type": "toast", "message": "probe: k"})])
-    );
-    h.answers("dropped", json!([])).await;
-    assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
+    for bytes in [probe_2_1(), probe()] {
+        let Some(bytes) = bytes else { return };
+        let h = harness(bytes);
+        h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+        h.running("probe").await;
+        for v in ["v1", "v2"] {
+            h.plugins.render("probe", v.into(), h.view("ok")).await.unwrap();
+        }
+        let waiting = h.event("v1", "wait");
+        h.answers("waiting", json!(1)).await;
+        h.plugins.close("probe", "v1".into());
+        // For the screen it is closed at once.
+        assert_eq!(h.event("v1", "toast").await.unwrap(), Err(NO_VIEW.into()));
+        assert_eq!(
+            h.event("v2", "toast").await.unwrap(),
+            Ok(vec![json!({"type": "toast", "message": "probe: k"})])
+        );
+        h.answers("dropped", json!([])).await;
+        assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
 
-    h.call("probe", "go", json!({}), false).await.unwrap();
-    assert_eq!(
-        waiting.await.unwrap(),
-        Ok(vec![json!({"type": "toast", "message": "waited: v1"})])
-    );
-    h.answers("dropped", json!(["v1"])).await;
-    // With no call under way, it is dropped at once.
-    h.plugins.close("probe", "v2".into());
-    h.answers("dropped", json!(["v1", "v2"])).await;
+        h.call("probe", "go", json!({}), false).await.unwrap();
+        assert_eq!(
+            waiting.await.unwrap(),
+            Ok(vec![json!({"type": "toast", "message": "waited: v1"})])
+        );
+        h.answers("dropped", json!(["v1"])).await;
+        // With no call under way, it is dropped at once.
+        h.plugins.close("probe", "v2".into());
+        h.answers("dropped", json!(["v1", "v2"])).await;
+    }
 }
 
 // 4rtofl/Gasho.Epic#1652: so is a view closed while it is drawn for the first time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_closed_while_it_is_first_drawn_is_dropped() {
-    let Some(bytes) = probe() else { return };
-    let h = harness(bytes);
-    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
-    h.running("probe").await;
-    let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
-    // Polled once, it has asked the part; the close comes right behind.
-    assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
-    h.plugins.close("probe", "v1".into());
-    drawing.await.unwrap();
-    h.answers("dropped", json!(["v1"])).await;
+    for bytes in [probe_2_1(), probe()] {
+        let Some(bytes) = bytes else { return };
+        let h = harness(bytes);
+        h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+        h.running("probe").await;
+        let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
+        // Polled once, it has asked the part; the close comes right behind.
+        assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
+        h.plugins.close("probe", "v1".into());
+        drawing.await.unwrap();
+        h.answers("dropped", json!(["v1"])).await;
+    }
 }
 
 // 完了の条件 10: the same SHA-256 is got and compiled once; started again, it is loaded from the cache.
@@ -1336,26 +1347,34 @@ fn error_of(r: &Value) -> &str {
     e.unwrap_or_else(|| panic!("no error: {r}"))
 }
 
-// 完了の条件 1: a component built for plugin API 2.0 and one built for 2.1 run; one for 2.2 is not taken.
+// 完了の条件 1 of 4rtofl/Gasho.Daemon#462 and #474: the components built for plugin API 2.0, 2.1 and 2.2 run, and draw
+// their views with the parts they were built with; one for 2.3 is not taken.
 #[tokio::test(flavor = "multi_thread")]
-async fn components_for_2_0_and_2_1_run_and_one_for_2_2_is_not_taken() {
-    assert!(runs_component(&entry_for("2.0", "p", "00", &[])));
-    assert!(runs_component(&entry_for("2.1", "p", "00", &[])));
-    assert!(!runs_component(&entry_for("2.2", "p", "00", &[])));
-    let (Some(old), Some(new)) = (probe_2_0(), probe()) else {
+async fn components_for_2_0_to_2_2_run_and_one_for_2_3_is_not_taken() {
+    for api in ["2.0", "2.1", "2.2"] {
+        assert!(runs_component(&entry_for(api, "p", "00", &[])), "{api}");
+    }
+    assert!(!runs_component(&entry_for("2.3", "p", "00", &[])));
+    let (Some(first), Some(second), Some(third)) = (probe_2_0(), probe_2_1(), probe()) else {
         return;
     };
-    assert_ne!(cache::sha256_hex(&old), cache::sha256_hex(&new));
-    for (api, bytes) in [("2.0", old), ("2.1", new)] {
+    assert_ne!(cache::sha256_hex(&first), cache::sha256_hex(&second));
+    for (api, bytes, revision) in [("2.0", first, 1), ("2.1", second, 1), ("2.2", third, 2)] {
         let h = harness(bytes);
         h.plugins.update(vec![entry_for(api, "probe", &h.sha, &[])]);
         h.running("probe").await;
         let r = h.call("probe", "echo", json!({"a": 1}), false).await.unwrap();
         assert_eq!(r["params"], json!({"a": 1}), "{api}");
         let info = h.call("probe", "info", json!({}), false).await.unwrap();
-        assert_eq!(info["api"], "2.1", "{api}");
-        // Its views and its hook.
-        h.plugins.render("probe", "v".into(), h.view("ok")).await.unwrap();
+        assert_eq!(info["api"], "2.2", "{api}");
+        let t = h.plugins.render("probe", "v".into(), h.view("ok")).await.unwrap();
+        assert_eq!(t.revision, revision, "{api}");
+        let t = h
+            .plugins
+            .contributions("probe", "none".into(), None, None, 2)
+            .await
+            .unwrap();
+        assert_eq!((t.revision, &t.tree["nodes"]), (revision, &json!([])), "{api}");
         h.plugins.stop_all().await;
     }
 }

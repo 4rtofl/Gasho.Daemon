@@ -1,0 +1,879 @@
+package gasho:plugin@2.2.0;
+
+/// The parts of a view's tree (revision 2), and what the person does with them: those of `parts`, most of them taking
+/// more, and some new ones. It is whole by itself: a tree is of one revision.
+///
+/// WIT has no recursive types, so a tree is a flat list: the last node is the root, a part names the nodes it holds by
+/// their index, a part holds only nodes before it, and a node is held at most once (`tree.header` holds nodes too).
+///
+/// What holds for every part:
+///
+/// - What the person changes is the app's: the text of a field, the option of a select, a checkbox, the tab shown,
+///   whether a disclosure is open, where a list is scrolled. The app keeps it by the node's key across renders. Only a
+///   value that differs from the one the last render gave takes its place, so a plugin may give the same `value` again
+///   and again without losing what is being typed. A text that the field's own on-change sent is no such value: it may
+///   come back while the person types on.
+/// - What was typed, picked or checked in a node goes when a render leaves the node out (a draft of `keep-draft` stays).
+///   How the person looked at it does not, for as long as the view shows: a list comes back where it was scrolled, a
+///   disclosure as open as it was, tabs at the one that was shown. Where the place itself scrolls, that is kept with the
+///   key of the root: give a list, and what is opened from it, roots with keys of their own.
+/// - An action (`press.action`, on-change, …) goes to `handle` as a ui-event. The app shows that it is on its way, and
+///   takes no second press of that part meanwhile; when `handle` fails, it shows why beside the part, and a select, a
+///   checkbox or a picker goes back to what the last render gave (a field keeps what was typed).
+/// - Nothing is drawn again by itself after `handle`: ui-host.invalidate asks for `render`.
+/// - A press inside another (a menu in a row) is not a press of the one around it.
+/// - An icon is one of Gasho's, by its name (`icon`). An app that does not know the name leaves it out, and shows the
+///   tooltip of a button that has only an icon: what matters is also said in words.
+@since(version = 2.2.0)
+interface parts-2 {
+  use types.{timestamp};
+
+  /// The index of a node in `tree.nodes`.
+  type node-id = u32;
+
+  /// At most 10,000 nodes, and 4 MiB as the JSON that the apps get. A larger one is not shown at all, but an error in its
+  /// place: of a list without end, give the rest when the person asks for it.
+  record tree {
+    /// The last one is the root. None: there is nothing to show now, and the place of the view is not drawn either (no
+    /// line, no space); a page or a panel shows its head.
+    nodes: list<node>,
+    /// The head of the page or the panel, in place of its label in gasho-plugin.json. A place with no head of its own (a
+    /// home tile, a part of a session's screen) shows it at the top of the view.
+    header: option<view-header>,
+    /// The view is as high as its place (a page, a panel, a worktree's view), which does not scroll: a `scroll` without
+    /// max-height, a `terminal`, a `transcript`, a `board` and a `split` take the height that the others leave, in the
+    /// column stacks, splits and tabs that hold them up to the root. Otherwise the view is as high as what it holds, and
+    /// its place scrolls. Of no effect in a place without a height of its own.
+    fill: bool,
+  }
+
+  record view-header {
+    title: string,
+    subtitle: option<string>,
+    icon: option<icon>,
+    /// A button that goes back to this: in the app's history when it is what came before, else it opens there.
+    back: option<target>,
+    /// At its end: buttons, menus, links, badges, texts, times.
+    actions: list<node-id>,
+  }
+
+  record node {
+    part: part,
+    /// Keeps what the person typed, whether a disclosure is open and where it scrolled, across renders, as long as the
+    /// key stays, also when nodes come or go before it. Unlike those of its siblings. Events from the node carry it.
+    key: option<string>,
+    /// Details of its looks that later minor versions may name (a name and a value), so that a small one needs no new
+    /// revision. An app leaves out those it does not know: a view must work without them. 2.2 names none.
+    hints: list<tuple<string, string>>,
+  }
+
+  variant part {
+    // What lays out the others.
+    stack(stack),
+    split(split),
+    scroll(scroll-area),
+    section(section),
+    card(card),
+    divider,
+    // What shows something.
+    text(text),
+    markdown(markdown),
+    code(code-block),
+    /// A unified diff.
+    diff(string),
+    image(image),
+    badge(badge),
+    icon(icon),
+    time(time),
+    progress(progress),
+    empty(empty),
+    callout(callout),
+    // What the person does something with.
+    button(button),
+    link(link),
+    menu(menu),
+    picker(picker),
+    popover(popover),
+    tabs(tabs),
+    disclosure(disclosure),
+    dialog(dialog),
+    form(form),
+    field(field),
+    select(select),
+    checkbox(checkbox),
+    // Lists.
+    rows(list<node-id>),
+    row(row),
+    table(table),
+    board(board),
+    // Gasho's own.
+    terminal(terminal),
+    transcript(session-ref),
+    message-input(message-input),
+    // In the lists of Gasho's own (ui-2.contributions).
+    /// In "session-categories" and "worktree-groupings".
+    group(group),
+    session-item(session-ref),
+    worktree-item(worktree-ref),
+    /// In "worktree-tabs".
+    worktree-tab(worktree-tab),
+  }
+
+  // ---- what several parts take ----
+
+  enum tone {
+    neutral,
+    accent,
+    success,
+    warning,
+    danger,
+    /// The purple of a merged pull request.
+    merged,
+  }
+
+  /// One of Gasho's icons, by its name: Lucide's (lucide.dev), or the mark of an agent ("claude", "codex", "antigravity",
+  /// "qwen"). Every app draws the marks and at least these, to which later versions add ("alert-triangle", "warning",
+  /// "refresh" and "trash" are other names of "triangle-alert", "refresh-cw" and "trash-2"):
+  ///
+  /// archive arrow-down arrow-left arrow-right arrow-up arrow-up-down ban bell book-open bot box bug calendar check
+  /// chevron-down chevron-left chevron-right chevron-up chevrons-down-up chevrons-up-down circle circle-alert
+  /// circle-check circle-dashed circle-dot circle-minus circle-play circle-slash circle-x clipboard clock code
+  /// container copy dot download ellipsis external-link eye eye-off file file-diff file-text filter flag folder
+  /// folder-git-2 folder-open folder-x git-branch git-commit git-merge git-pull-request git-pull-request-arrow
+  /// git-pull-request-closed git-pull-request-draft globe hand heart history home hourglass image info link list
+  /// list-checks list-ordered loader-circle lock lock-open message-circle message-square message-square-plus
+  /// message-square-reply message-square-text messages-square minus moon pause pencil pin pin-off play plus
+  /// refresh-cw rotate-ccw scan-search search send server settings settings-2 smile-plus sparkles square
+  /// square-arrow-right square-dot square-kanban square-minus square-pen square-plus square-terminal star table-2 tag
+  /// terminal trash-2 triangle-alert undo-2 upload user user-minus user-plus user-round wrench x zap
+  record icon {
+    name: string,
+    tone: tone,
+    /// What it says: its tooltip, read out by a screen reader. An ornament when absent.
+    label: option<string>,
+  }
+
+  record session-ref {
+    machine: string,
+    session-id: string,
+  }
+
+  record worktree-ref {
+    machine: string,
+    path: string,
+  }
+
+  record place {
+    /// A page or a panel of the plugin, by its id in gasho-plugin.json `contributes`.
+    id: string,
+    params: list<tuple<string, string>>,
+  }
+
+  record session-place {
+    session: session-ref,
+    /// A session panel of the plugin.
+    panel: string,
+    params: list<tuple<string, string>>,
+  }
+
+  record worktree-place {
+    worktree: worktree-ref,
+    /// A worktree view of the plugin.
+    view: string,
+    params: list<tuple<string, string>>,
+  }
+
+  /// Somewhere to go.
+  variant target {
+    /// A page of the plugin.
+    page(place),
+    /// A panel of the plugin, beside what the view shows with (its session, its page).
+    panel(place),
+    session-panel(session-place),
+    worktree-view(worktree-place),
+    session(session-ref),
+    /// An https or http URL, opened outside Gasho.
+    url(string),
+    /// A screen of Gasho's own, by its name: "home", "settings" (this plugin's settings), "plugins" (the plugins, and how
+    /// each stands on the working servers). A string, so that others come in minor versions: an app that does not know the
+    /// name opens "settings".
+    gasho(string),
+  }
+
+  /// What a press does.
+  variant press {
+    /// Sends this action to `handle`.
+    action(string),
+    /// Goes there, without asking the plugin. The app draws it as a link: it opens in another tab as the person's other
+    /// links do. It is marked while what it opens is open, with all of its params (there may be others). Beside a page,
+    /// pressing the one whose panel is open closes that; another panel takes its place, with no step to go back.
+    open(target),
+    /// Copies this text.
+    copy(string),
+  }
+
+  /// Asks the person before the press does anything. The app takes no answer in the first half second, so that a press
+  /// meant for something else is none. It closes without an answer when the part it asks for goes, or its press changes.
+  record confirmation {
+    text: string,
+    detail: option<string>,
+    /// The label of the button that goes on: that of the part when absent.
+    button: option<string>,
+  }
+
+  enum button-style {
+    primary,
+    secondary,
+    ghost,
+    danger,
+  }
+
+  // ---- what lays out the others ----
+
+  enum direction {
+    column,
+    row,
+  }
+
+  enum gap {
+    none,
+    small,
+    medium,
+    large,
+  }
+
+  enum align {
+    start,
+    center,
+    end,
+    stretch,
+  }
+
+  /// Its children one after the other. A row goes on in the next line when there is no more room; a field in it takes the
+  /// width that the others leave.
+  record stack {
+    direction: direction,
+    gap: gap,
+    align: align,
+    /// The children take the whole width (row) or height (column), with the space between them.
+    spread: bool,
+    children: list<node-id>,
+  }
+
+  /// What a split shows where its place has no room for both (a phone, a narrow panel).
+  enum split-narrow {
+    side-above,
+    side-below,
+    main-only,
+    side-only,
+  }
+
+  /// Two parts side by side: a list and what is picked from it, a text and its details. With `tree.fill`, each scrolls by
+  /// itself; one above the other in a narrow place, they scroll together.
+  record split {
+    main: node-id,
+    /// The narrower one.
+    side: node-id,
+    /// The side comes before the main part.
+    side-first: bool,
+    /// In pixels; the app's own width when absent.
+    side-width: option<u32>,
+    narrow: split-narrow,
+  }
+
+  record scroll-area {
+    /// Up to this height, in pixels; then it scrolls. When absent: see `tree.fill`.
+    max-height: option<u32>,
+    /// Shows its end first, and stays there while its child grows (a log, a conversation), unless the person scrolled
+    /// away from it.
+    follow-end: bool,
+    child: node-id,
+  }
+
+  record section {
+    title: string,
+    icon: option<icon>,
+    /// What shows at the end of the title: a button, a badge, a menu, a time.
+    trailing: list<node-id>,
+    children: list<node-id>,
+  }
+
+  /// A frame around its children: one thing among others of its kind.
+  record card {
+    /// Of its frame.
+    tone: tone,
+    press: option<press>,
+    /// In place of `press`: a menu or a popover that a press anywhere on the card opens beside it (with a finger, a tap:
+    /// not a swipe). Its own button is not drawn. The parts of the card that are pressed themselves keep their presses.
+    menu: option<node-id>,
+    selected: bool,
+    /// Shown when pointed at: what a short card leaves out.
+    tooltip: option<string>,
+    children: list<node-id>,
+  }
+
+  // ---- what shows something ----
+
+  enum text-style {
+    normal,
+    muted,
+    strong,
+    small,
+    heading,
+    /// In letters of one width: the name of a branch, a commit.
+    mono,
+  }
+
+  record text {
+    /// Its line breaks are kept.
+    text: string,
+    style: text-style,
+    tone: tone,
+    /// The lines shown before it is cut with "…"; all when absent.
+    max-lines: option<u32>,
+    /// The person can select and copy it.
+    selectable: bool,
+  }
+
+  /// Markdown as GitHub writes it. The app makes no links of its own in it but of bare URLs: what else is to be one (#17,
+  /// a commit), the plugin writes as a link.
+  record markdown {
+    text: string,
+    /// Images shown in place of others in the text: the URL there, and what `image.src` takes.
+    images: list<tuple<string, string>>,
+    /// Links of the text that do something else than open their URL: the URL, and what a press does.
+    links: list<tuple<string, press>>,
+    /// Sent to `handle` when the person checks or unchecks an item of a task list (a task). Without it, they cannot.
+    on-task: option<string>,
+  }
+
+  record code-block {
+    text: string,
+    /// "rust", "ts", …: for its colours.
+    language: option<string>,
+    /// The lines shown before the rest folds; all when absent.
+    max-lines: option<u32>,
+    /// The lines shown are the last ones (a log), not the first.
+    from-end: bool,
+    /// Lines to set off, the errors of a log say: a line, counted from 0 in the whole text, and its tone.
+    tones: list<tuple<u32, tone>>,
+  }
+
+  record image {
+    /// An https URL; a data: URL of PNG, JPEG, GIF or WebP; or one the host gave (github.attachment.src).
+    src: string,
+    alt: string,
+    /// In pixels; the width it has when absent.
+    max-width: option<u32>,
+    /// Cut to a circle: a person's picture.
+    round: bool,
+    press: option<press>,
+  }
+
+  record badge {
+    label: string,
+    tone: tone,
+    icon: option<string>,
+    /// A small round picture before the label (what `image.src` takes).
+    image: option<string>,
+    /// "#d73a4a", in place of its tone: a label of GitHub. The app sees to it that the text can be read on it.
+    color: option<string>,
+    tooltip: option<string>,
+    press: option<press>,
+    /// Shows a × that sends this action to `handle`.
+    on-remove: option<string>,
+  }
+
+  enum time-format {
+    /// "3 分前".
+    relative,
+    date,
+    date-time,
+    time-of-day,
+    /// How long until then ("12:04"), "0:00" once it is over: the app counts it down.
+    remaining,
+    /// How long since then ("3:12"): the app counts it up.
+    elapsed,
+  }
+
+  record time {
+    at: timestamp,
+    format: time-format,
+  }
+
+  record progress {
+    label: option<string>,
+    /// From 0 to 1; a spinner when absent.
+    value: option<f32>,
+    tone: tone,
+  }
+
+  record empty {
+    title: string,
+    body: option<string>,
+    icon: option<icon>,
+    /// Buttons to start with.
+    actions: list<node-id>,
+  }
+
+  record callout {
+    tone: tone,
+    /// That of its tone when absent.
+    icon: option<icon>,
+    title: option<string>,
+    body: option<string>,
+    children: list<node-id>,
+    actions: list<node-id>,
+  }
+
+  // ---- what the person does something with ----
+
+  /// A key that presses a button while the view shows: "1", "r", … It does nothing while the person types in a field or
+  /// converts a word (Japanese), while ⌘, Ctrl or Alt is down, while the button is disabled or busy, while a dialog that
+  /// the button is not in is open, and when more than one button on the screen has the key.
+  record shortcut {
+    key: string,
+    /// It has to be held for this long, in milliseconds, which the button shows. 0: at once. The hold ends, and nothing
+    /// is done, when the key is let go, another one is pressed, a field is entered, the window is left, or the button
+    /// goes or changes (its label, its press).
+    hold-ms: u32,
+  }
+
+  record button {
+    /// An icon-only button when empty.
+    label: string,
+    press: press,
+    style: button-style,
+    icon: option<string>,
+    /// Shown when pointed at, and what an icon-only button is called by a screen reader. Of a disabled one: why.
+    tooltip: option<string>,
+    /// A count or a short word after its label.
+    badge: option<string>,
+    /// Whether it is on, for one that turns something on and off.
+    pressed: option<bool>,
+    /// What it asked for is still going on: a spinner in place of its icon, and no press.
+    busy: bool,
+    disabled: bool,
+    confirm: option<confirmation>,
+    shortcut: option<shortcut>,
+  }
+
+  record link {
+    label: string,
+    icon: option<string>,
+    press: press,
+  }
+
+  record menu-item {
+    label: string,
+    press: press,
+    icon: option<string>,
+    /// A second line: what it does, or why it is disabled.
+    hint: option<string>,
+    /// Whether it is on, for one of several to choose from.
+    checked: option<bool>,
+    danger: bool,
+    disabled: bool,
+    confirm: option<confirmation>,
+  }
+
+  /// A line of a menu that is not pressed: why, what went wrong. A long one goes on in the next lines.
+  record menu-text {
+    text: string,
+    tone: tone,
+  }
+
+  variant menu-entry {
+    item(menu-item),
+    /// Over the items after it.
+    heading(string),
+    text(menu-text),
+    divider,
+  }
+
+  record menu {
+    /// The button that opens it: an icon only when empty.
+    label: string,
+    icon: option<string>,
+    style: button-style,
+    tooltip: option<string>,
+    disabled: bool,
+    entries: list<menu-entry>,
+  }
+
+  record picker-option {
+    value: string,
+    label: string,
+    hint: option<string>,
+    /// The options of the same group follow each other, under its name.
+    group: option<string>,
+    icon: option<string>,
+    /// A small round picture (what `image.src` takes).
+    image: option<string>,
+    /// "#d73a4a": a dot of this colour.
+    color: option<string>,
+    checked: bool,
+    disabled: bool,
+  }
+
+  /// A button that opens a list to search and pick from: labels, people, branches.
+  record picker {
+    /// Of the button: an icon only when empty.
+    label: string,
+    icon: option<string>,
+    style: button-style,
+    tooltip: option<string>,
+    disabled: bool,
+    /// In its search box.
+    placeholder: option<string>,
+    options: list<picker-option>,
+    /// Several can be checked.
+    multiple: bool,
+    /// Sent to `handle` with what was picked. One: its value (a text), and the list closes. Several (`multiple`): the
+    /// values checked (texts), once the person closes the list, when they are others than before. Those are the ones that
+    /// were checked when it opened and the ones checked since, also when they are no longer among the options (a search
+    /// gave others). While they are others than before, the list ends with two buttons: one sends them, one leaves all as
+    /// it was. Esc and a press outside send them.
+    on-pick: string,
+    /// Sent to `handle` with what is typed in the search box (a text), when the person stops typing for a moment: the
+    /// plugin gives the options found. Until it did (`handle` took what is typed now, and the picker is not busy), Enter
+    /// picks none. Without on-search, the app looks for the text in the labels and hints, and Enter picks the first.
+    on-search: option<string>,
+    /// Sent to `handle` when the list opens (none), for options that are read only then.
+    on-open: option<string>,
+    /// Offers to make what was typed when no option is called that: sent to `handle` with it (a text), and the list
+    /// closes. When other values were checked too, on-pick is sent before it.
+    on-create: option<string>,
+    /// The options are being read.
+    busy: bool,
+    /// There are more than those: the list says to type more of the name.
+    more: bool,
+    /// Why the options could not be read.
+    error: option<string>,
+  }
+
+  /// A button that opens a small window beside it, with parts in it. A press outside it, or Esc, closes it.
+  record popover {
+    /// Of the button: an icon only when empty.
+    label: string,
+    icon: option<string>,
+    style: button-style,
+    tooltip: option<string>,
+    disabled: bool,
+    /// Sent to `handle` when it opens (none), for what is read only then.
+    on-open: option<string>,
+    /// Stays open after a press or a form in it. Otherwise it closes once that was done (an action: once `handle` took it
+    /// without an error); a field, a select, a checkbox, a picker or a tab in it never closes it.
+    stay-open: bool,
+    children: list<node-id>,
+  }
+
+  record tab {
+    id: string,
+    label: string,
+    icon: option<icon>,
+    /// A count or a short word beside its label.
+    badge: option<string>,
+    /// None while it is not the tab shown: the plugin gives it when on-change tells that it is.
+    child: option<node-id>,
+  }
+
+  record tabs {
+    tabs: list<tab>,
+    /// The tab shown first. The app switches tabs by itself.
+    selected: string,
+    /// Sent to `handle` with the tab's id (a text) when the person picks another one.
+    on-change: option<string>,
+  }
+
+  record disclosure {
+    summary: string,
+    icon: option<icon>,
+    /// What shows at the end of the summary, also when it is closed.
+    trailing: list<node-id>,
+    open: bool,
+    /// Sent to `handle` when the person opens or closes it (a flag: whether it is open now).
+    on-toggle: option<string>,
+    children: list<node-id>,
+  }
+
+  /// Open for as long as it is in the tree, over the whole app. Of several in a view, the last one shows; of several views,
+  /// that of the one which asked first, and then the next: none takes the place of a question that is being read. As with
+  /// `confirmation`, it takes no press and no key in the first half second after it showed or took the place of another
+  /// (by its key), also none that closes it. The focus does not start on a primary or a danger button.
+  record dialog {
+    title: string,
+    /// As wide as the screen has room for, up to a page: two lists side by side, a diff. Otherwise as wide as a message.
+    wide: bool,
+    children: list<node-id>,
+    /// Buttons at its end.
+    actions: list<node-id>,
+    /// Sent to `handle` when the person closes it (none): the plugin then leaves it out. Without it, only its buttons
+    /// close it.
+    on-close: option<string>,
+  }
+
+  record submit {
+    label: string,
+    /// Sent to `handle` with the values of the fields in the form (a form).
+    action: string,
+    style: button-style,
+    icon: option<string>,
+    disabled: bool,
+    confirm: option<confirmation>,
+  }
+
+  /// What sends a form besides its button. While a word is being converted (Japanese), Enter never does.
+  enum submit-on {
+    button,
+    /// Enter: in a multiline field, Shift+Enter breaks the line. With the keyboard on the screen of a phone, Enter breaks
+    /// the line there, and only the button sends.
+    enter,
+    /// ⌘+Enter, or Ctrl+Enter.
+    mod-enter,
+  }
+
+  record form {
+    children: list<node-id>,
+    /// Its buttons; the keys press the first.
+    submits: list<submit>,
+    /// Beside them: a button that cancels, a text.
+    trailing: list<node-id>,
+    submit-on: submit-on,
+    disabled: bool,
+    /// What it asked for is still going on: a spinner in its buttons, and no other press.
+    busy: bool,
+    /// Once `handle` took it without an error, what was sent goes from its fields, which are at their `value` again. They
+    /// can be typed in meanwhile: what was typed after it was sent stays.
+    reset: bool,
+  }
+
+  enum field-kind {
+    text,
+    /// As high as its text, from three lines up to what its place has room for: then it scrolls.
+    multiline,
+    /// Whole or not ("1.5").
+    number,
+    search,
+    /// "2026-12-24".
+    date,
+  }
+
+  record field {
+    /// The key of its value in its form's event.
+    name: string,
+    /// Over it. When empty, the placeholder says what it is.
+    label: string,
+    kind: field-kind,
+    value: string,
+    placeholder: option<string>,
+    /// Under it.
+    hint: option<string>,
+    /// Under it, in place of the hint: what is wrong with its value.
+    error: option<string>,
+    /// In characters as JavaScript counts them (UTF-16 units): what is typed past it is not taken.
+    max-length: option<u32>,
+    /// Of a number: a form with one outside them is not sent, and the app says why under it.
+    min: option<f64>,
+    max: option<f64>,
+    disabled: bool,
+    /// Ready to type in when it appears.
+    autofocus: bool,
+    /// Kept on the person's device until its form is sent without an error (also when the view is gone before `handle`
+    /// answers): also when the app is closed. It belongs to the plugin, the id of the view, the session or the worktree the
+    /// view is of, and the node's key: not to the view's params, so where those say what is written about (an issue), the
+    /// key says it too. view-context.drafts tells which there are. Such a draft shows in place of `value`, until a render
+    /// gives another `value` than the one before it did (to put the same text in once more, give the node another key).
+    keep-draft: bool,
+    /// Sent to `handle` with its text when the person stops typing for a moment, and when they leave the field or the
+    /// view before that.
+    on-change: option<string>,
+    /// Sent to `handle` when the person starts to write in it, and when they emptied it (a flag: whether there is
+    /// something in it). Starts: the first change that leaves something in it, since the view showed it (also with a
+    /// draft from before), since it was empty and since its form was sent.
+    on-edit: option<string>,
+  }
+
+  record select-option {
+    value: string,
+    label: string,
+    hint: option<string>,
+    /// The options of the same group follow each other, under its name.
+    group: option<string>,
+    disabled: bool,
+  }
+
+  record select {
+    name: string,
+    /// Over it. Read out only, when the select is beside other parts in a row.
+    label: string,
+    options: list<select-option>,
+    /// None is picked yet when no option has it.
+    value: string,
+    hint: option<string>,
+    error: option<string>,
+    disabled: bool,
+    /// Sent to `handle` with the value (a text) when it changes.
+    on-change: option<string>,
+  }
+
+  record checkbox {
+    name: string,
+    label: string,
+    checked: bool,
+    /// Drawn as a switch.
+    switch: bool,
+    /// A second line: what it does, or why it is disabled.
+    hint: option<string>,
+    disabled: bool,
+    /// Sent to `handle` with the state (a flag) when it changes.
+    on-change: option<string>,
+  }
+
+  // ---- lists ----
+
+  record row {
+    icon: option<icon>,
+    title: string,
+    /// A long title goes on in the next lines; otherwise it is cut with "…".
+    wrap: bool,
+    subtitle: option<string>,
+    /// Under the title, one after the other: badges, texts, times, people.
+    meta: list<node-id>,
+    /// What shows at its end: badges, a time, a menu.
+    trailing: list<node-id>,
+    /// Under all that: a log, a list of its own.
+    children: list<node-id>,
+    press: option<press>,
+    /// In place of `press`, as that of a card.
+    menu: option<node-id>,
+    selected: bool,
+    /// Shown when pointed at: what the row leaves out.
+    tooltip: option<string>,
+  }
+
+  record column {
+    label: string,
+    /// Its cells align to the end.
+    numeric: bool,
+  }
+
+  record table {
+    columns: list<column>,
+    /// Each row's cells: one node a column.
+    rows: list<list<node-id>>,
+  }
+
+  record board-column {
+    id: string,
+    title: string,
+    icon: option<icon>,
+    /// What the column is for, shown when its title is pointed at.
+    hint: option<string>,
+    /// At the end of its title, after the number of its cards: a menu, a button.
+    trailing: list<node-id>,
+    /// Its cards, in order: nodes of any part, each with a key. A `card` has its own frame; the app draws one around any
+    /// other part. They scroll by themselves when the board has a height (`tree.fill`).
+    cards: list<node-id>,
+  }
+
+  /// Columns side by side. The person can make one wider or narrower (its edge dragged, or the arrow keys on it; a
+  /// double-click sets it back), which the app keeps on the device by the board's key and the column's id.
+  record board {
+    columns: list<board-column>,
+    /// Sent to `handle` when the person moves a card (a move); none for a board whose cards stay.
+    on-move: option<string>,
+  }
+
+  // ---- Gasho's own ----
+
+  /// The terminal of a session's folder (needs the permission "terminal").
+  record terminal {
+    session: session-ref,
+    /// Sent to `handle` when its shell ended (none): not when the connection to it was lost, which the terminal says
+    /// itself.
+    on-exit: option<string>,
+  }
+
+  /// The chat box of a session.
+  record message-input {
+    session: session-ref,
+    placeholder: option<string>,
+    /// Shows its buttons that pick the model and the effort level.
+    pickers: bool,
+    autofocus: bool,
+    /// Sent to `handle` when a message was sent (none).
+    on-sent: option<string>,
+  }
+
+  record group {
+    id: string,
+    title: string,
+    icon: option<icon>,
+    collapsed: bool,
+    children: list<node-id>,
+    /// Sent to `handle` when the person drops a session or a worktree in it (a drop).
+    on-drop: option<string>,
+  }
+
+  /// A tab beside the sessions of a worktree. The app marks the one whose view is on the screen with all of its params
+  /// (there may be others).
+  record worktree-tab {
+    /// The worktree view of the plugin that it opens.
+    view: string,
+    params: list<tuple<string, string>>,
+    label: string,
+    icon: option<icon>,
+    /// A count or a short word: what is new there.
+    badge: option<string>,
+    tooltip: option<string>,
+  }
+
+  // ---- what the person does ----
+
+  variant field-value {
+    text(string),
+    flag(bool),
+  }
+
+  record task-change {
+    /// Which item of the text's task lists, counted from 0 in the order they are written.
+    index: u32,
+    checked: bool,
+  }
+
+  record card-move {
+    /// The card's key.
+    card: string,
+    from-column: string,
+    to-column: string,
+    /// Its place in the column it went to.
+    index: u32,
+  }
+
+  variant dropped {
+    session(session-ref),
+    worktree(worktree-ref),
+  }
+
+  variant event-value {
+    none,
+    text(string),
+    flag(bool),
+    texts(list<string>),
+    task(task-change),
+    /// The fields of a form, by name.
+    form(list<tuple<string, field-value>>),
+    move(card-move),
+    drop(dropped),
+  }
+
+  /// Something the person did in a view.
+  record ui-event {
+    /// The action of the press, or on-change, on-move, on-drop, …
+    action: string,
+    /// The key of the node it came from.
+    key: option<string>,
+    value: event-value,
+  }
+}

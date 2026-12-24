@@ -22,7 +22,7 @@
 // - "log": host.log, and a line on stdout and stderr.
 //
 // And what plugin API 2.1 added (not with the feature api-2-0, which builds the same part against plugin API 2.0's WIT,
-// wit-2.0/, as the plugins released for it are):
+// wit-2.0/, as the plugins released for it are; the feature api-2-1 builds it against 2.1's, wit-2.1/):
 //
 // - "attachment": github.read-attachment of params.url: its media type and its bytes, or null when anyone may read it.
 // - "stat", "read-folder", "read-text", "real-path": files, of params.path.
@@ -35,14 +35,20 @@
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
 // handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
 // screen.toast once "go" was called. session-stopped answers with "probe: <session id>".
-use std::cell::RefCell;
+//
+// Those are the views with the features api-2-0 and api-2-1 (ui_1.rs). Without them, they are of plugin API 2.2
+// (ui_2.rs), and the method "seen" says what was called of them; "screen-of": ui-host.screen-of(params.instance), and
+// params.times toasts there. They draw "ok" with a head, "ahead", "twice", "many" and "spin" as above, "header-twice" a
+// node that the head holds too, "wrong-menu" a card whose menu is a text, "large" 5 MiB, "large-ok" 3 MiB, "none" no
+// node. Their handle answers "echo" with the value of the event, "asks" with all that 2.2 added to `screen`, and
+// "later" asks the view's screen after it returned, once "go" was called.
 use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
-#[cfg(not(feature = "api-2-0"))]
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
 wit_bindgen::generate!({
     path: "../wit",
     world: "gasho:plugin/daemon-plugin",
@@ -54,12 +60,21 @@ wit_bindgen::generate!({
     world: "gasho:plugin/daemon-plugin",
     generate_all,
 });
+#[cfg(feature = "api-2-1")]
+wit_bindgen::generate!({
+    path: "wit-2.1",
+    world: "gasho:plugin/daemon-plugin",
+    generate_all,
+});
+
+#[cfg(any(feature = "api-2-0", feature = "api-2-1"))]
+mod ui_1;
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+mod ui_2;
 
 use exports::gasho::plugin::hooks::Notification;
-use exports::gasho::plugin::{hooks, lifecycle, methods, ui};
-use gasho::plugin::parts::{Align, Direction, Gap, Node, Part, Stack, Text, TextStyle, Tone, Tree, UiEvent};
-use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session, Worktree};
-use gasho::plugin::ui_types::{Screen, ViewContext};
+use exports::gasho::plugin::{hooks, lifecycle, methods};
+use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session};
 #[cfg(not(feature = "api-2-0"))]
 use gasho::plugin::{files, sessions};
 use gasho::plugin::{github, host, hub, process, shared, ui_host};
@@ -359,8 +374,18 @@ async fn call_2_1(method: &str, p: Value) -> Result<Value, PluginError> {
             }
             Err(e) => plugin_error(e),
         },
-        _ => return Err(user(format!("no method {method}"))),
+        _ => return call_2_2(method, &p),
     })
+}
+
+#[cfg(feature = "api-2-1")]
+fn call_2_2(method: &str, _p: &Value) -> Result<Value, PluginError> {
+    Err(user(format!("no method {method}")))
+}
+
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+fn call_2_2(method: &str, p: &Value) -> Result<Value, PluginError> {
+    ui_2::call(method, p).ok_or_else(|| user(format!("no method {method}")))
 }
 
 #[inline(never)]
@@ -387,113 +412,6 @@ impl hooks::Guest for Probe {
             title: format!("probe: {}", session.id()),
             body: Some(session.cwd()),
         })
-    }
-}
-
-fn text(t: &str) -> Node {
-    Node {
-        part: Part::Text(Text {
-            text: t.into(),
-            style: TextStyle::Normal,
-            tone: Tone::Neutral,
-            max_lines: None,
-            selectable: false,
-        }),
-        key: None,
-    }
-}
-
-fn column(children: Vec<u32>) -> Node {
-    Node {
-        part: Part::Stack(Stack {
-            direction: Direction::Column,
-            gap: Gap::Small,
-            align: Align::Stretch,
-            spread: false,
-            children,
-        }),
-        key: None,
-    }
-}
-
-struct View {
-    instance: String,
-    id: String,
-    session: Option<String>,
-    clicks: RefCell<u32>,
-}
-
-impl Drop for View {
-    fn drop(&mut self) {
-        DROPPED.lock().unwrap().push(self.instance.clone());
-    }
-}
-
-impl ui::GuestView for View {
-    fn new(instance: String, context: ViewContext) -> Self {
-        View {
-            instance,
-            id: context.id(),
-            session: context.session().map(|s| s.id()),
-            clicks: RefCell::new(0),
-        }
-    }
-
-    fn render(&self) -> Tree {
-        let nodes = match self.id.as_str() {
-            "ahead" => vec![column(vec![1]), text("a")],
-            "twice" => vec![text("a"), column(vec![0]), column(vec![0, 1])],
-            "many" => (0..10_001).map(|_| text("a")).collect(),
-            "spin" => {
-                spin();
-                Vec::new()
-            }
-            _ => vec![
-                text(&format!("instance {}", self.instance)),
-                text(&format!("session {}", self.session.clone().unwrap_or_default())),
-                text(&format!("clicks {}", self.clicks.borrow())),
-                column(vec![0, 1, 2]),
-            ],
-        };
-        Tree { nodes }
-    }
-
-    async fn handle(&self, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
-        *self.clicks.borrow_mut() += 1;
-        match event.action.as_str() {
-            "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
-            "open" => screen.open_url("https://example.com/probe"),
-            "fail" => return Err(user("probe: handle failed")),
-            "wait" => {
-                WAITING.fetch_add(1, Ordering::SeqCst);
-                while !GO.load(Ordering::SeqCst) {
-                    wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
-                }
-                WAITING.fetch_sub(1, Ordering::SeqCst);
-                // The view is still there, even when it was closed meanwhile.
-                screen.toast(&format!("waited: {}", self.instance));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-impl ui::Guest for Probe {
-    type View = View;
-
-    fn contributions(place: String, session: Option<Session>, _worktree: Option<Worktree>) -> Tree {
-        match place.as_str() {
-            "session-header" => Tree {
-                nodes: vec![text(&format!("header {}", session.map(|s| s.id()).unwrap_or_default()))],
-            },
-            _ => Tree { nodes: Vec::new() },
-        }
-    }
-
-    async fn contribution_event(_place: String, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
-        screen.toast(&event.action);
-        Ok(())
     }
 }
 

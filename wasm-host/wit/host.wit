@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// This plugin's daemon part, on this working server.
 interface host {
@@ -25,7 +25,8 @@ interface host {
 
 /// gh of the working server, run by gasho-daemon for every plugin. It keeps what gh said for the same arguments, and
 /// drops that when a write changes the repository. There is no folder of the plugin's own: name the repository with
-/// --repo.
+/// --repo. A plugin whose wasm.api is 2.1 or later needs the permission "github.read" to read, and "github.write" to
+/// write.
 interface github {
   use types.{exec-error};
 
@@ -54,8 +55,13 @@ interface github {
 
   /// Reads GitHub: answered from what gh said for the same arguments when that is new enough.
   read: async func(args: list<string>, options: read-options) -> result<output, exec-error>;
-  /// Changes GitHub (assign, comment, …). The operations log records each one, with the plugin's id.
+  /// Changes GitHub (assign, comment, …): from a "write" method, or from what the person did in a view (ui.view.handle,
+  /// ui.contribution-event; @since 2.2). The operations log records each one, with the plugin's id.
   write: async func(args: list<string>, options: write-options) -> result<output, exec-error>;
+  /// `write`, with what the operations log says of it in place of the command: a few words for the person ("#17 のラベル
+  /// を変える").
+  @since(version = 2.2.0)
+  write-noted: async func(summary: string, args: list<string>, options: write-options) -> result<output, exec-error>;
 
   /// An image attached to an issue, a pull request or a comment on GitHub.
   @since(version = 2.1.0)
@@ -64,6 +70,10 @@ interface github {
     media-type: func() -> string;
     /// Its bytes: at most 8 MB.
     data: func() -> list<u8>;
+    /// What an image of a view takes to show it (parts-2.image.src, parts-2.markdown.images), in the daemon part's views
+    /// and in the hub part's: the app asks this working server for the bytes, which are not in the tree.
+    @since(version = 2.2.0)
+    src: func() -> string;
   }
   /// The image at https://github.com/user-attachments/assets/<uuid>: none when anyone may read it there (the app shows it
   /// by that URL), else as the account of gh reads it (needs the permission "github.read"). gasho-daemon asks for it with

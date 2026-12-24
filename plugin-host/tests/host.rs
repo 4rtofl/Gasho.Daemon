@@ -50,6 +50,11 @@ fn probe() -> Option<Vec<u8>> {
     component("GASHO_HUB_PROBE")
 }
 
+/// The same built against plugin API 2.1's WIT: its views are of revision 1 of the parts.
+fn probe_2_1() -> Option<Vec<u8>> {
+    component("GASHO_HUB_PROBE_2_1")
+}
+
 /// The same component with other bytes (a custom section at its end), so another SHA-256: another version.
 fn other_version(bytes: &[u8], tag: &str) -> Vec<u8> {
     let name = b"gasho-test";
@@ -118,7 +123,7 @@ async fn start() -> Host {
         next: 0,
     };
     let hello = h.take(|m| m["type"] == "hello", Duration::from_secs(10)).await;
-    assert_eq!(hello["api"], "2.1");
+    assert_eq!(hello["api"], "2.2");
     assert!(hello["version"].as_str().is_some_and(|v| !v.is_empty()));
     h
 }
@@ -807,7 +812,7 @@ async fn a_hub_part_is_told_nothing_when_nothing_changed_while_it_started() {
 // The views and the shared values of the hub part go as gasho-daemon's go (plugin.view.*, plugin.shared.set).
 #[tokio::test(flavor = "multi_thread")]
 async fn views_contributions_and_shared_values_go_over_the_socket() {
-    let Some(bytes) = probe() else { return };
+    let Some(bytes) = probe_2_1() else { return };
     let (mut h, _) = running_probe(&bytes).await;
     let app = json!({"kind": "web", "revision": 1, "narrow": false, "settings": {}});
     h.send(json!({
@@ -895,43 +900,173 @@ async fn views_contributions_and_shared_values_go_over_the_socket() {
 // other views go on meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends() {
-    let Some(bytes) = probe() else { return };
-    let (mut h, _) = running_probe(&bytes).await;
-    for v in ["v1", "v2"] {
-        let id = h.request_id();
-        h.send(json!({
-            "type": "plugin.view.render", "requestId": id, "plugin": "probe", "instance": v,
-            "view": {
-                "slot": "page", "id": "ok", "app": {"kind": "web", "revision": 1, "narrow": false, "settings": {}},
-            },
+    for bytes in [probe_2_1(), probe()] {
+        let Some(bytes) = bytes else { return };
+        let (mut h, _) = running_probe(&bytes).await;
+        for v in ["v1", "v2"] {
+            let id = h.request_id();
+            h.send(json!({
+                "type": "plugin.view.render", "requestId": id, "plugin": "probe", "instance": v,
+                "view": {
+                    "slot": "page", "id": "ok", "app": {"kind": "web", "revision": 2, "narrow": false, "settings": {}},
+                },
+            }))
+            .await;
+            assert!(h.view_answer(&id).await["tree"].is_object());
+        }
+        let waiting = h.event("v1", "wait").await;
+        h.answers("waiting", json!(1)).await;
+        h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v1"}))
+            .await;
+        // For the screen it is closed at once.
+        let toast = h.event("v1", "toast").await;
+        assert_eq!(h.view_answer(&toast).await["error"], NO_VIEW);
+        let toast = h.event("v2", "toast").await;
+        assert_eq!(
+            h.view_answer(&toast).await["screen"],
+            json!([{"type": "toast", "message": "probe: k"}])
+        );
+        h.answers("dropped", json!([])).await;
+
+        h.call("probe", "go", json!({})).await.unwrap();
+        assert_eq!(
+            h.view_answer(&waiting).await["screen"],
+            json!([{"type": "toast", "message": "waited: v1"}])
+        );
+        h.answers("dropped", json!(["v1"])).await;
+        // With no call under way, it is dropped at once.
+        h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v2"}))
+            .await;
+        h.answers("dropped", json!(["v1", "v2"])).await;
+    }
+}
+
+impl Host {
+    /// plugin.view.render of the view `instance` of "probe", and its answer.
+    async fn draw(&mut self, instance: &str, view: &Value) -> Value {
+        let id = self.request_id();
+        self.send(json!({
+            "type": "plugin.view.render", "requestId": id, "plugin": "probe", "instance": instance, "view": view,
         }))
         .await;
-        assert!(h.view_answer(&id).await["tree"].is_object());
+        self.view_answer(&id).await
     }
-    let waiting = h.event("v1", "wait").await;
-    h.answers("waiting", json!(1)).await;
+
+    /// plugin.view.event to it, and its answer.
+    async fn act(&mut self, instance: &str, action: &str, value: Value) -> Value {
+        let id = self.request_id();
+        self.send(json!({
+            "type": "plugin.view.event", "requestId": id, "plugin": "probe", "instance": instance,
+            "event": {"action": action, "value": value},
+        }))
+        .await;
+        self.view_answer(&id).await
+    }
+}
+
+/// A view of the page `id`, in an app that draws the parts up to `revision`.
+fn page(id: &str, revision: u32) -> Value {
+    json!({"slot": "page", "id": id, "app": {"kind": "web", "revision": revision, "narrow": false, "settings": {}}})
+}
+
+// 4rtofl/Gasho.Daemon#474, 1 to 3: a hub part of plugin API 2.2 draws with the parts of revision 2, as one of 2.1 with
+// those of revision 1; an app that draws only those is told to update Gasho; a bad tree is not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_parts_draw_with_the_parts_they_were_built_with() {
+    for (bytes, revision) in [(probe_2_1(), 1), (probe(), 2)] {
+        let Some(bytes) = bytes else { return };
+        let (mut h, _) = running_probe(&bytes).await;
+        let t = h.draw("v", &page("ok", 2)).await;
+        assert_eq!((&t["revision"], t.get("error")), (&json!(revision), None), "{t}");
+        let old = h.draw("old", &page("ok", 1)).await;
+        if revision == 1 {
+            assert!(old["tree"].is_object(), "{old}");
+            continue;
+        }
+        const OLD_APP: &str = "このプラグインの画面を出すには、Gasho を新しいバージョンに更新してください。";
+        assert_eq!((&old["error"], old.get("tree")), (&json!(OLD_APP), None), "{old}");
+        for (revision, error) in [(1, Some(OLD_APP)), (2, None)] {
+            let id = h.request_id();
+            h.send(json!({
+                "type": "plugin.view.contributions", "requestId": id, "plugin": "probe", "place": "sidebar-badges",
+                "app": page("", revision)["app"],
+            }))
+            .await;
+            let t = h.view_answer(&id).await;
+            assert_eq!(t.get("error").and_then(Value::as_str), error, "{t}");
+        }
+        let bad = h.draw("bad", &page("header-twice", 2)).await;
+        assert!(bad["error"].is_string() && bad.get("tree").is_none(), "{bad}");
+        let none = h.draw("none", &page("none", 2)).await;
+        assert_eq!(none["tree"], json!({"nodes": [], "fill": false}), "{none}");
+    }
+}
+
+// 4 to 7: `update`, the values of events, what is asked of the screen (with the permissions of plugin.start), and what
+// is asked of it after the handler answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_of_the_second_parts_is_told_what_changed_and_asks_its_screen() {
+    let Some(bytes) = probe() else { return };
+    let mut h = start().await;
+    h.daemons().await;
+    let path = h.file("probe.wasm", &bytes);
+    let start = json!({
+        "type": "plugin.start", "plugin": "probe", "version": "1.0.0", "api": "2.2", "sha256": sha256(&bytes),
+        "path": path, "dataDir": h.data_dir("probe"), "settings": {}, "shared": {}, "permissions": ["session.input"],
+    });
+    h.send(start).await;
+    h.state("probe", "running").await;
+    let mut view = page("ok", 2);
+    h.draw("v1", &view).await;
+    h.draw("v1", &view).await;
+    view["params"] = json!({"a": "b"});
+    view["app"]["kept"] = json!({"sort": "new"});
+    view["drafts"] = json!(["k"]);
+    h.draw("v1", &view).await;
+    h.draw("v1", &view).await;
+    let seen = h.call("probe", "seen", json!({})).await.unwrap();
+    let kinds: Vec<&str> = seen
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_object().unwrap().keys().next().unwrap().as_str())
+        .collect();
+    assert_eq!(kinds, ["new", "render", "render", "update", "render", "render"]);
+    let update = &seen[3]["update"];
+    assert_eq!(
+        (&update["params"], &update["kept"], &update["drafts"]),
+        (&json!({"a": "b"}), &json!("new"), &json!(["k"]))
+    );
+
+    let r = h.act("v1", "echo", json!({"tag": "texts", "val": ["a", "b"]})).await;
+    assert_eq!(r["screen"][0]["message"], r#"{"texts":["a","b"]}"#);
+    let r = h.act("v1", "send-input", json!({"tag": "none"})).await;
+    assert_eq!(
+        r["screen"],
+        json!([{"type": "send-input", "machine": "m1", "sessionId": "s1", "text": "text"}])
+    );
+    let r = h.act("v1", "end-terminal", json!({"tag": "none"})).await;
+    assert!(r["error"].as_str().is_some_and(|e| e.ends_with("terminal")), "{r}");
+
+    let r = h.act("v1", "later", json!({"tag": "none"})).await;
+    assert_eq!(r["screen"], json!([]));
+    h.call("probe", "go", json!({})).await.unwrap();
+    let m = h
+        .take(|m| m["type"] == "plugin.view.screen", Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        m,
+        json!({
+            "type": "plugin.view.screen", "plugin": "probe", "instance": "v1",
+            "actions": [{"type": "toast", "message": "later: v1"}],
+        })
+    );
     h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v1"}))
         .await;
-    // For the screen it is closed at once.
-    let toast = h.event("v1", "toast").await;
-    assert_eq!(h.view_answer(&toast).await["error"], NO_VIEW);
-    let toast = h.event("v2", "toast").await;
-    assert_eq!(
-        h.view_answer(&toast).await["screen"],
-        json!([{"type": "toast", "message": "probe: k"}])
-    );
-    h.answers("dropped", json!([])).await;
-
-    h.call("probe", "go", json!({})).await.unwrap();
-    assert_eq!(
-        h.view_answer(&waiting).await["screen"],
-        json!([{"type": "toast", "message": "waited: v1"}])
-    );
     h.answers("dropped", json!(["v1"])).await;
-    // With no call under way, it is dropped at once.
-    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v2"}))
-        .await;
-    h.answers("dropped", json!(["v1", "v2"])).await;
+    let there = h.call("probe", "screen-of", json!({"instance": "v1"})).await.unwrap();
+    assert_eq!(there, json!(false));
+    assert!(!h.kept.iter().any(|m| m["type"] == "plugin.view.screen"));
 }
 
 // gasho-plugin-host ends when gasho-hub closes the socket.
