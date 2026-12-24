@@ -31,14 +31,30 @@ export const RELEASE_TARGETS: Record<string, string> = {
   // musl, linked statically: it runs whatever glibc the machine has.
   "linux-x64": "x86_64-unknown-linux-musl",
 };
-/** What the programs are built from (crates and files under the folders, but target/ and node_modules/). */
-const SOURCES = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon/Cargo.toml", "daemon/src", "terminal-host/Cargo.toml", "terminal-host/src", "protocol/Cargo.toml", "protocol/src"];
+/** What the programs are built from: the workspace's files, and those of the crates of gasho-daemon and
+ * gasho-terminal-host, with the crates of this repository they depend on (release.test.ts looks for one left out), but
+ * not their tests. release.ts releases a change of these. */
+export const SOURCES = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  "daemon/Cargo.toml",
+  "daemon/src",
+  "terminal-host/Cargo.toml",
+  "terminal-host/src",
+  "protocol/Cargo.toml",
+  "protocol/src",
+  "wasm-host/Cargo.toml",
+  "wasm-host/src",
+  // The plugins' WIT, which wasm-host/src/bindings.rs is made from as it is compiled.
+  "wasm-host/wit",
+];
 
 /** A hash of the programs' source, so that no program built from another source gets into a release. */
-export function sourceHash(): string {
+export function sourceHash(root = ROOT): string {
   const h = crypto.createHash("sha256");
   const walk = (rel: string) => {
-    const full = path.join(ROOT, rel);
+    const full = path.join(root, rel);
     if (fs.statSync(full).isDirectory()) {
       for (const e of fs.readdirSync(full).sort()) walk(path.posix.join(rel, e));
     } else {
