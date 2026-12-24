@@ -15,7 +15,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, FutureExt as _};
 use gasho_protocol::{Int, ToHost, ToHostStream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
@@ -25,6 +25,8 @@ use crate::log;
 
 /// How long a process may take to end after SIGTERM before SIGKILL.
 pub const STOP: Duration = Duration::from_secs(5);
+/// How often a group that was asked to end is looked at.
+const POLL: Duration = Duration::from_millis(20);
 /// How long a process runs when the daemon part gives no time.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -272,12 +274,19 @@ impl Runs {
         let read_all = async {
             let _ = out.await;
             let _ = err.await;
+        }
+        .shared();
+        let gone = async {
+            read_all.clone().await;
+            // Nor what holds none of it open.
+            while group_alive(pid) {
+                tokio::time::sleep(POLL).await;
+            }
         };
-        tokio::pin!(read_all);
         signal_group(pid, libc::SIGTERM);
-        if tokio::time::timeout(STOP, &mut read_all).await.is_err() {
+        if tokio::time::timeout(STOP, gone).await.is_err() {
             signal_group(pid, libc::SIGKILL);
-            if tokio::time::timeout(STOP, &mut read_all).await.is_err() {
+            if tokio::time::timeout(STOP, read_all.clone()).await.is_err() {
                 log!(
                     "plugin {}: the output of {pid} is still open; not read any longer",
                     self.plugin
@@ -347,12 +356,18 @@ fn display_name(program: &str) -> String {
 }
 
 /// Sends `sig` to the process group `pgid` (that of a process started with process_group(0)): gone already is fine.
-fn signal_group(pgid: i32, sig: i32) {
+pub fn signal_group(pgid: i32, sig: i32) {
     if pgid > 0 {
         // SAFETY: kill(2) with a negative pid only sends a signal to that process group, which is the one this
         // process started (its leader's pid); it touches no memory of ours.
         unsafe { libc::kill(-pgid, sig) };
     }
+}
+
+/// Whether something of the process group `pgid` is left.
+pub fn group_alive(pgid: i32) -> bool {
+    // SAFETY: kill(2) with no signal only asks whether the group is there.
+    pgid > 0 && unsafe { libc::kill(-pgid, 0) == 0 }
 }
 
 /// Ends the group of `child` (its leader `pgid`): SIGTERM, then SIGKILL after STOP; the leader's status.
