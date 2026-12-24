@@ -1313,7 +1313,7 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
     let mut h = harness(bytes);
     let mut e = entry("probe", &h.sha, &[], &[]);
     e.shared.insert("k".into(), json!(1));
-    h.plugins.update(vec![e]);
+    h.plugins.update(vec![e.clone()]);
     h.running("probe").await;
     assert_eq!(
         h.call("probe", "shared-get", json!({"key": "k"}), false).await.unwrap()["value"],
@@ -1352,6 +1352,9 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
         h.call("probe", "hub", json!({}), false).await.unwrap()["user"],
         NOT_RELAYED
     );
+    // A part is told of what it set itself too, once the Gasho server gives it to every part.
+    e.shared.insert("k".into(), json!(2));
+    assert_eq!(h.told(e).await, [json!({"what": "shared", "key": "k"})]);
 }
 
 // 4rtofl/Gasho.Epic#1478: settings changed while the part is starting are those it reads once it runs, and it is told
@@ -1772,6 +1775,55 @@ async fn a_new_version_that_fails_leaves_the_one_before_answering_and_the_status
     // Given back the version that runs, nothing has failed.
     h.plugins.update(vec![was]);
     assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
+}
+
+// 4rtofl/Gasho.Daemon#462, 10: while a new version is made ready, and once it could not be, the one before, which goes on
+// answering, is told of settings and shared values; given back its version, it is not told of them again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_version_before_is_told_of_settings_and_shared_values_while_a_new_one_does_not_run() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    h.gate.add_permits(1);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let has = async |mode: &str, k: u32| {
+        let info = h.call("probe", "info", json!({}), false).await.unwrap();
+        assert_eq!(
+            (&info["version"], &info["settings"]["mode"]),
+            (&json!(h.sha), &json!(mode))
+        );
+        let shared = h.call("probe", "shared-get", json!({"key": "k"}), false).await.unwrap();
+        assert_eq!(shared["value"], json!(k));
+    };
+
+    let mut e = entry("probe", &cache::sha256_hex(b"another"), &[], &[]);
+    h.plugins.update(vec![e.clone()]);
+    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    e.settings.insert("mode".into(), json!("made ready"));
+    e.shared.insert("k".into(), json!(1));
+    h.plugins.update(vec![e.clone()]);
+    has("made ready", 1).await;
+
+    h.other_gate.add_permits(1);
+    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    e.settings.insert("mode".into(), json!("failed"));
+    e.shared.insert("k".into(), json!(2));
+    h.plugins.update(vec![e.clone()]);
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Failed);
+    has("failed", 2).await;
+
+    e.wasm = entry("probe", &h.sha, &[], &[]).wasm;
+    h.plugins.update(vec![e.clone()]);
+    assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
+    has("failed", 2).await;
+    let (settings, shared) = (
+        json!({"what": "settings", "key": null}),
+        json!({"what": "shared", "key": "k"}),
+    );
+    assert_eq!(
+        h.told(e).await,
+        [&settings, &shared, &settings, &shared].map(Value::clone)
+    );
 }
 
 // 完了の条件 6: the daemon part's hub.call goes to the Gasho server (plugin.hub.call) when it relays it (hub.features
