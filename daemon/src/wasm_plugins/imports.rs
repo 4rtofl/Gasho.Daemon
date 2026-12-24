@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use types::{ExecError, LogLevel, PluginError};
 
-use super::{PartHost, WasmPlugins};
+use super::{PartHost, WasmPlugins, data_files, gh_args, run_rules};
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 
@@ -33,6 +33,8 @@ pub const NO_PROCESS: &str = "コマンドを動かすには、gasho-plugin.json
 pub const NOT_A_COMMAND: &str = "gasho-plugin.json の wasm.commands に無いコマンドは動かせません。";
 pub const BAD_CWD: &str =
     "コマンドを動かせるのは、プラグインの data-dir、セッションのフォルダー、Gasho が示すフォルダーの中だけです。";
+const BAD_ENV: &str =
+    "コマンドに渡せる環境変数は、GIT_OPTIONAL_LOCKS・LC_ALL・LANG・NO_COLOR だけです。渡せない環境変数：";
 pub const NO_HUB: &str = "このプラグインには、Gasho サーバーで動く部分（hub part）がありません。";
 /// hub.call while the Gasho server has not said it relays it (hub.features "plugin.hub"): an older one, say.
 pub const NOT_RELAYED: &str =
@@ -84,13 +86,13 @@ impl PartCtx {
         !command.is_empty() && !command.contains('/') && self.commands.iter().any(|c| c == command)
     }
 
-    /// Where a command may run: in the data-dir, a folder Gasho offers (or one inside them), or a session's folder.
-    fn cwd_allowed(&self, cwd: &Path) -> bool {
-        let inside = |root: &Path| cwd.starts_with(root);
-        if inside(&self.data_dir) || self.host.folders().iter().any(|f| inside(Path::new(f))) {
-            return true;
-        }
-        self.host.sessions().iter().any(|s| Path::new(&s.cwd) == cwd)
+    /// The folder `cwd` leads to, where a command may run: the data-dir, a folder Gasho offers (or one inside them), or
+    /// a session's folder.
+    fn folder(&self, cwd: &Path) -> Option<PathBuf> {
+        let mut roots = vec![self.data_dir.clone()];
+        roots.extend(self.host.folders().into_iter().map(PathBuf::from));
+        let sessions: Vec<PathBuf> = self.host.sessions().into_iter().map(|s| s.cwd.into()).collect();
+        run_rules::folder(cwd, &roots, &sessions)
     }
 }
 
@@ -214,6 +216,9 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
         let ctx = ctx_of(accessor);
         async move {
+            if let Err(why) = gh_args::check(gh_args::Kind::Read, &args) {
+                return Ok(Err(exec_error(why, true)));
+            }
             let ask = GitHubAsk {
                 args,
                 repo: options.repo,
@@ -243,6 +248,13 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
             if !may_write {
                 return Ok(Err(exec_error(READ_ONLY, true)));
             }
+            let copied = gh_args::check(gh_args::Kind::Write, &args)
+                .and_then(|files| data_files::copied(&ctx.data_dir, &args, &files));
+            // The copies are there until gh has ended.
+            let (args, _copies) = match copied {
+                Ok(c) => c,
+                Err(why) => return Ok(Err(exec_error(why, true))),
+            };
             let ask = GitHubAsk {
                 args,
                 repo: Some(options.repo),
@@ -263,8 +275,14 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
 
 // ---- process ----
 
-/// Why a command may not run here, or the folder it runs in.
-fn may_run(ctx: &PartCtx, command: &str, cwd: Option<&str>) -> Result<PathBuf, ExecError> {
+/// Why a command may not run here, or how it runs: its program, its folder, its arguments and variables.
+fn command(
+    ctx: &PartCtx,
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &[(String, String)],
+) -> Result<tokio::process::Command, ExecError> {
     if !ctx.permissions.iter().any(|p| p == "process") {
         return Err(ExecError {
             not_found: true,
@@ -277,21 +295,20 @@ fn may_run(ctx: &PartCtx, command: &str, cwd: Option<&str>) -> Result<PathBuf, E
             ..exec_error(format!("{NOT_A_COMMAND}（{command}）"), true)
         });
     }
-    let cwd = cwd.map_or_else(|| ctx.data_dir.clone(), PathBuf::from);
-    if !cwd.is_absolute() || !ctx.cwd_allowed(&cwd) {
-        return Err(exec_error(BAD_CWD, true));
+    if let Some(name) = run_rules::refused_name(env) {
+        return Err(exec_error(format!("{BAD_ENV}{name}"), true));
     }
-    Ok(cwd)
-}
-
-fn command(
-    ctx: &PartCtx,
-    command: &str,
-    args: &[String],
-    cwd: &Path,
-    env: &[(String, String)],
-) -> tokio::process::Command {
-    let mut c = tokio::process::Command::new(ctx.host.program(command));
+    let Some(cwd) = ctx.folder(cwd.map_or(ctx.data_dir.as_path(), Path::new)) else {
+        return Err(exec_error(BAD_CWD, true));
+    };
+    let program = ctx.host.program(command);
+    let Some(program) = run_rules::find_program(&program, std::env::var_os("PATH").as_deref()) else {
+        return Err(ExecError {
+            not_found: true,
+            ..exec_error(format!("gasho-daemon の PATH に {command} がありません。"), false)
+        });
+    };
+    let mut c = tokio::process::Command::new(program);
     c.args(args)
         .current_dir(cwd)
         .env("GH_PROMPT_DISABLED", "1")
@@ -299,7 +316,7 @@ fn command(
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .process_group(0)
         .kill_on_drop(true);
-    c
+    Ok(c)
 }
 
 fn signal_group(pid: Option<u32>, sig: i32) {
@@ -352,12 +369,11 @@ pub async fn run(
     args: &[String],
     options: process::RunOptions,
 ) -> Result<process::Output, ExecError> {
-    let cwd = may_run(ctx, name, options.cwd.as_deref())?;
+    let mut c = command(ctx, name, args, options.cwd.as_deref(), &options.env)?;
     let timeout = options
         .timeout_ms
         .map_or(RUN_TIMEOUT, |t| Duration::from_millis(u64::from(t.max(1))));
     let max = options.max_output.map_or(RUN_MAX_OUTPUT, |m| m as usize);
-    let mut c = command(ctx, name, args, &cwd, &options.env);
     c.stdin(if options.stdin.is_some() {
         Stdio::piped()
     } else {
@@ -427,11 +443,10 @@ impl process::Host for PartState {
         args: Vec<String>,
         options: process::SpawnOptions,
     ) -> Result<Result<Resource<Child>, ExecError>> {
-        let cwd = match may_run(&self.ctx, &name, options.cwd.as_deref()) {
+        let mut c = match command(&self.ctx, &name, &args, options.cwd.as_deref(), &options.env) {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         };
-        let mut c = command(&self.ctx, &name, &args, &cwd, &options.env);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match c.spawn() {
             Ok(c) => c,
