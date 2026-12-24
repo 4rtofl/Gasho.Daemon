@@ -57,6 +57,9 @@ pub const NOT_RUNNING: &str = "このプラグインの hub part は動いてい
 pub const NO_VIEW: &str = "この view はありません。開き直してください。";
 pub const STOPPED: &str = "プラグインが止まりました。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
+/// The most of an error in plugin.status, in characters: gasho-hub keeps no more. plugin.status is of every plugin: the
+/// error of one is not to make it too large to send.
+const MAX_ERROR: usize = 2000;
 const FAILED: &str = "処理に失敗しました。詳しくは、Gasho サーバーのログを見てください。";
 
 /// The engine and the linker of the parts, made once; why not, when they cannot be.
@@ -575,6 +578,8 @@ impl HubParts {
             version: Mutex::new(start.version.clone()),
             settings: Mutex::new(start.settings.clone()),
             shared: Mutex::new(start.shared.clone()),
+            views: Arc::default(),
+            redraws: imports::redraws(start.plugin.clone(), self.send.clone()),
             data_dir: start.data_dir.clone(),
             world: self.world.clone(),
             send: self.send.clone(),
@@ -604,7 +609,12 @@ impl HubParts {
         let (tx, rx) = mpsc::unbounded_channel();
         let (ended_tx, ended) = tokio::sync::watch::channel(None);
         let (ready_tx, ready) = oneshot::channel();
-        let serve = Serve { guest, watch, exceeded };
+        let serve = Serve {
+            guest,
+            watch,
+            views: ctx.views.clone(),
+            exceeded,
+        };
         let (run_tx, run_rx) = oneshot::channel();
         tokio::spawn(async move {
             let why = serve.run(store, rx, ready_tx).await;
@@ -632,6 +642,7 @@ impl HubParts {
     }
 
     fn fail(&self, id: &str, serial: u64, sha: &str, error: &str) {
+        let error = cut(error);
         log!("plugin {id}: its hub part does not run: {error}");
         let old = {
             let mut inner = self.inner.lock().unwrap();
@@ -654,6 +665,7 @@ impl HubParts {
 
     /// The part ended: failed with why, and started again later, unless it was stopped or replaced.
     fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: String) {
+        let why = cut(&why);
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -671,7 +683,7 @@ impl HubParts {
                 slot.failed = Some((part.sha256.clone(), format!("{why} {TOO_MANY_CRASHES}"), false));
                 false
             } else {
-                slot.failed = Some((part.sha256.clone(), why, true));
+                slot.failed = Some((part.sha256.clone(), why.into(), true));
                 true
             }
         };
@@ -903,6 +915,11 @@ impl HubParts {
     }
 }
 
+/// An error as plugin.status has it: MAX_ERROR characters at most.
+fn cut(error: &str) -> &str {
+    error.char_indices().nth(MAX_ERROR).map_or(error, |(i, _)| &error[..i])
+}
+
 /// The keys of `now` whose values are not those of `was`, and those gone: (key, the value now).
 fn changed_keys(was: &Map<String, Value>, now: &Map<String, Value>) -> Vec<(String, Option<Value>)> {
     let mut keys: Vec<(String, Option<Value>)> = now
@@ -941,9 +958,9 @@ async fn make_private_dir(dir: &std::path::Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
-/// The views a part has drawn, by instance: empty while the first render makes one. The list and each call into a view
-/// hold it, and the last to let go of it drops its resource (`let_go`).
-type Views = Mutex<HashMap<String, Arc<OnceCell<ResourceAny>>>>;
+/// The views a part has drawn, by instance: empty while the first render makes one. ui-host.invalidate takes only these
+/// (imports.rs). The list and each call into a view hold it, and the last to let go of it drops its resource (`let_go`).
+pub type Views = Mutex<HashMap<String, Arc<OnceCell<ResourceAny>>>>;
 
 /// Lets go of a view that was closed, or whose call has ended. Its resource cannot be dropped while a call into it is
 /// under way: wasmtime answers with an error, and the part would end.
@@ -958,6 +975,7 @@ async fn let_go(a: &Accessor<PartState>, view: Arc<OnceCell<ResourceAny>>) -> Re
 struct Serve {
     guest: HubPlugin,
     watch: Watch,
+    views: Arc<Views>,
     exceeded: Arc<AtomicBool>,
 }
 
@@ -1002,7 +1020,7 @@ impl Serve {
                             }
                         }
                     }
-                    let views = &Views::default();
+                    let views = &*me.views;
                     let mut tasks: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
                         FuturesUnordered::new();
                     tasks.push(Box::pin(async move {
