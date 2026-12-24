@@ -1505,7 +1505,7 @@ async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_
     assert_eq!(h.waiting("probe"), 4);
     h.gate.add_permits(1);
     let (drawn, pressed, listed) = tokio::join!(drawing, pressing, listing);
-    assert_eq!(drawn.unwrap().tree["nodes"][0]["part"]["val"]["text"], "instance v1");
+    assert_eq!(drawn.unwrap().tree["nodes"][1]["part"]["val"]["text"], "instance v1");
     // The view may still be drawn for the first time.
     assert!(
         matches!(&pressed, Ok(s) if s[0]["message"] == "probe: k") || pressed == Err(NO_VIEW.into()),
