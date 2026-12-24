@@ -9976,6 +9976,13 @@ impl ::std::convert::From<&Self> for HubToDaemon {
 ///          "description": "The component's file on the Gasho server: an absolute path, read once as the part starts.",
 ///          "type": "string"
 ///        },
+///        "permissions": {
+///          "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.",
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/PluginPermission"
+///          }
+///        },
 ///        "plugin": {
 ///          "type": "string"
 ///        },
@@ -10350,6 +10357,9 @@ pub enum HubToPluginHost {
         data_dir: ::std::string::String,
         ///The component's file on the Gasho server: an absolute path, read once as the part starts.
         path: ::std::string::String,
+        ///All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        permissions: ::std::option::Option<::std::vec::Vec<PluginPermission>>,
         plugin: ::std::string::String,
         ///The values of its settings with scope "hub", defaults included (hub-host.settings).
         settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,

@@ -260,6 +260,8 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             api,
             data_dir,
             path,
+            // Nothing of a hub part needs one yet.
+            permissions: _,
             plugin,
             settings,
             sha256,

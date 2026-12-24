@@ -3259,6 +3259,11 @@ export interface HubPartStart {
   settings: Record<string, unknown>;
   /** Its shared values (PluginInfo.shared), by key (the `shared` interface). */
   shared: Record<string, unknown>;
+  /**
+   * All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API
+   * 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.
+   */
+  permissions?: PluginPermission[];
 }
 
 /** A working server, for the hub parts (WIT daemons.working-server). */

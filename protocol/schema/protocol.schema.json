@@ -5315,6 +5315,13 @@
               "description": "The component's file on the Gasho server: an absolute path, read once as the part starts.",
               "type": "string"
             },
+            "permissions": {
+              "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.",
+              "items": {
+                "$ref": "#/definitions/PluginPermission"
+              },
+              "type": "array"
+            },
             "plugin": {
               "type": "string"
             },
