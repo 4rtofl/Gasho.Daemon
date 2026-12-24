@@ -1216,6 +1216,14 @@ async fn views_invalidated_again_and_again_are_told_of_once_each_at_a_time() {
     assert!(h.redraws().await.is_empty());
 }
 
+/// A plugin that has daemon.js alone.
+fn daemon_js(id: &str) -> DaemonPluginEntry {
+    DaemonPluginEntry {
+        wasm: None,
+        ..entry(id, "", &[], &[])
+    }
+}
+
 /// The PluginRunner that answers the Gasho server with the parts of `h`, its messages written by hub_client.rs.
 fn runner(h: &H) -> (Arc<crate::plugins::PluginRunner>, mpsc::UnboundedReceiver<String>) {
     let (hub, out) = crate::hub_client::connected();
@@ -1410,6 +1418,57 @@ async fn a_session_that_stopped_is_asked_of_the_parts() {
         (n.plugin.as_str(), n.title.as_str(), n.body.as_deref()),
         ("probe", "probe: s1", Some("/w"))
     );
+}
+
+// 4rtofl/Gasho.Daemon#489, 8: as the hook of a session that stopped asks: of the sessions Gasho started alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_sessions_notification_is_what_a_component_says_of_a_session_gasho_started() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (runner, _out) = runner(&h);
+    // One with daemon.js alone has nothing to say of it.
+    runner.update(vec![daemon_js("old")]);
+    assert!(!runner.hears_session_stop());
+    assert_eq!(runner.session_stop("s1").await, None);
+    runner.update(vec![daemon_js("old"), entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    assert!(runner.hears_session_stop());
+    let n = runner.session_stop("s1").await.unwrap();
+    assert_eq!(
+        (n.plugin.as_str(), n.title.as_str(), n.body.as_deref()),
+        ("probe", "probe: s1", Some("/w"))
+    );
+    assert_eq!(runner.session_stop("not-gashos").await, None);
+    assert_eq!(runner.session_stop("gone").await, None);
+}
+
+// 4rtofl/Gasho.Daemon#489, 3 and 4: beside a plugin with daemon.js alone, the components run and answer, also that of a
+// plugin which has a daemon.js too (each entry here names one: `hash`).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_components_answer_beside_a_plugin_with_daemon_js_alone() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (runner, mut out) = runner(&h);
+    runner.update(vec![daemon_js("old"), entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let mut ask = async |plugin: &str, session: Option<&str>| {
+        let (session, params) = (session.map(str::to_string), Some(json!({"x": 1})));
+        let echo = "echo".to_string();
+        runner
+            .request("r1".into(), plugin.into(), session, echo, params, 15_000, false, "app")
+            .await;
+        loop {
+            let m: Value = serde_json::from_str(&out.recv().await.unwrap()).unwrap();
+            if m["type"] == "plugin.response" {
+                return m;
+            }
+        }
+    };
+    assert_eq!(ask("probe", None).await["result"]["params"], json!({"x": 1}));
+    assert_eq!(ask("probe", Some("s1")).await["result"]["session"], "s1");
+    assert_eq!(ask("probe", Some("gone")).await["error"], NO_SESSION);
+    assert_eq!(ask("old", None).await["error"], crate::plugins::OLD_PLUGIN);
+    assert_eq!(ask("probe", None).await["result"]["caller"], "app");
 }
 
 #[tokio::test(flavor = "multi_thread")]
