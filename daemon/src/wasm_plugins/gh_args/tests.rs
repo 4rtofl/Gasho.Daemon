@@ -189,7 +189,7 @@ fn flags_are_read_as_gh_reads_them() {
         &["pr", "view", "--repo", "o/r", "1", "-c"],
         &["run", "list", "-R", "o/r", "-w", "ci.yml"],
         &["api", "user", "-q", ".login"],
-        &["api", "repos/o/r/environments", "--jq", ".environments[].name"],
+        &["api", "repos/o/r/labels", "--jq", ".[].environments"],
         &["api", "/repos/o/r/compare/main...o:feat"],
     ] {
         assert_eq!(check(Kind::Read, &args(a)), Ok(Vec::new()), "{a:?}");
@@ -337,12 +337,8 @@ fn a_graphql_document_is_read_for_its_operations() {
         "{ viewer { login } }",
         "query { viewer { login } }",
         "query A($a: [Int!]! = [1, -2.5e3], $b: In = {k: \"}\"}) @d(x: {y: 1}) { a }",
-        "# mutation { x }\nquery { a }",
-        "query { a(b: \"mutation { x }\") }",
-        "query { a(b: \"\\\"} mutation { x }\") }",
-        "query { a(b: \"\"\"} \\\"\"\" mutation \"x\" { x }\"\"\") }",
-        "query mutation { mutation }",
-        "query { ...f } fragment f on Mutation @d { mutation { x } }",
+        "query { a(b: \"\\\"} query { x }\") }",
+        "query { ...f } fragment f on Mutation @d { a { x } }",
         "query A { a }, query B { b }",
         "query {\r\n\ta # é }\r\n}",
     ] {
@@ -358,10 +354,17 @@ fn a_graphql_document_is_read_for_its_operations() {
         "{ a } mutation { x }",
         "query A { a(b: \"\\\\\") } mutation B { x } # \")",
         "fragment f on T { a } mutation { x }",
+        // The word alone is refused in github.read, wherever this reads it: GitHub may read the document otherwise.
+        "# mutation { x }\nquery { a }",
+        "query { a(b: \"mutation { x }\") }",
+        "query mutation { mutation }",
     ] {
         let why = check(Kind::Read, &ask(query)).unwrap_err();
         assert!(why.contains("github.write"), "{query}: {why}");
         assert_eq!(check(Kind::Write, &ask(query)), Ok(Vec::new()), "{query}");
+    }
+    for query in ["# subscription\nquery { a }", "query { a(b: \"subscription\") }"] {
+        assert!(check(Kind::Read, &ask(query)).is_err(), "{query}");
     }
     for query in [
         "subscription { x }",
@@ -379,8 +382,11 @@ fn a_graphql_document_is_read_for_its_operations() {
         "query { a(b: \"x) }",
         "query { a(b: \"x\n\") }",
         "query { a(b: \"x\\\n\") }",
+        // Where a block string ends is not said the same everywhere: none is taken.
+        "query { a(b: \"\"\"x\"\"\") }",
         "query { a(b: \"\"\"x) }",
-        // Where these strings end is not said the same everywhere.
+        "\"\"\"x\"\"\" query { a }",
+        "query { a } # \"\"\"",
         "query A { a(b: \"\"\"\\\\\"\"\") } mutation B { x } # \"\"\") }",
         "query A { a(b: \"\"\"x\"\"\"\") } mutation B { x } # \") }",
         "query { a } # x\rmutation { x }",
@@ -439,5 +445,188 @@ fn a_graphql_request_has_one_query_and_plain_variables() {
     ] {
         read(&[&["api", "graphql"][..], more].concat());
         write(&[&["api", "graphql"][..], more].concat());
+    }
+}
+
+// GitHub ends the block string of this document sooner than the specification does, and reads the mutation behind it
+// (4rtofl/Gasho.Epic#1338): neither the word nor the string is taken, whichever operation is asked for.
+#[test]
+fn a_mutation_behind_a_string_that_ends_elsewhere_is_refused() {
+    let hidden = |keyword: &str| {
+        format!(
+            "query=query A {{ __type(name: \"\"\"\\\"\"\"\"\"\") {{ name }} }} {keyword} M {{ x }} #\"\"\") {{ name }} }}"
+        )
+    };
+    for keyword in ["mutation", "subscription", "query"] {
+        let query = hidden(keyword);
+        for more in [&[][..], &["-f", "operationName=M"]] {
+            let a = [&["api", "graphql", "-f", &query][..], more].concat();
+            read(&a);
+            write(&a);
+        }
+    }
+}
+
+// What a component could use as a login of its own is not read, by any name of GraphQL's.
+#[test]
+fn credentials_of_graphql_are_refused() {
+    for field in ["tempCloneToken", "recoveryCodes"] {
+        for query in [
+            format!("query=query {{ repository(owner: \"o\", name: \"r\") {{ {field} }} }}"),
+            format!("query=query {{ a: b {{ x: {field} }} }}"),
+            format!("query=mutation {{ x {{ {field} }} }}"),
+        ] {
+            read(&["api", "graphql", "-f", &query]);
+            assert!(write(&["api", "graphql", "-f", &query]).contains(field));
+        }
+    }
+}
+
+// The paths of the REST API are a list, as the subcommands are.
+#[test]
+fn only_the_listed_paths_of_the_api_are_allowed() {
+    for path in [
+        "user",
+        "/user",
+        "rate_limit",
+        "user/packages?package_type=npm",
+        "orgs/o/packages",
+        "users/o/packages/npm/%40o%2Fpkg/versions",
+        "repos/o/r/assignees",
+        "repos/o/r/branches/feat%2Fx",
+        "repos/o/r/commits?sha=x",
+        "repos/o/r/compare/main...o:feat%2Fx",
+        "repos/o/r/issues/1/comments",
+        "repos/o/r/labels",
+        "repos/o/r/milestones",
+        "repos/o/r/pulls/1/files",
+        "repos/o/r/actions/runs/1/jobs",
+        "repos/o/r/actions/jobs/1/logs",
+        "repos/o/r/actions/workflows",
+        "%72epos/o/r/%69ssues",
+    ] {
+        assert_eq!(check(Kind::Read, &args(&["api", path])), Ok(Vec::new()), "{path}");
+    }
+    for path in [
+        "repos/o/r",
+        "repos/o/r?x=issues",
+        "repos/o",
+        "repos",
+        "repos/o/r/hooks",
+        "repos/o/r/keys",
+        "repos/o/r/actions",
+        "repos/o/r/actions/variables",
+        "repos/o/r/actions/secrets",
+        "repos/o/r/actions/runners",
+        "repos/o/r/secret-scanning/alerts",
+        "repos/o/r/environments",
+        "repos/o/r/contents/x",
+        "repos/o/r/Issues",
+        "repos/o/r/issues2",
+        "repositories/1",
+        "user/keys",
+        "user/emails",
+        "user/repos",
+        "users/o",
+        "orgs/o",
+        "orgs/o/hooks",
+        "orgs//packages",
+        "orgs/o%2Fx/packages",
+        "rate_limit/x",
+        "notifications",
+        "gists",
+        "applications/x/token",
+        // What is encoded counts as what it is.
+        "repos%2Fo/r/issues",
+        "repos/o%2Fr/issues",
+        "repos/o/r%2Fhooks/issues",
+        "repos/o/r/issues%2F..%2Fhooks",
+        "repos/o/r/issues/..%2Fhooks",
+        "repos/o/r/issues/x%2F..%2F..%2Fhooks",
+        "repos/o/r/issues/%2E%2E/hooks",
+        "repos/o/r/issues/x%2F%2Fy",
+        "repos/o/r/issues/%252E%252E/hooks",
+        "repos/o/r/issues/%5C..%5Chooks",
+        "repos/o/r/issues/%00",
+        "repos/o/r/issues/%zz",
+    ] {
+        assert!(read(&["api", path]).contains("path"), "{path}");
+    }
+    for path in [
+        "repos/o/r/issues/1",
+        "repos/o/r/labels",
+        "repos/o/r/milestones/1",
+        "repos/o/r/pulls/1/requested_reviewers",
+    ] {
+        let a = args(&["api", "--method", "POST", path]);
+        assert_eq!(check(Kind::Write, &a), Ok(Vec::new()), "{path}");
+    }
+    for path in [
+        "repos/o/r",
+        "repos/o/r/keys",
+        "repos/o/r/hooks",
+        "repos/o/r/collaborators/x",
+        "repos/o/r/actions/runners/registration-token",
+        "repos/o/r/actions/runs/1",
+        "repos/o/r/branches/main/protection",
+        "repos/o/r/assignees",
+        "repos/o/r/git/refs",
+        "repos/o/r/merges",
+        "user",
+        "user/repos",
+        "user/packages/npm/x",
+        "orgs/o/packages/npm/x",
+        "orgs/o/repos",
+    ] {
+        for method in ["POST", "PATCH", "PUT", "DELETE"] {
+            assert!(write(&["api", "--method", method, path]).contains("path"), "{path}");
+        }
+    }
+}
+
+// The operations log, and what gasho-daemon forgets, go by options.repo: it is the repository the arguments change.
+#[test]
+fn a_write_names_the_repository_it_changes() {
+    for a in [
+        &["issue", "pin", "1", "--repo", "O/r"][..],
+        &["issue", "pin", "1", "-Ro/R"],
+        &["issue", "pin", "1", "--repo=github.com/o/r"],
+        &["issue", "transfer", "1", "o/other", "--repo", "o/r"],
+        &["api", "--method", "POST", "repos/o/r/labels"],
+        &["api", "--method", "POST", "/repos/%6F/R/labels"],
+        // GraphQL names what it changes by an ID.
+        &["api", "graphql", "-f", "query=mutation { x }"],
+    ] {
+        assert_eq!(check(Kind::Write, &args(a)), Ok(Vec::new()), "{a:?}");
+        assert_eq!(same_repository(&args(a), "o/r"), Ok(()), "{a:?}");
+        assert_eq!(same_repository(&args(a), "O/R"), Ok(()), "{a:?}");
+    }
+    for a in [
+        &["issue", "pin", "1", "--repo", "o/other"][..],
+        // gh takes the last one.
+        &["issue", "pin", "1", "--repo", "o/r", "--repo", "o/other"],
+        &["issue", "pin", "1", "--repo", "o/other", "-R", "o/r"],
+        &["issue", "transfer", "1", "o/r", "--repo", "o/other"],
+        &["api", "--method", "POST", "repos/o/other/labels"],
+        &[
+            "api",
+            "--method",
+            "POST",
+            "repos/other/r/labels",
+            "-f",
+            "name=repos/o/r",
+        ],
+    ] {
+        assert_eq!(check(Kind::Write, &args(a)), Ok(Vec::new()), "{a:?}");
+        assert!(
+            same_repository(&args(a), "o/r").unwrap_err().contains("options.repo"),
+            "{a:?}"
+        );
+    }
+    for repo in ["", "r", "o/r/x"] {
+        assert!(
+            same_repository(&args(&["issue", "pin", "1", "--repo", "o/r"]), repo).is_err(),
+            "{repo}"
+        );
     }
 }

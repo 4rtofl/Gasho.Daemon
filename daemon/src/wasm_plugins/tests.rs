@@ -547,7 +547,10 @@ async fn gh_is_not_started_with_arguments_that_are_not_allowed() {
         ("gh-read", json!(["api", "graphql", "-f", mutation])),
         ("gh-read", json!(["api", "https://example.com/x"])),
         ("gh-read", json!(["pr", "list", "--repo", "example.com/o/r"])),
+        ("gh-read", json!(["api", "repos/o/r/hooks"])),
         ("gh-write", json!(["repo", "delete", "o/r"])),
+        ("gh-write", json!(["issue", "pin", "1", "--repo", "o/other"])),
+        ("gh-write", json!(["api", "--method", "DELETE", "repos/o/r"])),
         ("gh-write", json!(["pr", "merge", "1", "--repo", "o/r", "--admin"])),
         (
             "gh-write",
@@ -623,14 +626,20 @@ async fn process_gives_only_the_variables_of_the_list() {
 async fn process_runs_the_program_on_path_and_not_one_of_the_data_dir() {
     let Some(bytes) = probe() else { return };
     let h = harness(bytes);
-    let commands = ["echo", "gasho-no-such-command"];
+    let commands = ["echo", "gasho-no-such-command", "sh"];
     h.plugins.update(vec![entry("probe", &h.sha, &["process"], &commands)]);
     h.running("probe").await;
     let data = h.dir.path().join("data/probe");
-    for name in commands {
+    for name in &commands[..2] {
         crate::util::write_program(&data.join(name), "#!/bin/sh\nprintf 'of the data-dir'\n");
     }
     assert_eq!(h.run("echo", &["hi"]).await, "hi\n");
+    // The programs it runs in turn look in the same folders.
+    let path = run_rules::absolute_path(std::env::var_os("PATH").as_deref()).unwrap();
+    assert_eq!(
+        h.run("sh", &["-c", "echo \"$PATH\""]).await,
+        format!("{}\n", path.to_string_lossy())
+    );
     let params = json!({"command": commands[1], "args": []});
     for method in ["run", "spawn"] {
         let r = h.call("probe", method, params.clone(), false).await.unwrap();

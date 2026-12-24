@@ -49,6 +49,18 @@ fn a_program_is_looked_for_in_the_absolute_folders_of_path() {
     assert!(find_program("bin/claude", None).unwrap().is_absolute());
 }
 
+// What a program looks for by its name (`#!/usr/bin/env node`) is not in the folder it runs in either.
+#[test]
+fn a_command_gets_only_the_absolute_folders_of_path() {
+    let of = |path: &str| absolute_path(Some(OsStr::new(path)));
+    assert_eq!(of("/a:/b c").unwrap(), "/a:/b c");
+    assert_eq!(of(":/a::.:bin:../x:/b:").unwrap(), "/a:/b");
+    // An empty PATH would be the folder it runs in.
+    assert_eq!(of(""), None);
+    assert_eq!(of(".:bin"), None);
+    assert_eq!(absolute_path(None), None);
+}
+
 // 完了の条件 9・10: the folder a path leads to counts, not how it is written.
 #[test]
 fn a_folder_is_allowed_by_where_it_leads() {
