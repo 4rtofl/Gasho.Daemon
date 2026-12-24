@@ -4,8 +4,12 @@
 
 // A command run in a pseudo-terminal of its own, for a CLI that asks the person something only on a terminal (Claude
 // Code's `claude auth login`, which waits for the code its page shows). What it writes is kept, at most MAX_OUTPUT.
+use std::ffi::{CStr, OsStr};
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -24,37 +28,61 @@ struct Shared {
 
 pub struct PtyChild {
     pid: i32,
-    master: Mutex<std::fs::File>,
+    master: Mutex<File>,
     shared: Arc<Mutex<Shared>>,
     notify: Arc<Notify>,
+}
+
+/// A new pseudo-terminal of `rows` by `cols`: its master and its slave. Both are close-on-exec from the moment they are
+/// open (std opens every file so), which openpty's are not: what another thread starts at any time does not get them
+/// (4rtofl/Gasho.Epic#1682).
+fn open_terminal(rows: u16, cols: u16) -> std::io::Result<(File, File)> {
+    // Without O_NOCTTY, a daemon with no terminal could get this one as its own.
+    let open = |file: &OsStr| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(file)
+    };
+    let master = open(OsStr::new("/dev/ptmx"))?;
+    let fd = master.as_raw_fd();
+    // SAFETY: fd is an open master.
+    if unsafe { libc::grantpt(fd) != 0 || libc::unlockpt(fd) != 0 } {
+        return Err(std::io::Error::last_os_error());
+    }
+    let slave = {
+        // ptsname's answer is in a buffer that its next call writes over.
+        static NAMING: Mutex<()> = Mutex::new(());
+        let _naming = NAMING.lock().unwrap();
+        // SAFETY: fd is an open master, and the name is read before another call.
+        let name = unsafe {
+            let name = libc::ptsname(fd);
+            if name.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            CStr::from_ptr(name).to_owned()
+        };
+        open(OsStr::from_bytes(name.as_bytes()))?
+    };
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: size is a valid winsize.
+    if unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ as _, &size) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((master, slave))
 }
 
 impl PtyChild {
     /// Starts `file args…` with `env` alone, in a session of its own whose terminal is a new pseudo-terminal, wide
     /// enough for a long URL to stay on one line.
     pub fn spawn(file: &str, args: &[String], env: &[(String, String)]) -> std::io::Result<PtyChild> {
-        let (mut master, mut slave) = (0, 0);
-        let mut size = libc::winsize {
-            ws_row: 50,
-            ws_col: 1000,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        // SAFETY: openpty writes the two descriptors, owned right after.
-        let ok = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &raw mut size as _,
-            )
-        };
-        if ok != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: the descriptors openpty gave, owned once each.
-        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let (master, slave) = open_terminal(50, 1000)?;
         let mut c = Command::new(file);
         c.args(args)
             .env_clear()
@@ -76,7 +104,6 @@ impl PtyChild {
         }
         let mut child = c.spawn()?;
         let pid = child.id() as i32;
-        let master = std::fs::File::from(master);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let notify = Arc::new(Notify::new());
         {
