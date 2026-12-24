@@ -2029,7 +2029,7 @@ fn plugin_parts(
                 Box::pin(async move {
                     match d {
                         Some(d) => d.plugin_run(&id),
-                        None => Err(crate::plugin_runs::STOPPED.into()),
+                        None => Err(crate::agent_runs::STOPPED.into()),
                     }
                 })
             })

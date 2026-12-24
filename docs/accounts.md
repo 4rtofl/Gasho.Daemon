@@ -92,7 +92,7 @@ agy には、設定のフォルダーを変える環境変数が無く、ログ�
 - どのアカウントで動かすかは、セッションの起動と同じに gasho-daemon が決める。Claude Code は `claude_account_of`（API 接続で動いた会話は、その API 接続）、Codex はそのスレッドのアカウント、Antigravity はセッションに保存したアカウント。環境は、gasho-daemon 自身の環境を掃除したもの（`own_clean_env`）に、`Accounts::prepare` の値を足して作る。`ANTHROPIC_API_KEY` と `CLAUDE_CODE_OAUTH_TOKEN` は渡らない
 - 動かすプログラムは gasho-daemon が選ぶ（`GASHO_CLAUDE_BIN`・`GASHO_CODEX_BIN`・`GASHO_AGY_BIN`）。プラグインが渡すのは引数と、動かすフォルダーと、標準入力だけ
 - 環境の値（アカウントのフォルダー・API 接続の URL とキー）は、プラグインのプロセスに送らない。プラグインに送るのは、エージェントの出力と終了コードと、使えないときの理由（ログアウト済み、API 接続のキーが読めない、など）だけ。ログには、プラグイン・プログラムの名前・セッション・pid だけを出し、引数（会話の中身を含みうる）も環境も出さない
-- 1 つの daemon の部分で、同時に 16 まで。どれも自分のプロセスグループで動かし、止めるとき（`run.stop`、時間切れ、daemon の部分のプロセスが終わったとき）と、エージェントが終わったあとに残ったものには、グループに SIGTERM、5 秒たっても終わらなければ SIGKILL を送る（`plugin_runs.rs`）
+- 1 つの daemon の部分で、同時に 16 まで。どれも自分のプロセスグループで動かし、止めるとき（`run.stop`、時間切れ、daemon の部分のプロセスが終わったとき）と、エージェントが終わったあとに残ったものには、グループに SIGTERM、5 秒たっても終わらなければ SIGKILL を送る（`agent_runs.rs`）
 
 ## セッションのアカウントの切り替え（4rtofl/Gasho.Epic#994）
 

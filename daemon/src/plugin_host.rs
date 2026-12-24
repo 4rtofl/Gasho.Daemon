@@ -19,9 +19,9 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::agent_runs::{RunAsk, RunOf, Runs};
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
-use crate::plugin_runs::{RunAsk, RunOf, Runs};
 use crate::util::js_len;
 use crate::wasm_plugins::DRAIN;
 
@@ -634,7 +634,7 @@ pub(crate) mod testing {
     }
 
     /// What runs no session's agent: every session is "not found".
-    pub fn no_runs() -> crate::plugin_runs::RunOf {
+    pub fn no_runs() -> crate::agent_runs::RunOf {
         std::sync::Arc::new(|_| Box::pin(async { Err("このセッションは見つかりません。".to_string()) }))
     }
 }

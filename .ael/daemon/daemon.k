@@ -252,7 +252,7 @@ impl.Bind(ref.component("plugins_automations")) {
     owns = [
         impl.glob("daemon/src/plugins.rs")
         impl.glob("daemon/src/plugin_host.rs")
-        impl.glob("daemon/src/plugin_runs.rs")
+        impl.glob("daemon/src/agent_runs.rs")
         impl.glob("daemon/src/automations.rs")
         impl.glob("daemon/src/automations/**")
         impl.glob("daemon/src/github.rs")

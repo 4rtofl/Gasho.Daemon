@@ -145,10 +145,10 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 
 | 行 | 型.フィールド | 根拠 | 箇所 |
 |---|---|---|---|
-| 1930 | SessionRunAsk.timeoutMs | プラグインが `ctx.session.run` に渡した値。SDK が丸めて送り、gasho-daemon が 1 秒〜1 時間に収める | plugin-sdk/src/host.ts、daemon/src/plugin_runs.rs |
+| 1930 | SessionRunAsk.timeoutMs | プラグインが `ctx.session.run` に渡した値。SDK が丸めて送り、gasho-daemon が 1 秒〜1 時間に収める | plugin-sdk/src/host.ts、daemon/src/agent_runs.rs |
 | 1990 | FromHost run.id | SDK が数え上げる番号 | plugin-sdk/src/host.ts |
 | 1992 | FromHost run.input.id・run.stop.id | run.id | 同上 |
-| 1971 | ToHost run.output.id | run.id | daemon/src/plugin_runs.rs |
+| 1971 | ToHost run.output.id | run.id | daemon/src/agent_runs.rs |
 | 1976 | ToHost run.exit.id・code | run.id と、`ExitStatus::code()`（i32） | 同上 |
 
 ## 印を付けなかった `percent` について

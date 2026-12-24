@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What a plugin's daemon part runs with ctx.session.run (plugin API 1.31, 4rtofl/Gasho.Daemon#311; plugin_runs.rs): the
+// What a plugin's daemon part runs with ctx.session.run (plugin API 1.31, 4rtofl/Gasho.Daemon#311; agent_runs.rs): the
 // agent of a session, with the account the session runs with and its connection (accounts.rs), as a session of it
 // starts, so that it uses that account and sends the conversation nowhere else. The copies of a session (ask_copy.rs)
 // run so too.
@@ -10,8 +10,8 @@ use gasho_protocol::{AgentKind, SessionRunWire};
 
 use super::Daemon;
 use crate::accounts::Agent;
+use crate::agent_runs::RunSpec;
 use crate::managed::own_clean_env;
-use crate::plugin_runs::RunSpec;
 use crate::wasm_plugins::NO_SESSION;
 
 const NOT_THIS_AGENT: &str = "このエージェントのセッションでは、プラグインからエージェントを動かせません。";

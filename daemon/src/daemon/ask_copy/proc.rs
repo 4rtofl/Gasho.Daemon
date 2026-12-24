@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The agents' processes of the copies: each runs as plugin_runs.rs runs an agent for a daemon part (the session's
+// The agents' processes of the copies: each runs as agent_runs.rs runs an agent for a daemon part (the session's
 // account's environment and nothing of gasho-daemon's own, a process group of its own, stopped as a whole).
 use std::path::Path;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use gasho_protocol::{ToHost, ToHostStream};
 use tokio::sync::mpsc;
 
 use super::{Failed, Halt};
-use crate::plugin_runs::{RunAsk, RunSpec, Runs, not_found};
+use crate::agent_runs::{RunAsk, RunSpec, Runs, not_found};
 
 /// The one run of a Proc's Runs.
 const ID: i64 = 1;

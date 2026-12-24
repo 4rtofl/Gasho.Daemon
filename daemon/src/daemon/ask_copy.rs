@@ -22,11 +22,11 @@ use tokio::time::Instant;
 
 use super::Daemon;
 use crate::accounts::{Agent, HOME};
+use crate::agent_runs::{RunSpec, STOP};
 use crate::claude_tmp::is_session_id;
 use crate::history::project_dir_name;
 use crate::log;
 use crate::managed::random_uuid;
-use crate::plugin_runs::{RunSpec, STOP};
 use crate::util::is_inside;
 
 mod agy;
