@@ -25,6 +25,7 @@ use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{CallContext, Core, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
+use gasho_wasm_host::errors::cut;
 use gasho_wasm_host::tree;
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker, ResourceAny};
 use gasho_wasm_host::wasmtime::{self, Store};
@@ -57,9 +58,6 @@ pub const NOT_RUNNING: &str = "このプラグインの hub part は動いてい
 pub const NO_VIEW: &str = "この view はありません。開き直してください。";
 pub const STOPPED: &str = "プラグインが止まりました。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
-/// The most of an error in plugin.status, in characters: gasho-hub keeps no more. plugin.status is of every plugin: the
-/// error of one is not to make it too large to send.
-const MAX_ERROR: usize = 2000;
 const FAILED: &str = "処理に失敗しました。詳しくは、Gasho サーバーのログを見てください。";
 
 /// The engine and the linker of the parts, made once; why not, when they cannot be.
@@ -913,11 +911,6 @@ impl HubParts {
         };
         futures_util::future::join_all(parts.iter().map(|p| Self::stop_part(p))).await;
     }
-}
-
-/// An error as plugin.status has it: MAX_ERROR characters at most.
-fn cut(error: &str) -> &str {
-    error.char_indices().nth(MAX_ERROR).map_or(error, |(i, _)| &error[..i])
 }
 
 /// The keys of `now` whose values are not those of `was`, and those gone: (key, the value now).

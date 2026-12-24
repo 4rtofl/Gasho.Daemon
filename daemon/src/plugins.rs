@@ -22,6 +22,7 @@ use gasho_protocol::{
     DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, LocalWire, MachineWire,
     PluginStopNotification, SessionWire,
 };
+use gasho_wasm_host::errors::cut;
 use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -753,10 +754,11 @@ impl PluginRunner {
                 slot.starting = None;
             }
             if slot.entry.hash == hash {
+                let error = cut(&error);
                 log!("plugin {id}: version {hash} did not start: {error}");
                 slot.failed = Some(Failed {
                     hash: hash.clone(),
-                    error,
+                    error: error.into(),
                     retry: false,
                 });
             }
@@ -791,6 +793,7 @@ impl PluginRunner {
 
     /// It failed before a process started: tried again with the next list.
     fn fail_early(&self, id: &str, serial: u64, hash: &str, error: String) {
+        let error = cut(&error);
         {
             let mut inner = self.inner.lock().unwrap();
             if let Some(slot) = inner
@@ -801,7 +804,7 @@ impl PluginRunner {
                 log!("plugin {id}: version {hash} cannot start: {error}");
                 slot.failed = Some(Failed {
                     hash: hash.into(),
-                    error,
+                    error: error.into(),
                     retry: true,
                 });
                 slot.wake.notify_waiters();
