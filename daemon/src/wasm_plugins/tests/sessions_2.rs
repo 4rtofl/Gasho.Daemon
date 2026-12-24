@@ -75,6 +75,7 @@ async fn a_session_says_what_the_screens_are_told_of_it() {
     let r = h
         .plugins
         .request(
+            "r1",
             "probe",
             Some(of_call),
             "call-session".into(),

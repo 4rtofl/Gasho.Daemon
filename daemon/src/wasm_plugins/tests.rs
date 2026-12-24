@@ -638,7 +638,16 @@ async fn code_that_never_ends_is_stopped_with_an_error_and_the_daemon_goes_on() 
     h.running("probe").await;
     let r = h
         .plugins
-        .request("probe", None, "spin".into(), None, Duration::from_secs(2), false, "app")
+        .request(
+            "r1",
+            "probe",
+            None,
+            "spin".into(),
+            None,
+            Duration::from_secs(2),
+            false,
+            "app",
+        )
         .await
         .unwrap_err();
     assert_eq!(r.error, TIMED_OUT);
