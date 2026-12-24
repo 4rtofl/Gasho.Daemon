@@ -9,9 +9,10 @@
 // - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
 // - "write-on-go": github.write as "gh-write", once "go" was called, and what came of it for "late"; with params.answer,
 //   the method answers at once, and a task it leaves behind writes. "late": what came of these, in order.
-// - "run": process.run of params.command with params.args (params.cwd, params.env: an object; params.maxOutput); with
-//   params.lengths, how long stdout and stderr are, in their place.
-// - "spawn": process.spawn of params.command (as "run"), writing params.stdin and reading its stdout until it ends.
+// - "run": process.run of params.command with params.args (params.cwd, params.env: an object; params.timeoutMs,
+//   params.maxOutput); with params.lengths, how long stdout and stderr are, in their place.
+// - "spawn": process.spawn of params.command (as "run", without its limits), writing params.stdin and reading its stdout until
+//   it ends.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
@@ -330,7 +331,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
                 env: pairs(&p, "env"),
                 stdin: p.get("stdin").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
-                timeout_ms: None,
+                timeout_ms: p.get("timeoutMs").and_then(Value::as_u64).map(|t| t as u32),
                 max_output: p.get("maxOutput").and_then(Value::as_u64).map(|m| m as u32),
             };
             let r = process::run(s(&p, "command"), strings(&p, "args"), options).await;

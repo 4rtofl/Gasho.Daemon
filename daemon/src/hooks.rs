@@ -342,7 +342,8 @@ pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Whether the gasho-daemon in a folder of `versions` has `hooks relay`: its usage lists it (one that cannot be run, or
-/// the TypeScript one, has not). Asked only when `current` changes (fit_hooks_to_current).
+/// the TypeScript one, has not). Asked only when `current` changes (fit_hooks_to_current). Called on the thread that
+/// starts the other processes (runtime() in main.rs): one that got the pipe of the answer would have it say no.
 pub fn version_relays(dir: &Path) -> bool {
     let program = crate::install::binary_in(dir);
     if !crate::install::executable(&program) {

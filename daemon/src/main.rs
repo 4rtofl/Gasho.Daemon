@@ -181,6 +181,10 @@ fn state_dir() -> PathBuf {
     credentials_path().parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
+/// The runtime of the daemon and of the commands: one thread, on which every process is started. On macOS, std opens a
+/// pipe and only then marks it close-on-exec: a process that another thread started in between would have the pipe too,
+/// and what reads it would wait until that process ends (4rtofl/Gasho.Epic#1682). So no process is started on another
+/// thread (spawn_blocking, std::thread) either.
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

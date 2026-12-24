@@ -761,9 +761,9 @@ impl Daemon {
         if code == crate::self_update::UPDATE_EXIT_CODE
             && let Some(u) = self.updater.get()
         {
-            let layout = u.layout().clone();
-            let _ = tokio::task::spawn_blocking(move || crate::hooks::fit_hooks_to_current(&layout, &|s| log!("{s}")))
-                .await;
+            // On this thread, which stops the rest for as long (5 s at most): it starts the new version to ask it, and
+            // nothing else may start meanwhile (runtime() in main.rs).
+            crate::hooks::fit_hooks_to_current(u.layout(), &|s| log!("{s}"));
         }
         std::process::exit(code);
     }
