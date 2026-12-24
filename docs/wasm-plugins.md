@@ -49,7 +49,7 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 | interface | gasho-daemon がすること |
 | --- | --- |
 | `host` | id、版（component の SHA-256）、API（`2.0`）、machine、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
-| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける）。通すのは「[github が通す引数](#github-が通す引数)」のものだけ |
+| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける）。許しは、メソッドが答えたとき（成功でも誤りでも）か、`timeoutSeconds` が過ぎたときに終わり、残った task からは断る。その前に始めた書き込みは、終わるまで続けて結果を返す。通すのは「[github が通す引数](#github-が通す引数)」のものだけ |
 | `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd・env・プログラムの探し方は「[process の決まり](#process-の決まり)」 |
 | `sessions` | 画面に送るのと同じセッションの一覧。`send-input`・`launch`・`resume`・`wake`・`remove` は、画面のコマンドと同じ道で動かす（権限 `session.input`・`session.launch`・`session.remove`） |
 | `worktrees` | 登録したリポジトリの worktree と、セッションの worktree。`remove` は画面のコマンドと同じ（権限 `worktree.remove`） |
@@ -114,6 +114,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - プログラム：名前は、gasho-daemon の `PATH` の絶対パスの項目だけから探し、絶対パスで起動する。相対の項目は見ないので、`cwd` に同じ名前のファイルがあっても動かない。無ければ `not-found` の誤り。`GASHO_CLAUDE_BIN` などのパスは、そのまま使う（相対のパスは gasho-daemon の作業フォルダーから）。動かしたコマンドに渡す `PATH` も、絶対パスの項目だけにする
 - `env`：`GIT_OPTIONAL_LOCKS`・`LC_ALL`・`LANG`・`NO_COLOR` だけ。ほかの名前が 1 つでもあれば、起動せずに誤りを返す。gasho-daemon から引き継ぐ環境は、`PATH` のほかは変えない（CLI のログインに要る）
 - `cwd`：data-dir（既定）とその中、Gasho が示すフォルダーとその中、セッションのフォルダー。許すフォルダーと渡されたパスの両方の `..` と symlink を解いて比べ、解いたパスで起動する。相対のパスと、無いフォルダーは断る
+- `process.run` の `max-output`：stdout と stderr のそれぞれで、省くと 8 MB、大きくても 64 MB まで（それより大きい値は 64 MB とみなす）。超えるとコマンドを止めて、「… の出力が … バイトを超えました。」の誤りを返す
 - 止め方：止めるとき（`kill`、時間切れ、出力の超えすぎ、部分の終わり）は、コマンドのプロセスのグループに SIGTERM を送り、5 秒後に残っていれば SIGKILL を送る。gasho-daemon は、止めたグループが無くなるまで待ってから終わる（部分の `stop` と合わせて 7 秒ほどまで。過ぎれば SIGKILL）。コマンドが自分で終わったあとに残した子は止めない
 
 ## export

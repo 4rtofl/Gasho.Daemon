@@ -59,6 +59,8 @@ const NO_HUB_ANSWER: &str = "Gasho サーバーから、hub part の答えがあ
 /// process.run: when not given.
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 const RUN_MAX_OUTPUT: usize = 8 << 20;
+/// The most a part may ask to have kept of each stream of process.run (max-output), in bytes.
+const RUN_MAX_OUTPUT_LIMIT: usize = 64 << 20;
 
 /// What a part's imports work with, the same for all its calls.
 pub struct PartCtx {
@@ -397,7 +399,9 @@ pub async fn run(
     let timeout = options
         .timeout_ms
         .map_or(RUN_TIMEOUT, |t| Duration::from_millis(u64::from(t.max(1))));
-    let max = options.max_output.map_or(RUN_MAX_OUTPUT, |m| m as usize);
+    let max = options
+        .max_output
+        .map_or(RUN_MAX_OUTPUT, |m| (m as usize).min(RUN_MAX_OUTPUT_LIMIT));
     c.stdin(if options.stdin.is_some() {
         Stdio::piped()
     } else {

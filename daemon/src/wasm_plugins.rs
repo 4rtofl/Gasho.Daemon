@@ -157,7 +157,8 @@ enum Req {
         method: String,
         params: String,
         context: CallContext,
-        write: bool,
+        /// Until when it may change GitHub (a method of kind "write").
+        write: Option<Instant>,
         limit: Duration,
         reply: Reply<String>,
     },
@@ -991,6 +992,8 @@ impl WasmPlugins {
             session,
         };
         let params = params.unwrap_or(Value::Null).to_string();
+        // As long as its answer is waited for: past it, the person was told that it failed.
+        let write = write.then(|| Instant::now() + timeout);
         let r = self
             .ask(
                 plugin,
@@ -1389,10 +1392,10 @@ impl Serve {
                 let _g = self.watch.begin(limit);
                 let context = a.with(|mut s| s.get().core.table.push(context))?;
                 let call = a.with(|s| self.call.start_call_concurrent(s, (method, params, context)))?;
-                if write {
-                    self.groups.allow_write(call.group());
-                }
+                let may_write = write.map(|until| self.groups.allow_write(call.group(), until));
                 let r = self.call.finish_call_concurrent(a, call).await;
+                // The tasks it leaves behind are of its group, and go on.
+                drop(may_write);
                 match r {
                     Ok((r,)) => {
                         let _ = reply.send(r.map_err(Fail::of));
