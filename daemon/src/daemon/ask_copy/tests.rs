@@ -920,3 +920,41 @@ async fn antigravity_says_why_it_gave_no_answer_and_leaves_nothing() {
         f.assert_nothing_left().await;
     }
 }
+
+// 4rtofl/Gasho.Daemon#469: a CLI, and a child of it that holds none of its output, which both ignore SIGTERM.
+#[tokio::test]
+async fn an_agent_that_ignores_sigterm_does_not_outlive_gasho_daemon() {
+    let f = Fixture::new();
+    let stubborn = "i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done";
+    f.agent(
+        "claude",
+        &format!(
+            r#"trap '' TERM
+({stubborn}) </dev/null >/dev/null 2>&1 & echo $! > "$n/child"
+touch "$n/hangs"
+{stubborn}"#
+        ),
+    );
+    let d = f.daemon();
+    let (_stop, asked) = asking(&d, "s1");
+    until("the copy", || {
+        f.ran("claude", "-p").iter().any(|r| r.dir.join("hangs").exists())
+    })
+    .await;
+    let ran = f.only("claude", "-p");
+    let started = std::time::Instant::now();
+    d.exit().await;
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    // SIGKILL has been sent: they are there until they have been reaped.
+    for pid in ["pid", "child"] {
+        let pid: i32 = ran.file(pid).trim().parse().unwrap();
+        let mut left = 20;
+        while alive(pid) {
+            assert!(left > 0, "{pid} is still there");
+            left -= 1;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    assert_eq!(asked.await.unwrap(), say("覗くのを止めました。"));
+    f.assert_nothing_left().await;
+}

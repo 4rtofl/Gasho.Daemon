@@ -8,7 +8,8 @@
 // - "info": host.id, version, api, machine, settings, folders, data-dir.
 // - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
 // - "run": process.run of params.command with params.args (params.cwd, params.env: an object, params.timeoutMs).
-// - "spawn": process.spawn of params.command (as "run", without timeoutMs), writing params.stdin and reading its stdout until it ends.
+// - "spawn": process.spawn of params.command (as "run", without timeoutMs), writing params.stdin and reading its stdout
+//   until it ends.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
