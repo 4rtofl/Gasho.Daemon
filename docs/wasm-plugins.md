@@ -78,8 +78,12 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - オプションは、gh と同じ読み方をする（`--flag value`・`--flag=value`・1 文字のオプションの `-Fvalue`・`-F value`・`-F=value` と、値の無いものをつなげた形）。1 文字のオプションは、gh にあるものだけを、その副コマンドでの意味で読む
 - 副コマンドは、最初に、一覧のとおりに書く。別名（`pr ls`）、拡張、前に置いたオプション、`--` は断る
 - 行き先は github.com だけ。`--repo` は `OWNER/REPO`（`github.com/OWNER/REPO` もよい）で、一覧にある副コマンドでは必ず要る（無いと、gh は gasho-daemon の作業フォルダーのリポジトリを見る）。番号と ID は数字だけで、URL とブランチの名前は断る
-- `api` の path は `repos/OWNER/REPO/…` の形。URL、`{owner}`・`:repo` などの置き換え、`..`、エンコードしていない記号は断る。`github.read` の `graphql` のほかでは、`-f`・`-F` を断る（gh が POST にする）
-- `graphql` は、`-f query=…` が 1 つ要る。文書を読んで操作を見分け（`gh_args/graphql.rs`）、`operationName` によらず、すべての操作を数える。subscription と、読めない文書は断る。変数の名前は英数字と `_` だけで、同じ名前は 2 回使えない
+- `api` の path は、次の一覧のものだけ。区切り（`/`）ごとに `%2F` などを 1 度解いた形で比べる（`packages/npm/%40o%2Fpkg` の `%40o%2Fpkg` は 1 つの名前）。ほかは、トークンや設定（リポジトリそのもの・Webhook・鍵・変数・ランナーなど）に届くので断る
+  - `github.read`：`user`、`rate_limit`、`user/packages`・`orgs/<名前>/packages`・`users/<名前>/packages` とその下、`repos/OWNER/REPO/` の `assignees`・`branches`・`commits`・`compare`・`issues`・`labels`・`milestones`・`pulls`・`actions/runs`・`actions/jobs`・`actions/workflows` とその下
+  - `github.write`：`repos/OWNER/REPO/` の `issues`・`labels`・`milestones`・`pulls` とその下
+- `api` の path では、URL、`{owner}`・`:repo` などの置き換え、`..`・`//`（`%` で書いたものも）、2 重のエンコード、エンコードしていない記号は断る。`github.read` の `graphql` のほかでは、`-f`・`-F` を断る（gh が POST にする）
+- `graphql` は、`-f query=…` が 1 つ要る。文書を読んで操作を見分け（`gh_args/graphql.rs`）、`operationName` によらず、すべての操作を数える。subscription と、読めない文書は断る。GitHub の読み方と食い違っても漏れないように、`github.read` では、文書のどこか（コメントや文字列の中も）に `mutation` か `subscription` の語があれば断り、`"""` の文字列のある文書は `github.write` でも断る（値は変数で渡す）。認証情報の項目（`tempCloneToken`・`recoveryCodes`）も断る。変数の名前は英数字と `_` だけで、同じ名前は 2 回使えない
+- `github.write` の `options.repo` は、`--repo` か `api` の path のリポジトリと同じにする（大文字と小文字は区別しない）。操作の記録と、覚えた答えを捨てる先が `options.repo` なので、違えば断る。`graphql` は ID で指すので比べない
 - 値をファイルから読めるのは `github.write` の `--body-file` と `-F <名前>=@<ファイル>` だけ。data-dir の中の普通のファイル（絶対パス、symlink を通らない、1 MiB まで）を gasho-daemon が開いて写しを作り、gh には写しを渡して、終わったら消す。標準入力（`-`）は断る
 - `--jq` の中では `env`・`$ENV`（gasho-daemon の環境変数が読める）と `import`・`include` を断る。項目の名前や文字列が `env` のときも断る
 
@@ -87,8 +91,8 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 
 ### process の決まり
 
-- プログラム：名前は、gasho-daemon の `PATH` の絶対パスの項目だけから探し、絶対パスで起動する。相対の項目は見ないので、`cwd` に同じ名前のファイルがあっても動かない。無ければ `not-found` の誤り。`GASHO_CLAUDE_BIN` などのパスは、そのまま使う（相対のパスは gasho-daemon の作業フォルダーから）
-- `env`：`GIT_OPTIONAL_LOCKS`・`LC_ALL`・`LANG`・`NO_COLOR` だけ。ほかの名前が 1 つでもあれば、起動せずに誤りを返す。gasho-daemon から引き継ぐ環境は変えない（CLI のログインに要る）
+- プログラム：名前は、gasho-daemon の `PATH` の絶対パスの項目だけから探し、絶対パスで起動する。相対の項目は見ないので、`cwd` に同じ名前のファイルがあっても動かない。無ければ `not-found` の誤り。`GASHO_CLAUDE_BIN` などのパスは、そのまま使う（相対のパスは gasho-daemon の作業フォルダーから）。動かしたコマンドに渡す `PATH` も、絶対パスの項目だけにする
+- `env`：`GIT_OPTIONAL_LOCKS`・`LC_ALL`・`LANG`・`NO_COLOR` だけ。ほかの名前が 1 つでもあれば、起動せずに誤りを返す。gasho-daemon から引き継ぐ環境は、`PATH` のほかは変えない（CLI のログインに要る）
 - `cwd`：data-dir（既定）とその中、Gasho が示すフォルダーとその中、セッションのフォルダー。許すフォルダーと渡されたパスの両方の `..` と symlink を解いて比べ、解いたパスで起動する。相対のパスと、無いフォルダーは断る
 
 ## export
