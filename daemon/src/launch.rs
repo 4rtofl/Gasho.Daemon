@@ -3424,6 +3424,18 @@ impl Daemon {
                     Err(e) => failure(&e),
                 }
             }
+            "session.answer" => {
+                let id = s("sessionId").unwrap_or_default();
+                let answers: Option<Vec<String>> = req
+                    .get("answers")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect());
+                if answers.is_some() {
+                    log!("session.answer of {id} from the control socket");
+                }
+                self.answer_from_control(&request_id, &id, s("id").as_deref(), answers.as_deref())
+                    .await
+            }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
             // `gasho-daemon session send --at`, as from a screen.
             "schedule.create" => answer(self.schedule_create(
