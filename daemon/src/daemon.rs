@@ -2012,13 +2012,10 @@ fn plugin_parts(
             let hub = hub.clone();
             Arc::new(move |m| hub.send(m))
         },
-        session: {
-            let daemon = daemon.clone();
-            Arc::new(move |id| {
-                let d = daemon();
-                Box::pin(async move { d?.plugin_session(&id).await })
-            })
-        },
+        session: Arc::new(move |id| {
+            let d = daemon();
+            Box::pin(async move { d?.plugin_session(&id).await })
+        }),
         enabled: cfg.run_plugins,
         wasm,
     });

@@ -78,7 +78,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How long `stop` may take.
 const STOP: Duration = Duration::from_secs(5);
 /// How long an old version keeps answering the calls it took before it is stopped.
-pub(crate) const DRAIN: Duration = Duration::from_secs(130);
+const DRAIN: Duration = Duration::from_secs(130);
 /// How long a hook (session-stopped) is waited for.
 const SESSION_STOP: Duration = Duration::from_secs(5);
 /// How long a view's render and contributions may take, and a handler: the Gasho server waits a little longer.
@@ -102,7 +102,7 @@ pub const NOT_RUNNING: &str = "このプラグインは、この working server 
 pub const NO_VIEW: &str = "この view はありません。開き直してください。";
 pub const NO_SESSION: &str = "このセッションは見つかりません。";
 pub const STOPPED: &str = "プラグインが止まりました。";
-pub(crate) const NO_ANSWER: &str = "working server から応答がありません。";
+const NO_ANSWER: &str = "working server から応答がありません。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
 
