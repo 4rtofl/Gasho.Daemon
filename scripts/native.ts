@@ -39,6 +39,8 @@ export const SOURCES = [
   "Cargo.lock",
   "rust-toolchain.toml",
   "daemon/Cargo.toml",
+  // It embeds the mock agents' scenarios and samples.
+  "daemon/build.rs",
   "daemon/src",
   "terminal-host/Cargo.toml",
   "terminal-host/src",
