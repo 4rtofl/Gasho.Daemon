@@ -112,6 +112,33 @@ pub fn test_again_with_little_room(
         .unwrap()
 }
 
+/// Whether this is the process of the test `name` of `module` (module_path!()) alone: if not, runs it again in one, and
+/// fails as it does. What the other tests open and start then does not count.
+#[cfg(test)]
+pub fn test_is_alone(module: &str, name: &str) -> bool {
+    const ALONE: &str = "GASHO_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let (_, module) = module.split_once("::").unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{name}")])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}{err}");
+    false
+}
+
+/// For sh: a line for each descriptor it has besides its stdin, stdout and stderr, with its number and what it is (p: a
+/// pipe, t: a terminal, o: another).
+#[cfg(test)]
+pub const SAY_HELD: &str = "i=3; while [ $i -lt 100 ]; do if [ -e /dev/fd/$i ]; then \
+    if [ -p /dev/fd/$i ]; then echo $i p; elif [ -t $i ]; then echo $i t; else echo $i o; fi; \
+    fi; i=$((i+1)); done";
+
 /// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
 /// agents' commands started at once go past it now and then; setting it here raises it under a plist written before.
 const OPEN_FILES: libc::rlim_t = 4096;

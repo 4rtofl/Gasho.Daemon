@@ -154,3 +154,58 @@ impl Drop for PtyChild {
         self.kill();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::{Run, SAY_HELD, run, test_is_alone};
+
+    /// What the script of `login` printed, up to its end.
+    async fn said_by(login: &PtyChild) -> String {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !login.output().contains("end\r\n") {
+            assert!(std::time::Instant::now() < end, "it said only {:?}", login.output());
+            login.wait_output().await;
+        }
+        let said = login.output().replace("\r\n", "\n");
+        said.strip_suffix("end\n").unwrap().to_string()
+    }
+
+    fn login(script: &str) -> PtyChild {
+        let script = format!("{script}; echo end; exec /bin/sleep 60");
+        PtyChild::spawn("/bin/sh", &["-c".into(), script], &[]).unwrap()
+    }
+
+    // 4rtofl/Gasho.Epic#1682: what gasho-daemon started while a person logged in had the login's terminal too.
+    #[test]
+    fn no_process_has_a_logins_terminal_besides_the_login_as_its_stdin_stdout_and_stderr() {
+        if !test_is_alone(
+            module_path!(),
+            "no_process_has_a_logins_terminal_besides_the_login_as_its_stdin_stdout_and_stderr",
+        ) {
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let held = async || run("/bin/sh", &["-c", SAY_HELD], &Run::default()).await.unwrap();
+            // What the one that started the tests left open to them.
+            let before = held().await;
+            let login = login(SAY_HELD);
+            assert_eq!(said_by(&login).await, before, "the login's own process");
+            assert_eq!(
+                held().await,
+                before,
+                "another process, while the login's terminal is open"
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn a_login_has_its_terminal_as_the_controlling_one_wide_enough_for_a_long_url() {
+        let login = login("/bin/stty size </dev/tty; [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo all");
+        assert_eq!(said_by(&login).await, "50 1000\nall\n");
+    }
+}
