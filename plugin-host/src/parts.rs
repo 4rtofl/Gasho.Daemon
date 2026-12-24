@@ -28,7 +28,9 @@ use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::tree;
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker, ResourceAny};
 use gasho_wasm_host::wasmtime::{self, Store};
-use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
+use gasho_wasm_host::watch::{
+    COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
+};
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
 
@@ -966,6 +968,8 @@ impl Serve {
             MEMORY_EXCEEDED.into()
         } else if self.watch.cut() {
             TIMED_OUT.into()
+        } else if copied_too_much(e) {
+            COPIED_TOO_MUCH.into()
         } else {
             format!("{e:#}")
         }

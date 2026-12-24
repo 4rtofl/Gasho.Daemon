@@ -31,7 +31,16 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 
 - ファイル：プラグインの data-dir（daemon.js と同じフォルダー）だけを、host と同じパスで開けます
 - 環境変数・引数なし、ネットワークなし（アドレスも名前の引きも断る）。stdout と stderr は gasho-daemon のログに、プラグインの id を付けて書きます
-- メモリーは 512 MB まで。超えると、そのプラグインだけが `failed`（「メモリーを 512MB より多く使おうとしたので止めました。」）になり、ほかは動き続けます
+- メモリーは、プラグインが持つ linear memory をすべて足して 512 MB まで。超えると、そのプラグインだけが `failed`（「メモリーを 512MB より多く使おうとしたので止めました。」）になり、ほかは動き続けます
+  - 数えるのは、memory を作るときの大きさと、伸ばすときに増える分です。伸ばすのに失敗したとき（memory が自分で決めた最大を超える、OS がメモリーをくれない）は数えません
+  - memory の数は 8 つまでです。超える component は始まりません
+  - table は、すべて足して 1,048,576 要素まで。超える `table.grow` は失敗し（-1）、超える大きさで始まる component は始まりません
+- 1 回の呼び出しで host に渡せる大きさ（hub part に効くのは、2 つめの 64 MB だけ）：
+  - `github`・`process`・`sessions`・`worktrees`・`shared`・`hub` の関数の引数は、合わせて 4 MB まで（`process.run` の `stdin` を含む）。超えると、何もせずに「渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。」の誤りを返し、プラグインは動き続けます。`child.write-stdin` の stream とファイルの読み書きは、呼び出し 1 回の大きさではないので、入りません
+  - どの import の引数も、どの export の答えも、64 MB まで（wasmtime が host に写す大きさ）。超えると、そのプラグインだけが `failed`（「渡す値か答えが大きすぎます。1 回の呼び出しで 64MB までなので、プラグインを止めました。」）になります
+- gasho-daemon が Gasho サーバーに送るメッセージは、JSON にして 16 MB より 64 KB 少ない大きさまで（Gasho サーバーは、16 MB を超えるメッセージを受けると接続を閉じる）。daemon.js のプラグインと、プラグインでないメッセージにも効きます
+  - 答え（`plugin.response`・`plugin.view.tree`・`plugin.view.result`・`command.result` など）が超えると、同じ `requestId` の「答えが大きすぎます（JSON にして 15MB まで）。」の誤りを代わりに送ります。daemon.js の答えは、その前に SDK が 15 MB までかを確かめ、同じ言い方の誤りにします
+  - 答えでないものが超えると、送らずに捨て、種類と大きさだけをログに書きます
 - コードが host に戻らずに続けて動けるのは、その時の呼び出しの時間まで（render・contributions は 5 秒、handle は 60 秒、メソッドは `timeoutSeconds`。最低 5 秒）。超えると epoch で止め、「時間がかかりすぎたので止めました。」の誤りで返します。Gasho サーバーへの答えは、render・contributions は 10 秒、event は 61 秒まで待ち、それまでに part が答えなければ誤りで返します
 - trap した（限りを超えた、プラグインの不具合）プラグインは、1 秒から 60 秒まで間を空けて起動し直します。10 分間に 5 回止まると、変わるまで起動しません
 
@@ -40,13 +49,72 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 | interface | gasho-daemon がすること |
 | --- | --- |
 | `host` | id、版（component の SHA-256）、API（`2.0`）、machine、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
-| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける） |
-| `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd は data-dir（既定）、セッションのフォルダー、Gasho が示すフォルダーの中だけ。止めるとき（`kill`、時間切れ、出力の超えすぎ、部分の終わり）は、プロセスのグループに SIGTERM を送り、5 秒後に残っていれば SIGKILL を送る。gasho-daemon は、止めたグループが無くなるまで待ってから終わる（部分の `stop` と合わせて 7 秒ほどまで）。コマンドが自分で終わったあとに残した子は止めない |
+| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける）。通すのは「[github が通す引数](#github-が通す引数)」のものだけ |
+| `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd・env・プログラムの探し方は「[process の決まり](#process-の決まり)」 |
 | `sessions` | 画面に送るのと同じセッションの一覧。`send-input`・`launch`・`resume`・`wake`・`remove` は、画面のコマンドと同じ道で動かす（権限 `session.input`・`session.launch`・`session.remove`） |
 | `worktrees` | 登録したリポジトリの worktree と、セッションの worktree。`remove` は画面のコマンドと同じ（権限 `worktree.remove`） |
-| `shared` | `get` は `DaemonPluginEntry.shared`、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
+| `shared` | `get` は `DaemonPluginEntry.shared`、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒）。JSON にして 64 KB を超える値は、送らずに「値が大きすぎます（64KB まで）。」の誤りを返す（Gasho サーバーの上限と同じ） |
 | `hub` | `call` は `plugin.hub.call` を Gasho サーバーに送り、`plugin.hub.result` を待つ（130 秒）。Gasho サーバーが `hub.features` で `plugin.hub` を言わないあいだは、「hub part がありません」の誤りで返す。hub part は gasho-plugin-host が動かす（[plugin-host.md](plugin-host.md)） |
-| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る |
+| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る。`invalidate` は、その part が今持つ view の ID だけを受け、ほかは何もしない。どちらも、最初の呼び出しから 30 ms のあいだの分をまとめ、view ごとに 1 回（`refresh` も 1 回）だけ送る。送ったあとの呼び出しは次の 30 ms にまとめるので、最後の 1 回は必ず届く |
+
+### github が通す引数
+
+gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_args.rs` の一覧と比べます（4rtofl/Gasho.Epic#1338）。一覧に無い副コマンド・オプションと、読めない形は断り、gh を起動せずに、どの引数がなぜだめかを書いた誤り（`exec-error` の `for-person` が true）を返します。1.x の `ctx.github` は変わりません。
+
+`github.read`：
+
+| 副コマンド | オプション |
+| --- | --- |
+| `issue list` | `--repo` `--json` `--jq` `--limit` `--state` `--label` `--author` `--app` `--assignee` `--mention` `--milestone` `--search` |
+| `pr list` | `--repo` `--json` `--jq` `--limit` `--state` `--base` `--head` `--label` `--author` `--app` `--assignee` `--search` `--draft` |
+| `issue view <番号>`・`pr view <番号>` | `--repo` `--json` `--jq` `--comments` |
+| `pr checks <番号>` | `--repo` `--json` `--jq` `--required` |
+| `run list` | `--repo` `--json` `--jq` `--limit` `--workflow` `--branch` `--user` `--event` `--created` `--commit` `--status` `--all` |
+| `run view <ID>` | `--repo` `--json` `--jq` `--attempt` `--job` `--log` `--log-failed` `--verbose` `--exit-status` |
+| `workflow list` | `--repo` `--json` `--jq` `--limit` `--all` |
+| `label list` | `--repo` `--json` `--jq` `--limit` `--search` `--order` `--sort` |
+| `repo list <OWNER>` | `--json` `--jq` `--limit` `--visibility` `--source` `--fork` `--archived` `--no-archived` `--language` `--topic` |
+| `api <path>`（GET） | `--jq` `--allow-escape-sequences` |
+| `api graphql`（query だけ） | `-f`/`--raw-field` `-F`/`--field` `--jq` `--allow-escape-sequences` |
+
+`github.write`：
+
+| 副コマンド | オプション |
+| --- | --- |
+| `issue close <番号>` | `--repo` `--comment` `--reason` |
+| `pr close <番号>`・`issue reopen <番号>`・`pr reopen <番号>` | `--repo` `--comment` |
+| `issue edit <番号>`・`pr edit <番号>` | `--repo` `--title` `--body` `--body-file` `--add-assignee` `--remove-assignee` `--add-label` `--remove-label` `--add-project` `--remove-project` `--milestone` `--remove-milestone`。`pr edit` は `--base` `--add-reviewer` `--remove-reviewer` も |
+| `issue lock <番号>`・`pr lock <番号>` | `--repo` `--reason` |
+| `issue unlock <番号>`・`pr unlock <番号>`・`issue pin <番号>`・`issue unpin <番号>` | `--repo` |
+| `issue transfer <番号> <OWNER/REPO>` | `--repo` |
+| `issue comment <番号>`・`pr comment <番号>` | `--repo` `--body` `--body-file` |
+| `pr merge <番号>` | `--repo` `--merge` `--squash` `--rebase` `--auto` `--disable-auto` `--delete-branch` `--match-head-commit` `--subject` `--body` `--body-file` |
+| `pr ready <番号>` | `--repo` `--undo` |
+| `pr update-branch <番号>` | `--repo` `--rebase` |
+| `run rerun <ID>` | `--repo` `--failed` `--job` |
+| `api --method <POST・PATCH・PUT・DELETE> <path>` | `-f`/`--raw-field` `-F`/`--field` `--jq` `--silent` `--allow-escape-sequences` |
+| `api graphql`（query と mutation） | 同じ（`--method` は使えない） |
+
+- オプションは、gh と同じ読み方をする（`--flag value`・`--flag=value`・1 文字のオプションの `-Fvalue`・`-F value`・`-F=value` と、値の無いものをつなげた形）。1 文字のオプションは、gh にあるものだけを、その副コマンドでの意味で読む
+- 副コマンドは、最初に、一覧のとおりに書く。別名（`pr ls`）、拡張、前に置いたオプション、`--` は断る
+- 行き先は github.com だけ。`--repo` は `OWNER/REPO`（`github.com/OWNER/REPO` もよい）で、一覧にある副コマンドでは必ず要る（無いと、gh は gasho-daemon の作業フォルダーのリポジトリを見る）。番号と ID は数字だけで、URL とブランチの名前は断る
+- `api` の path は、次の一覧のものだけ。区切り（`/`）ごとに `%2F` などを 1 度解いた形で比べる（`packages/npm/%40o%2Fpkg` の `%40o%2Fpkg` は 1 つの名前）。ほかは、トークンや設定（リポジトリそのもの・Webhook・鍵・変数・ランナーなど）に届くので断る
+  - `github.read`：`user`、`rate_limit`、`user/packages`・`orgs/<名前>/packages`・`users/<名前>/packages` とその下、`repos/OWNER/REPO/` の `assignees`・`branches`・`commits`・`compare`・`issues`・`labels`・`milestones`・`pulls`・`actions/runs`・`actions/jobs`・`actions/workflows` とその下
+  - `github.write`：`repos/OWNER/REPO/` の `issues`・`labels`・`milestones`・`pulls` とその下
+- `api` の path では、URL、`{owner}`・`:repo` などの置き換え、`..`・`//`（`%` で書いたものも）、2 重のエンコード、エンコードしていない記号は断る。`github.read` の `graphql` のほかでは、`-f`・`-F` を断る（gh が POST にする）
+- `graphql` は、`-f query=…` が 1 つ要る。文書を読んで操作を見分け（`gh_args/graphql.rs`）、`operationName` によらず、すべての操作を数える。subscription と、読めない文書は断る。GitHub の読み方と食い違っても漏れないように、`github.read` では、文書のどこか（コメントや文字列の中も）に `mutation` か `subscription` の語があれば断り、`"""` の文字列のある文書は `github.write` でも断る（値は変数で渡す）。認証情報の項目（`tempCloneToken`・`recoveryCodes`）も断る。変数の名前は英数字と `_` だけで、同じ名前は 2 回使えない
+- `github.write` の `options.repo` は、`--repo` か `api` の path のリポジトリと同じにする（大文字と小文字は区別しない）。操作の記録と、覚えた答えを捨てる先が `options.repo` なので、違えば断る。`graphql` は ID で指すので比べない
+- 値をファイルから読めるのは `github.write` の `--body-file` と `-F <名前>=@<ファイル>` だけ。data-dir の中の普通のファイル（絶対パス、symlink を通らない、1 MiB まで）を gasho-daemon が開いて写しを作り、gh には写しを渡して、終わったら消す。標準入力（`-`）は断る
+- `--jq` の中では `env`・`$ENV`（gasho-daemon の環境変数が読める）と `import`・`include` を断る。項目の名前や文字列が `env` のときも断る
+
+一覧を広げるときは、`gh_args.rs` の表、`gh_args/tests.rs`、この節と、Gasho.Plugins の `wit/host.wit`・README を直します。Gasho.Plugins の 1.x のプラグインが gh に渡している引数は、`gh_args/table.rs` に写してあり、すべて通ることを試験で確かめます。
+
+### process の決まり
+
+- プログラム：名前は、gasho-daemon の `PATH` の絶対パスの項目だけから探し、絶対パスで起動する。相対の項目は見ないので、`cwd` に同じ名前のファイルがあっても動かない。無ければ `not-found` の誤り。`GASHO_CLAUDE_BIN` などのパスは、そのまま使う（相対のパスは gasho-daemon の作業フォルダーから）。動かしたコマンドに渡す `PATH` も、絶対パスの項目だけにする
+- `env`：`GIT_OPTIONAL_LOCKS`・`LC_ALL`・`LANG`・`NO_COLOR` だけ。ほかの名前が 1 つでもあれば、起動せずに誤りを返す。gasho-daemon から引き継ぐ環境は、`PATH` のほかは変えない（CLI のログインに要る）
+- `cwd`：data-dir（既定）とその中、Gasho が示すフォルダーとその中、セッションのフォルダー。許すフォルダーと渡されたパスの両方の `..` と symlink を解いて比べ、解いたパスで起動する。相対のパスと、無いフォルダーは断る
+- 止め方：止めるとき（`kill`、時間切れ、出力の超えすぎ、部分の終わり）は、コマンドのプロセスのグループに SIGTERM を送り、5 秒後に残っていれば SIGKILL を送る。gasho-daemon は、止めたグループが無くなるまで待ってから終わる（部分の `stop` と合わせて 7 秒ほどまで。過ぎれば SIGKILL）。コマンドが自分で終わったあとに残した子は止めない
 
 ## export
 

@@ -24,7 +24,8 @@ use tokio::io::AsyncReadExt;
 use types::{ExecError, LogLevel, PluginError};
 
 use super::commands::Commands;
-use super::{PartHost, Views, WasmPlugins};
+use super::redraws::Redraws;
+use super::{PartHost, Views, WasmPlugins, data_files, gh_args, run_rules};
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 
@@ -34,10 +35,20 @@ pub const NO_PROCESS: &str = "コマンドを動かすには、gasho-plugin.json
 pub const NOT_A_COMMAND: &str = "gasho-plugin.json の wasm.commands に無いコマンドは動かせません。";
 pub const BAD_CWD: &str =
     "コマンドを動かせるのは、プラグインの data-dir、セッションのフォルダー、Gasho が示すフォルダーの中だけです。";
+const BAD_ENV: &str =
+    "コマンドに渡せる環境変数は、GIT_OPTIONAL_LOCKS・LC_ALL・LANG・NO_COLOR だけです。渡せない環境変数：";
 pub const NO_HUB: &str = "このプラグインには、Gasho サーバーで動く部分（hub part）がありません。";
 /// hub.call while the Gasho server has not said it relays it (hub.features "plugin.hub"): an older one, say.
 pub const NOT_RELAYED: &str =
     "この Gasho サーバーは、hub part への呼び出し（hub.call）を中継できません。gasho-hub を更新すると使えます。";
+/// What a part may give an import in one call (its arguments together, a command's stdin among them), in bytes. Above what
+/// the plugins give: 1 MB to a command's stdin, or to the hub part. What the part writes to a stream (child.write-stdin,
+/// its files) is not of one call, and has no limit here.
+const GIVEN_LIMIT: usize = 4 << 20;
+pub const GIVEN_TOO_MUCH: &str = "渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。";
+/// A shared value, as JSON, in bytes: the Gasho server's limit (maxSharedBytes), and its words.
+const SHARED_LIMIT: usize = 64 << 10;
+const SHARED_TOO_LARGE: &str = "値が大きすぎます（64KB まで）。";
 const NO_PERMISSION: &str = "gasho-plugin.json の permissions に、この操作の権限がありません：";
 const BAD_JSON: &str = "値が JSON ではありません。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
@@ -65,7 +76,9 @@ pub struct PartCtx {
     /// The commands that run, of all the parts.
     pub running: Arc<Commands>,
     pub groups: Groups,
+    /// The views it has now.
     pub views: Arc<Views>,
+    pub redraws: Arc<Redraws>,
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
     pub send: Arc<dyn Fn(DaemonToHub) + Send + Sync>,
@@ -87,13 +100,13 @@ impl PartCtx {
         !command.is_empty() && !command.contains('/') && self.commands.iter().any(|c| c == command)
     }
 
-    /// Where a command may run: in the data-dir, a folder Gasho offers (or one inside them), or a session's folder.
-    fn cwd_allowed(&self, cwd: &Path) -> bool {
-        let inside = |root: &Path| cwd.starts_with(root);
-        if inside(&self.data_dir) || self.host.folders().iter().any(|f| inside(Path::new(f))) {
-            return true;
-        }
-        self.host.sessions().iter().any(|s| Path::new(&s.cwd) == cwd)
+    /// The folder `cwd` leads to, where a command may run: the data-dir, a folder Gasho offers (or one inside them), or
+    /// a session's folder.
+    fn folder(&self, cwd: &Path) -> Option<PathBuf> {
+        let mut roots = vec![self.data_dir.clone()];
+        roots.extend(self.host.folders().into_iter().map(PathBuf::from));
+        let sessions: Vec<PathBuf> = self.host.sessions().into_iter().map(|s| s.cwd.into()).collect();
+        run_rules::folder(cwd, &roots, &sessions)
     }
 }
 
@@ -136,6 +149,11 @@ pub fn linker(engine: &wasmtime::Engine) -> Result<Linker<PartState>> {
 
 fn ctx_of<T>(accessor: &Accessor<T, PartData>) -> Arc<PartCtx> {
     accessor.with(|mut a| a.get().ctx.clone())
+}
+
+/// How much a part gives an import, in bytes (GIVEN_LIMIT).
+fn given(values: impl IntoIterator<Item = impl AsRef<[u8]>>) -> usize {
+    values.into_iter().map(|v| v.as_ref().len()).sum()
 }
 
 fn exec_error(message: impl Into<String>, for_person: bool) -> ExecError {
@@ -217,6 +235,12 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
         let ctx = ctx_of(accessor);
         async move {
+            if given(args.iter().chain(&options.repo)) > GIVEN_LIMIT {
+                return Ok(Err(exec_error(GIVEN_TOO_MUCH, true)));
+            }
+            if let Err(why) = gh_args::check(gh_args::Kind::Read, &args) {
+                return Ok(Err(exec_error(why, true)));
+            }
             let ask = GitHubAsk {
                 args,
                 repo: options.repo,
@@ -246,6 +270,17 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
             if !may_write {
                 return Ok(Err(exec_error(READ_ONLY, true)));
             }
+            if given(args.iter().chain([&options.repo])) > GIVEN_LIMIT {
+                return Ok(Err(exec_error(GIVEN_TOO_MUCH, true)));
+            }
+            let copied = gh_args::check(gh_args::Kind::Write, &args)
+                .and_then(|files| gh_args::same_repository(&args, &options.repo).map(|()| files))
+                .and_then(|files| data_files::copied(&ctx.data_dir, &args, &files));
+            // The copies are there until gh has ended.
+            let (args, _copies) = match copied {
+                Ok(c) => c,
+                Err(why) => return Ok(Err(exec_error(why, true))),
+            };
             let ask = GitHubAsk {
                 args,
                 repo: Some(options.repo),
@@ -266,8 +301,19 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
 
 // ---- process ----
 
-/// Why a command may not run here, or the folder it runs in.
-fn may_run(ctx: &PartCtx, command: &str, cwd: Option<&str>) -> Result<PathBuf, ExecError> {
+/// How much a part gives to run a command, apart from its stdin.
+fn given_to_run(name: &str, args: &[String], cwd: Option<&str>, env: &[(String, String)]) -> usize {
+    given([name]) + given(args) + given(cwd) + given(env.iter().flat_map(|(k, v)| [k, v]))
+}
+
+/// Why a command may not run here, or how it runs: its program, its folder, its arguments and variables.
+fn command(
+    ctx: &PartCtx,
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &[(String, String)],
+) -> Result<tokio::process::Command, ExecError> {
     if !ctx.permissions.iter().any(|p| p == "process") {
         return Err(ExecError {
             not_found: true,
@@ -280,21 +326,21 @@ fn may_run(ctx: &PartCtx, command: &str, cwd: Option<&str>) -> Result<PathBuf, E
             ..exec_error(format!("{NOT_A_COMMAND}（{command}）"), true)
         });
     }
-    let cwd = cwd.map_or_else(|| ctx.data_dir.clone(), PathBuf::from);
-    if !cwd.is_absolute() || !ctx.cwd_allowed(&cwd) {
-        return Err(exec_error(BAD_CWD, true));
+    if let Some(name) = run_rules::refused_name(env) {
+        return Err(exec_error(format!("{BAD_ENV}{name}"), true));
     }
-    Ok(cwd)
-}
-
-fn command(
-    ctx: &PartCtx,
-    command: &str,
-    args: &[String],
-    cwd: &Path,
-    env: &[(String, String)],
-) -> tokio::process::Command {
-    let mut c = tokio::process::Command::new(ctx.host.program(command));
+    let Some(cwd) = ctx.folder(cwd.map_or(ctx.data_dir.as_path(), Path::new)) else {
+        return Err(exec_error(BAD_CWD, true));
+    };
+    let program = ctx.host.program(command);
+    let path = run_rules::absolute_path(std::env::var_os("PATH").as_deref());
+    let Some(program) = run_rules::find_program(&program, path.as_deref()) else {
+        return Err(ExecError {
+            not_found: true,
+            ..exec_error(format!("gasho-daemon の PATH に {command} がありません。"), false)
+        });
+    };
+    let mut c = tokio::process::Command::new(program);
     c.args(args)
         .current_dir(cwd)
         .env("GH_PROMPT_DISABLED", "1")
@@ -302,7 +348,11 @@ fn command(
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .process_group(0)
         .kill_on_drop(true);
-    c
+    match path {
+        Some(p) => c.env("PATH", p),
+        None => c.env_remove("PATH"),
+    };
+    Ok(c)
 }
 
 fn spawn_error(command: &str, e: &std::io::Error) -> ExecError {
@@ -339,12 +389,15 @@ pub async fn run(
     args: &[String],
     options: process::RunOptions,
 ) -> Result<process::Output, ExecError> {
-    let cwd = may_run(ctx, name, options.cwd.as_deref())?;
+    let stdin = options.stdin.as_ref().map_or(0, Vec::len);
+    if stdin + given_to_run(name, args, options.cwd.as_deref(), &options.env) > GIVEN_LIMIT {
+        return Err(exec_error(GIVEN_TOO_MUCH, true));
+    }
+    let mut c = command(ctx, name, args, options.cwd.as_deref(), &options.env)?;
     let timeout = options
         .timeout_ms
         .map_or(RUN_TIMEOUT, |t| Duration::from_millis(u64::from(t.max(1))));
     let max = options.max_output.map_or(RUN_MAX_OUTPUT, |m| m as usize);
-    let mut c = command(ctx, name, args, &cwd, &options.env);
     c.stdin(if options.stdin.is_some() {
         Stdio::piped()
     } else {
@@ -415,11 +468,13 @@ impl process::Host for PartState {
         args: Vec<String>,
         options: process::SpawnOptions,
     ) -> Result<Result<Resource<Child>, ExecError>> {
-        let cwd = match may_run(&self.ctx, &name, options.cwd.as_deref()) {
+        if given_to_run(&name, &args, options.cwd.as_deref(), &options.env) > GIVEN_LIMIT {
+            return Ok(Err(exec_error(GIVEN_TOO_MUCH, true)));
+        }
+        let mut c = match command(&self.ctx, &name, &args, options.cwd.as_deref(), &options.env) {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         };
-        let mut c = command(&self.ctx, &name, &args, &cwd, &options.env);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let (mut child, group) = match self.ctx.running.spawn(&mut c) {
             Ok((c, g)) => (c, Arc::new(g)),
@@ -609,6 +664,9 @@ impl sessions::HostLaunchOptions for PartState {
 
 /// A command of the screens (HubToDaemon, as JSON without its requestId), run as they run it: its result, as JSON.
 async fn command_of(ctx: &PartCtx, m: Value) -> Value {
+    if given([m.to_string()]) > GIVEN_LIMIT {
+        return json!({"ok": false, "error": GIVEN_TOO_MUCH});
+    }
     let r = ctx.host.command(m).await;
     serde_json::to_value(r).unwrap_or(Value::Null)
 }
@@ -848,9 +906,15 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<(), PluginError>>> + Send {
         let ctx = ctx_of(accessor);
         async move {
+            if given([&key, &value]) > GIVEN_LIMIT {
+                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+            }
             let Ok(value) = serde_json::from_str::<Value>(&value) else {
                 return Ok(Err(PluginError::User(BAD_JSON.into())));
             };
+            if value.to_string().len() > SHARED_LIMIT {
+                return Ok(Err(PluginError::User(SHARED_TOO_LARGE.into())));
+            }
             let Some(plugins) = ctx.plugins.upgrade() else {
                 return Ok(Err(PluginError::User(NO_SHARED_ANSWER.into())));
             };
@@ -892,6 +956,9 @@ impl<T: Send + 'static> hub::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
         let ctx = ctx_of(accessor);
         async move {
+            if given([&method, &params]) > GIVEN_LIMIT {
+                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+            }
             let Ok(params) = serde_json::from_str::<Value>(&params) else {
                 return Ok(Err(PluginError::User(BAD_JSON.into())));
             };
@@ -923,17 +990,15 @@ impl<T: Send + 'static> hub::HostWithStore<T> for PartData {
 
 impl ui_host::Host for PartState {
     fn invalidate(&mut self, instance: String) -> Result<()> {
-        (self.ctx.send)(DaemonToHub::PluginViewInvalidate {
-            instance,
-            plugin: self.ctx.id.clone(),
-        });
+        // Only a view it has: a name of its own making is of no page.
+        if self.ctx.views.lock().unwrap().contains_key(&instance) {
+            self.ctx.redraws.view(instance);
+        }
         Ok(())
     }
 
     fn refresh(&mut self) -> Result<()> {
-        (self.ctx.send)(DaemonToHub::PluginViewRefresh {
-            plugin: self.ctx.id.clone(),
-        });
+        self.ctx.redraws.contributions();
         Ok(())
     }
 }

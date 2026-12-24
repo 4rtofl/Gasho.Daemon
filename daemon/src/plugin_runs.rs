@@ -43,6 +43,7 @@ const BAD_CWD: &str = "エージェントを動かすフォルダーは、workin
 
 /// How to run a session's agent: its program, and what it runs with in place of gasho-daemon's environment (the
 /// session's account's and connection's). Never sent to the daemon part, nor logged.
+#[derive(Clone)]
 pub struct RunSpec {
     pub program: String,
     pub env: Vec<(String, String)>,
@@ -334,12 +335,17 @@ impl Runs {
 
 /// Why a program did not start, for the person: without the environment it was given.
 fn not_started(program: &str, e: &std::io::Error) -> String {
-    let name = display_name(program);
     if e.kind() == std::io::ErrorKind::NotFound {
-        format!("{name} が見つかりません（gasho-daemon の PATH か GASHO_*_BIN）。")
+        not_found(program)
     } else {
-        format!("{name} を起動できませんでした（{e}）。")
+        format!("{} を起動できませんでした（{e}）。", display_name(program))
     }
+}
+
+/// Why a program that is not there did not start, as run.exit's error says it.
+pub fn not_found(program: &str) -> String {
+    let name = display_name(program);
+    format!("{name} が見つかりません（gasho-daemon の PATH か GASHO_*_BIN）。")
 }
 
 /// The program's file name, as the log and the person are told it.

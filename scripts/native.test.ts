@@ -4,13 +4,15 @@
 
 // The profile native.ts builds with: the release's (opt-level = "s", lto, codegen-units = 1) unless GASHO_CARGO_PROFILE
 // says ci, the lighter one a pull request's CI builds darwin-arm64 with (.github/workflows/ci.yml). The release
-// (release.yml) does not choose it, so that what it builds and signs stays as it was. And CI's macOS is one job.
+// (release.yml) does not choose it, so that what it builds and signs stays as it was. And CI's macOS is one job. Also
+// what changes the hash of the source the programs were built from.
 // node --test scripts/
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { cargoProfile, ROOT } from "./native.ts";
+import { cargoProfile, ROOT, SOURCES, sourceHash } from "./native.ts";
 
 /** The lines of a [section] of a TOML file, up to the next section, without comments and blank lines. */
 function section(text: string, name: string): string[] {
@@ -55,4 +57,24 @@ test("CI runs one job on macOS", () => {
   const ci = read(".github/workflows/ci.yml");
   assert.equal(ci.match(/runs-on:.*macos/g)?.length, 1);
   assert.equal(ci.match(/os: macos/g), null);
+});
+
+test("the hash of the source changes with wasm-host's source and WIT, and not with its tests, its probe or its README", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const s of SOURCES) fs.cpSync(path.join(ROOT, s), path.join(root, s), { recursive: true });
+  const append = (file: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.appendFileSync(path.join(root, file), "\n// changed\n");
+  };
+  let hash = sourceHash(root);
+  assert.equal(hash, sourceHash());
+  for (const file of ["wasm-host/src/lib.rs", "wasm-host/wit/host.wit", "wasm-host/Cargo.toml"]) {
+    append(file);
+    const changed = sourceHash(root);
+    assert.notEqual(changed, hash, file);
+    hash = changed;
+  }
+  for (const file of ["wasm-host/tests/limits.rs", "wasm-host/probe/src/lib.rs", "wasm-host/README.md"]) append(file);
+  assert.equal(sourceHash(root), hash);
 });

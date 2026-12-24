@@ -49,7 +49,7 @@ fn may_hold(name: &str, dir_name: &str, subfolders: bool) -> bool {
         || (dir_name.len() > DIR_NAME_MAX && follows(&dir_name[..DIR_NAME_MAX]))
 }
 
-async fn read_range(file: &Path, start: u64, length: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) async fn read_range(file: &Path, start: u64, length: u64) -> std::io::Result<Vec<u8>> {
     let mut f = tokio::fs::File::open(file).await?;
     f.seek(std::io::SeekFrom::Start(start)).await?;
     let mut buf = Vec::with_capacity(length as usize);
