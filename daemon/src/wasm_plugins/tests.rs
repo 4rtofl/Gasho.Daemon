@@ -25,6 +25,7 @@ use super::*;
 use crate::plugin_host::testing::fake_gh;
 
 mod parts_2;
+mod sessions_2;
 
 /// The tests' component; none (and a note) where it was not built.
 fn probe() -> Option<Vec<u8>> {
@@ -64,6 +65,13 @@ struct FakeHost {
     /// The questions put to a copy of a session, and those that were stopped.
     asked: Arc<Mutex<Vec<(String, AskOptions)>>>,
     stopped: Arc<AtomicUsize>,
+    sessions: Mutex<Vec<Session>>,
+    /// What was asked to be started, and to be removed when it is not used.
+    launched: Mutex<Vec<LaunchOptions>>,
+    removed: Mutex<Vec<RemoveUnused>>,
+    /// The command.result of both, and what the worktree is used by.
+    answer: Mutex<Value>,
+    in_use: Mutex<Option<String>>,
 }
 
 /// The messages of the session "s1".
@@ -105,15 +113,20 @@ impl PartHost for FakeHost {
         })
     }
     fn sessions(&self) -> Vec<Session> {
-        vec![Session {
-            id: "s1".into(),
-            machine: "m1".into(),
-            agent: "claude".into(),
-            cwd: "/tmp".into(),
-            managed: true,
-            status: "idle".into(),
-            ..Default::default()
-        }]
+        self.sessions.lock().unwrap().clone()
+    }
+    fn launch(&self, options: LaunchOptions) -> BoxFuture<'static, CommandResult> {
+        self.launched.lock().unwrap().push(options);
+        let r = serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap();
+        Box::pin(async { r })
+    }
+    fn remove_unused(&self, options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>> {
+        self.removed.lock().unwrap().push(options);
+        let r = match self.in_use.lock().unwrap().clone() {
+            Some(why) => Err(why),
+            None => Ok(serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap()),
+        };
+        Box::pin(async { r })
     }
     fn activity(&self, _id: &str) -> crate::wasm_plugins::Activity {
         (None, None)
@@ -179,6 +192,19 @@ fn held_harness(bytes: Vec<u8>) -> H {
         claude: fake_claude(dir.path()),
         asked: Arc::default(),
         stopped: Arc::default(),
+        sessions: Mutex::new(vec![Session {
+            id: "s1".into(),
+            machine: "m1".into(),
+            agent: "claude".into(),
+            cwd: "/tmp".into(),
+            managed: true,
+            status: "idle".into(),
+            ..Default::default()
+        }]),
+        launched: Mutex::default(),
+        removed: Mutex::default(),
+        answer: Mutex::new(json!({"ok": false, "error": "no"})),
+        in_use: Mutex::default(),
     });
     let github = Arc::new(GitHubProxy::new(fake_gh(dir.path())));
     let plugins = WasmPlugins::new(WasmOptions {

@@ -23,6 +23,13 @@
 // - "log": hub-host.log, and a line on stdout and stderr.
 // - "fail": a user error.
 //
+// And what plugin API 2.2 added (without the feature api-2-1):
+//
+// - "machines": the agents and the profiles of each of daemons.all; "sessions-more": what 2.2 added to a session, of each
+//   of daemons.sessions.
+// - "daemons-call-with": daemons.call-with, as "daemons-call" (params.summary, params.timeoutMs).
+// - "set-setting": hub-host.set-setting(params.key, params.value).
+//
 // Its views draw by their id: "ok" a few nodes (with the instance, the slot and the clicks), "ahead" a part that names
 // a node after it. Their handle answers "toast" with screen.toast, "fail" with a user error, and "wait" with screen.toast
 // once "go" was called. Its contributions to "session-categories" are a group with an item for each session. Its stop
@@ -216,18 +223,59 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             json!({})
         }
         "fail" => return Err(user("probe: failed")),
-        _ => return call_2_2(method, &p),
+        _ => return call_2_2(method, p).await,
     })
 }
 
 #[cfg(feature = "api-2-1")]
-fn call_2_2(method: &str, _p: &Value) -> Result<Value, PluginError> {
+async fn call_2_2(method: &str, _p: Value) -> Result<Value, PluginError> {
     Err(user(format!("no method {method}")))
 }
 
 #[cfg(not(feature = "api-2-1"))]
-fn call_2_2(method: &str, p: &Value) -> Result<Value, PluginError> {
-    ui_2::call(method, p).ok_or_else(|| user(format!("no method {method}")))
+fn agent_json(a: &daemons::Agent) -> Value {
+    json!({
+        "id": a.id(), "status": a.status(), "canLaunch": a.can_launch(), "operations": a.operations(),
+        "models": a.models().iter().map(|m| {
+            json!({"id": m.id(), "name": m.name(), "efforts": m.efforts(), "defaultEffort": m.default_effort()})
+        }).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(not(feature = "api-2-1"))]
+async fn call_2_2(method: &str, p: Value) -> Result<Value, PluginError> {
+    Ok(match method {
+        "machines" => daemons::all()
+            .iter()
+            .map(|w| {
+                let agents: Vec<Value> = w.agents().iter().map(agent_json).collect();
+                json!({"id": w.machine().id, "agents": agents, "profiles": w.profiles()})
+            })
+            .collect(),
+        "sessions-more" => daemons::sessions().iter().map(ui_2::session_json).collect(),
+        "daemons-call-with" => {
+            let options = daemons::CallOptions::new();
+            if let Some(t) = p.get("summary").and_then(Value::as_str) {
+                options.set_summary(t);
+            }
+            if let Some(ms) = p.get("timeoutMs").and_then(Value::as_u64) {
+                options.set_timeout_ms(ms as u32);
+            }
+            let params = p.get("params").cloned().unwrap_or(Value::Null).to_string();
+            match daemons::call_with(s(&p, "machine"), s(&p, "method"), params, options).await {
+                Ok(v) => json!({"result": serde_json::from_str::<Value>(&v).unwrap_or(Value::Null)}),
+                Err(e) => plugin_error(e),
+            }
+        }
+        "set-setting" => {
+            let value = p.get("value").cloned().unwrap_or(Value::Null).to_string();
+            match hub_host::set_setting(s(&p, "key"), value).await {
+                Ok(()) => json!({}),
+                Err(e) => plugin_error(e),
+            }
+        }
+        _ => return ui_2::call(method, &p).ok_or_else(|| user(format!("no method {method}"))),
+    })
 }
 
 #[inline(never)]

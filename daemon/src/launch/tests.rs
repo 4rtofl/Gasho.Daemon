@@ -12,6 +12,8 @@ use crate::config::DaemonConfig;
 use crate::screen::read_screen;
 use crate::screen::tests::{PARAGRAPH, chrome_screen, mcp_screen, repl_screen, trust_screen_in};
 
+mod plugins;
+
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
 

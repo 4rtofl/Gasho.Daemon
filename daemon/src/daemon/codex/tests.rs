@@ -898,6 +898,70 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
     );
 }
 
+// 完了の条件 3 of 4rtofl/Gasho.Daemon#475: what a plugin sets goes before the defaults picked in Gasho, and what Codex
+// does not offer of it is left out, with why.
+#[tokio::test]
+async fn a_plugin_starts_codex_with_what_it_set_over_the_defaults() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    f.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    f.server.handle("model/list", |_, _| {
+        let efforts = json!([
+            { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "high", "description": "" },
+        ]);
+        Ok(json!({ "data": [
+            { "id": "gpt-a", "model": "gpt-a", "isDefault": true, "supportedReasoningEfforts": efforts },
+            { "id": "gpt-b", "model": "gpt-b", "isDefault": false, "supportedReasoningEfforts": efforts },
+        ] }))
+    });
+    d.on_hub_message(HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            qwen: None,
+            antigravity: None,
+            claude: None,
+            codex: Some(AgentDefault {
+                model: Some("gpt-b".into()),
+                effort: Some("low".into()),
+            }),
+        },
+    });
+    let launch = async |model: Option<&str>, effort: Option<&str>| {
+        let r = d
+            .launch_for_plugin(gasho_wasm_host::core::LaunchOptions {
+                cwd: folder.clone(),
+                agent: Some("codex".into()),
+                model: model.map(String::from),
+                effort: effort.map(String::from),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(THREAD), "{r:?}");
+        r.warning
+    };
+    assert_eq!(launch(None, None).await, None);
+    assert_eq!(launch(Some("gpt-a"), Some("high")).await, None);
+    assert_eq!(
+        launch(Some("gpt-gone"), None).await.as_deref(),
+        Some("モデル「gpt-gone」は、この working server の Codex にないため、使わずに起動しました。")
+    );
+    let started: Vec<(Value, Value)> = f
+        .server
+        .called("thread/start")
+        .iter()
+        .map(|p| (p["model"].clone(), p["config"]["model_reasoning_effort"].clone()))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (json!("gpt-b"), json!("low")),
+            (json!("gpt-a"), json!("high")),
+            (Value::Null, json!("low")),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
     let f = Fixture::new();

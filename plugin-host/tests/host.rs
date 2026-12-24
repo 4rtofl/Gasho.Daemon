@@ -637,6 +637,162 @@ async fn values_of_a_newer_working_server_reach_the_part_as_they_came() {
     panic!("the part was not told that an agent changed");
 }
 
+// 完了の条件 1 and 6 of 4rtofl/Gasho.Daemon#475: what plugin API 2.2 added to a session and to a working server, and
+// what a Gasho server that does not send it leaves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_part_reads_what_2_2_added_to_sessions_and_working_servers() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    h.send(json!({
+        "type": "daemons",
+        "machines": [
+            {
+                "id": "m1", "name": "one", "online": true, "plugins": {},
+                "agents": [
+                    {
+                        "id": "codex", "status": "available", "canLaunch": true, "operations": ["model", "juggle"],
+                        "models": [
+                            {"id": "gpt-a", "name": "GPT A", "efforts": ["low", "high"], "defaultEffort": "low"},
+                            {"id": "gpt-b", "name": "GPT B", "efforts": []},
+                        ],
+                    },
+                    {"id": "newer", "status": "resting", "canLaunch": false, "operations": [], "models": []},
+                ],
+                "profiles": ["chat", "poem"],
+            },
+            {"id": "m2", "name": "two", "online": true, "plugins": {}},
+        ],
+        "sessions": [
+            {
+                "machine": "m1", "sessionId": "s1", "cwd": "/w", "status": "busy", "title": "表を直す",
+                "startedAt": 1000, "lastActivityAt": 2000, "pendingInputs": 3, "background": 2,
+                "awaiting": "CI の結果", "previousSessionIds": ["s-old"], "model": "Opus 5.5",
+            },
+            {"machine": "m2", "sessionId": "s2", "cwd": "/w", "status": "idle"},
+        ],
+        "worktrees": [],
+    }))
+    .await;
+    // Taken before the calls: messages are taken in the order they came.
+    let machines = h.call("probe", "machines", json!({})).await.unwrap();
+    assert_eq!(
+        machines,
+        json!([
+            {
+                "id": "m1",
+                "agents": [
+                    {
+                        "id": "codex", "status": "available", "canLaunch": true, "operations": ["model", "juggle"],
+                        "models": [
+                            {"id": "gpt-a", "name": "GPT A", "efforts": ["low", "high"], "defaultEffort": "low"},
+                            {"id": "gpt-b", "name": "GPT B", "efforts": [], "defaultEffort": null},
+                        ],
+                    },
+                    {"id": "newer", "status": "resting", "canLaunch": false, "operations": [], "models": []},
+                ],
+                "profiles": ["chat", "poem"],
+            },
+            {"id": "m2", "agents": [], "profiles": []},
+        ])
+    );
+    let sessions = h.call("probe", "sessions-more", json!({})).await.unwrap();
+    assert_eq!(
+        sessions,
+        json!([
+            {
+                "id": "s1", "status": "busy", "title": "表を直す", "startedAt": 1000, "lastActivityAt": 2000,
+                "pendingInputs": 3, "background": 2, "awaiting": "CI の結果", "previousIds": ["s-old"],
+                "model": "Opus 5.5",
+            },
+            {
+                "id": "s2", "status": "idle", "title": null, "startedAt": null, "lastActivityAt": null,
+                "pendingInputs": 0, "background": 0, "awaiting": null, "previousIds": [], "model": null,
+            },
+        ])
+    );
+}
+
+// 7: the words for the operations log and the time to wait go with the call; past it, the call fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_a_daemon_part_has_its_summary_and_its_own_time() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let call = json!({
+        "machine": "m1", "method": "relabel", "params": {"n": 17}, "summary": "#17 のラベルを変える", "timeoutMs": 700,
+    });
+    let id = h
+        .ask("probe", "daemons-call-with", call.clone(), 15_000, json!({}))
+        .await;
+    let asked = h.take(|m| m["type"] == "daemons.call", Duration::from_secs(10)).await;
+    assert_eq!(
+        (
+            &asked["method"],
+            &asked["params"],
+            &asked["summary"],
+            &asked["timeoutMs"]
+        ),
+        (
+            &json!("relabel"),
+            &json!({"n": 17}),
+            &json!("#17 のラベルを変える"),
+            &json!(700)
+        )
+    );
+    h.send(json!({"type": "daemons.result", "requestId": asked["requestId"], "result": 1}))
+        .await;
+    assert_eq!(
+        h.answer(&id, Duration::from_secs(10)).await.unwrap(),
+        json!({"result": 1})
+    );
+
+    // Not answered.
+    let began = Instant::now();
+    let r = h.call("probe", "daemons-call-with", call).await.unwrap();
+    assert!(r["user"].is_string(), "{r}");
+    assert!(began.elapsed() >= Duration::from_millis(700));
+
+    // With no options set, as daemons.call.
+    let call = json!({"machine": "m1", "method": "relabel"});
+    h.ask("probe", "daemons-call-with", call, 15_000, json!({})).await;
+    let asked = h
+        .take(
+            |m| m["type"] == "daemons.call" && m["params"] == Value::Null,
+            Duration::from_secs(10),
+        )
+        .await;
+    assert!(
+        asked.get("summary").is_none() && asked.get("timeoutMs").is_none(),
+        "{asked}"
+    );
+}
+
+// 8: a setting is set by gasho-hub, which says why it was not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_part_sets_its_settings_through_gasho_hub() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let p = json!({"key": "words", "value": ["a", "b"]});
+    let id = h.ask("probe", "set-setting", p.clone(), 15_000, json!({})).await;
+    let set = |m: &Value| m["type"] == "plugin.setting.set";
+    let m = h.take(set, Duration::from_secs(10)).await;
+    assert_eq!(
+        (&m["plugin"], &m["key"], &m["value"]),
+        (&json!("probe"), &json!("words"), &json!(["a", "b"]))
+    );
+    h.send(json!({"type": "plugin.setting.result", "requestId": m["requestId"]}))
+        .await;
+    assert_eq!(h.answer(&id, Duration::from_secs(10)).await.unwrap(), json!({}));
+
+    let id = h.ask("probe", "set-setting", p, 15_000, json!({})).await;
+    let m = h.take(set, Duration::from_secs(10)).await;
+    h.send(json!({"type": "plugin.setting.result", "requestId": m["requestId"], "error": "長すぎます。"}))
+        .await;
+    assert_eq!(
+        h.answer(&id, Duration::from_secs(10)).await.unwrap(),
+        json!({"user": "長すぎます。"})
+    );
+}
+
 // 完了の条件 4: the hub part cannot open files outside its data-dir, read the environment, connect to the network, or
 // run commands.
 #[tokio::test(flavor = "multi_thread")]

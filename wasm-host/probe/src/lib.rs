@@ -31,6 +31,14 @@
 // - "ask": sessions.ask-copy of params.id with params.prompt (params.model, params.effort, params.timeoutMs), and its
 //   answer; "ask-drop": the same, dropped without waiting for the answer.
 //
+// And what plugin API 2.2 added (with none of the features):
+//
+// - "session": sessions.get of params.id, with what 2.2 added to a session; "call-session": the session of the call.
+// - "start" / "launch": sessions.start / sessions.launch in params.cwd (params.agent, params.model, params.effort,
+//   params.tables).
+// - "remove-unused": worktrees.remove-unused of params.path (params.branch, params.force, params.pushed,
+//   params.unusedForMs).
+//
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
 // handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
@@ -75,6 +83,8 @@ mod ui_2;
 use exports::gasho::plugin::hooks::Notification;
 use exports::gasho::plugin::{hooks, lifecycle, methods};
 use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session};
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+use gasho::plugin::worktrees;
 #[cfg(not(feature = "api-2-0"))]
 use gasho::plugin::{files, sessions};
 use gasho::plugin::{github, host, hub, process, shared, ui_host};
@@ -143,6 +153,8 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             "kind": context.kind(),
             "session": context.session().map(|s| s.id()),
         }),
+        #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+        "call-session" => context.session().map_or(Value::Null, |s| ui_2::session_json(&s)),
         "info" => {
             let m = host::machine();
             json!({
@@ -374,18 +386,71 @@ async fn call_2_1(method: &str, p: Value) -> Result<Value, PluginError> {
             }
             Err(e) => plugin_error(e),
         },
-        _ => return call_2_2(method, &p),
+        _ => return call_2_2(method, p).await,
     })
 }
 
 #[cfg(feature = "api-2-1")]
-fn call_2_2(method: &str, _p: &Value) -> Result<Value, PluginError> {
+async fn call_2_2(method: &str, _p: Value) -> Result<Value, PluginError> {
     Err(user(format!("no method {method}")))
 }
 
 #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
-fn call_2_2(method: &str, p: &Value) -> Result<Value, PluginError> {
-    ui_2::call(method, p).ok_or_else(|| user(format!("no method {method}")))
+fn launch_options(p: &Value) -> sessions::LaunchOptions {
+    let options = sessions::LaunchOptions::new(&s(p, "cwd"));
+    if let Some(a) = p.get("agent").and_then(Value::as_str) {
+        options.set_agent(a);
+    }
+    if let Some(m) = p.get("model").and_then(Value::as_str) {
+        options.set_model(m);
+    }
+    if let Some(e) = p.get("effort").and_then(Value::as_str) {
+        options.set_effort(e);
+    }
+    if let Some(on) = p.get("tables").and_then(Value::as_bool) {
+        options.set_tables(on);
+    }
+    options
+}
+
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+fn launch_error(e: sessions::LaunchError) -> Value {
+    match e {
+        sessions::LaunchError::Failed(e) => json!({"error": e}),
+        sessions::LaunchError::NeedsTrust(w) => json!({"needsTrust": w}),
+    }
+}
+
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+async fn call_2_2(method: &str, p: Value) -> Result<Value, PluginError> {
+    Ok(match method {
+        "session" => sessions::get(&s(&p, "id")).map_or(Value::Null, |s| ui_2::session_json(&s)),
+        "start" => match sessions::start(launch_options(&p)).await {
+            Ok(r) => json!({"id": r.id, "warning": r.warning}),
+            Err(e) => launch_error(e),
+        },
+        "launch" => match sessions::launch(launch_options(&p)).await {
+            Ok(id) => json!({"id": id}),
+            Err(e) => launch_error(e),
+        },
+        "remove-unused" => {
+            let options = worktrees::RemoveOptions {
+                branch: p.get("branch").and_then(Value::as_str).map(str::to_string),
+                force: p.get("force") == Some(&json!(true)),
+                pushed: strings(&p, "pushed"),
+            };
+            let unused_for = p.get("unusedForMs").and_then(Value::as_u64).unwrap_or(0);
+            match worktrees::remove_unused(s(&p, "path"), options, unused_for).await {
+                Ok(r) => json!({"sessions": r.sessions, "warning": r.warning}),
+                Err(worktrees::RemoveUnusedError::Failed(e)) => json!({"error": e}),
+                Err(worktrees::RemoveUnusedError::HasChanges(c)) => {
+                    json!({"uncommitted": c.uncommitted, "unpushed": c.unpushed})
+                }
+                Err(worktrees::RemoveUnusedError::InUse(why)) => json!({"inUse": why}),
+            }
+        }
+        _ => return ui_2::call(method, &p).ok_or_else(|| user(format!("no method {method}"))),
+    })
 }
 
 #[inline(never)]

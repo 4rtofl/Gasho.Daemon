@@ -23,6 +23,15 @@ use crate::{DROPPED, GO, Probe, WAITING, spin, user, wasi};
 /// What was called of the views, in order: {"new": context}, {"update": context}, {"render": instance}, {"gone": instance}.
 static SEEN: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
+/// What plugin API 2.2 added to a session.
+pub fn session_json(s: &Session) -> Value {
+    json!({
+        "id": s.id(), "status": s.status(), "title": s.title(), "startedAt": s.started_at(),
+        "lastActivityAt": s.last_activity_at(), "pendingInputs": s.pending_inputs(), "background": s.background(),
+        "awaiting": s.awaiting(), "previousIds": s.previous_ids(), "model": s.model(),
+    })
+}
+
 /// The probe's methods for plugin API 2.2; none for one it does not have.
 pub fn call(method: &str, p: &Value) -> Option<Value> {
     let instance = p.get("instance").and_then(Value::as_str).unwrap_or_default();
