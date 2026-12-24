@@ -58,7 +58,7 @@ mod ui_1;
 mod ui_2;
 
 use exports::gasho::plugin::{lifecycle, methods};
-use gasho::plugin::types::{CallContext, LogLevel, PluginError};
+use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session, Worktree};
 use gasho::plugin::{daemons, hub_host, shared, ui_host};
 
 struct Probe;
