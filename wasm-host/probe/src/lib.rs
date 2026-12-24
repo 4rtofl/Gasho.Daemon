@@ -21,12 +21,15 @@
 // - "changed": what lifecycle.changed was told, in order.
 // - "waiting": how many handlers wait (action "wait"); "go": lets them end; "dropped": the instances of the views
 //   dropped, in order.
+// - "wait-file": waits until params.path is there, then does params.then (its method and params), if any;
+//   "waiting-calls": how many wait so.
 // - "log": host.log, and a line on stdout and stderr.
 //
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
 // handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
-// screen.toast once "go" was called. session-stopped answers with "probe: <session id>".
+// screen.toast once "go" was called. session-stopped answers with "probe: <session id>". `run` goes on until `stop`,
+// which leaves the file "stopped" in the data-dir.
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::sync::Mutex;
@@ -54,6 +57,9 @@ static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 /// The handlers that wait (action "wait"), and whether they may end.
 static WAITING: AtomicU32 = AtomicU32::new(0);
 static GO: AtomicBool = AtomicBool::new(false);
+/// The calls of "wait-file" that wait.
+static WAITING_CALLS: AtomicU32 = AtomicU32::new(0);
+static STOPPED: AtomicBool = AtomicBool::new(false);
 /// The instances of the views dropped, in order.
 static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -105,10 +111,16 @@ impl lifecycle::Guest for Probe {
     }
 
     async fn run() -> Result<(), PluginError> {
+        while !STOPPED.load(Ordering::SeqCst) {
+            wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+        }
         Ok(())
     }
 
-    async fn stop() {}
+    async fn stop() {
+        STOPPED.store(true, Ordering::SeqCst);
+        let _ = std::fs::write(format!("{}/stopped", host::data_dir()), "");
+    }
 
     fn changed(what: String, key: Option<String>) {
         CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
@@ -273,6 +285,19 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             GO.store(true, Ordering::SeqCst);
             json!({})
         }
+        "wait-file" => {
+            WAITING_CALLS.fetch_add(1, Ordering::SeqCst);
+            while !std::path::Path::new(&s(&p, "path")).exists() {
+                wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+            }
+            WAITING_CALLS.fetch_sub(1, Ordering::SeqCst);
+            if let Some(then) = p.get("then") {
+                let params = then.get("params").cloned().unwrap_or_default();
+                return Box::pin(call(&s(then, "method"), params, context)).await;
+            }
+            json!({"version": host::version(), "stopped": STOPPED.load(Ordering::SeqCst)})
+        }
+        "waiting-calls" => json!(WAITING_CALLS.load(Ordering::SeqCst)),
         "dropped" => json!(DROPPED.lock().unwrap().clone()),
         "log" => {
             host::log(LogLevel::Warn, "probe: host.log");

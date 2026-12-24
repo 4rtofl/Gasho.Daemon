@@ -14,7 +14,18 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 - gasho-daemon は、手元に無い component を `GET <origin>/plugins/<id>/components/<sha256>` で受け取ります（`Authorization: Bearer <machineId>.<token>`）。64 MiB まで
 - SHA-256 が合わない component は動かしません。plugin.status は `failed` で、理由（「component の SHA-256 が合いません。」）を付けます
 - 受け取った component は `<plugin のキャッシュ>/_components/<sha256>.wasm` に、compile したコードは `_components/compiled/<wasmtime の版と設定>/<sha256>.cwasm` に置きます。同じ SHA-256 は、2 回目から compile しません
-- 動いているプラグインの component・権限（`permissions`）・コマンド（`wasm.commands`）・`sessionStop` のどれかが変わると、前の part を止めて起動し直します。component が同じときは、受け取り直しも compile もしません。設定と shared の値だけが変わったときは、起動し直さずに part に渡します（`changed`）
+- 動いているプラグインの component・権限（`permissions`）・コマンド（`wasm.commands`）・`sessionStop` のどれかが変わると、新しい part を用意して、前の part と入れ替えます（下の「用意と入れ替え」）。component が同じときは、受け取り直しも compile もしません。設定と shared の値だけが変わったときは、起動し直さずに part に渡します（`changed`）
+
+## 用意と入れ替え
+
+daemon.js と同じく、用意しているあいだに来たものは待たせ、更新のあいだも前の part が答えます（4rtofl/Gasho.Daemon#467）。
+
+- 用意は、component の受け取り・compile・`init` です。動いている part が無いあいだに来たもの（メソッドの呼び出し、view の `render`・`handle`・閉じる知らせ、`contributions`）は、来た順に持っておき、用意が済んだら渡します。待つ時間も、呼び出しに決められた時間に入ります。先に時間が切れたら「working server から応答がありません。」の誤りにし、そのあと用意が済んでも part には渡しません
+- 用意に失敗したら、待っていたものを、失敗したわけの誤りにします。セッションが止まったときの `session-stopped` は、用意中の part を待ちません
+- バージョンが替わるときは、新しい part の用意が済むまで、前の part が答えます。済んだら、新しい呼び出しは新しい part が受けます。前の part には `stop` を送り（5 秒まで）、受けていた呼び出しが終わるまで動かします（130 秒まで）。`init` が答えてから前の part の `run` が終わるまでのあいだは、2 つの part が同じ data-dir を開いています
+- 前の part が持っていた view は、新しい part にはありません。`plugin.status` の `sha256` が変わると、Gasho サーバーが画面に描き直しを頼みます。component が同じで権限などだけが変わったときは `plugin.status` が変わらないので、gasho-daemon が view ごとに `plugin.view.invalidate` を送ります
+- 新しい part の用意に失敗したら、前の part が答え続けます。`plugin.status` は `failed` とそのわけで、`sha256` は動いている part のものです。前のバージョンに戻すと `running` に戻ります
+- プラグインを止める・外すと、待っているものをすぐ誤りにし、用意もやめます。受けていた呼び出しは、入れ替えのときと同じく終わるまで動かします。gasho-daemon が終わるときは、`stop` を待つだけで、呼び出しは待ちません
 
 ## 囲いと限り
 
@@ -106,7 +117,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 
 ## export
 
-- `lifecycle`：起動で `init`、続けて `run`。止めるときに `stop`（5 秒まで）。設定・shared・フォルダーが変わると `changed`。起動している途中に変わった設定と shared は、`init` が答えたあとに渡して `changed` を呼ぶ
+- `lifecycle`：起動で `init`、続けて `run`。止めるときに `stop`（5 秒まで。受けていた呼び出しは、`stop` のあとも動くことがある）。`run` は `stop` で終わらせる。設定・shared・フォルダーが変わると `changed`。起動している途中に変わった設定と shared は、`init` が答えたあとに渡して `changed` を呼ぶ
 - `methods`：`plugin.request` を `methods.call` に渡す（caller は `plugin.request` の `caller`。無ければ `app`。hub part の `daemons.call` は `hub`。kind は write か read）。答えと誤りは daemon.js のときと同じ形で返す
 - `hooks`：Gasho から始めたセッションのターンが終わると `session-stopped` を聞く（5 秒まで）。daemon.js のプラグインと同じく、最初の答えを通知にする
 - `ui`：`plugin.view.render` で view を作って（無ければ）`render`、`plugin.view.event` で `handle`（画面への操作を `plugin.view.result` の `screen` で返す）、`plugin.view.contributions` で `contributions`、`plugin.view.close` で view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。木は確かめてから送り、だめな木（前でない node を指す、1 つの node が 2 か所、10000 node か 1 MiB を超える）は誤りで返す。view は gasho-daemon がつなぎ直すと無くなり、次の render で作り直す

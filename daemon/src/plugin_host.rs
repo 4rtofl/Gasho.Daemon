@@ -29,7 +29,7 @@ const READY: Duration = Duration::from_secs(10);
 /// How long `stop` may take before SIGTERM, and SIGTERM before SIGKILL.
 pub const STOP: Duration = Duration::from_secs(5);
 /// How long an old version keeps answering the calls it took before it is stopped.
-const DRAIN: Duration = Duration::from_secs(130);
+pub(crate) const DRAIN: Duration = Duration::from_secs(130);
 /// The heap a daemon part's Node.js may use.
 const MAX_OLD_SPACE: &str = "--max-old-space-size=512";
 
