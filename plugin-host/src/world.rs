@@ -115,6 +115,7 @@ impl World {
                 name: m.name.clone(),
                 online: m.online,
                 plugin_version: m.plugins.get(plugin).cloned(),
+                ..Default::default()
             })
             .collect()
     }

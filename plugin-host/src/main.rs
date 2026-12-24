@@ -24,10 +24,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gasho_protocol::{
-    HubToPluginHost, Int, PluginAppInfo, PluginCaller, PluginHostToHub, PluginScreenAction, PluginTree,
-    PluginViewContext,
+    HubToPluginHost, Int, PluginAnyTree, PluginAppInfo, PluginCaller, PluginHostToHub, PluginScreenAction, PluginTree,
+    PluginTree2, PluginViewContext,
 };
 use gasho_wasm_host::core::{AppInfo, CallContext, ViewContext};
+use gasho_wasm_host::tree_2;
+use gasho_wasm_host::views::Drawn;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -198,6 +200,13 @@ fn app_of(app: &PluginAppInfo) -> AppInfo {
         revision: u32::try_from(app.revision.0).unwrap_or(1),
         narrow: app.narrow,
         settings: Value::Object(app.settings.clone()).to_string(),
+        utc_offset: app
+            .utc_offset
+            .as_ref()
+            .and_then(|m| i32::try_from(m.0).ok())
+            .unwrap_or(0),
+        hidden: app.visible == Some(false),
+        kept: app.kept.clone().unwrap_or_default().into_iter().collect(),
     }
 }
 
@@ -224,6 +233,7 @@ fn view_of(world: &World, machine: Option<&str>, v: &PluginViewContext) -> ViewC
                 a.get("mediaType").and_then(Value::as_str).map(str::to_string),
             ))
         }),
+        drafts: v.drafts.clone().unwrap_or_default(),
         app: app_of(&v.app),
     }
 }
@@ -235,20 +245,26 @@ fn caller_of(c: &PluginCaller) -> String {
         .unwrap_or_else(|| "app".into())
 }
 
-fn tree_message(request_id: String, r: Result<Value, String>) -> PluginHostToHub {
-    match r.and_then(|v| serde_json::from_value::<PluginTree>(v).map_err(|e| e.to_string())) {
-        Ok(tree) => PluginHostToHub::PluginViewTree {
-            error: None,
-            request_id,
-            revision: Some(Int(i64::from(gasho_wasm_host::tree::REVISION))),
-            tree: Some(tree.into()),
-        },
-        Err(e) => PluginHostToHub::PluginViewTree {
-            error: Some(e),
-            request_id,
-            revision: None,
-            tree: None,
-        },
+/// A tree, as the protocol has those of its revision.
+fn tree_of(d: Drawn) -> Result<(Int, PluginAnyTree), String> {
+    let tree = if d.revision == tree_2::REVISION {
+        serde_json::from_value::<PluginTree2>(d.tree).map(PluginAnyTree::from)
+    } else {
+        serde_json::from_value::<PluginTree>(d.tree).map(PluginAnyTree::from)
+    };
+    Ok((Int(i64::from(d.revision)), tree.map_err(|e| e.to_string())?))
+}
+
+fn tree_message(request_id: String, r: Result<Drawn, String>) -> PluginHostToHub {
+    let (revision, tree, error) = match r.and_then(tree_of) {
+        Ok((revision, tree)) => (Some(revision), Some(tree), None),
+        Err(e) => (None, None, Some(e)),
+    };
+    PluginHostToHub::PluginViewTree {
+        error,
+        request_id,
+        revision,
+        tree,
     }
 }
 
@@ -260,8 +276,7 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             api,
             data_dir,
             path,
-            // Nothing of a hub part needs one yet.
-            permissions: _,
+            permissions,
             plugin,
             settings,
             sha256,
@@ -276,6 +291,11 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             data_dir: PathBuf::from(data_dir),
             settings,
             shared,
+            permissions: permissions
+                .iter()
+                .flatten()
+                .filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string))
+                .collect(),
         }),
         H::PluginStop { plugin } => parts.stop(&plugin),
         H::PluginSettings { plugin, settings } => parts.settings(&plugin, settings),
@@ -340,7 +360,7 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             });
         }
         H::PluginViewContributions {
-            app: _,
+            app,
             machine,
             place,
             plugin,
@@ -356,7 +376,8 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
                         w.worktree(machine.as_deref(), worktree.as_deref()),
                     )
                 };
-                let r = parts.contributions(&plugin, place, session, worktree).await;
+                let revision = app_of(&app).revision;
+                let r = parts.contributions(&plugin, place, session, worktree, revision).await;
                 send(tree_message(request_id, r));
             });
         }

@@ -13,7 +13,9 @@ use std::time::Duration;
 use gasho_protocol::PluginHostToHub;
 use gasho_wasm_host::bindings::hub::import::{daemons, hub_host};
 use gasho_wasm_host::bindings::import::{shared, types, ui_host};
-use gasho_wasm_host::core::{Core, Session, WorkingServer, Worktree};
+use gasho_wasm_host::core::{Agent, AgentModel, CallOptions, Core, Session, WorkingServer, Worktree};
+use gasho_wasm_host::screens::{Later, Screen};
+use gasho_wasm_host::views::Views;
 use gasho_wasm_host::wasmtime::component::{Accessor, HasData, Linker, Resource};
 use gasho_wasm_host::wasmtime::{self, Result};
 use gasho_wasm_host::wasmtime_wasi::{WasiCtxView, WasiView};
@@ -24,6 +26,8 @@ use crate::parts::HubParts;
 use crate::world::World;
 
 const BAD_JSON: &str = "値が JSON ではありません。";
+/// What plugin API 2.2 has and gasho-plugin-host does not do yet (4rtofl/Gasho.Daemon#475).
+const NOT_YET: &str = "この gasho-plugin-host では、この操作はまだできません。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 /// How long a call of a daemon part (daemons.call) is waited for: longer than the longest method (120 s).
 const DAEMONS_WAIT: Duration = Duration::from_secs(130);
@@ -37,6 +41,11 @@ pub struct PartCtx {
     pub settings: Mutex<Map<String, Value>>,
     pub shared: Mutex<Map<String, Value>>,
     pub data_dir: PathBuf,
+    /// Those of gasho-plugin.json, as plugin.start had them when it started.
+    pub permissions: Arc<[String]>,
+    pub views: Arc<Views>,
+    /// What is asked of the views' screens once their handlers have answered.
+    pub screens: Arc<Later>,
     pub world: Arc<Mutex<World>>,
     pub send: Arc<dyn Fn(PluginHostToHub) + Send + Sync>,
     pub parts: Weak<HubParts>,
@@ -111,6 +120,16 @@ impl hub_host::Host for PartState {
     }
 }
 
+impl<T: Send + 'static> hub_host::HostWithStore<T> for PartData {
+    async fn set_setting(
+        _accessor: &Accessor<T, Self>,
+        _name: String,
+        _value: String,
+    ) -> Result<Result<(), PluginError>> {
+        Ok(Err(PluginError::User(NOT_YET.into())))
+    }
+}
+
 // ---- daemons ----
 
 impl daemons::Host for PartState {
@@ -144,13 +163,90 @@ impl daemons::HostWorkingServer for PartState {
     fn plugin_version(&mut self, w: Resource<WorkingServer>) -> Result<Option<String>> {
         Ok(self.core.table.get(&w)?.plugin_version.clone())
     }
+    fn agents(&mut self, w: Resource<WorkingServer>) -> Result<Vec<Resource<Agent>>> {
+        let all = self.core.table.get(&w)?.agents.clone();
+        all.into_iter().map(|a| Ok(self.core.table.push(a)?)).collect()
+    }
+    fn profiles(&mut self, w: Resource<WorkingServer>) -> Result<Vec<String>> {
+        Ok(self.core.table.get(&w)?.profiles.clone())
+    }
     fn drop(&mut self, w: Resource<WorkingServer>) -> Result<()> {
         self.core.table.delete(w)?;
         Ok(())
     }
 }
 
+impl daemons::HostAgent for PartState {
+    fn id(&mut self, a: Resource<Agent>) -> Result<String> {
+        Ok(self.core.table.get(&a)?.id.clone())
+    }
+    fn status(&mut self, a: Resource<Agent>) -> Result<String> {
+        Ok(self.core.table.get(&a)?.status.clone())
+    }
+    fn can_launch(&mut self, a: Resource<Agent>) -> Result<bool> {
+        Ok(self.core.table.get(&a)?.can_launch)
+    }
+    fn operations(&mut self, a: Resource<Agent>) -> Result<Vec<String>> {
+        Ok(self.core.table.get(&a)?.operations.clone())
+    }
+    fn models(&mut self, a: Resource<Agent>) -> Result<Vec<Resource<AgentModel>>> {
+        let all = self.core.table.get(&a)?.models.clone();
+        all.into_iter().map(|m| Ok(self.core.table.push(m)?)).collect()
+    }
+    fn drop(&mut self, a: Resource<Agent>) -> Result<()> {
+        self.core.table.delete(a)?;
+        Ok(())
+    }
+}
+
+impl daemons::HostAgentModel for PartState {
+    fn id(&mut self, m: Resource<AgentModel>) -> Result<String> {
+        Ok(self.core.table.get(&m)?.id.clone())
+    }
+    fn name(&mut self, m: Resource<AgentModel>) -> Result<String> {
+        Ok(self.core.table.get(&m)?.name.clone())
+    }
+    fn efforts(&mut self, m: Resource<AgentModel>) -> Result<Vec<String>> {
+        Ok(self.core.table.get(&m)?.efforts.clone())
+    }
+    fn default_effort(&mut self, m: Resource<AgentModel>) -> Result<Option<String>> {
+        Ok(self.core.table.get(&m)?.default_effort.clone())
+    }
+    fn drop(&mut self, m: Resource<AgentModel>) -> Result<()> {
+        self.core.table.delete(m)?;
+        Ok(())
+    }
+}
+
+impl daemons::HostCallOptions for PartState {
+    fn new(&mut self) -> Result<Resource<CallOptions>> {
+        Ok(self.core.table.push(CallOptions::default())?)
+    }
+    fn set_summary(&mut self, o: Resource<CallOptions>, summary: String) -> Result<()> {
+        self.core.table.get_mut(&o)?.summary = Some(summary);
+        Ok(())
+    }
+    fn set_timeout_ms(&mut self, o: Resource<CallOptions>, ms: u32) -> Result<()> {
+        self.core.table.get_mut(&o)?.timeout_ms = Some(ms);
+        Ok(())
+    }
+    fn drop(&mut self, o: Resource<CallOptions>) -> Result<()> {
+        self.core.table.delete(o)?;
+        Ok(())
+    }
+}
+
 impl<T: Send + 'static> daemons::HostWithStore<T> for PartData {
+    async fn call_with(
+        _accessor: &Accessor<T, Self>,
+        _machine: String,
+        _method: String,
+        _params: String,
+        _options: Resource<CallOptions>,
+    ) -> Result<Result<String, PluginError>> {
+        Ok(Err(PluginError::User(NOT_YET.into())))
+    }
+
     fn call(
         accessor: &Accessor<T, Self>,
         machine: String,
@@ -252,5 +348,13 @@ impl ui_host::Host for PartState {
             plugin: self.ctx.id.clone(),
         });
         Ok(())
+    }
+
+    fn screen_of(&mut self, instance: String) -> Result<Option<Resource<Screen>>> {
+        if !self.ctx.views.has(&instance) {
+            return Ok(None);
+        }
+        let screen = Screen::of_view(instance, self.ctx.screens.clone(), self.ctx.permissions.clone());
+        Ok(Some(self.core.table.push(screen)?))
     }
 }

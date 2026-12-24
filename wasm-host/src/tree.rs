@@ -7,16 +7,37 @@
 // kebab-case, an option its value or left out), and the events the screens send back (`event_from_json`).
 use serde_json::{Map, Value, json};
 
-use crate::bindings::import::parts::*;
+use crate::bindings::ui_1::import::parts::*;
 
 /// The revision of the parts these are.
 pub const REVISION: u32 = 1;
 /// The most nodes a tree may have.
 pub const MAX_NODES: usize = 10_000;
 /// The most a tree may be as JSON, in bytes.
-pub const MAX_JSON: usize = 1 << 20;
+pub const MAX_JSON: usize = 4 << 20;
 
 pub const EMPTY_TREE: &str = "画面の木に node がありません。";
+
+/// Why a tree of `nodes` nodes is too large.
+pub(crate) fn too_many(nodes: usize) -> Result<(), String> {
+    if nodes > MAX_NODES {
+        return Err(format!(
+            "画面の木の node が多すぎます（{nodes} 個。{MAX_NODES} 個まで）。"
+        ));
+    }
+    Ok(())
+}
+
+/// The tree's JSON, when it is not too large.
+pub(crate) fn in_size(tree: Value) -> Result<Value, String> {
+    let size = serde_json::to_vec(&tree).map_or(usize::MAX, |b| b.len());
+    if size > MAX_JSON {
+        return Err(format!(
+            "画面の木が大きすぎます（{size} バイト。{MAX_JSON} バイトまで）。"
+        ));
+    }
+    Ok(tree)
+}
 
 /// The nodes `part` holds.
 fn children(part: &Part) -> Vec<NodeId> {
@@ -65,12 +86,7 @@ pub fn check(tree: &Tree, empty: bool) -> Result<Value, String> {
     if tree.nodes.is_empty() && !empty {
         return Err(EMPTY_TREE.into());
     }
-    if tree.nodes.len() > MAX_NODES {
-        return Err(format!(
-            "画面の木の node が多すぎます（{} 個。{MAX_NODES} 個まで）。",
-            tree.nodes.len()
-        ));
-    }
+    too_many(tree.nodes.len())?;
     let mut held = vec![false; tree.nodes.len()];
     for (i, node) in tree.nodes.iter().enumerate() {
         for c in children(&node.part) {
@@ -84,22 +100,15 @@ pub fn check(tree: &Tree, empty: bool) -> Result<Value, String> {
             held[c] = true;
         }
     }
-    let v = to_json(tree);
-    let size = serde_json::to_vec(&v).map(|b| b.len()).unwrap_or(usize::MAX);
-    if size > MAX_JSON {
-        return Err(format!(
-            "画面の木が大きすぎます（{size} バイト。{MAX_JSON} バイトまで）。"
-        ));
-    }
-    Ok(v)
+    in_size(to_json(tree))
 }
 
-fn tag(t: &str, val: Value) -> Value {
+pub(crate) fn tag(t: &str, val: Value) -> Value {
     json!({"tag": t, "val": val})
 }
 
 /// An object of `fields`, without those that are none (null).
-fn obj(fields: Vec<(&str, Value)>) -> Value {
+pub(crate) fn obj(fields: Vec<(&str, Value)>) -> Value {
     let mut m = Map::new();
     for (k, v) in fields {
         if !v.is_null() {
@@ -109,7 +118,7 @@ fn obj(fields: Vec<(&str, Value)>) -> Value {
     Value::Object(m)
 }
 
-fn opt<T: Into<Value> + Clone>(v: &Option<T>) -> Value {
+pub(crate) fn opt<T: Into<Value> + Clone>(v: &Option<T>) -> Value {
     v.clone().map_or(Value::Null, Into::into)
 }
 
@@ -425,7 +434,7 @@ pub fn to_json(tree: &Tree) -> Value {
     })
 }
 
-fn str_of(v: &Value, k: &str) -> Result<String, String> {
+pub(crate) fn str_of(v: &Value, k: &str) -> Result<String, String> {
     v.get(k)
         .and_then(Value::as_str)
         .map(str::to_string)

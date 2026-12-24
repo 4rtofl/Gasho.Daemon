@@ -19,7 +19,9 @@ use gasho_wasm_host::core::{
     AskOptions, Asked, Child, Core, GithubImage, InputOptions, LaunchOptions, Message, Session, Worktree,
 };
 use gasho_wasm_host::groups::Groups;
+use gasho_wasm_host::screens::{Later, NO_PERMISSION, Screen};
 use gasho_wasm_host::streams;
+use gasho_wasm_host::views::Views;
 use gasho_wasm_host::wasmtime::component::{Access, Accessor, FutureReader, HasData, Linker, Resource, StreamReader};
 use gasho_wasm_host::wasmtime::{self, Result};
 use gasho_wasm_host::wasmtime_wasi::{WasiCtxView, WasiView};
@@ -55,8 +57,9 @@ const PERMISSIONS: [(&str, &str); 5] = [
     (SESSION_READ, "セッションの会話を読む権限"),
     (SESSION_ASK, "セッションの写しに聞く権限"),
 ];
-const NO_PERMISSION: &str = "gasho-plugin.json の permissions に、この操作の権限がありません：";
 const BAD_JSON: &str = "値が JSON ではありません。";
+/// What plugin API 2.2 has and gasho-daemon does not do yet (4rtofl/Gasho.Daemon#475, #476).
+const NOT_YET: &str = "この gasho-daemon では、この操作はまだできません。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 const NO_SHARED_ANSWER: &str = "Gasho サーバーから答えがありません。";
 /// How long hub.call is waited for: longer than the longest method of the hub part (120 s), and gasho-hub's own wait.
@@ -79,9 +82,12 @@ pub struct PartCtx {
     pub shared: Mutex<Map<String, Value>>,
     pub data_dir: PathBuf,
     /// gasho-plugin.json `permissions` and wasm.permissions.
-    pub permissions: Vec<String>,
+    pub permissions: Arc<[String]>,
     /// wasm.commands.
     pub commands: Vec<String>,
+    pub views: Arc<Views>,
+    /// What is asked of the views' screens once their handlers have answered.
+    pub screens: Arc<Later>,
     pub groups: Groups,
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
@@ -252,6 +258,10 @@ impl github::HostAttachment for PartState {
     fn data(&mut self, a: Resource<GithubImage>) -> Result<Vec<u8>> {
         Ok(self.core.table.get(&a)?.data.to_vec())
     }
+    /// Shown nowhere yet (4rtofl/Gasho.Daemon#476).
+    fn src(&mut self, _a: Resource<GithubImage>) -> Result<String> {
+        Ok(String::new())
+    }
     fn drop(&mut self, a: Resource<GithubImage>) -> Result<()> {
         self.core.table.delete(a)?;
         Ok(())
@@ -284,6 +294,15 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
                 Err(e) => Err(gh_error(e)),
             })
         }
+    }
+
+    fn write_noted(
+        _accessor: &Accessor<T, Self>,
+        _summary: String,
+        _args: Vec<String>,
+        _options: github::WriteOptions,
+    ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
+        async { Ok(Err(exec_error(NOT_YET, true))) }
     }
 
     fn write(
@@ -703,6 +722,10 @@ impl sessions::HostLaunchOptions for PartState {
         self.core.table.get_mut(&o)?.profile = Some(profile);
         Ok(())
     }
+    /// Not told to the agent yet (4rtofl/Gasho.Daemon#475).
+    fn set_tables(&mut self, _o: Resource<LaunchOptions>, _on: bool) -> Result<()> {
+        Ok(())
+    }
     fn drop(&mut self, o: Resource<LaunchOptions>) -> Result<()> {
         self.core.table.delete(o)?;
         Ok(())
@@ -805,6 +828,13 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
         }
     }
 
+    async fn start(
+        _accessor: &Accessor<T, Self>,
+        _options: Resource<LaunchOptions>,
+    ) -> Result<Result<sessions::Started, sessions::LaunchError>> {
+        Ok(Err(sessions::LaunchError::Failed(NOT_YET.into())))
+    }
+
     fn launch(
         accessor: &Accessor<T, Self>,
         options: Resource<LaunchOptions>,
@@ -903,6 +933,15 @@ impl worktrees::Host for PartState {
 }
 
 impl<T: Send + 'static> worktrees::HostWithStore<T> for PartData {
+    async fn remove_unused(
+        _accessor: &Accessor<T, Self>,
+        _path: String,
+        _options: worktrees::RemoveOptions,
+        _unused_for_ms: u64,
+    ) -> Result<Result<worktrees::Removed, worktrees::RemoveUnusedError>> {
+        Ok(Err(worktrees::RemoveUnusedError::Failed(NOT_YET.into())))
+    }
+
     fn remove(
         accessor: &Accessor<T, Self>,
         path: String,
@@ -1054,5 +1093,13 @@ impl ui_host::Host for PartState {
             plugin: self.ctx.id.clone(),
         });
         Ok(())
+    }
+
+    fn screen_of(&mut self, instance: String) -> Result<Option<Resource<Screen>>> {
+        if !self.ctx.views.has(&instance) {
+            return Ok(None);
+        }
+        let screen = Screen::of_view(instance, self.ctx.screens.clone(), self.ctx.permissions.clone());
+        Ok(Some(self.core.table.push(screen)?))
     }
 }

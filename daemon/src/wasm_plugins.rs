@@ -27,23 +27,24 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use gasho_protocol::{
-    CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, MachineWire,
-    PluginPartKind, PluginStopNotification,
+    CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, Int, MachineWire,
+    PluginAnyTree, PluginPartKind, PluginScreenAction, PluginStopNotification, PluginTree, PluginTree2,
 };
-use gasho_wasm_host::bindings::DaemonPlugin;
-use gasho_wasm_host::bindings::import::parts::{Tree, UiEvent};
+use gasho_wasm_host::bindings::export::{hooks, lifecycle};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, AskOptions, CallContext, Core, Message, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::groups::Groups;
-use gasho_wasm_host::tree;
-use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, ResourceAny, TypedFunc};
+use gasho_wasm_host::screens::Later;
+use gasho_wasm_host::tree_2;
+use gasho_wasm_host::views::{self, Drawn, Tree, Ui, Views};
+use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, TypedFunc};
 use gasho_wasm_host::wasmtime::{self, Store};
 use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use tokio::sync::{OnceCell, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::github::GitHubProxy;
 use crate::log;
@@ -195,7 +196,7 @@ enum Req {
     Event {
         instance: Option<String>,
         place: Option<String>,
-        event: UiEvent,
+        event: views::Event,
         reply: Reply<Vec<Value>>,
     },
     Close {
@@ -246,6 +247,8 @@ impl Version {
 /// A part that runs.
 struct Part {
     version: Version,
+    /// Of the parts its views are drawn with.
+    revision: u32,
     tx: mpsc::UnboundedSender<Req>,
     ctx: Arc<PartCtx>,
     /// Why it ended, once it has.
@@ -395,6 +398,13 @@ pub fn app_of(app: &gasho_protocol::PluginAppInfo) -> AppInfo {
         revision: u32::try_from(app.revision.0).unwrap_or(1),
         narrow: app.narrow,
         settings: Value::Object(app.settings.clone()).to_string(),
+        utc_offset: app
+            .utc_offset
+            .as_ref()
+            .and_then(|m| i32::try_from(m.0).ok())
+            .unwrap_or(0),
+        hidden: app.visible == Some(false),
+        kept: app.kept.clone().unwrap_or_default().into_iter().collect(),
     }
 }
 
@@ -657,7 +667,20 @@ impl WasmPlugins {
             settings: Mutex::new(entry.settings.clone()),
             shared: Mutex::new(entry.shared.clone()),
             data_dir: data_dir.clone(),
-            permissions: version.permissions.clone(),
+            permissions: version.permissions.clone().into(),
+            views: Arc::default(),
+            screens: {
+                let (send, plugin) = (self.opts.send.clone(), entry.id.clone());
+                Later::new(Arc::new(move |instance, actions| {
+                    if let Some(actions) = screen_actions(actions) {
+                        send(DaemonToHub::PluginViewScreen {
+                            actions,
+                            instance,
+                            plugin: plugin.clone(),
+                        });
+                    }
+                }))
+            },
             commands: version.commands.clone(),
             groups: Groups::new(),
             host: self.opts.host.clone(),
@@ -683,17 +706,26 @@ impl WasmPlugins {
         watch.install(&mut store, |s: &mut PartState| &mut s.core.limits);
         store.task_group_hook(ctx.groups.hook());
         let exceeded = store.data().core.limits.exceeded();
-        let instance = linker
-            .instantiate_async(&mut store, &component.component)
-            .await
-            .map_err(|e| format!("component を始められませんでした：{e:#}"))?;
-        let guest = DaemonPlugin::new(&mut store, &instance).map_err(|e| format!("{e:#}"))?;
+        let cannot = |e: wasmtime::Error| format!("component を始められませんでした：{e:#}");
+        let pre = linker.instantiate_pre(&component.component).map_err(cannot)?;
+        let instance = pre.instantiate_async(&mut store).await.map_err(cannot)?;
+        let guest = |e: wasmtime::Error| format!("{e:#}");
+        let lifecycle = lifecycle::GuestIndices::new(&pre)
+            .and_then(|i| i.load(&mut store, &instance))
+            .map_err(guest)?;
+        let hooks = hooks::GuestIndices::new(&pre)
+            .and_then(|i| i.load(&mut store, &instance))
+            .map_err(guest)?;
+        let ui = Ui::load(&mut store, &pre, &instance, |s| &mut s.core, ctx.views.clone()).map_err(guest)?;
+        let revision = ui.revision();
         let call = methods_call(&mut store, &instance)?;
         let (tx, rx) = mpsc::unbounded_channel();
         let (ended_tx, ended) = tokio::sync::watch::channel(None);
         let (ready_tx, ready) = oneshot::channel();
         let serve = Serve {
-            guest,
+            lifecycle,
+            hooks,
+            ui,
             call,
             watch,
             groups: ctx.groups.clone(),
@@ -716,6 +748,7 @@ impl WasmPlugins {
         }
         let part = Part {
             version: version.clone(),
+            revision,
             tx,
             ctx,
             ended,
@@ -954,9 +987,10 @@ impl WasmPlugins {
         }
     }
 
-    /// plugin.view.render: the view's tree, checked, as JSON.
-    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Value, String> {
+    /// plugin.view.render: the view's tree, checked.
+    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Drawn, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
+        views::drawn_by(view.app.revision, part.revision)?;
         let tree = part
             .ask(
                 |reply| Req::Render {
@@ -968,18 +1002,20 @@ impl WasmPlugins {
             )
             .await
             .map_err(|f| visible(&f))?;
-        tree::check(&tree, false)
+        tree.of_view()
     }
 
-    /// plugin.view.contributions.
+    /// plugin.view.contributions, for an app that draws the parts up to `app_revision`.
     pub async fn contributions(
         &self,
         plugin: &str,
         place: String,
         session: Option<Session>,
         worktree: Option<Worktree>,
-    ) -> Result<Value, String> {
+        app_revision: u32,
+    ) -> Result<Drawn, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
+        views::drawn_by(app_revision, part.revision)?;
         let tree = part
             .ask(
                 |reply| Req::Contributions {
@@ -992,7 +1028,7 @@ impl WasmPlugins {
             )
             .await
             .map_err(|f| visible(&f))?;
-        tree::check(&tree, true)
+        tree.of_contributions()
     }
 
     /// plugin.view.event: what the handler asked of the screen.
@@ -1004,7 +1040,7 @@ impl WasmPlugins {
         event: &Value,
     ) -> Result<Vec<Value>, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
-        let event = tree::event_from_json(event)?;
+        let event = views::Event::read(part.revision, event)?;
         part.ask(
             |reply| Req::Event {
                 instance,
@@ -1114,7 +1150,11 @@ type CallFn = TypedFunc<(String, String, Resource<CallContext>), (Result<String,
 /// methods.call, called directly: its task group is marked when the method may write (groups.rs).
 fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::Instance) -> Result<CallFn, String> {
     let iface = instance
-        .get_export_index(&mut *store, None, "gasho:plugin/methods@2.1.0")
+        .get_export_index(
+            &mut *store,
+            None,
+            &format!("gasho:plugin/methods@{}.0", gasho_wasm_host::API),
+        )
         .ok_or("component に gasho:plugin/methods がありません。")?;
     let f = instance
         .get_export_index(&mut *store, Some(&iface), "call")
@@ -1124,22 +1164,11 @@ fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::In
         .map_err(|e| format!("methods.call の形が違います：{e:#}"))
 }
 
-/// The views a part has drawn, by instance: empty while the first render makes one. The list and each call into a view
-/// hold it, and the last to let go of it drops its resource (`let_go`).
-type Views = Mutex<HashMap<String, Arc<OnceCell<ResourceAny>>>>;
-
-/// Lets go of a view that was closed, or whose call has ended. Its resource cannot be dropped while a call into it is
-/// under way: wasmtime answers with an error, and the part would end.
-async fn let_go(a: &Accessor<PartState>, view: Arc<OnceCell<ResourceAny>>) -> Result<(), wasmtime::Error> {
-    match Arc::into_inner(view).and_then(OnceCell::into_inner) {
-        Some(v) => v.resource_drop_concurrent(a).await,
-        None => Ok(()),
-    }
-}
-
 /// A part's store, serving what is asked of it until it is stopped or traps.
 struct Serve {
-    guest: DaemonPlugin,
+    lifecycle: lifecycle::Guest,
+    hooks: hooks::Guest,
+    ui: Ui<PartState>,
     call: CallFn,
     watch: Watch,
     groups: Groups,
@@ -1168,7 +1197,7 @@ impl Serve {
         let r = store
             .run_concurrent(
                 async move |a: &Accessor<PartState>| -> Result<String, wasmtime::Error> {
-                    let lifecycle = me.guest.gasho_plugin_lifecycle();
+                    let lifecycle = &me.lifecycle;
                     {
                         let _g = me.watch.begin(RENDER_LIMIT);
                         match lifecycle.call_init(a).await {
@@ -1185,7 +1214,6 @@ impl Serve {
                             }
                         }
                     }
-                    let views = &Views::default();
                     let mut tasks: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
                         FuturesUnordered::new();
                     tasks.push(Box::pin(async move {
@@ -1205,7 +1233,7 @@ impl Serve {
                                     let _ = done.send(());
                                     return Ok(STOPPED.into());
                                 }
-                                Some(req) => tasks.push(Box::pin(me.handle(a, views, req))),
+                                Some(req) => tasks.push(Box::pin(me.handle(a, req))),
                             },
                             Some(r) = tasks.next(), if !tasks.is_empty() => r?,
                         }
@@ -1219,8 +1247,21 @@ impl Serve {
         }
     }
 
-    async fn handle(&self, a: &Accessor<PartState>, views: &Views, req: Req) -> Result<(), wasmtime::Error> {
-        let ui = self.guest.gasho_plugin_ui();
+    /// Answers a call: with what it gave, or, when it ended the part, with why.
+    fn answer<T>(&self, reply: Reply<T>, r: Result<Result<T, Fail>, wasmtime::Error>) -> Result<(), wasmtime::Error> {
+        match r {
+            Ok(r) => {
+                let _ = reply.send(r);
+                Ok(())
+            }
+            Err(e) => {
+                let _ = reply.send(Err(Fail::user(self.why(&e))));
+                Err(e)
+            }
+        }
+    }
+
+    async fn handle(&self, a: &Accessor<PartState>, req: Req) -> Result<(), wasmtime::Error> {
         match req {
             Req::Call {
                 method,
@@ -1250,7 +1291,7 @@ impl Serve {
             Req::SessionStopped { session, reply } => {
                 let _g = self.watch.begin(SESSION_STOP);
                 let session = a.with(|mut s| s.get().core.table.push(session))?;
-                match self.guest.gasho_plugin_hooks().call_session_stopped(a, session).await {
+                match self.hooks.call_session_stopped(a, session).await {
                     Ok(n) => {
                         let _ = reply.send(Ok(n.map(|n| (n.title, n.body))));
                     }
@@ -1262,27 +1303,8 @@ impl Serve {
             }
             Req::Render { instance, view, reply } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let v = views.lock().unwrap().entry(instance.clone()).or_default().clone();
-                let made = v
-                    .get_or_try_init(|| async {
-                        let context = a.with(|mut s| s.get().core.table.push(*view))?;
-                        ui.view().call_constructor(a, instance, context).await
-                    })
-                    .await;
-                let drawn = match made {
-                    Ok(made) => ui.view().call_render(a, *made).await,
-                    Err(e) => Err(e),
-                };
-                match drawn {
-                    Ok(t) => {
-                        let _ = reply.send(Ok(t));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
-                        return Err(e);
-                    }
-                }
-                let_go(a, v).await?;
+                let r = self.ui.render(a, instance, *view).await;
+                self.answer(reply, r.map(Ok))?;
             }
             Req::Contributions {
                 place,
@@ -1291,23 +1313,8 @@ impl Serve {
                 reply,
             } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let session = match session {
-                    Some(s) => Some(a.with(|mut st| st.get().core.table.push(s))?),
-                    None => None,
-                };
-                let worktree = match worktree {
-                    Some(w) => Some(a.with(|mut st| st.get().core.table.push(w))?),
-                    None => None,
-                };
-                match ui.call_contributions(a, place, session, worktree).await {
-                    Ok(t) => {
-                        let _ = reply.send(Ok(t));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
-                        return Err(e);
-                    }
-                }
+                let r = self.ui.contributions(a, place, session, worktree).await;
+                self.answer(reply, r.map(Ok))?;
             }
             Req::Event {
                 instance,
@@ -1316,49 +1323,47 @@ impl Serve {
                 reply,
             } => {
                 let _g = self.watch.begin(HANDLE_LIMIT);
-                let screen = Screen::default();
-                let actions = screen.clone();
-                let screen = a.with(|mut s| s.get().core.table.push(screen))?;
-                let mut view = None;
-                let r = if let Some(instance) = instance {
-                    let known = views.lock().unwrap().get(&instance).cloned();
-                    let Some(made) = known.as_ref().and_then(|v| v.get().copied()) else {
-                        let _ = reply.send(Err(Fail::user(NO_VIEW)));
-                        return Ok(());
-                    };
-                    view = known;
-                    ui.view().call_handle(a, made, event, screen).await
-                } else {
-                    ui.call_contribution_event(a, place.unwrap_or_default(), event, screen)
-                        .await
+                let screen = Screen::of_event(a.with(|mut s| s.get().ctx.permissions.clone()));
+                let asked = screen.clone();
+                let r = match instance {
+                    Some(i) => self.ui.handle(a, &i, event, screen).await,
+                    None => {
+                        let place = place.unwrap_or_default();
+                        self.ui.contribution_event(a, place, event, screen).await.map(Some)
+                    }
                 };
-                match r {
-                    Ok(r) => {
-                        let _ = reply.send(r.map(|()| actions.taken()).map_err(Fail::of));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
-                        return Err(e);
-                    }
-                }
-                if let Some(v) = view {
-                    let_go(a, v).await?;
-                }
+                let r = r.map(|r| match r {
+                    Some(r) => r.map(|()| asked.taken()).map_err(Fail::of),
+                    None => Err(Fail::user(NO_VIEW)),
+                });
+                self.answer(reply, r)?;
             }
-            Req::Close { instance } => {
-                let v = views.lock().unwrap().remove(&instance);
-                if let Some(v) = v {
-                    let_go(a, v).await?;
-                }
-            }
+            Req::Close { instance } => self.ui.close(a, &instance).await?,
             Req::Changed { what, key } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                self.guest.gasho_plugin_lifecycle().call_changed(a, what, key).await?;
+                self.lifecycle.call_changed(a, what, key).await?;
             }
             Req::Stop { .. } => {}
         }
         Ok(())
     }
+}
+
+/// What a part asked of a screen, as the protocol has it; none (and a line of the log) when it is not that.
+fn screen_actions(actions: Vec<Value>) -> Option<Vec<PluginScreenAction>> {
+    serde_json::from_value(Value::Array(actions))
+        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {e}"))
+        .ok()
+}
+
+/// A tree for the Gasho server: its revision, and itself.
+pub fn tree_of(d: Drawn) -> Result<(Int, PluginAnyTree), String> {
+    let tree = if d.revision == tree_2::REVISION {
+        serde_json::from_value::<PluginTree2>(d.tree).map(PluginAnyTree::from)
+    } else {
+        serde_json::from_value::<PluginTree>(d.tree).map(PluginAnyTree::from)
+    };
+    Ok((Int(i64::from(d.revision)), tree.map_err(|e| e.to_string())?))
 }
 
 /// A view's context, from plugin.view.render's.
@@ -1387,6 +1392,7 @@ pub fn view_of(host: &dyn PartHost, v: &gasho_protocol::PluginViewContext, sessi
                 a.get("mediaType").and_then(Value::as_str).map(str::to_string),
             ))
         }),
+        drafts: v.drafts.clone().unwrap_or_default(),
         app: app_of(&v.app),
     }
 }
@@ -1557,13 +1563,13 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
             id: "ok".into(),
             app: AppInfo {
                 kind: "check".into(),
-                revision: tree::REVISION,
-                narrow: false,
+                revision: tree_2::REVISION,
                 settings: "{}".into(),
+                ..Default::default()
             },
             ..Default::default()
         };
-        let tree = plugins.render("check-0", "check".into(), view).await?;
+        let tree = plugins.render("check-0", "check".into(), view).await?.tree;
         plugins.stop_all().await;
         Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
     });

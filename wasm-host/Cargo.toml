@@ -18,7 +18,9 @@ wasmtime = { version = "51.0.2", default-features = false, features = ["addr2lin
 wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p3"] }
 
 [dev-dependencies]
+# The trees as the protocol has them.
+gasho-protocol = { path = "../protocol" }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 # Components written as text, for the tests of the limits and of the cache.
 wasmtime = { version = "51.0.2", default-features = false, features = ["wat"] }

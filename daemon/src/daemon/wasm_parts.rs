@@ -11,8 +11,9 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, PluginAnyTree, PluginTree};
+use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
 use gasho_wasm_host::core::{Message, Session, Worktree};
+use gasho_wasm_host::views::Drawn;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
@@ -165,10 +166,16 @@ impl PartHost for DaemonParts {
     }
 }
 
-fn tree_of(v: Result<Value, String>) -> (Option<PluginAnyTree>, Option<String>) {
-    match v.and_then(|v| serde_json::from_value::<PluginTree>(v).map_err(|e| e.to_string())) {
-        Ok(t) => (Some(t.into()), None),
-        Err(e) => (None, Some(e)),
+fn tree_message(request_id: String, r: Result<Drawn, String>) -> DaemonToHub {
+    let (revision, tree, error) = match r.and_then(wasm_plugins::tree_of) {
+        Ok((revision, tree)) => (Some(revision), Some(tree), None),
+        Err(e) => (None, None, Some(e)),
+    };
+    DaemonToHub::PluginViewTree {
+        error,
+        request_id,
+        revision,
+        tree,
     }
 }
 
@@ -203,18 +210,11 @@ impl Daemon {
                             w.render(&plugin, instance, view).await
                         }
                     };
-                    let ok = r.is_ok();
-                    let (tree, error) = tree_of(r);
-                    d.hub.send(DaemonToHub::PluginViewTree {
-                        error,
-                        request_id,
-                        revision: (ok && tree.is_some()).then(|| Int(i64::from(gasho_wasm_host::tree::REVISION))),
-                        tree,
-                    });
+                    d.hub.send(tree_message(request_id, r));
                 });
             }
             H::PluginViewContributions {
-                app: _,
+                app,
                 place,
                 plugin,
                 request_id,
@@ -228,17 +228,11 @@ impl Daemon {
                             let session = d.component_session(session_id.as_deref()).await;
                             let worktree =
                                 worktree.and_then(|p| d.wasm_parts().worktrees().into_iter().find(|w| w.path == p));
-                            w.contributions(&plugin, place, session, worktree).await
+                            let revision = wasm_plugins::app_of(&app).revision;
+                            w.contributions(&plugin, place, session, worktree, revision).await
                         }
                     };
-                    let ok = r.is_ok();
-                    let (tree, error) = tree_of(r);
-                    d.hub.send(DaemonToHub::PluginViewTree {
-                        error,
-                        request_id,
-                        revision: (ok && tree.is_some()).then(|| Int(i64::from(gasho_wasm_host::tree::REVISION))),
-                        tree,
-                    });
+                    d.hub.send(tree_message(request_id, r));
                 });
             }
             H::PluginViewEvent {

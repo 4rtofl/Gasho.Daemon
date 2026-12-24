@@ -12,25 +12,31 @@
 //! - `sandbox`: WASI's fence: the part's folder only, no environment, no network, stdout and stderr to the log.
 //! - `watch`: the limits: memory, and how long a part's code may run at a time.
 //! - `core`: what every store holds, and the resources that are only data (types, ui-types).
-//! - `tree`: the checks of a view's tree, and its JSON.
+//! - `tree`, `tree_2`: the checks of a view's tree and its JSON, of each revision of the parts.
+//! - `views`: a part's views and contributions, of either revision.
+//! - `screens`: what a part asks of a screen, and how much it may.
 //! - `streams`: the streams of the commands a part talks with.
 //! - `groups`: which call an import comes from (whether it may write).
-//! - `bindings`: world gasho:plugin/daemon-plugin, and gasho:plugin/hub-plugin (`bindings::hub`).
+//! - `bindings`: world gasho:plugin/daemon-plugin, gasho:plugin/hub-plugin (`bindings::hub`), and the views of the parts
+//!   built for plugin API 2.0 and 2.1 (`bindings::ui_1`).
 pub mod bindings;
 pub mod cache;
 pub mod core;
 pub mod engine;
 pub mod groups;
 pub mod sandbox;
+pub mod screens;
 pub mod streams;
 pub mod tree;
+pub mod tree_2;
+pub mod views;
 pub mod watch;
 
 // The hosts use these through this crate, at its versions.
 pub use {wasmtime, wasmtime_wasi};
 
-/// The plugin API 2 this crate's WIT is ("2.1"): a host serves this one, and plugins built for it or an older 2.x.
-pub const API: &str = "2.1";
+/// The plugin API 2 this crate's WIT is ("2.2"): a host serves this one, and plugins built for it or an older 2.x.
+pub const API: &str = "2.2";
 
 /// "2.N" as numbers.
 fn parse(v: &str) -> Option<(u32, u32)> {
@@ -60,7 +66,8 @@ mod tests {
     fn the_apis_served() {
         assert!(super::serves("2.0"));
         assert!(super::serves("2.1"));
-        assert!(!super::serves("2.2"));
+        assert!(super::serves("2.2"));
+        assert!(!super::serves("2.3"));
         assert!(!super::serves("1.31"));
         assert!(!super::serves("2"));
         assert!(!super::serves("x"));
