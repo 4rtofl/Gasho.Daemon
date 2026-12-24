@@ -63,7 +63,7 @@ struct FakeHost {
 fn said() -> Vec<Message> {
     let m = |n: u64| Message {
         id: Some(format!("m{n}")),
-        role: if n % 2 == 0 { "user" } else { "assistant" }.into(),
+        role: if n.is_multiple_of(2) { "user" } else { "assistant" }.into(),
         text: format!("発言 {n}"),
         at: Some(1000 + n),
     };
