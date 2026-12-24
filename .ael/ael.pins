@@ -10,7 +10,7 @@
         "protocol::tests::rules::null_is_a_value_in_an_optional_unknown": {
           "file": "protocol/tests/rules.rs",
           "signature_hash": "6abdf1b51f60f49ad2d3349e9dd08a52178a1704fc5e06a4c00d568d5c6803dc",
-          "body_hash": "ce5be4a8c6d37e2c9aeb06fdf5a94523d4739d19481b9e6f39b0d500f66c096a"
+          "body_hash": "e7c6ee5793d4b0a8bfa6747cd846ce1be3cb9c84f1e187eea49fe7cc0bb193cf"
         },
         "protocol::tests::rules::null_stays_apart_from_absent_in_a_nullable_field": {
           "file": "protocol/tests/rules.rs",
