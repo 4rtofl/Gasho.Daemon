@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use types::{ExecError, LogLevel, PluginError};
 
+use super::commands::Commands;
 use super::redraws::Redraws;
 use super::{PartHost, Views, WasmPlugins, data_files, gh_args, run_rules};
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
@@ -60,7 +61,6 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 const RUN_MAX_OUTPUT: usize = 8 << 20;
 /// The most a part may ask to have kept of each stream of process.run (max-output), in bytes.
 const RUN_MAX_OUTPUT_LIMIT: usize = 64 << 20;
-const KILL_AFTER: Duration = Duration::from_secs(5);
 
 /// What a part's imports work with, the same for all its calls.
 pub struct PartCtx {
@@ -75,6 +75,8 @@ pub struct PartCtx {
     pub permissions: Vec<String>,
     /// wasm.commands.
     pub commands: Vec<String>,
+    /// The commands that run, of all the parts.
+    pub running: Arc<Commands>,
     pub groups: Groups,
     /// The views it has now.
     pub views: Arc<Views>,
@@ -355,22 +357,6 @@ fn command(
     Ok(c)
 }
 
-fn signal_group(pid: Option<u32>, sig: i32) {
-    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
-        // SAFETY: kill(2) of the process group of a child of ours; it only sends a signal.
-        unsafe { libc::kill(-pid, sig) };
-    }
-}
-
-/// SIGTERM to the group, then SIGKILL after KILL_AFTER.
-fn stop_group(pid: Option<u32>) {
-    signal_group(pid, libc::SIGTERM);
-    tokio::spawn(async move {
-        tokio::time::sleep(KILL_AFTER).await;
-        signal_group(pid, libc::SIGKILL);
-    });
-}
-
 fn spawn_error(command: &str, e: &std::io::Error) -> ExecError {
     ExecError {
         not_found: e.kind() == std::io::ErrorKind::NotFound,
@@ -423,8 +409,8 @@ pub async fn run(
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| spawn_error(name, &e))?;
-    let pid = child.id();
+    // Dropped with the part while the command runs, the group is stopped.
+    let (mut child, group) = ctx.running.spawn(&mut c).map_err(|e| spawn_error(name, &e))?;
     if let (Some(mut stdin), Some(data)) = (child.stdin.take(), options.stdin) {
         tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
@@ -435,15 +421,16 @@ pub async fn run(
     let work = async {
         let ((out, over_out), (err, over_err)) = tokio::join!(read_capped(stdout, max), read_capped(stderr, max));
         if over_out || over_err {
-            stop_group(pid);
+            group.stop();
         }
         let status = child.wait().await;
+        group.ended();
         (out, err, over_out || over_err, status)
     };
     let (out, err, over, status) = match tokio::time::timeout(timeout, work).await {
         Ok(r) => r,
         Err(_) => {
-            stop_group(pid);
+            group.stop();
             return Err(ExecError {
                 killed: true,
                 ..exec_error(
@@ -493,19 +480,20 @@ impl process::Host for PartState {
             Err(e) => return Ok(Err(e)),
         };
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = match c.spawn() {
-            Ok(c) => c,
+        let (mut child, group) = match self.ctx.running.spawn(&mut c) {
+            Ok((c, g)) => (c, Arc::new(g)),
             Err(e) => return Ok(Err(spawn_error(&name, &e))),
         };
-        let pid = child.id();
         let (tx, rx) = tokio::sync::watch::channel(None);
         let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let stopped = group.clone();
         tokio::spawn(async move {
             use std::os::unix::process::ExitStatusExt as _;
             let end = match child.wait().await {
                 Ok(s) => (s.code(), s.signal()),
                 Err(_) => (None, None),
             };
+            group.ended();
             let _ = tx.send(Some(end));
         });
         let handle = Child {
@@ -513,7 +501,7 @@ impl process::Host for PartState {
             stdout,
             stderr,
             exit: rx,
-            kill: Arc::new(move || stop_group(pid)),
+            kill: Arc::new(move || stopped.stop()),
         };
         Ok(Ok(self.core.table.push(handle)?))
     }
