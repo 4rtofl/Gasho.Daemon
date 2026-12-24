@@ -197,6 +197,11 @@ fn a_views_context_is_what_the_screen_says() {
         claude: String::new(),
         asked: Arc::default(),
         stopped: Arc::default(),
+        sessions: Mutex::default(),
+        launched: Mutex::default(),
+        removed: Mutex::default(),
+        answer: Mutex::default(),
+        in_use: Mutex::default(),
     };
     let of = |app: Value| {
         let v = json!({"slot": "page", "id": "x", "drafts": ["k"], "app": app});
