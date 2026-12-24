@@ -270,6 +270,7 @@ fn part_json(part: &Part) -> Value {
                 ("side", s.side.into()),
                 ("sideFirst", s.side_first.into()),
                 ("sideWidth", opt(&s.side_width)),
+                ("mainWidth", opt(&s.main_width)),
                 (
                     "narrow",
                     match s.narrow {
@@ -510,6 +511,7 @@ fn part_json(part: &Part) -> Value {
             obj(vec![
                 ("summary", d.summary.clone().into()),
                 ("icon", some(&d.icon, icon)),
+                ("image", opt(&d.image)),
                 ("trailing", json!(d.trailing)),
                 ("open", d.open.into()),
                 ("onToggle", opt(&d.on_toggle)),
@@ -643,6 +645,8 @@ fn part_json(part: &Part) -> Value {
                             ("title", c.title.clone().into()),
                             ("icon", some(&c.icon, icon)),
                             ("hint", opt(&c.hint)),
+                            ("count", opt(&c.count)),
+                            ("width", opt(&c.width)),
                             ("trailing", json!(c.trailing)),
                             ("cards", json!(c.cards)),
                         ])

@@ -165,6 +165,7 @@ fn holders(at: u32) -> Vec<(&'static str, Part)> {
             side,
             side_first: true,
             side_width: Some(240),
+            main_width: Some(480),
             narrow: SplitNarrow::SideAbove,
         })
     };
@@ -200,6 +201,7 @@ fn holders(at: u32) -> Vec<(&'static str, Part)> {
         Part::Disclosure(Disclosure {
             summary: s("summary"),
             icon: an_icon(),
+            image: o("https://example.com/a.png"),
             trailing,
             open: true,
             on_toggle: o("toggle"),
@@ -255,6 +257,8 @@ fn holders(at: u32) -> Vec<(&'static str, Part)> {
                 title: s("Todo"),
                 icon: an_icon(),
                 hint: o("hint"),
+                count: Some(12),
+                width: Some(280),
                 trailing,
                 cards,
             }],
@@ -539,6 +543,7 @@ fn all_parts() -> Tree {
             side: 1,
             side_first: false,
             side_width: Some(1),
+            main_width: None,
             narrow,
         }));
     }

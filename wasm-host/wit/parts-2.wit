@@ -243,6 +243,9 @@ interface parts-2 {
     large,
   }
 
+  /// Across the direction of a stack. In a column it is for what is as wide as its words (a text, a badge, a button, a
+  /// time): a part that is a place of its own (a section, a split, a card, a table, rows, a form, a field, tabs, a code
+  /// block, …) is as wide as the column anyway, and nothing is wider than the column.
   enum align {
     start,
     center,
@@ -279,6 +282,9 @@ interface parts-2 {
     side-first: bool,
     /// In pixels; the app's own width when absent.
     side-width: option<u32>,
+    /// The least width of the main part, in pixels: with less beside its side, the place is narrow. The app's own when
+    /// absent.
+    main-width: option<u32>,
     narrow: split-narrow,
   }
 
@@ -537,8 +543,9 @@ interface parts-2 {
     /// it was. Esc and a press outside send them.
     on-pick: string,
     /// Sent to `handle` with what is typed in the search box (a text), when the person stops typing for a moment: the
-    /// plugin gives the options found. Until it did (`handle` took what is typed now, and the picker is not busy), Enter
-    /// picks none. Without on-search, the app looks for the text in the labels and hints, and Enter picks the first.
+    /// plugin gives the options found. Until it did (`handle` took what is typed now without an error, and the picker
+    /// is not busy), Enter picks none. Nothing is sent once the list closed. Without on-search, the app looks for the
+    /// text in the labels and hints, and Enter picks the first.
     on-search: option<string>,
     /// Sent to `handle` when the list opens (none), for options that are read only then.
     on-open: option<string>,
@@ -581,7 +588,9 @@ interface parts-2 {
 
   record tabs {
     tabs: list<tab>,
-    /// The tab shown first. The app switches tabs by itself.
+    /// The tab shown first. The app switches tabs by itself, at once, also while on-change is on its way: once that is
+    /// done, it tells the last one picked. A `selected` that only comes back from what was told does not undo what the
+    /// person picked since.
     selected: string,
     /// Sent to `handle` with the tab's id (a text) when the person picks another one.
     on-change: option<string>,
@@ -590,8 +599,11 @@ interface parts-2 {
   record disclosure {
     summary: string,
     icon: option<icon>,
+    /// A small round picture before the summary (what `image.src` takes).
+    image: option<string>,
     /// What shows at the end of the summary, also when it is closed.
     trailing: list<node-id>,
+    /// Whether it is open at first. The app opens and closes it by itself, as it switches `tabs`.
     open: bool,
     /// Sent to `handle` when the person opens or closes it (a flag: whether it is open now).
     on-toggle: option<string>,
@@ -681,10 +693,11 @@ interface parts-2 {
     /// Ready to type in when it appears.
     autofocus: bool,
     /// Kept on the person's device until its form is sent without an error (also when the view is gone before `handle`
-    /// answers): also when the app is closed. It belongs to the plugin, the id of the view, the session or the worktree the
-    /// view is of, and the node's key: not to the view's params, so where those say what is written about (an issue), the
-    /// key says it too. view-context.drafts tells which there are. Such a draft shows in place of `value`, until a render
-    /// gives another `value` than the one before it did (to put the same text in once more, give the node another key).
+    /// answers): also when the app is closed. It belongs to the plugin, the id of the view, the session or the worktree
+    /// the view is of, and the node's key, which no other such field of the view may have: not to the view's params, so
+    /// where those say what is written about (an issue), the key says it too. view-context.drafts tells which there
+    /// are. Such a draft shows in place of `value`, until a render gives another `value` than the one before it did (to
+    /// put the same text in once more, give the node another key).
     keep-draft: bool,
     /// Sent to `handle` with its text when the person stops typing for a moment, and when they leave the field or the
     /// view before that.
@@ -771,6 +784,10 @@ interface parts-2 {
     icon: option<icon>,
     /// What the column is for, shown when its title is pointed at.
     hint: option<string>,
+    /// The number after its title, when it is not that of its `cards`: some are folded away, or it has a row that is none.
+    count: option<u32>,
+    /// How wide it is until the person changes it, in pixels; the app's own width when absent.
+    width: option<u32>,
     /// At the end of its title, after the number of its cards: a menu, a button.
     trailing: list<node-id>,
     /// Its cards, in order: nodes of any part, each with a key. A `card` has its own frame; the app draws one around any
