@@ -15,12 +15,14 @@ use gasho_protocol::{
 };
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, Session, ViewContext};
-use gasho_wasm_host::watch::{MEMORY_EXCEEDED, TIMED_OUT};
+use gasho_wasm_host::watch::{COPIED_TOO_MUCH, MEMORY_EXCEEDED, TIMED_OUT};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 
+use super::imports::GIVEN_TOO_MUCH;
+use super::redraws::GATHER;
 use super::*;
 use crate::plugin_host::testing::fake_gh;
 
@@ -319,6 +321,15 @@ impl H {
         said.as_str().unwrap().to_string()
     }
 
+    /// The messages of ui-host sent until none has come for a while.
+    async fn redraws(&mut self) -> Vec<Value> {
+        let mut seen = Vec::new();
+        while let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(500), self.sent.recv()).await {
+            seen.push(serde_json::to_value(m).unwrap());
+        }
+        seen
+    }
+
     fn view(&self, id: &str) -> ViewContext {
         ViewContext {
             slot: "session-panel".into(),
@@ -420,12 +431,12 @@ async fn methods_get_the_caller_and_github_writes_only_in_write_methods() {
         r,
         json!({"params": {"a": 1}, "caller": "app", "kind": "read", "session": null})
     );
-    let args = json!({"args": ["issue", "edit", "1"], "repo": "o/r"});
+    let args = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r"});
     let r = h.call("probe", "gh-write", args.clone(), false).await.unwrap();
     assert_eq!(r["error"], READ_ONLY);
     assert_eq!(r["forPerson"], true);
     let r = h.call("probe", "gh-write", args, true).await.unwrap();
-    assert_eq!(r["stdout"], "issue edit 1 ");
+    assert_eq!(r["stdout"], "issue pin 1 --repo o/r ");
     let r = h.call("probe", "fail", json!({}), false).await.unwrap_err();
     assert_eq!(r, Fail::user("probe: failed"));
 }
@@ -558,6 +569,185 @@ async fn process_runs_only_the_commands_named_with_the_permission() {
         (r["stdout"].clone(), r["code"].clone()),
         (json!("from spawn\n"), json!(0))
     );
+}
+
+/// gh of `h`, which writes what it is run with to a file (and the text of `--body-file`); what it wrote so far.
+fn watched_gh(h: &H) -> impl Fn() -> String {
+    let ran = h.dir.path().join("gh-ran");
+    crate::util::write_program(
+        &h.dir.path().join("gh"),
+        &format!(
+            "#!/bin/sh\nran='{}'\necho \"$1 $2 $3\" >>\"$ran\"\nfor a; do case $a in --body-file=*) cat \"${{a#*=}}\"              >>\"$ran\";; esac; done\n",
+            ran.display()
+        ),
+    );
+    move || std::fs::read_to_string(&ran).unwrap_or_default()
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 1〜5: what may not be asked of gh does not start it, and says why for the person;
+// what may starts it. Which arguments: gh_args/tests.rs.
+#[tokio::test(flavor = "multi_thread")]
+async fn gh_is_not_started_with_arguments_that_are_not_allowed() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let ran = watched_gh(&h);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let mutation = "query=mutation { addStar(input: {}) { clientMutationId } }";
+    for (method, args) in [
+        ("gh-read", json!(["auth", "token"])),
+        ("gh-read", json!(["pr", "list", "--repo", "o/r", "--web"])),
+        ("gh-read", json!(["issue", "close", "1", "--repo", "o/r"])),
+        ("gh-read", json!(["api", "repos/o/r/labels", "-f", "name=x"])),
+        ("gh-read", json!(["api", "graphql", "-f", mutation])),
+        ("gh-read", json!(["api", "https://example.com/x"])),
+        ("gh-read", json!(["pr", "list", "--repo", "example.com/o/r"])),
+        ("gh-read", json!(["api", "repos/o/r/hooks"])),
+        ("gh-write", json!(["repo", "delete", "o/r"])),
+        ("gh-write", json!(["issue", "pin", "1", "--repo", "o/other"])),
+        ("gh-write", json!(["api", "--method", "DELETE", "repos/o/r"])),
+        ("gh-write", json!(["pr", "merge", "1", "--repo", "o/r", "--admin"])),
+        (
+            "gh-write",
+            json!(["pr", "comment", "1", "--repo", "o/r", "--body-file=/etc/passwd"]),
+        ),
+    ] {
+        let params = json!({"args": args, "repo": "o/r"});
+        let r = h.call("probe", method, params, true).await.unwrap();
+        let why = r["error"].as_str().unwrap_or_default();
+        assert!(why.starts_with("このプラグインは、gh "), "{args}: {r}");
+        assert_eq!(
+            (&r["forPerson"], &r["exitCode"]),
+            (&json!(true), &json!(null)),
+            "{args}"
+        );
+    }
+    assert_eq!(ran(), "");
+    let ask = json!({"args": ["api", "graphql", "-f", "query={ viewer { login } }"]});
+    let r = h.call("probe", "gh-read", ask, false).await.unwrap();
+    assert_eq!(r["error"], json!(null), "{r}");
+    assert_eq!(ran(), "api graphql -f\n");
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 6: a text in a file of the data-dir reaches gh.
+#[tokio::test(flavor = "multi_thread")]
+async fn gh_reads_a_text_the_part_wrote_to_its_data_dir() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let ran = watched_gh(&h);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let file = h.dir.path().join("data/probe/body.md").to_string_lossy().into_owned();
+    let params = json!({"path": file, "text": "本文"});
+    assert_eq!(h.call("probe", "write", params, false).await.unwrap()["text"], "本文");
+    let args = json!(["pr", "comment", "12", "--repo", "o/r", format!("--body-file={file}")]);
+    let params = json!({"args": args, "repo": "o/r"});
+    let r = h.call("probe", "gh-write", params, true).await.unwrap();
+    assert_eq!(r["error"], json!(null), "{r}");
+    assert_eq!(ran(), "pr comment 12\n本文");
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 7: a variable that is not on the list starts nothing; one that is reaches it.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_gives_only_the_variables_of_the_list() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["sh"])]);
+    h.running("probe").await;
+    let made = h.dir.path().join("made");
+    let ask = |script: &str, env: Value| json!({"command": "sh", "args": ["-c", script], "env": env});
+    for name in ["PATH", "GIT_SSH_COMMAND", "PROBE"] {
+        let params = ask(
+            &format!("touch '{}'", made.display()),
+            json!({"LANG": "C", name: "/tmp"}),
+        );
+        for method in ["run", "spawn"] {
+            let r = h.call("probe", method, params.clone(), false).await.unwrap();
+            assert!(r["error"].as_str().unwrap().ends_with(name), "{method} {name}: {r}");
+            assert_eq!(r["forPerson"], true);
+        }
+    }
+    assert!(!made.exists());
+    let params = ask("echo $NO_COLOR $LC_ALL", json!({"NO_COLOR": "1", "LC_ALL": "C"}));
+    for method in ["run", "spawn"] {
+        let r = h.call("probe", method, params.clone(), false).await.unwrap();
+        assert_eq!(r["stdout"], "1 C\n", "{method}: {r}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 8: a file of the data-dir named as a command is not what runs, and a command that is
+// nowhere on PATH is not found. PATH's relative folders: run_rules.rs.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_runs_the_program_on_path_and_not_one_of_the_data_dir() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let commands = ["echo", "gasho-no-such-command", "sh"];
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &commands)]);
+    h.running("probe").await;
+    let data = h.dir.path().join("data/probe");
+    for name in &commands[..2] {
+        crate::util::write_program(&data.join(name), "#!/bin/sh\nprintf 'of the data-dir'\n");
+    }
+    assert_eq!(h.run("echo", &["hi"]).await, "hi\n");
+    // The programs it runs in turn look in the same folders.
+    let path = run_rules::absolute_path(std::env::var_os("PATH").as_deref()).unwrap();
+    assert_eq!(
+        h.run("sh", &["-c", "echo \"$PATH\""]).await,
+        format!("{}\n", path.to_string_lossy())
+    );
+    let params = json!({"command": commands[1], "args": []});
+    for method in ["run", "spawn"] {
+        let r = h.call("probe", method, params.clone(), false).await.unwrap();
+        assert_eq!(r["notFound"], true, "{method}: {r}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 9・10: a folder is where its path leads. In the data-dir the command runs there;
+// outside, by ".." or a symbolic link, nothing starts. What was allowed stays so: a folder Gasho offers, with what is
+// in it, and a session's (/tmp, a symbolic link on macOS).
+#[tokio::test(flavor = "multi_thread")]
+async fn process_runs_in_the_folder_a_path_leads_to_when_it_is_allowed() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["pwd"])]);
+    h.running("probe").await;
+    let top = std::fs::canonicalize(h.dir.path()).unwrap();
+    let data = top.join("data/probe");
+    for d in ["data/probe/work", "folder/inner", "outside"] {
+        std::fs::create_dir_all(top.join(d)).unwrap();
+    }
+    std::os::unix::fs::symlink(top.join("outside"), data.join("link")).unwrap();
+    std::os::unix::fs::symlink(data.join("work"), data.join("to-work")).unwrap();
+    // As the part writes them: from host.data-dir, which may itself go through a symbolic link.
+    let given = h.dir.path().join("data/probe");
+    let work = data.join("work");
+    for (cwd, runs_in) in [
+        (given.join("work"), &work),
+        (given.join("work/../work"), &work),
+        (given.join("to-work"), &work),
+        (h.dir.path().join("folder/inner"), &top.join("folder/inner")),
+        ("/tmp".into(), &std::fs::canonicalize("/tmp").unwrap()),
+    ] {
+        for method in ["run", "spawn"] {
+            let params = json!({"command": "pwd", "args": ["-P"], "cwd": cwd});
+            let r = h.call("probe", method, params, false).await.unwrap();
+            assert_eq!(r["stdout"], format!("{}\n", runs_in.display()), "{method} {cwd:?}: {r}");
+        }
+    }
+    for cwd in [
+        given.join("../../outside"),
+        given.join("link"),
+        given.join("link/."),
+        given.join("none"),
+        given.join(".."),
+        "work".into(),
+    ] {
+        for method in ["run", "spawn"] {
+            let params = json!({"command": "pwd", "args": [], "cwd": cwd});
+            let r = h.call("probe", method, params, false).await.unwrap();
+            assert_eq!(r["error"], BAD_CWD, "{method} {cwd:?}: {r}");
+        }
+    }
 }
 
 // 完了の条件 7: a render that never ends, and a method, are stopped by the epoch with an error of time; gasho-daemon
@@ -740,14 +930,12 @@ async fn ui_host_refresh_and_invalidate_are_sent_to_the_gasho_server() {
     let mut h = harness(bytes);
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     h.running("probe").await;
+    h.plugins.render("probe", "v9".into(), h.view("ok")).await.unwrap();
     h.call("probe", "refresh", json!({}), false).await.unwrap();
     h.call("probe", "invalidate", json!({"instance": "v9"}), false)
         .await
         .unwrap();
-    let mut seen = Vec::new();
-    while let Ok(m) = h.sent.try_recv() {
-        seen.push(serde_json::to_value(m).unwrap());
-    }
+    let seen = h.redraws().await;
     assert!(
         seen.contains(&json!({"type": "plugin.view.refresh", "plugin": "probe"})),
         "{seen:?}"
@@ -755,6 +943,188 @@ async fn ui_host_refresh_and_invalidate_are_sent_to_the_gasho_server() {
     assert!(
         seen.contains(&json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "v9"})),
         "{seen:?}"
+    );
+}
+
+// 4rtofl/Gasho.Daemon#456, 4: asked again and again, each view of the part is told of once at a time (redraws.rs), and a
+// view the part does not have, never; what is asked after that is told again.
+#[tokio::test(flavor = "multi_thread")]
+async fn views_invalidated_again_and_again_are_told_of_once_each_at_a_time() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    for v in ["v1", "v2"] {
+        h.plugins.render("probe", v.into(), h.view("ok")).await.unwrap();
+    }
+    let at = Instant::now();
+    let params = json!({"instances": ["v1", "v2", "not-one"], "times": 200});
+    h.call("probe", "redraw", params, false).await.unwrap();
+    // As many times as the views were gathered: once, unless this machine is slow.
+    let most = 1 + usize::try_from(at.elapsed().as_millis() / GATHER.as_millis()).unwrap();
+    let seen = h.redraws().await;
+    let told = |i: &str| seen.iter().filter(|m| m["instance"] == i).count();
+    for v in ["v1", "v2"] {
+        assert!((1..=most).contains(&told(v)), "{v}, {most}: {seen:?}");
+    }
+    assert_eq!(told("not-one"), 0);
+    let refreshed = seen.iter().filter(|m| m["type"] == "plugin.view.refresh").count();
+    assert!((1..=most).contains(&refreshed), "{most}: {seen:?}");
+
+    h.call("probe", "invalidate", json!({"instance": "v2"}), false)
+        .await
+        .unwrap();
+    let again = json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "v2"});
+    assert_eq!(h.redraws().await, [again]);
+
+    // A view that was closed is the part's no more.
+    h.plugins.close("probe", "v1".into());
+    h.answers("dropped", json!(["v1"])).await;
+    h.call("probe", "invalidate", json!({"instance": "v1"}), false)
+        .await
+        .unwrap();
+    assert!(h.redraws().await.is_empty());
+}
+
+/// The PluginRunner that answers the Gasho server with the parts of `h`, its messages written by hub_client.rs.
+fn runner(h: &H) -> (Arc<crate::plugins::PluginRunner>, mpsc::UnboundedReceiver<String>) {
+    let (hub, out) = crate::hub_client::connected();
+    let runner = crate::plugins::PluginRunner::new(crate::plugins::PluginOptions {
+        cache_dir: h.dir.path().join("js-cache"),
+        data_dir: h.dir.path().join("data"),
+        machine: MachineWire {
+            id: "m1".into(),
+            name: "test".into(),
+        },
+        send: Arc::new(move |m| hub.send(m)),
+        session: Arc::new(|_| Box::pin(async { None })),
+        folders: Arc::new(Vec::new),
+        github: Arc::new(GitHubProxy::new(fake_gh(h.dir.path()))),
+        run: crate::plugin_host::testing::no_runs(),
+        enabled: true,
+        wasm: Some(h.plugins.clone()),
+    });
+    (runner, out)
+}
+
+// 4rtofl/Gasho.Daemon#456, 1: an answer the Gasho server would close the connection for goes as an error, and the part
+// goes on. (That the connection stays: hub_client.rs.)
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_too_large_for_the_gasho_server_is_an_error() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (runner, mut out) = runner(&h);
+    runner.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let mut ask = async |mb: u64| {
+        let params = Some(json!({"mb": mb}));
+        runner
+            .request(
+                "r1".into(),
+                "probe".into(),
+                None,
+                "big".into(),
+                params,
+                60_000,
+                false,
+                "app",
+            )
+            .await;
+        loop {
+            let m: Value = serde_json::from_str(&out.recv().await.unwrap()).unwrap();
+            if m["type"] == "plugin.response" {
+                return m;
+            }
+        }
+    };
+    assert_eq!(
+        ask(17).await,
+        json!({"type": "plugin.response", "requestId": "r1", "error": crate::hub_client::ANSWER_TOO_LARGE})
+    );
+    assert_eq!(ask(14).await["result"].as_str().map(str::len), Some(14 << 20));
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Running);
+}
+
+// 4rtofl/Gasho.Daemon#456, 3
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_value_of_more_than_64_kb_is_an_error_and_is_not_sent() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    // As JSON, with its quotes.
+    let of = |bytes: usize| json!({"key": "k", "value": "x".repeat(bytes - 2)});
+    let r = h.call("probe", "shared-set", of((64 << 10) + 1), false).await.unwrap();
+    assert_eq!(r, json!({"user": "値が大きすぎます（64KB まで）。"}));
+    let plugins = h.plugins.clone();
+    let set = tokio::spawn(async move {
+        plugins
+            .request(
+                "probe",
+                None,
+                "shared-set".into(),
+                Some(of(64 << 10)),
+                Duration::from_secs(15),
+                false,
+                "app",
+            )
+            .await
+    });
+    // The first one sent is of the value that is not too large.
+    let Some(DaemonToHub::PluginSharedSet { request_id, value, .. }) = h.sent.recv().await else {
+        panic!("not a plugin.shared.set");
+    };
+    assert_eq!(value.as_str().map(str::len), Some((64 << 10) - 2));
+    h.plugins.shared_result(&request_id, None);
+    assert_eq!(set.await.unwrap().unwrap(), Some(json!({})));
+}
+
+// 4rtofl/Gasho.Daemon#456, 6: what a part gives the host in one call has a limit: an error past it, and every part goes
+// on; past the most the host copies at all, the part stops, with why, and the others go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_given_to_the_host_in_one_call_has_a_limit() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![
+        entry("probe", &h.sha, &["process"], &["claude"]),
+        entry("other", &h.sha, &[], &[]),
+    ]);
+    h.running("probe").await;
+    h.running("other").await;
+    let large = "x".repeat(5 << 20);
+    for (method, params) in [
+        ("gh-read", json!({"args": [large]})),
+        ("run", json!({"command": "claude", "args": [], "stdin": large})),
+        ("run", json!({"command": "claude", "args": [large]})),
+        ("spawn", json!({"command": "claude", "args": [large]})),
+        ("hub", json!({"method": "x", "params": {"a": large}})),
+        ("shared-set", json!({"key": large, "value": 1})),
+    ] {
+        let r = h.call("probe", method, params, false).await.unwrap();
+        let said = r.get("error").or(r.get("user"));
+        assert_eq!(said, Some(&json!(GIVEN_TOO_MUCH)), "{method}");
+    }
+    let r = h
+        .call("probe", "gh-write", json!({"args": [large], "repo": "o/r"}), true)
+        .await;
+    assert_eq!(r.unwrap()["error"], GIVEN_TOO_MUCH);
+    assert!(h.sent.try_recv().is_err());
+    // What the plugins give is let through: 1 MB to a command's stdin.
+    let stdin = "x".repeat(1 << 20);
+    let r = h
+        .call("probe", "run", json!({"command": "claude", "stdin": stdin}), false)
+        .await
+        .unwrap();
+    assert!(r["stdout"].as_str().unwrap().contains(&stdin), "{:?}", r["error"]);
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Running);
+
+    let e = h.call("probe", "big", json!({"mb": 70}), false).await.unwrap_err();
+    assert_eq!(e, Fail::user(COPIED_TOO_MUCH));
+    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    assert_eq!(h.state("probe").1.as_deref(), Some(COPIED_TOO_MUCH));
+    assert_eq!(
+        h.call("other", "echo", json!({}), false).await.unwrap()["caller"],
+        "app"
     );
 }
 
@@ -1105,6 +1475,58 @@ async fn the_version_before_answers_until_the_new_one_is_ready_and_ends_the_call
         taken.await.unwrap(),
         Ok(Some(json!({"version": h.sha, "stopped": true})))
     );
+}
+
+// What a command may be (4rtofl/Gasho.Daemon#455) and how much may be given (#456) hold as well for the calls that waited
+// for the part, and for those the version before goes on with once it is replaced.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rules_and_the_limits_hold_for_the_calls_that_waited_and_for_those_a_replaced_part_goes_on_with() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let refused = [
+        (json!({"command": "sh", "args": []}), NOT_A_COMMAND),
+        (json!({"command": "claude", "args": [], "cwd": "/"}), BAD_CWD),
+        (
+            json!({"command": "claude", "args": [], "env": {"LD_PRELOAD": "x"}}),
+            "コマンドに渡せる環境変数は、",
+        ),
+        (
+            json!({"command": "claude", "args": [], "stdin": "x".repeat(5 << 20)}),
+            GIVEN_TOO_MUCH,
+        ),
+    ];
+    let said = |r: Result<Option<Value>, Fail>| r.unwrap().unwrap()["error"].as_str().unwrap().to_string();
+    h.plugins
+        .update(vec![entry("probe", &h.sha, &["process"], &["claude"])]);
+    let waited: Vec<_> = refused.iter().map(|(p, _)| h.calling("run", p.clone())).collect();
+    crate::plugin_host::testing::until(|| h.waiting("probe") == refused.len()).await;
+    h.gate.add_permits(1);
+    for (call, (_, why)) in waited.into_iter().zip(&refused) {
+        let said = said(call.await.unwrap());
+        assert!(said.starts_with(why), "{said}");
+    }
+
+    h.running("probe").await;
+    let go = h.dir.path().join("data/probe/go");
+    let then = |params: &Value| {
+        let then = json!({"method": "run", "params": params});
+        h.calling("wait-file", json!({"path": go, "then": then}))
+    };
+    let taken: Vec<_> = refused.iter().map(|(p, _)| then(p)).collect();
+    let runs = then(&json!({"command": "claude", "args": ["-p"], "stdin": "q"}));
+    h.answers("waiting-calls", json!(refused.len() + 1)).await;
+    // The new version may run sh, and not claude: what the one before may run is its own.
+    h.other_gate.add_permits(1);
+    h.plugins.update(vec![entry("probe", &h.next, &["process"], &["sh"])]);
+    h.running("probe").await;
+    assert_eq!(h.version().await, h.next);
+    std::fs::write(&go, "").unwrap();
+    for (call, (_, why)) in taken.into_iter().zip(&refused) {
+        let said = said(call.await.unwrap());
+        assert!(said.starts_with(why), "{said}");
+    }
+    let ran = runs.await.unwrap().unwrap().unwrap();
+    assert!(ran["stdout"].as_str().unwrap().contains("args=-p stdin=q"), "{ran}");
 }
 
 // 完了の条件 5: the views the part before had drawn are drawn again. The Gasho server asks for it when the SHA-256

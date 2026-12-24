@@ -13,7 +13,11 @@
 // takes the calls once it is; the one before ends when the calls it took have. Calls come as plugin.request
 // (methods.call, with the caller "app"), as the hook of a session that stopped (hooks.session-stopped), and as the
 // views' messages (plugin.view.*: ui).
+mod data_files;
+mod gh_args;
 mod imports;
+mod redraws;
+mod run_rules;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,7 +42,9 @@ use gasho_wasm_host::groups::Groups;
 use gasho_wasm_host::tree;
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, ResourceAny, TypedFunc};
 use gasho_wasm_host::wasmtime::{self, Store};
-use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
+use gasho_wasm_host::watch::{
+    COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
+};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::{OnceCell, mpsc, oneshot};
@@ -50,6 +56,7 @@ use crate::plugins::NO_ANSWER;
 #[cfg(test)]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
 use imports::{PartCtx, PartState};
+use redraws::Redraws;
 
 /// A part that ends this many times within the window is not started again (until it is changed).
 const MAX_CRASHES: usize = 5;
@@ -730,6 +737,7 @@ impl WasmPlugins {
             commands: version.commands.clone(),
             groups: Groups::new(),
             views: Arc::default(),
+            redraws: Redraws::new(entry.id.clone(), self.opts.send.clone()),
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
             send: self.opts.send.clone(),
@@ -1235,8 +1243,8 @@ fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::In
         .map_err(|e| format!("methods.call の形が違います：{e:#}"))
 }
 
-/// The views a part has drawn, by instance: empty while the first render makes one. The list and each call into a view
-/// hold it, and the last to let go of it drops its resource (`let_go`).
+/// The views a part has drawn, by instance: empty while the first render makes one. ui-host.invalidate takes only these
+/// (imports.rs). The list and each call into a view hold it, and the last to let go of it drops its resource (`let_go`).
 type Views = Mutex<HashMap<String, Arc<OnceCell<ResourceAny>>>>;
 
 /// Lets go of a view that was closed, or whose call has ended. Its resource cannot be dropped while a call into it is
@@ -1265,6 +1273,8 @@ impl Serve {
             MEMORY_EXCEEDED.into()
         } else if self.watch.cut() {
             TIMED_OUT.into()
+        } else if copied_too_much(e) {
+            COPIED_TOO_MUCH.into()
         } else {
             format!("{e:#}")
         }

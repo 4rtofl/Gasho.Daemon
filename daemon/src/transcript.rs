@@ -1555,7 +1555,8 @@ pub fn append_batches(entries: Vec<TranscriptEntry>, max: Option<usize>) -> Vec<
     out
 }
 
-/// Where Claude Code keeps a session's transcript, in any folder of ~/.claude/projects (findTranscript).
+/// Where Claude Code keeps a session's transcript, in any folder of ~/.claude/projects (findTranscript). A link to it
+/// is given only when there is no other: a copy of the session that is asked has one, for a while (ask_copy/claude.rs).
 pub async fn find_transcript(claude_dir: &Path, session_id: &str) -> Option<PathBuf> {
     let projects = claude_dir.join("projects");
     let mut rd = tokio::fs::read_dir(&projects).await.ok()?;
@@ -1565,13 +1566,18 @@ pub async fn find_transcript(claude_dir: &Path, session_id: &str) -> Option<Path
             dirs.push(d.path());
         }
     }
+    let mut link = None;
     for d in dirs {
         let file = d.join(format!("{session_id}.jsonl"));
-        if tokio::fs::metadata(&file).await.is_ok() {
+        if tokio::fs::metadata(&file).await.is_err() {
+            continue;
+        }
+        if !tokio::fs::symlink_metadata(&file).await.is_ok_and(|m| m.is_symlink()) {
             return Some(file);
         }
+        link.get_or_insert(file);
     }
-    None
+    link
 }
 
 #[cfg(test)]
