@@ -15,12 +15,14 @@ use gasho_protocol::{
 };
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, Session, ViewContext};
-use gasho_wasm_host::watch::{MEMORY_EXCEEDED, TIMED_OUT};
+use gasho_wasm_host::watch::{COPIED_TOO_MUCH, MEMORY_EXCEEDED, TIMED_OUT};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 
+use super::imports::GIVEN_TOO_MUCH;
+use super::redraws::GATHER;
 use super::*;
 use crate::plugin_host::testing::fake_gh;
 
@@ -273,6 +275,15 @@ impl H {
         let r = self.call("probe", "run", params, false).await.unwrap();
         let said = r.get("error").unwrap_or(&r["stdout"]);
         said.as_str().unwrap().to_string()
+    }
+
+    /// The messages of ui-host sent until none has come for a while.
+    async fn redraws(&mut self) -> Vec<Value> {
+        let mut seen = Vec::new();
+        while let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(500), self.sent.recv()).await {
+            seen.push(serde_json::to_value(m).unwrap());
+        }
+        seen
     }
 
     fn view(&self, id: &str) -> ViewContext {
@@ -875,14 +886,12 @@ async fn ui_host_refresh_and_invalidate_are_sent_to_the_gasho_server() {
     let mut h = harness(bytes);
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     h.running("probe").await;
+    h.plugins.render("probe", "v9".into(), h.view("ok")).await.unwrap();
     h.call("probe", "refresh", json!({}), false).await.unwrap();
     h.call("probe", "invalidate", json!({"instance": "v9"}), false)
         .await
         .unwrap();
-    let mut seen = Vec::new();
-    while let Ok(m) = h.sent.try_recv() {
-        seen.push(serde_json::to_value(m).unwrap());
-    }
+    let seen = h.redraws().await;
     assert!(
         seen.contains(&json!({"type": "plugin.view.refresh", "plugin": "probe"})),
         "{seen:?}"
@@ -890,6 +899,188 @@ async fn ui_host_refresh_and_invalidate_are_sent_to_the_gasho_server() {
     assert!(
         seen.contains(&json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "v9"})),
         "{seen:?}"
+    );
+}
+
+// 4rtofl/Gasho.Daemon#456, 4: asked again and again, each view of the part is told of once at a time (redraws.rs), and a
+// view the part does not have, never; what is asked after that is told again.
+#[tokio::test(flavor = "multi_thread")]
+async fn views_invalidated_again_and_again_are_told_of_once_each_at_a_time() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    for v in ["v1", "v2"] {
+        h.plugins.render("probe", v.into(), h.view("ok")).await.unwrap();
+    }
+    let at = Instant::now();
+    let params = json!({"instances": ["v1", "v2", "not-one"], "times": 200});
+    h.call("probe", "redraw", params, false).await.unwrap();
+    // As many times as the views were gathered: once, unless this machine is slow.
+    let most = 1 + usize::try_from(at.elapsed().as_millis() / GATHER.as_millis()).unwrap();
+    let seen = h.redraws().await;
+    let told = |i: &str| seen.iter().filter(|m| m["instance"] == i).count();
+    for v in ["v1", "v2"] {
+        assert!((1..=most).contains(&told(v)), "{v}, {most}: {seen:?}");
+    }
+    assert_eq!(told("not-one"), 0);
+    let refreshed = seen.iter().filter(|m| m["type"] == "plugin.view.refresh").count();
+    assert!((1..=most).contains(&refreshed), "{most}: {seen:?}");
+
+    h.call("probe", "invalidate", json!({"instance": "v2"}), false)
+        .await
+        .unwrap();
+    let again = json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "v2"});
+    assert_eq!(h.redraws().await, [again]);
+
+    // A view that was closed is the part's no more.
+    h.plugins.close("probe", "v1".into());
+    h.answers("dropped", json!(["v1"])).await;
+    h.call("probe", "invalidate", json!({"instance": "v1"}), false)
+        .await
+        .unwrap();
+    assert!(h.redraws().await.is_empty());
+}
+
+/// The PluginRunner that answers the Gasho server with the parts of `h`, its messages written by hub_client.rs.
+fn runner(h: &H) -> (Arc<crate::plugins::PluginRunner>, mpsc::UnboundedReceiver<String>) {
+    let (hub, out) = crate::hub_client::connected();
+    let runner = crate::plugins::PluginRunner::new(crate::plugins::PluginOptions {
+        cache_dir: h.dir.path().join("js-cache"),
+        data_dir: h.dir.path().join("data"),
+        machine: MachineWire {
+            id: "m1".into(),
+            name: "test".into(),
+        },
+        send: Arc::new(move |m| hub.send(m)),
+        session: Arc::new(|_| Box::pin(async { None })),
+        folders: Arc::new(Vec::new),
+        github: Arc::new(GitHubProxy::new(fake_gh(h.dir.path()))),
+        run: crate::plugin_host::testing::no_runs(),
+        enabled: true,
+        wasm: Some(h.plugins.clone()),
+    });
+    (runner, out)
+}
+
+// 4rtofl/Gasho.Daemon#456, 1: an answer the Gasho server would close the connection for goes as an error, and the part
+// goes on. (That the connection stays: hub_client.rs.)
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_too_large_for_the_gasho_server_is_an_error() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (runner, mut out) = runner(&h);
+    runner.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let mut ask = async |mb: u64| {
+        let params = Some(json!({"mb": mb}));
+        runner
+            .request(
+                "r1".into(),
+                "probe".into(),
+                None,
+                "big".into(),
+                params,
+                60_000,
+                false,
+                "app",
+            )
+            .await;
+        loop {
+            let m: Value = serde_json::from_str(&out.recv().await.unwrap()).unwrap();
+            if m["type"] == "plugin.response" {
+                return m;
+            }
+        }
+    };
+    assert_eq!(
+        ask(17).await,
+        json!({"type": "plugin.response", "requestId": "r1", "error": crate::hub_client::ANSWER_TOO_LARGE})
+    );
+    assert_eq!(ask(14).await["result"].as_str().map(str::len), Some(14 << 20));
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Running);
+}
+
+// 4rtofl/Gasho.Daemon#456, 3
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_value_of_more_than_64_kb_is_an_error_and_is_not_sent() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    // As JSON, with its quotes.
+    let of = |bytes: usize| json!({"key": "k", "value": "x".repeat(bytes - 2)});
+    let r = h.call("probe", "shared-set", of((64 << 10) + 1), false).await.unwrap();
+    assert_eq!(r, json!({"user": "値が大きすぎます（64KB まで）。"}));
+    let plugins = h.plugins.clone();
+    let set = tokio::spawn(async move {
+        plugins
+            .request(
+                "probe",
+                None,
+                "shared-set".into(),
+                Some(of(64 << 10)),
+                Duration::from_secs(15),
+                false,
+                "app",
+            )
+            .await
+    });
+    // The first one sent is of the value that is not too large.
+    let Some(DaemonToHub::PluginSharedSet { request_id, value, .. }) = h.sent.recv().await else {
+        panic!("not a plugin.shared.set");
+    };
+    assert_eq!(value.as_str().map(str::len), Some((64 << 10) - 2));
+    h.plugins.shared_result(&request_id, None);
+    assert_eq!(set.await.unwrap().unwrap(), Some(json!({})));
+}
+
+// 4rtofl/Gasho.Daemon#456, 6: what a part gives the host in one call has a limit: an error past it, and every part goes
+// on; past the most the host copies at all, the part stops, with why, and the others go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_given_to_the_host_in_one_call_has_a_limit() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![
+        entry("probe", &h.sha, &["process"], &["claude"]),
+        entry("other", &h.sha, &[], &[]),
+    ]);
+    h.running("probe").await;
+    h.running("other").await;
+    let large = "x".repeat(5 << 20);
+    for (method, params) in [
+        ("gh-read", json!({"args": [large]})),
+        ("run", json!({"command": "claude", "args": [], "stdin": large})),
+        ("run", json!({"command": "claude", "args": [large]})),
+        ("spawn", json!({"command": "claude", "args": [large]})),
+        ("hub", json!({"method": "x", "params": {"a": large}})),
+        ("shared-set", json!({"key": large, "value": 1})),
+    ] {
+        let r = h.call("probe", method, params, false).await.unwrap();
+        let said = r.get("error").or(r.get("user"));
+        assert_eq!(said, Some(&json!(GIVEN_TOO_MUCH)), "{method}");
+    }
+    let r = h
+        .call("probe", "gh-write", json!({"args": [large], "repo": "o/r"}), true)
+        .await;
+    assert_eq!(r.unwrap()["error"], GIVEN_TOO_MUCH);
+    assert!(h.sent.try_recv().is_err());
+    // What the plugins give is let through: 1 MB to a command's stdin.
+    let stdin = "x".repeat(1 << 20);
+    let r = h
+        .call("probe", "run", json!({"command": "claude", "stdin": stdin}), false)
+        .await
+        .unwrap();
+    assert!(r["stdout"].as_str().unwrap().contains(&stdin), "{:?}", r["error"]);
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Running);
+
+    let e = h.call("probe", "big", json!({"mb": 70}), false).await.unwrap_err();
+    assert_eq!(e, Fail::user(COPIED_TOO_MUCH));
+    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    assert_eq!(h.state("probe").1.as_deref(), Some(COPIED_TOO_MUCH));
+    assert_eq!(
+        h.call("other", "echo", json!({}), false).await.unwrap()["caller"],
+        "app"
     );
 }
 

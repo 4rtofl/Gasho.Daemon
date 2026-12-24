@@ -26,6 +26,7 @@ pub(crate) mod scheduled;
 pub(crate) mod screen;
 mod session_run;
 mod sessions_sent;
+mod stopped;
 mod stopping;
 mod trial;
 pub(crate) mod wasm_parts;
@@ -614,6 +615,9 @@ impl Daemon {
         every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
             d.look_at_automations().await
         });
+        every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
+            d.look_at_stops().await
+        });
 
         if let Err(e) = d.start_hooks().await {
             log!("cannot start: {e}");
@@ -902,10 +906,12 @@ impl Daemon {
         self.read_after_hook(&ev.event, &ev.session_id);
         if ev.event == "UserPromptSubmit" {
             self.turn_started(&ev.session_id);
+            self.forget_stop(&ev.session_id);
         }
         if ev.event == "Stop" {
             self.title_turn(&ev.session_id, payload);
             self.automation_turn_ended(&ev.session_id, payload);
+            self.note_ended_turn(&ev.session_id, payload);
         }
         let session_id = ev.session_id.clone();
         self.hook_relay.pass(ev);

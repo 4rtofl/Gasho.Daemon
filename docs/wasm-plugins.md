@@ -20,7 +20,16 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 
 - ファイル：プラグインの data-dir（daemon.js と同じフォルダー）だけを、host と同じパスで開けます
 - 環境変数・引数なし、ネットワークなし（アドレスも名前の引きも断る）。stdout と stderr は gasho-daemon のログに、プラグインの id を付けて書きます
-- メモリーは 512 MB まで。超えると、そのプラグインだけが `failed`（「メモリーを 512MB より多く使おうとしたので止めました。」）になり、ほかは動き続けます
+- メモリーは、プラグインが持つ linear memory をすべて足して 512 MB まで。超えると、そのプラグインだけが `failed`（「メモリーを 512MB より多く使おうとしたので止めました。」）になり、ほかは動き続けます
+  - 数えるのは、memory を作るときの大きさと、伸ばすときに増える分です。伸ばすのに失敗したとき（memory が自分で決めた最大を超える、OS がメモリーをくれない）は数えません
+  - memory の数は 8 つまでです。超える component は始まりません
+  - table は、すべて足して 1,048,576 要素まで。超える `table.grow` は失敗し（-1）、超える大きさで始まる component は始まりません
+- 1 回の呼び出しで host に渡せる大きさ（hub part に効くのは、2 つめの 64 MB だけ）：
+  - `github`・`process`・`sessions`・`worktrees`・`shared`・`hub` の関数の引数は、合わせて 4 MB まで（`process.run` の `stdin` を含む）。超えると、何もせずに「渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。」の誤りを返し、プラグインは動き続けます。`child.write-stdin` の stream とファイルの読み書きは、呼び出し 1 回の大きさではないので、入りません
+  - どの import の引数も、どの export の答えも、64 MB まで（wasmtime が host に写す大きさ）。超えると、そのプラグインだけが `failed`（「渡す値か答えが大きすぎます。1 回の呼び出しで 64MB までなので、プラグインを止めました。」）になります
+- gasho-daemon が Gasho サーバーに送るメッセージは、JSON にして 16 MB より 64 KB 少ない大きさまで（Gasho サーバーは、16 MB を超えるメッセージを受けると接続を閉じる）。daemon.js のプラグインと、プラグインでないメッセージにも効きます
+  - 答え（`plugin.response`・`plugin.view.tree`・`plugin.view.result`・`command.result` など）が超えると、同じ `requestId` の「答えが大きすぎます（JSON にして 15MB まで）。」の誤りを代わりに送ります。daemon.js の答えは、その前に SDK が 15 MB までかを確かめ、同じ言い方の誤りにします
+  - 答えでないものが超えると、送らずに捨て、種類と大きさだけをログに書きます
 - コードが host に戻らずに続けて動けるのは、その時の呼び出しの時間まで（render・contributions は 5 秒、handle は 60 秒、メソッドは `timeoutSeconds`。最低 5 秒）。超えると epoch で止め、「時間がかかりすぎたので止めました。」の誤りで返します。Gasho サーバーへの答えは、render・contributions は 10 秒、event は 61 秒まで待ち、それまでに part が答えなければ誤りで返します
 - trap した（限りを超えた、プラグインの不具合）プラグインは、1 秒から 60 秒まで間を空けて起動し直します。10 分間に 5 回止まると、変わるまで起動しません
 
@@ -33,9 +42,9 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 | `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd・env・プログラムの探し方は「[process の決まり](#process-の決まり)」 |
 | `sessions` | 画面に送るのと同じセッションの一覧。`send-input`・`launch`・`resume`・`wake`・`remove` は、画面のコマンドと同じ道で動かす（権限 `session.input`・`session.launch`・`session.remove`） |
 | `worktrees` | 登録したリポジトリの worktree と、セッションの worktree。`remove` は画面のコマンドと同じ（権限 `worktree.remove`） |
-| `shared` | `get` は `DaemonPluginEntry.shared`、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
+| `shared` | `get` は `DaemonPluginEntry.shared`、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒）。JSON にして 64 KB を超える値は、送らずに「値が大きすぎます（64KB まで）。」の誤りを返す（Gasho サーバーの上限と同じ） |
 | `hub` | `call` は `plugin.hub.call` を Gasho サーバーに送り、`plugin.hub.result` を待つ（130 秒）。Gasho サーバーが `hub.features` で `plugin.hub` を言わないあいだは、「hub part がありません」の誤りで返す。hub part は gasho-plugin-host が動かす（[plugin-host.md](plugin-host.md)） |
-| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る |
+| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る。`invalidate` は、その part が今持つ view の ID だけを受け、ほかは何もしない。どちらも、最初の呼び出しから 30 ms のあいだの分をまとめ、view ごとに 1 回（`refresh` も 1 回）だけ送る。送ったあとの呼び出しは次の 30 ms にまとめるので、最後の 1 回は必ず届く |
 
 ### github が通す引数
 
