@@ -67,6 +67,11 @@ impl Hub {
         self.ready.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
+    pub fn set_connected_for_tests(&self, connected: bool) {
+        self.ready.store(connected, Ordering::SeqCst);
+    }
+
     /// The command.result of the command with `request_id`, once it is answered (Hub::send).
     pub fn ask(&self, request_id: &str) -> tokio::sync::oneshot::Receiver<CommandResult> {
         let (tx, rx) = tokio::sync::oneshot::channel();
