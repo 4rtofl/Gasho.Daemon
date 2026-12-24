@@ -7,8 +7,8 @@
 // - "echo": its params, the caller, the kind and the session of the call.
 // - "info": host.id, version, api, machine, settings, folders, data-dir.
 // - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
-// - "run": process.run of params.command with params.args (params.cwd).
-// - "spawn": process.spawn of params.command, writing params.stdin and reading its stdout until it ends.
+// - "run": process.run of params.command with params.args (params.cwd, params.env: an object).
+// - "spawn": process.spawn of params.command (as "run"), writing params.stdin and reading its stdout until it ends.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
@@ -67,6 +67,18 @@ fn strings(p: &Value, k: &str) -> Vec<String> {
     p.get(k)
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// The names and texts of an object.
+fn pairs(p: &Value, k: &str) -> Vec<(String, String)> {
+    p.get(k)
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -144,7 +156,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         "run" => {
             let options = process::RunOptions {
                 cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
-                env: vec![("PROBE".into(), "1".into())],
+                env: pairs(&p, "env"),
                 stdin: p.get("stdin").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
                 timeout_ms: None,
                 max_output: None,
@@ -156,8 +168,8 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         }
         "spawn" => {
             let options = process::SpawnOptions {
-                cwd: None,
-                env: Vec::new(),
+                cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
+                env: pairs(&p, "env"),
             };
             let child = match process::spawn(&s(&p, "command"), &strings(&p, "args"), &options) {
                 Ok(c) => c,
