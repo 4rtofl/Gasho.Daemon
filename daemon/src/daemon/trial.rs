@@ -302,7 +302,15 @@ pub(super) mod tests {
     pub(in crate::daemon) fn make(
         dir: &std::path::Path,
     ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let cfg = DaemonConfig {
+        make_with(dir, |_| {})
+    }
+
+    /// `make`, with what `change` changes of its configuration.
+    pub(in crate::daemon) fn make_with(
+        dir: &std::path::Path,
+        change: impl FnOnce(&mut DaemonConfig),
+    ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let mut cfg = DaemonConfig {
             hub_url: "ws://127.0.0.1:1".into(),
             server: None,
             machine_id: "m".into(),
@@ -332,6 +340,7 @@ pub(super) mod tests {
             hibernate_after_ms: None,
             mock_home: None,
         };
+        change(&mut cfg);
         let env = indexmap::IndexMap::new();
         let terminals = SessionTerminals::new(
             Terminals::new(dir, env.clone(), "/x/host".into(), false),
