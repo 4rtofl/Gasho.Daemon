@@ -296,13 +296,13 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
         }
     }
 
-    fn write_noted(
+    async fn write_noted(
         _accessor: &Accessor<T, Self>,
         _summary: String,
         _args: Vec<String>,
         _options: github::WriteOptions,
-    ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
-        async { Ok(Err(exec_error(NOT_YET, true))) }
+    ) -> Result<Result<github::Output, ExecError>> {
+        Ok(Err(exec_error(NOT_YET, true)))
     }
 
     fn write(
