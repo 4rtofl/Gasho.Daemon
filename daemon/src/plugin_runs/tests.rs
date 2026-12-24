@@ -158,6 +158,21 @@ async fn what_it_started_is_stopped_once_it_has_ended() {
     gone(t.stdout.trim().parse().unwrap()).await;
 }
 
+// As plugins' components' commands (4rtofl/Gasho.Daemon#469): not only while its output is open.
+#[tokio::test]
+async fn what_it_started_that_ignores_sigterm_is_stopped_too_when_it_holds_none_of_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runs, mut rx) = runs(dir.path());
+    let stubborn = "trap '' TERM; touch ready; i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done";
+    runs.start(ask(
+        1,
+        &format!("({stubborn}) </dev/null >/dev/null 2>&1 & until [ -e ready ]; do sleep 0.05; done; echo $!"),
+    ));
+    let t = told(&mut rx, 1).await;
+    assert_eq!(t.code, Some(0));
+    gone(t.stdout.trim().parse().unwrap()).await;
+}
+
 #[tokio::test]
 async fn all_it_wrote_comes_before_its_end() {
     let dir = tempfile::tempdir().unwrap();
