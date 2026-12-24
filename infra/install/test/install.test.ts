@@ -317,8 +317,49 @@ test("when GitHub fails or stalls, /daemon/stable/* are a 302 to the latest rele
 	assert.deepEqual([...new Set(waits)], [5000]);
 });
 
-test("wrangler.jsonc gives the Worker no stable.json", async () => {
-	const config = await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8");
-	assert.match(config, /"RELEASES":/);
-	assert.doesNotMatch(config, /"STABLE"|stable\.json/);
+// ---- The Worker's settings and commands (Gasho.Epic#1688) ----
+
+/** A file of infra/install, as text: cloudflare.config.ts is not imported, since CI runs this without npm install. */
+function text(name: string): Promise<string> {
+	return readFile(new URL(`../${name}`, import.meta.url), "utf8");
+}
+
+test("cloudflare.config.ts gives the Worker no stable.json", async () => {
+	const config = await text("cloudflare.config.ts");
+	assert.match(config, /\bRELEASES:/);
+	assert.doesNotMatch(config, /\bSTABLE\b|stable\.json/);
+});
+
+test("cloudflare.config.ts has the settings wrangler.jsonc had", async () => {
+	const config = await text("cloudflare.config.ts");
+	for (const setting of [
+		/^\t\tname: "gasho-daemon-install",$/m,
+		/^\t\tentrypoint: "src\/index\.ts",$/m,
+		/^\t\tcompatibilityDate: "2026-11-01",$/m,
+		/^\t\tworkersDev: false,$/m,
+		/^\t\tobservability: \{\s*enabled: true,?\s*\},$/m,
+		/^\t\ttriggers: \[\s*triggers\.fetch\(\{\s*pattern: "gasho\.4rtofl\.org\/daemon\/\*",\s*zone: "4rtofl\.org",?\s*\}\),?\s*\],$/m,
+		/^\t\t\tRELEASES: bindings\.text\("https:\/\/github\.com\/4rtofl\/Gasho\.Daemon\/releases"\),$/m,
+	]) {
+		assert.match(config, setting);
+	}
+	assert.equal(config.match(/\bbindings\.\w+\(/g)?.length, 1, "RELEASES is the only binding");
+});
+
+test("wrangler.jsonc is gone, and the scripts call cf", async () => {
+	await assert.rejects(text("wrangler.jsonc"), { code: "ENOENT" });
+	const { scripts, devDependencies } = JSON.parse(await text("package.json"));
+	assert.equal(scripts.dev, "cf dev");
+	assert.equal(scripts.deploy, "cf deploy");
+	assert.equal(scripts.tail, "cf observability tail --worker gasho-daemon-install");
+	// cf build calls wrangler, so both are there.
+	assert.deepEqual(Object.keys(devDependencies).sort(), ["cf", "wrangler"]);
+});
+
+test("the README tells cf's commands, not wrangler's", async () => {
+	const readme = await text("README.md");
+	for (const command of ["npx cf auth login", "npx cf deploy", "npx cf observability tail --worker gasho-daemon-install", "npx cf dev"]) {
+		assert.ok(readme.includes(command), command);
+	}
+	assert.doesNotMatch(readme, /wrangler (login|dev|deploy|tail)|wrangler\.jsonc/);
 });
