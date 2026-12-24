@@ -19,9 +19,6 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 |---|---|---|---|
 | 624 | DaemonUpdateInfo.trialMs | 環境変数 `GASHO_DAEMON_PROBATION_MS` を `Number()` し、範囲だけ確かめる | daemon/src/config.ts:59,67-70 |
 | 854 | PluginMethodSpec.timeoutSeconds | `gasho-plugin.json` の値を、有限で `0 < t ≤ 120` かだけ確かめる | hub/src/plugins.ts:229-233 |
-| 1106 | GitHubAsk.maxAgeSeconds | プラグインが `ctx.github` に渡した値を、SDK も daemon も丸めずに通す（daemon は範囲に収めるだけ） | plugin-sdk/src/host.ts:98-99, daemon/src/github.ts:43 |
-| 1107 | GitHubAsk.timeoutMs | 同上 | 同上 |
-| 1108 | GitHubAsk.maxBuffer | 同上 | 同上 |
 | 1234 | HubToDaemon plugin.request.timeoutMs | `timeoutSeconds * 1000` を丸めない（0.0015 → 1.5、1.005 → 1004.9999999999999） | hub/src/plugin-hub.ts:265 |
 
 ## 普段は整数だが、異常な要求で小数になりうる（3 か所）
@@ -99,10 +96,6 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 | 866 | PluginSettingSpec(string).maxLength | hub が `Number.isInteger` を確かめる | hub/src/plugins.ts:147 |
 | 1008 | CatalogPlugin.size | hub が `Number.isInteger` を確かめる | hub/src/catalog.ts:79 |
 | 1024 | PluginCatalog.checkedAt | `Date.now()` | hub/src/catalog.ts:224 |
-| 1114 | GitHubAnswer.code | 終了コード（spawn の失敗では "ENOENT" などの文字列。型は `number \| string` か確かめる） | daemon/src/exec.ts:76,89 |
-| 1120・1121・1124 | ToHost の id（3） | 連番 | daemon/src/plugins.ts:210 |
-| 1131・1132・1134 | FromHost の id（3） | ToHost の id を返す・連番 | plugin-sdk/src/host.ts:84,172 |
-| 1134 | FromHost github.call | ToHost call の id | plugin-sdk/src/host.ts:99 |
 | 1151 | DaemonToHub capabilities.modelsAt | `Date.now()` | daemon/src/daemon.ts:1262 |
 | 1224 | HubToDaemon media.get.offset | Range を `\d*` と `Number.isSafeInteger` で確かめる | hub/src/media.ts:17-33 |
 | 1224 | HubToDaemon media.get.length | 同上 | 同上 |
@@ -145,11 +138,6 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 
 | 行 | 型.フィールド | 根拠 | 箇所 |
 |---|---|---|---|
-| 1930 | SessionRunAsk.timeoutMs | プラグインが `ctx.session.run` に渡した値。SDK が丸めて送り、gasho-daemon が 1 秒〜1 時間に収める | plugin-sdk/src/host.ts、daemon/src/agent_runs.rs |
-| 1990 | FromHost run.id | SDK が数え上げる番号 | plugin-sdk/src/host.ts |
-| 1992 | FromHost run.input.id・run.stop.id | run.id | 同上 |
-| 1971 | ToHost run.output.id | run.id | daemon/src/agent_runs.rs |
-| 1976 | ToHost run.exit.id・code | run.id と、`ExitStatus::code()`（i32） | 同上 |
 
 ## 印を付けなかった `percent` について
 

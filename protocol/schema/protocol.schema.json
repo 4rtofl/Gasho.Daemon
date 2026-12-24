@@ -1101,7 +1101,7 @@
       "description": "A plugin whose daemon part gasho-daemon may have to run, as the Gasho server tells it.",
       "properties": {
         "hash": {
-          "description": "The version of daemon.js to run (its hash); gasho-daemon asks for the code it does not have (plugin.code.get).",
+          "description": "The version of the plugin (the hash of its files).",
           "type": "string"
         },
         "id": {
@@ -1127,7 +1127,7 @@
         },
         "wasm": {
           "$ref": "#/definitions/DaemonPluginWasm",
-          "description": "Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js when it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component."
+          "description": "Its daemon part of plugin API 2, which gasho-daemon runs when it serves `wasm.api` (MachineInfo.wasmApi). Absent for a plugin with no daemon component: one of plugin API 1 (daemon.js) runs only on an older gasho-daemon, and is failed on the others."
         }
       },
       "required": [
@@ -1153,7 +1153,7 @@
           "type": "string"
         },
         "sha256": {
-          "description": "What runs is its component (DaemonPluginEntry.wasm, plugin API 2): its SHA-256. Absent: daemon.js.",
+          "description": "What runs is its component (DaemonPluginEntry.wasm, plugin API 2): its SHA-256. Absent: no component runs.",
           "type": "string"
         },
         "state": {
@@ -1844,27 +1844,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "hash": {
-              "type": "string"
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "type": {
-              "const": "plugin.code.get",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "plugin",
-            "hash"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
             "error": {
               "type": "string"
             },
@@ -1880,31 +1859,6 @@
           "required": [
             "type",
             "requestId"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "data": {},
-            "plugin": {
-              "type": "string"
-            },
-            "retain": {
-              "type": "boolean"
-            },
-            "topic": {
-              "type": "string"
-            },
-            "type": {
-              "const": "plugin.event",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "plugin",
-            "topic"
           ],
           "type": "object"
         },
@@ -2589,239 +2543,6 @@
         "worktreeCount"
       ],
       "type": "object"
-    },
-    "FromHost": {
-      "anyOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "t": {
-              "const": "ready",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "error": {
-              "type": "string"
-            },
-            "t": {
-              "const": "failed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "error"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "data": {},
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "ok": {
-              "const": true,
-              "type": "boolean"
-            },
-            "t": {
-              "const": "result",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "id",
-            "ok"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "error": {
-              "type": "string"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "ok": {
-              "const": false,
-              "type": "boolean"
-            },
-            "t": {
-              "const": "result",
-              "type": "string"
-            },
-            "user": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "t",
-            "id",
-            "ok",
-            "error",
-            "user"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "args": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "call": {
-              "$ref": "#/definitions/Int"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "maxAgeSeconds": {
-              "$ref": "#/definitions/Int"
-            },
-            "maxBuffer": {
-              "$ref": "#/definitions/Int"
-            },
-            "repo": {
-              "description": "owner/name.",
-              "type": "string"
-            },
-            "t": {
-              "const": "github",
-              "type": "string"
-            },
-            "timeoutMs": {
-              "$ref": "#/definitions/Int"
-            },
-            "write": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "args",
-            "id",
-            "t",
-            "write"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "data": {},
-            "retain": {
-              "type": "boolean"
-            },
-            "t": {
-              "const": "event",
-              "type": "string"
-            },
-            "topic": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "topic",
-            "data",
-            "retain"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "args": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "cwd": {
-              "type": "string"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "sessionId": {
-              "type": "string"
-            },
-            "stdin": {
-              "type": "boolean"
-            },
-            "t": {
-              "const": "run",
-              "type": "string"
-            },
-            "timeoutMs": {
-              "$ref": "#/definitions/Int"
-            }
-          },
-          "required": [
-            "args",
-            "id",
-            "sessionId",
-            "stdin",
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "data": {
-              "type": "string"
-            },
-            "end": {
-              "type": "boolean"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "t": {
-              "const": "run.input",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "t": {
-              "const": "run.stop",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "id"
-          ],
-          "type": "object"
-        }
-      ],
-      "description": "The plugin's process -> gasho-daemon. `user`: the message is for the person (a PluginError)."
     },
     "GitBranch": {
       "additionalProperties": false,
@@ -4923,33 +4644,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "code": {
-              "type": "string"
-            },
-            "error": {
-              "type": "string"
-            },
-            "hash": {
-              "type": "string"
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "type": {
-              "const": "plugin.code",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "plugin",
-            "hash"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
             "caller": {
               "$ref": "#/definitions/PluginCaller"
             },
@@ -5828,28 +5522,6 @@
     "Int": {
       "type": "integer"
     },
-    "LocalWire": {
-      "additionalProperties": false,
-      "description": "What a daemon part may read of its working server (plugin API 1.1).",
-      "properties": {
-        "dataDir": {
-          "description": "A folder of the plugin's own on this working server, kept across versions (made before the process starts).",
-          "type": "string"
-        },
-        "folders": {
-          "description": "The folders Gasho offers to start sessions in (MachineInfo.folders).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "folders",
-        "dataDir"
-      ],
-      "type": "object"
-    },
     "MachineAccounts": {
       "additionalProperties": false,
       "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts).",
@@ -5899,22 +5571,6 @@
       "required": [
         "total",
         "used"
-      ],
-      "type": "object"
-    },
-    "MachineWire": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "name"
       ],
       "type": "object"
     },
@@ -11365,9 +11021,6 @@
         "daemonToHub": {
           "$ref": "#/definitions/DaemonToHub"
         },
-        "fromHost": {
-          "$ref": "#/definitions/FromHost"
-        },
         "hubToDaemon": {
           "$ref": "#/definitions/HubToDaemon"
         },
@@ -11388,9 +11041,6 @@
         },
         "senjuToHub": {
           "$ref": "#/definitions/SenjuToHub"
-        },
-        "toHost": {
-          "$ref": "#/definitions/ToHost"
         }
       },
       "required": [
@@ -11398,8 +11048,6 @@
         "hubToDaemon",
         "pairRequest",
         "pairResponse",
-        "toHost",
-        "fromHost",
         "senjuToHub",
         "hubToSenju",
         "hubToPluginHost",
@@ -12454,22 +12102,6 @@
       ],
       "type": "object"
     },
-    "SessionRunWire": {
-      "additionalProperties": false,
-      "description": "Whether a session's agent can be run for a daemon part (SessionWire.run). `reason`: why not, for the person.",
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "ok"
-      ],
-      "type": "object"
-    },
     "SessionStatus": {
       "description": "Status reported by `claude agents --json`. Claude Code reports \"busy\" also after Claude's turn has ended while work it started runs on in the background; gasho-daemon reports \"idle\" when only shells and monitors run on then (see SessionInfo.background).",
       "enum": [
@@ -12479,67 +12111,6 @@
         "unknown"
       ],
       "type": "string"
-    },
-    "SessionWire": {
-      "additionalProperties": false,
-      "description": "The session a call is about, as gasho-daemon tracks it.",
-      "properties": {
-        "agent": {
-          "$ref": "#/definitions/AgentKind",
-          "description": "The agent that runs it (plugin API 1.16)."
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "gitBranch": {
-          "type": "string"
-        },
-        "github": {
-          "$ref": "#/definitions/GitHubRepo"
-        },
-        "managed": {
-          "type": "boolean"
-        },
-        "name": {
-          "type": "string"
-        },
-        "repos": {
-          "description": "Repositories gasho-daemon found inside the folder (when it is not itself in one).",
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "branch": {
-                "type": "string"
-              },
-              "github": {
-                "$ref": "#/definitions/GitHubRepo"
-              },
-              "path": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "path"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        },
-        "run": {
-          "$ref": "#/definitions/SessionRunWire",
-          "description": "Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent from an older gasho-daemon."
-        },
-        "sessionId": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "cwd",
-        "managed",
-        "repos"
-      ],
-      "type": "object"
     },
     "SessionWork": {
       "additionalProperties": false,
@@ -12608,276 +12179,6 @@
         "fast"
       ],
       "type": "string"
-    },
-    "ToHost": {
-      "anyOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "local": {
-              "$ref": "#/definitions/LocalWire"
-            },
-            "machine": {
-              "$ref": "#/definitions/MachineWire"
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "settings": {
-              "additionalProperties": {},
-              "type": "object"
-            },
-            "t": {
-              "const": "init",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "plugin",
-            "machine",
-            "settings",
-            "local"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "hook": {
-              "const": "sessionStop",
-              "type": "string"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "method": {
-              "type": "string"
-            },
-            "params": {},
-            "session": {
-              "$ref": "#/definitions/SessionWire"
-            },
-            "settings": {
-              "additionalProperties": {},
-              "type": "object"
-            },
-            "t": {
-              "const": "call",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "id",
-            "method",
-            "params",
-            "settings"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "t": {
-              "const": "abort",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "settings": {
-              "additionalProperties": {},
-              "type": "object"
-            },
-            "t": {
-              "const": "settings",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "settings"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "folders": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "t": {
-              "const": "folders",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "folders"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "ok": {
-              "const": true,
-              "type": "boolean"
-            },
-            "stderr": {
-              "type": "string"
-            },
-            "stdout": {
-              "type": "string"
-            },
-            "t": {
-              "const": "github.result",
-              "type": "string"
-            }
-          },
-          "required": [
-            "id",
-            "ok",
-            "stderr",
-            "stdout",
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "code": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/Int"
-                },
-                {
-                  "type": "string"
-                }
-              ]
-            },
-            "error": {
-              "type": "string"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "killed": {
-              "type": "boolean"
-            },
-            "ok": {
-              "const": false,
-              "type": "boolean"
-            },
-            "stderr": {
-              "type": "string"
-            },
-            "stdout": {
-              "type": "string"
-            },
-            "t": {
-              "const": "github.result",
-              "type": "string"
-            },
-            "user": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "error",
-            "id",
-            "ok",
-            "stderr",
-            "stdout",
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "data": {
-              "type": "string"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "stream": {
-              "enum": [
-                "stdout",
-                "stderr"
-              ],
-              "type": "string"
-            },
-            "t": {
-              "const": "run.output",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "id",
-            "stream",
-            "data"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "code": {
-              "$ref": "#/definitions/Int"
-            },
-            "error": {
-              "type": "string"
-            },
-            "id": {
-              "$ref": "#/definitions/Int"
-            },
-            "t": {
-              "const": "run.exit",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "t": {
-              "const": "stop",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t"
-          ],
-          "type": "object"
-        }
-      ],
-      "description": "gasho-daemon -> the plugin's process."
     },
     "TokenDay": {
       "description": "The tokens a working server's sessions started from Gasho used on a day: [YYYY-MM-DD in Japan Standard Time, tokens].",

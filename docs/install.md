@@ -37,7 +37,7 @@ Linux の常駐の設定は、`/bin/sh` で `current/gasho-daemon` があれば�
 
 Mac の常駐の設定は、版によらない写し `~/.local/share/gasho/daemon/gasho-daemon` を直接起動します。install は、写しを置いてから設定を書きます。写しは起動するたびに `current` の版と比べ、違えば `current` の gasho-daemon を同じ場所に置き直して起動し直します。`current` が TS 版なら、TS 版の `lib/cli.js` を `node` で起動します。macOS がフォルダーへのアクセスの許可を、launchd が最初に起動したプログラムの場所で覚えるので、版によらない場所から起動します（README の「署名と公証」）。1.110.0 までに入れた Mac の設定は、新しい版が試しの期間を終えたあとに書き直され、次のログインから効きます（すぐ効かせるには `gasho-daemon service install`）。
 
-最後に `gasho-daemon doctor` を流して、足りないもの（Claude Code・hooks・GitHub CLI など）を出します。Node.js は、プラグインの daemon の部分を動かすのにだけ使います（無くても、ほかは動きます）。
+最後に `gasho-daemon doctor` を流して、足りないもの（Claude Code・hooks・GitHub CLI など）を出します。Node.js は要りません（`doctor` も確かめません）。
 
 Linux では、ログアウトしているあいだも動かすために、`loginctl enable-linger <ユーザー>` が要ります（要るときは install が出します）。
 

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # wasm のプラグイン（plugin API 2）
 
-gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebAssembly の component として wasmtime で動かします（4rtofl/Gasho.Epic#1175）。`gasho-plugin.json` に `wasm` があり、その `wasm.api` を受けられる（major が同じで、minor がこの gasho-daemon の `2.2` 以下）プラグインは、daemon.js の代わりに component の `daemon` を動かします。受けられないときは、今までどおり daemon.js を動かします。`GASHO_PLUGINS=none` のときは、どちらも動かしません。
+gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebAssembly の component として wasmtime で動かします（4rtofl/Gasho.Epic#1175）。`gasho-plugin.json` に `wasm` があり、その `wasm.api` を受けられる（major が同じで、minor がこの gasho-daemon の `2.2` 以下）プラグインは、component の `daemon` を動かします。受けられないプラグインと、daemon の component が無いプラグイン（plugin API 1 の daemon.js だけのもの）は動かさず、`plugin.status` で `failed` とそのわけを知らせ、呼び出しにも同じわけの誤りをすぐ返します（4rtofl/Gasho.Daemon#489）。`GASHO_PLUGINS=none` のときは、何も動かしません。
 
 ## 受け取りと確かめ
 
@@ -14,11 +14,12 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 - gasho-daemon は、手元に無い component を `GET <origin>/plugins/<id>/components/<sha256>` で受け取ります（`Authorization: Bearer <machineId>.<token>`）。64 MiB まで
 - SHA-256 が合わない component は動かしません。plugin.status は `failed` で、理由（「component の SHA-256 が合いません。」）を付けます
 - 受け取った component は `<plugin のキャッシュ>/_components/<sha256>.wasm` に、compile したコードは `_components/compiled/<wasmtime の版と設定>/<sha256>.cwasm` に置きます。同じ SHA-256 は、2 回目から compile しません
+- 前の gasho-daemon が daemon.js を置いた `<plugin のキャッシュ>/<プラグインの ID>/<16 桁の版>/` は、起動したときに消します（`plugins.rs` の `remove_old_code`）。その形でないものと、リンクの先には触りません
 - 動いているプラグインの component・権限（`permissions`）・コマンド（`wasm.commands`）・`sessionStop` のどれかが変わると、新しい part を用意して、前の part と入れ替えます（下の「用意と入れ替え」）。component が同じときは、受け取り直しも compile もしません。設定と shared の値だけが変わったときは、起動し直さずに part に渡します（`changed`）
 
 ## 用意と入れ替え
 
-daemon.js と同じく、用意しているあいだに来たものは待たせ、更新のあいだも前の part が答えます（4rtofl/Gasho.Daemon#467）。
+用意しているあいだに来たものは待たせ、更新のあいだも前の part が答えます（4rtofl/Gasho.Daemon#467）。
 
 - 用意は、component の受け取り・compile・`init` です。動いている part が無いあいだに来たもの（メソッドの呼び出し、view の `render`・`handle`・閉じる知らせ、`contributions`）は、来た順に持っておき、用意が済んだら渡します。待つ時間も、呼び出しに決められた時間に入ります。先に時間が切れたら「working server から応答がありません。」の誤りにし、そのあと用意が済んでも part には渡しません
 - 用意に失敗したら、待っていたものを、失敗したわけの誤りにします。セッションが止まったときの `session-stopped` は、用意中の part を待ちません
@@ -29,7 +30,7 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 
 ## 囲いと限り
 
-- ファイル：プラグインの data-dir（daemon.js と同じフォルダー）だけを、host と同じパスで開けます
+- ファイル：プラグインの data-dir（`~/.local/share/gasho/plugin-data/<プラグインの ID>`）だけを、host と同じパスで開けます
 - 環境変数・引数なし、ネットワークなし（アドレスも名前の引きも断る）。stdout と stderr は gasho-daemon のログに、プラグインの id を付けて書きます
 - メモリーは、プラグインが持つ linear memory をすべて足して 512 MB まで。超えると、そのプラグインだけが `failed`（「メモリーを 512MB より多く使おうとしたので止めました。」）になり、ほかは動き続けます
   - 数えるのは、memory を作るときの大きさと、伸ばすときに増える分です。伸ばすのに失敗したとき（memory が自分で決めた最大を超える、OS がメモリーをくれない）は数えません
@@ -38,10 +39,10 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 - 1 回の呼び出しで host に渡せる大きさ（hub part は [plugin-host.md](plugin-host.md) の「限り」。2 つめの 64 MB は同じ）：
   - `github`・`process`・`sessions`・`worktrees`・`shared`・`hub` の関数の引数は、合わせて 4 MB まで（`process.run` の `stdin` を含む）。超えると、何もせずに「渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。」の誤りを返し、プラグインは動き続けます。`child.write-stdin` の stream とファイルの読み書きは、呼び出し 1 回の大きさではないので、入りません
   - どの import の引数も、どの export の答えも、64 MB まで（wasmtime が host に写す大きさ）。超えると、そのプラグインだけが `failed`（「渡す値か答えが大きすぎます。1 回の呼び出しで 64MB までなので、プラグインを止めました。」）になります
-- gasho-daemon が Gasho サーバーに送るメッセージは、JSON にして 16 MB より 64 KB 少ない大きさまで（Gasho サーバーは、16 MB を超えるメッセージを受けると接続を閉じる）。daemon.js のプラグインと、プラグインでないメッセージにも効きます
-  - 答え（`plugin.response`・`plugin.view.tree`・`plugin.view.result`・`command.result` など）が超えると、同じ `requestId` の「答えが大きすぎます（JSON にして 15MB まで）。」の誤りを代わりに送ります。daemon.js の答えは、その前に SDK が 15 MB までかを確かめ、同じ言い方の誤りにします
+- gasho-daemon が Gasho サーバーに送るメッセージは、JSON にして 16 MB より 64 KB 少ない大きさまで（Gasho サーバーは、16 MB を超えるメッセージを受けると接続を閉じる）。プラグインでないメッセージにも効きます
+  - 答え（`plugin.response`・`plugin.view.tree`・`plugin.view.result`・`command.result` など）が超えると、同じ `requestId` の「答えが大きすぎます（JSON にして 15MB まで）。」の誤りを代わりに送ります
   - 答えでないものが超えると、送らずに捨て、種類と大きさだけをログに書きます
-- プラグインが動かないわけ（`plugin.status` の `error` と、ログの同じ文）は、プラグインごとに 2000 文字まで。超えた分は切ります（1 つの長い誤りで、全プラグインの状態を 1 つで送る `plugin.status` が上の大きさを超えないため）。daemon.js のプラグインにも効きます
+- プラグインが動かないわけ（`plugin.status` の `error` と、ログの同じ文）は、プラグインごとに 2000 文字まで。超えた分は切ります（1 つの長い誤りで、全プラグインの状態を 1 つで送る `plugin.status` が上の大きさを超えないため）
 - コードが host に戻らずに続けて動けるのは、その時の呼び出しの時間まで（render・contributions は 5 秒、handle は 60 秒、メソッドは `timeoutSeconds`。最低 5 秒）。超えると epoch で止め、「時間がかかりすぎたので止めました。」の誤りで返します。Gasho サーバーへの答えは、render・contributions は 10 秒、event は 61 秒まで待ち、それまでに part が答えなければ誤りで返します
 - trap した（限りを超えた、プラグインの不具合）プラグインは、1 秒から 60 秒まで間を空けて起動し直します。10 分間に 5 回止まると、変わるまで起動しません
 
@@ -67,7 +68,7 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 | interface | gasho-daemon がすること |
 | --- | --- |
 | `host` | id、版（component の SHA-256）、API（`2.2`）、machine（名前は、Gasho サーバーが `machine.name` で知らせたもの。知らされるまでと、知らせない Gasho サーバーではホスト名）、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
-| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` と `write-noted` は、下の「GitHub への書き込み」。通すのは「[github が通す引数](#github-が通す引数)」のものだけ。`read-attachment` は下の「GitHub に付けた画像」 |
+| `github` | gh を gasho-daemon が動かす（GitHubProxy）。`write` と `write-noted` は、下の「GitHub への書き込み」。通すのは「[github が通す引数](#github-が通す引数)」のものだけ。`read-attachment` は下の「GitHub に付けた画像」 |
 | `files` | git のリポジトリのファイルを読む（下の「リポジトリのファイル」） |
 | `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd・env・プログラムの探し方は「[process の決まり](#process-の決まり)」 |
 | `sessions` | 画面に送るのと同じセッションの一覧。`send-input`・`launch`・`resume`・`wake`・`remove` は、画面のコマンドと同じ道で動かす（権限 `session.input`・`session.launch`・`session.remove`）。`messages` は下の「会話」。`ask-copy` は、セッションの写しに 1 回だけ聞く。`asked` を捨てるか、part が止まると、写しも止める |
@@ -191,8 +192,8 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 ## export
 
 - `lifecycle`：起動で `init`、続けて `run`。止めるときに `stop`（5 秒まで。受けていた呼び出しは、`stop` のあとも動くことがある）。`run` は `stop` で終わらせる。設定・shared・フォルダー（2.2 ではセッションも）が変わると `changed`。起動している途中に変わった設定と shared は、`init` が答えたあとに渡して `changed` を呼ぶ。新しいバージョンを用意しているあいだと、用意できなかったあとは、答え続けている前の component にも渡して `changed` を呼ぶ
-- `methods`：`plugin.request` を `methods.call` に渡す（caller は `plugin.request` の `caller`。無ければ `app`。hub part の `daemons.call` は `hub`。kind は write か read）。答えと誤りは daemon.js のときと同じ形で返す
-- `hooks`：Gasho から始めたセッションのターンが終わると `session-stopped` を聞く（5 秒まで）。daemon.js のプラグインと同じく、最初の答えを通知にする
+- `methods`：`plugin.request` を `methods.call` に渡す（caller は `plugin.request` の `caller`。無ければ `app`。hub part の `daemons.call` は `hub`。kind は write か read）。答えと誤りは `plugin.response` で返す
+- `hooks`：Gasho から始めたセッションのターンが終わると `session-stopped` を聞く（5 秒まで）。最初の答えを通知にする
 - `ui-2`（2.2 の component）と `ui`（2.0・2.1 の component）：どちらを export しているかで、部品の組（`revision` 2 と 1）を見分ける。`plugin.view.render` で view を作って（無ければ）`render`、`plugin.view.event` で `handle`（画面への操作を `plugin.view.result` の `screen` で返す）、`plugin.view.contributions` で `contributions`、`plugin.view.close` で view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。木は確かめてから送り、だめな木（前でない node を指す、1 つの node が 2 か所、10000 node か 4 MiB を超える、入れ子が 64 段より深い）は誤りで返す。view は gasho-daemon がつなぎ直すと無くなり、次の render で作り直す
 
 ### 部品の 2 つめの組（`ui-2`）

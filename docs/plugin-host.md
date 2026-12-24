@@ -16,7 +16,7 @@ gasho-plugin-host check <hub.wasm>           # hub part を 1 回動かす（CI�
 gasho-plugin-host --version                  # Gasho.Daemon の版
 ```
 
-- gasho-hub は、Unix の socketpair の片方を fd 3 に渡して起動します。1 行に 1 つの JSON のメッセージを送り合います（gasho-daemon と `node daemon.js` と同じ形）。gasho-hub から送るのは `HubToPluginHost`、gasho-plugin-host から送るのは `PluginHostToHub` です（`protocol/schema/protocol.ts`）
+- gasho-hub は、Unix の socketpair の片方を fd 3 に渡して起動します。1 行に 1 つの JSON のメッセージを送り合います。gasho-hub から送るのは `HubToPluginHost`、gasho-plugin-host から送るのは `PluginHostToHub` です（`protocol/schema/protocol.ts`）
 - fd 3 が開いていないか、Unix の stream の socket でないとき（ファイルや pipe）は、何も書かずに、理由（`fd 3 is not open`・`fd 3 is not a Unix socket`）を stderr に書いて終わります
 - 起動するとすぐ `hello`（`version` と `api`、いまは `2.2`）を送ります
 - socket が閉じるか SIGTERM で、どの part にも `stop`（5 秒まで）を呼んでから終わります
