@@ -35,7 +35,7 @@ use super::assets::Assets;
 use super::attachments::Attachments;
 use super::operations::{self, Origin};
 use super::redraws::Redraws;
-use super::{PartHost, Views, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
+use super::{PartHost, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
