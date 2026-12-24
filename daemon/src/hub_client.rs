@@ -312,6 +312,10 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+    /// The most the Gasho server takes in a message (Gasho.Hub's go/internal/ws/ws.go).
+    const HUB_LIMIT: usize = 16 << 20;
 
     type Log = Arc<Mutex<Vec<String>>>;
 
@@ -392,7 +396,11 @@ mod tests {
                 let seen = seen.clone();
                 let closing = closing.clone();
                 tokio::spawn(async move {
-                    let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else {
+                    // As the Gasho server: a message of more than 16 MB closes the connection.
+                    let config = WebSocketConfig::default()
+                        .max_message_size(Some(HUB_LIMIT))
+                        .max_frame_size(Some(HUB_LIMIT));
+                    let Ok(mut ws) = tokio_tungstenite::accept_async_with_config(s, Some(config)).await else {
                         return;
                     };
                     if let Some(Ok(Message::Text(t))) = ws.next().await {
@@ -517,12 +525,106 @@ mod tests {
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
 
         // More than the sockets hold: the rest waits for the Gasho server to read.
-        hub.send(hook("x".repeat(64 << 20)));
+        for _ in 0..6 {
+            hub.send(hook("x".repeat(12 << 20)));
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(hub.pending() > 0);
 
         time_passes(Duration::from_secs(120)).await;
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+    }
+
+    /// What the Gasho server answers with `requestId` r1, and a large value in it, by the type of the answer.
+    fn large_answers(large: &str) -> Vec<(&'static str, DaemonToHub)> {
+        let of = |t: &'static str, mut rest: serde_json::Value| {
+            rest["type"] = t.into();
+            rest["requestId"] = "r1".into();
+            (t, serde_json::from_value(rest).unwrap())
+        };
+        vec![
+            of("plugin.response", serde_json::json!({ "result": large })),
+            of(
+                "plugin.view.tree",
+                serde_json::json!({ "revision": 1, "tree": { "nodes": [{ "part": { "tag": "markdown", "val": large } }] } }),
+            ),
+            of(
+                "plugin.view.result",
+                serde_json::json!({ "screen": [{ "type": "toast", "message": large }] }),
+            ),
+            of(
+                "command.result",
+                serde_json::json!({ "result": { "ok": true, "path": large } }),
+            ),
+            of(
+                "transcript.page",
+                serde_json::json!({ "sessionId": "s1", "start": 3, "total": 9, "entries": [
+                    { "uuid": "u1", "role": "user", "blocks": [{ "type": "text", "text": large }] },
+                ] }),
+            ),
+            of(
+                "file",
+                serde_json::json!({ "sessionId": "s1", "path": "a.txt", "file": {
+                    "path": "a.txt", "size": 1, "mtime": 1, "writable": true, "text": large,
+                } }),
+            ),
+        ]
+    }
+
+    // 4rtofl/Gasho.Daemon#456, 1 and 2: on the connection, for every kind of answer.
+    #[tokio::test]
+    async fn an_answer_too_large_for_the_gasho_server_goes_as_an_error_and_the_connection_stays() {
+        let (hub_url, said, _) = fake_hub(vec![Answer::Welcome]).await;
+        let (hub, mut rx, _) = start(&hub_url);
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        // The largest a daemon.js gives (15 MB as JSON) still goes, whole.
+        let whole = "x".repeat((15 << 20) - 2);
+        let (_, m) = large_answers(&whole).remove(0);
+        hub.send(m);
+        until("the largest answer", || said.lock().unwrap().len() == 2).await;
+        assert!(said.lock().unwrap()[1].len() > 15 << 20);
+
+        let answers = large_answers(&"x".repeat(17 << 20));
+        let kinds: Vec<_> = answers.iter().map(|(t, _)| *t).collect();
+        for (_, m) in answers {
+            hub.send(m);
+        }
+        until("the errors", || said.lock().unwrap().len() == 2 + kinds.len()).await;
+        let said = said.lock().unwrap();
+        for (t, text) in kinds.iter().zip(&said[2..]) {
+            let m: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!((&m["type"], &m["requestId"]), (&(*t).into(), &"r1".into()));
+            let error = if *t == "command.result" {
+                assert_eq!(m["result"]["ok"], false);
+                &m["result"]["error"]
+            } else {
+                &m["error"]
+            };
+            assert_eq!(error, ANSWER_TOO_LARGE, "{text}");
+            assert!(text.len() < 1000, "{t}");
+        }
+        assert!(hub.connected());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn what_is_no_answer_and_too_large_is_dropped_and_the_log_says_its_type_and_size_only() {
+        let (hub, mut out) = connected();
+        hub.send(hook(format!("secret-456{}", "x".repeat(17 << 20))));
+        hub.send(hook("small".into()));
+        // Nothing waits for what was not sent.
+        let sent = out.recv().await.unwrap();
+        assert!(sent.contains(r#""summary":"small""#), "{}", sent.len());
+        assert!(out.try_recv().is_err());
+        assert_eq!(hub.pending(), sent.len());
+        let logged = crate::util::LOGGED.lock().unwrap();
+        assert!(
+            logged
+                .iter()
+                .any(|l| l.contains("(hook)") && l.contains("bytes") && l.contains("too large")),
+        );
+        assert!(!logged.iter().any(|l| l.contains("secret-456")));
     }
 
     // 4rtofl/Gasho.Daemon#423, 2

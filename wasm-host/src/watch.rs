@@ -192,3 +192,59 @@ impl Watch {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use wasmtime::{Error, OutOfMemory, format_err};
+
+    use super::*;
+
+    const MB_300: usize = 300 << 20;
+
+    // 4rtofl/Gasho.Daemon#456, 5: what was counted for a memory that then did not grow is taken back, once.
+    #[test]
+    fn a_memory_the_system_does_not_give_is_taken_back() {
+        let mut l = Limits::new();
+        for _ in 0..3 {
+            assert!(l.memory_growing(0, MB_300, None).unwrap());
+            l.memory_grow_failed(format_err!("no memory")).unwrap();
+        }
+        l.memory_grow_failed(format_err!("no memory")).unwrap();
+        assert!(l.memory_growing(0, MB_300, None).unwrap());
+        assert!(!l.exceeded().load(Ordering::Relaxed));
+        assert!(l.memory_growing(0, MB_300, None).is_err());
+        assert!(l.exceeded().load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_memory_is_counted_by_what_it_grows() {
+        let mut l = Limits::new();
+        assert!(l.memory_growing(0, MB_300, None).unwrap());
+        assert!(l.memory_growing(MB_300, MEMORY_LIMIT, None).unwrap());
+        assert!(l.memory_growing(0, 1, None).is_err());
+    }
+
+    #[test]
+    fn the_tables_are_counted_together() {
+        let half = MAX_TABLE_ELEMENTS / 2;
+        let mut l = Limits::new();
+        assert!(l.table_growing(0, half, None).unwrap());
+        assert!(!l.table_growing(0, half + 1, None).unwrap());
+        assert!(l.table_growing(0, half, None).unwrap());
+        // A size past usize is said to have failed without having been asked: nothing is taken back for it.
+        l.table_grow_failed(format_err!("overflow calculating new table size"))
+            .unwrap();
+        assert!(!l.table_growing(0, 1, None).unwrap());
+        // The one before was refused: there is nothing to take back.
+        l.table_grow_failed(Error::from(OutOfMemory::new(8))).unwrap();
+        assert!(!l.table_growing(0, 1, None).unwrap());
+    }
+
+    #[test]
+    fn a_table_the_system_does_not_give_is_taken_back() {
+        let mut l = Limits::new();
+        assert!(l.table_growing(0, MAX_TABLE_ELEMENTS, None).unwrap());
+        l.table_grow_failed(Error::from(OutOfMemory::new(8))).unwrap();
+        assert!(l.table_growing(0, MAX_TABLE_ELEMENTS, None).unwrap());
+    }
+}

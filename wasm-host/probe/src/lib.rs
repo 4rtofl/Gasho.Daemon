@@ -13,7 +13,9 @@
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
 // - "spin": a loop that never ends; "alloc": params.mb megabytes, touched.
-// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
+// - "big": a string of params.mb megabytes.
+// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh; "redraw": both, for each of
+//   params.instances, params.times times over.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
 // - "hub": hub.call(params.method, params.params): "x" and {} where they are not given.
 // - "changed": what lifecycle.changed was told, in order.
@@ -212,6 +214,17 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 v.extend_from_slice(&chunk);
             }
             json!({"len": v.len()})
+        }
+        "big" => json!("x".repeat(p.get("mb").and_then(Value::as_u64).unwrap_or(1) as usize * (1 << 20))),
+        "redraw" => {
+            let instances = strings(&p, "instances");
+            for _ in 0..p.get("times").and_then(Value::as_u64).unwrap_or(1) {
+                ui_host::refresh();
+                for i in &instances {
+                    ui_host::invalidate(i);
+                }
+            }
+            json!({})
         }
         "invalidate" => {
             ui_host::invalidate(&s(&p, "instance"));
