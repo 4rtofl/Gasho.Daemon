@@ -3,7 +3,9 @@ package gasho:plugin@2.2.0;
 /// What the host gives the plugin's views: gasho-daemon to its daemon part, gasho-plugin-host to its hub part,
 /// Gasho.GPUI to its app part.
 interface ui-types {
-  use types.{json, plugin-error, session, worktree};
+  use types.{json, session, worktree};
+  @since(version = 2.2.0)
+  use types.{plugin-error};
 
   /// The app a view shows in.
   resource app-info {
@@ -145,6 +147,7 @@ interface ui-types {
 
 /// What the plugin asks of the apps that show its views.
 interface ui-host {
+  @since(version = 2.2.0)
   use ui-types.{screen};
 
   /// Draws the view `instance` again (its render is called): what it shows changed.
