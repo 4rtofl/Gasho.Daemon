@@ -15,6 +15,7 @@
 mod check;
 mod imports;
 mod parts;
+mod send;
 mod world;
 
 use std::os::fd::FromRawFd;
@@ -146,8 +147,7 @@ async fn serve(cache_dir: PathBuf) -> Result<(), String> {
         }
     });
     let send: Arc<dyn Fn(PluginHostToHub) + Send + Sync> = Arc::new(move |m| {
-        if let Ok(mut line) = serde_json::to_string(&m) {
-            line.push('\n');
+        if let Some(line) = send::line_of(m, |s| log!("{s}")) {
             let _ = out.send(line);
         }
     });

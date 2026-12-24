@@ -81,7 +81,7 @@ async fn github_is_written_to_only_from_what_the_person_did_in_a_screen() {
     h.call("probe", "go", json!({}), false).await.unwrap();
     let wrote = h.wrote(7).await;
     let refused = |from: &str| (from.to_string(), READ_ONLY_2.to_string());
-    let done = |from: &str| (from.to_string(), format!("issue edit {from} "));
+    let done = |from: &str| (from.to_string(), format!("issue edit 1 --repo o/r --title {from} "));
     assert_eq!(
         wrote,
         [
@@ -94,7 +94,7 @@ async fn github_is_written_to_only_from_what_the_person_did_in_a_screen() {
             refused("later"),
         ]
     );
-    let args = json!({"args": ["issue", "edit", "1"], "repo": "o/r", "summary": "変える"});
+    let args = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r", "summary": "変える"});
     for method in ["gh-write", "gh-write-noted"] {
         let r = h.call("probe", method, args.clone(), false).await.unwrap();
         assert_eq!(error_of(&r), READ_ONLY_2, "{method}");
@@ -142,6 +142,10 @@ async fn what_a_screen_wrote_to_github_is_told_for_the_operations_log() {
     let Some(mut h) = running(probe(), "2.2", &WRITES).await else {
         return;
     };
+    crate::util::write_program(
+        &h.dir.path().join("gh"),
+        "#!/bin/sh\nif [ \"$2\" = close ]; then echo bad >&2; exit 4; fi\n",
+    );
     h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
     for (request, action) in [("e1", "write"), ("e2", "write-noted"), ("e3", "write-fails")] {
         h.act(request, action).await;
@@ -149,11 +153,14 @@ async fn what_a_screen_wrote_to_github_is_told_for_the_operations_log() {
     assert_eq!(
         h.operations(),
         [
-            op("gh issue edit handle", "e1"),
+            op("gh issue edit 1 --repo o/r --title handle", "e1"),
             op("#17 のラベルを変える", "e2"),
             op("失敗する", "e3"),
         ]
     );
+    let wrote = h.wrote(4).await;
+    assert_eq!(wrote[2], ("handle".into(), String::new()));
+    assert!(wrote[3].1.contains("bad"), "{wrote:?}");
     h.act("e4", "toast").await;
     assert!(h.operations().is_empty());
 }
@@ -164,13 +171,23 @@ async fn a_write_method_adds_to_the_operations_log_only_what_it_notes() {
     let Some(mut h) = running(probe(), "2.2", &WRITES).await else {
         return;
     };
-    let args = json!({"args": ["issue", "edit", "1"], "repo": "o/r", "summary": "#1 を変える"});
+    let args = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r", "summary": "#1 を変える"});
     let r = h.call("probe", "gh-write", args.clone(), true).await.unwrap();
-    assert_eq!(r["stdout"], "issue edit 1 ");
+    assert_eq!(r["stdout"], "issue pin 1 --repo o/r ");
     assert!(h.operations().is_empty());
     let r = h.call("probe", "gh-write-noted", args, true).await.unwrap();
-    assert_eq!(r["stdout"], "issue edit 1 ");
+    assert_eq!(r["stdout"], "issue pin 1 --repo o/r ");
     assert_eq!(h.operations(), [op("#1 を変える", "r1")]);
+    // What gh may not be asked is refused as from github.write, and not told of.
+    for args in [
+        json!(["auth", "token"]),
+        json!(["issue", "pin", "1", "--repo", "o/other"]),
+    ] {
+        let p = json!({"args": args, "repo": "o/r", "summary": "#1 を変える"});
+        let r = h.call("probe", "gh-write-noted", p, true).await.unwrap();
+        assert!(r["error"].is_string(), "{r}");
+    }
+    assert!(h.operations().is_empty());
 }
 
 // 4 and 6: what `src` names is what plugin.asset.get reads, and none of it is left once the plugin is removed.

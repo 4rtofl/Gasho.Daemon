@@ -67,7 +67,7 @@ interface daemons {
     id: func() -> string;
     /// Its name for people.
     name: func() -> string;
-    /// The effort levels it can be switched to, the lowest first.
+    /// The effort levels it can be switched to, the lowest first: none when it takes none, or when they are not known.
     efforts: func() -> list<string>;
     default-effort: func() -> option<string>;
   }

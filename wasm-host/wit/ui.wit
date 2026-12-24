@@ -55,7 +55,7 @@ interface ui-types {
     worktree: func() -> option<worktree>;
     /// The text the person selected in a reply (answer-selection).
     selected-text: func() -> option<string>;
-    /// The reply it was selected in (answer-selection), or the reply a part follows (reply-card-end).
+    /// The reply it was selected in (answer-selection only: to read the conversation elsewhere takes `session.read`).
     reply-text: func() -> option<string>;
     /// The text of the reply before the selected text (answer-selection only): reply-text is text-before, selected-text
     /// and text-after, one after the other. It tells which of the places a word that is there more than once was
@@ -76,8 +76,11 @@ interface ui-types {
     drafts: func() -> list<string>;
   }
 
-  /// The screen an event came from, and what a handler may do there. The app does what was asked of it also when the view
-  /// is gone by then (its worktree was removed, say), but goes nowhere once the person went elsewhere.
+  /// The screen an event came from, and what a handler may do there. The app does what was asked of it also when the
+  /// view is gone by then (its worktree was removed, say), but goes nowhere (`open-*` but for `open-url`, `replace-*`,
+  /// `close-panel`) once the person went elsewhere since the event: to another page, session or worktree, to the same
+  /// page or worktree view with other params, or, for what is about the panel, to another panel. Where the plugin
+  /// itself went since does not count.
   resource screen {
     open-page: func(page: string, params: list<tuple<string, string>>);
     open-panel: func(panel: string, params: list<tuple<string, string>>);
@@ -197,15 +200,18 @@ interface ui-2 {
 
   /// A view on a screen: a page, a panel, a home tile, a part of a session's screen (gasho-plugin.json `contributes`).
   /// The host makes one for each place an app shows it, and drops it when the app no longer does. An app that loses its
-  /// connection and is back within 5 minutes (a phone that was locked) goes on with the same view. While it is the working
-  /// server that is not connected (gasho-daemon starts again with an update, say), the app leaves the last tree there, with
-  /// what was typed, says so, and takes no press; once it is back, a new view is made, and goes on by the keys.
+  /// connection and is back within 5 minutes (a phone that was locked) goes on with the same view. While it is the
+  /// working server that is not connected (gasho-daemon starts again with an update, say), the app leaves the last tree
+  /// there, with what was typed, says so, and takes no press; fields are still typed in, and tabs and disclosures still
+  /// switch. Once it is back, a new view is made, and goes on by the keys: what differs by then from what was last told
+  /// (on-change, on-edit, on-toggle) is told to it.
   resource view {
     /// `instance`: its id, for ui-host.invalidate and ui-host.screen-of.
     constructor(instance: string, context: view-context);
     /// What it shows for changed while it shows: its params (the same page, panel or worktree view was gone to with others,
     /// by `replace-*`, `open-*`, a link or the way back: the view stays), the session or the worktree, a setting of the
-    /// app, or the screen, which became narrow or is no longer seen. `render` is asked for after it.
+    /// app, or the screen, which became narrow or is no longer seen. A session that goes on under a new id after /clear
+    /// keeps its view (`session.previous-ids` has the old one). `render` is asked for after it.
     update: func(context: view-context);
     /// What it shows now, in 5 seconds at most. It waits for nothing: data comes in `handle`, in `run` or in tasks of the
     /// plugin's own, which then ask for render again (ui-host.invalidate).

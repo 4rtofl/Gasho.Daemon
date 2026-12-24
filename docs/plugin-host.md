@@ -53,10 +53,22 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 | `hub-host` | id、版（`plugin.start` の `version`）、API（`2.2`）、設定（scope が hub）、data-dir、ログ。`set-setting` は `plugin.setting.set` を送り、`plugin.setting.result` を待つ（10 秒）。変わった値は `plugin.settings` で届く |
 | `daemons` | `all`・`sessions`・`worktrees` は `daemons` の一覧。`call` は `daemons.call` を gasho-hub に送り、`daemons.result` を待つ（130 秒）。`call-with` は、操作の記録に残す文（`summary`）と待つ時間（`timeoutMs`）も送り、その時間を 1 秒過ぎても答えが無ければ誤りにする。稼働サーバーのエージェントとセッションの値は、知らないものも来たまま渡す（`session.status` だけは、知らないものを `unknown` にする） |
 | `shared` | `get` は `plugin.start` と `plugin.shared` の値、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
-| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を送る。`screen-of` の画面への頼みは、まとめて `plugin.view.screen` で送る（gasho-daemon と同じ） |
+| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を、30 ms ごとにまとめて送る（「限り」）。`screen-of` の画面への頼みは、まとめて `plugin.view.screen` で送る（gasho-daemon と同じ） |
 | WASI | data-dir の中のファイル、時計、乱数だけ。環境変数・引数・ネットワーク・コマンドは無い |
 
 `commands`・`github` は hub part にはありません（world に無い）。
+
+## 限り
+
+メモリーと時間、host に写す大きさ（1 回 64 MB）は daemon part と同じです（[wasm-plugins.md](wasm-plugins.md) の「囲いと限り」）。ほかに、次の限りがあります。
+
+- gasho-hub に送る 1 行は、改行も入れて 8 MiB より 64 KiB 少ない大きさまで。gasho-hub は 8 MiB（`go/internal/pluginhost/pluginhost.go` の `MaxLine`）を超える行を受けると gasho-plugin-host を止めるので、超える行を送ると、すべてのプラグインの hub part が止まります
+  - 答え（`plugin.response`・`plugin.view.tree`・`plugin.view.result`）が超えると、同じ `requestId` の「答えが大きすぎます（JSON にして 8MB まで）。」の誤りを代わりに送ります。part は動き続けます
+  - 答えでないものが超えると、送らずに捨て、種類と大きさだけをログに書きます
+- `plugin.status` の `error` は、プラグインごとに 2000 文字まで。超えた分は切ります（gasho-hub も 2000 文字までしか使わない）
+- `daemons.call` の引数（`machine`・`method`・`params`）は、合わせて 4 MB まで。渡した文字列でも、JSON にして送る形でも見ます。超えると、何も送らずに「渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。」の誤りを返します。それより小さい `params` も、64 KB を超えると gasho-hub が断ります
+- `shared.set` の値は、JSON にして 64 KB まで（Gasho サーバーの上限と同じ）。超えると、何も送らずに「値が大きすぎます（64KB まで）。」の誤りを返します
+- `invalidate` は、その part が今持つ view の ID だけを受け、ほかは何もしません。`invalidate` と `refresh` は、最初の呼び出しから 30 ms のあいだの分をまとめ、view ごとに 1 回（`refresh` も 1 回）だけ送ります。送ったあとの呼び出しは次の 30 ms にまとめるので、最後の 1 回は必ず届きます
 
 ## 確かめる
 
