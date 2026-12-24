@@ -10,8 +10,9 @@
 // the epoch when it runs too long, its WASI only its data-dir (watch.rs, sandbox.rs of gasho-wasm-host). A part that
 // traps (past a limit, or a bug of its own) is failed with why, and started again later, as daemon.js is; the others go
 // on. What is asked of a part being made ready waits for it. A new version is made ready beside the one that runs, and
-// takes the calls once it is; the one before ends when the calls it took have. Calls come as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
-// (hooks.session-stopped), and as the views' messages (plugin.view.*: ui).
+// takes the calls once it is; the one before ends when the calls it took have. Calls come as plugin.request
+// (methods.call, with the caller "app"), as the hook of a session that stopped (hooks.session-stopped), and as the
+// views' messages (plugin.view.*: ui).
 mod imports;
 
 use std::collections::HashMap;
