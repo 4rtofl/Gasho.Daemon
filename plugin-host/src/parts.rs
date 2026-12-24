@@ -28,7 +28,9 @@ use gasho_wasm_host::screens::Later;
 use gasho_wasm_host::views::{self, Drawn, Tree, Ui};
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker};
 use gasho_wasm_host::wasmtime::{self, Store};
-use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
+use gasho_wasm_host::watch::{
+    COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
+};
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -55,6 +57,9 @@ pub const NOT_RUNNING: &str = "このプラグインの hub part は動いてい
 pub const NO_VIEW: &str = "この view はありません。開き直してください。";
 pub const STOPPED: &str = "プラグインが止まりました。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
+/// The most of an error in plugin.status, in characters: gasho-hub keeps no more. plugin.status is of every plugin: the
+/// error of one is not to make it too large to send.
+const MAX_ERROR: usize = 2000;
 const FAILED: &str = "処理に失敗しました。詳しくは、Gasho サーバーのログを見てください。";
 
 /// The engine and the linker of the parts, made once; why not, when they cannot be.
@@ -578,6 +583,7 @@ impl HubParts {
             version: Mutex::new(start.version.clone()),
             settings: Mutex::new(start.settings.clone()),
             shared: Mutex::new(start.shared.clone()),
+            redraws: imports::redraws(start.plugin.clone(), self.send.clone()),
             data_dir: start.data_dir.clone(),
             permissions: Mutex::new(start.permissions.clone().into()),
             views: Arc::default(),
@@ -664,6 +670,7 @@ impl HubParts {
     }
 
     fn fail(&self, id: &str, serial: u64, sha: &str, error: &str) {
+        let error = cut(error);
         log!("plugin {id}: its hub part does not run: {error}");
         let old = {
             let mut inner = self.inner.lock().unwrap();
@@ -686,6 +693,7 @@ impl HubParts {
 
     /// The part ended: failed with why, and started again later, unless it was stopped or replaced.
     fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: String) {
+        let why = cut(&why);
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -703,7 +711,7 @@ impl HubParts {
                 slot.failed = Some((part.sha256.clone(), format!("{why} {TOO_MANY_CRASHES}"), false));
                 false
             } else {
-                slot.failed = Some((part.sha256.clone(), why, true));
+                slot.failed = Some((part.sha256.clone(), why.into(), true));
                 true
             }
         };
@@ -939,6 +947,11 @@ impl HubParts {
     }
 }
 
+/// An error as plugin.status has it: MAX_ERROR characters at most.
+fn cut(error: &str) -> &str {
+    error.char_indices().nth(MAX_ERROR).map_or(error, |(i, _)| &error[..i])
+}
+
 /// The keys of `now` whose values are not those of `was`, and those gone: (key, the value now).
 fn changed_keys(was: &Map<String, Value>, now: &Map<String, Value>) -> Vec<(String, Option<Value>)> {
     let mut keys: Vec<(String, Option<Value>)> = now
@@ -993,6 +1006,8 @@ impl Serve {
             MEMORY_EXCEEDED.into()
         } else if self.watch.cut() {
             TIMED_OUT.into()
+        } else if copied_too_much(e) {
+            COPIED_TOO_MUCH.into()
         } else {
             format!("{e:#}")
         }

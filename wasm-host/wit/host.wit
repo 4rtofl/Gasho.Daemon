@@ -102,7 +102,7 @@ interface process {
     stdin: option<list<u8>>,
     /// Stopped after this long (its process group gets SIGTERM): 30 s when absent.
     timeout-ms: option<u32>,
-    /// What is kept of each stream, in bytes: 8 MB when absent. More stops it.
+    /// What is kept of each stream, in bytes: 8 MB when absent, at most 64 MB. More stops it.
     max-output: option<u32>,
   }
 
