@@ -1086,6 +1086,19 @@ mod tests {
         fn command(&self, _m: Value) -> BoxFuture<'static, gasho_protocol::CommandResult> {
             Box::pin(async { serde_json::from_value(json!({"ok": false})).unwrap() })
         }
+        fn launch(
+            &self,
+            _options: gasho_wasm_host::core::LaunchOptions,
+        ) -> BoxFuture<'static, gasho_protocol::CommandResult> {
+            self.command(Value::Null)
+        }
+        fn remove_unused(
+            &self,
+            _options: crate::daemon::plugin_work::RemoveUnused,
+        ) -> BoxFuture<'static, Result<gasho_protocol::CommandResult, String>> {
+            let r = self.command(Value::Null);
+            Box::pin(async { Ok(r.await) })
+        }
     }
 
     const OFFLINE: &str = "offline";
