@@ -120,7 +120,7 @@ impl Daemon {
     }
 
     /// A turn of the session started: how it stopped before is over.
-    pub(super) fn forget_stop(&self, session_id: &str) {
+    pub(super) fn forget_stopped_turn(&self, session_id: &str) {
         let mut s = self.store();
         let ended = s.events.ended.remove(session_id).is_some();
         let asked = s.events.asked.remove(session_id).is_some();
