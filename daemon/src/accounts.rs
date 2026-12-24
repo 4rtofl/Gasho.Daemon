@@ -54,7 +54,7 @@ mod again;
 mod api;
 mod codex_acp;
 mod guard;
-pub(crate) mod pty;
+mod pty;
 mod stdio_rpc;
 #[cfg(test)]
 mod tests;
