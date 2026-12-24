@@ -31,8 +31,8 @@ jobs:
             wasm-host/probe
             plugin-host/probe
       - run: cargo test --workspace --locked --no-run
-      - run: cargo test --workspace --locked --bin gasho-daemon -- util:: accounts:: hooks:: daemon::trial::
-      - run: cargo test --workspace --locked --bin gasho-daemon -- --ignored --nocapture --exact tmp_481::tmp_481_measure
+      - run: "cargo test --workspace --locked --bin gasho-daemon -- util:: accounts:: hooks:: daemon::trial::"
+      - run: "cargo test --workspace --locked --bin gasho-daemon -- --ignored --nocapture --exact tmp_481::tmp_481_measure"
         env:
           TMP_481_SECONDS: 20
   darwin:
@@ -50,7 +50,7 @@ jobs:
             wasm-host/probe
             plugin-host/probe
       - run: cargo test --workspace --locked --no-run
-      - run: cargo test --workspace --locked --bin gasho-daemon -- util:: accounts:: hooks:: daemon::trial::
-      - run: cargo test --workspace --locked --bin gasho-daemon -- --ignored --nocapture --exact tmp_481::tmp_481_measure
+      - run: "cargo test --workspace --locked --bin gasho-daemon -- util:: accounts:: hooks:: daemon::trial::"
+      - run: "cargo test --workspace --locked --bin gasho-daemon -- --ignored --nocapture --exact tmp_481::tmp_481_measure"
         env:
           TMP_481_SECONDS: 100
