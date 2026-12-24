@@ -211,7 +211,8 @@ async fn what_was_said_with_antigravity_is_read_whole_without_thinking_and_comma
         .await;
     let id = r["sessionId"].as_str().unwrap().to_string();
     assert!(d.said_in(&id, 50).await.unwrap().is_empty());
-    let long = "あ".repeat(50_000);
+    // As long as an input may be, nearly.
+    let long = "あ".repeat(19_000);
     for (n, text) in [long.as_str(), "やあ"].into_iter().enumerate() {
         let r = d
             .on_control(json!({ "op": "session.input", "sessionId": id, "text": text }))
