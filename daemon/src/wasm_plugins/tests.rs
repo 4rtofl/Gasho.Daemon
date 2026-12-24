@@ -97,9 +97,11 @@ struct H {
     fetched: Arc<AtomicUsize>,
     /// The component is got once this has a permit.
     gate: Arc<Semaphore>,
-    /// So are the bytes of any other SHA-256: they are the component's too, so that version fails.
+    /// So is `next`, and the bytes of any other SHA-256: they are the component's too, so that version fails.
     other_gate: Arc<Semaphore>,
     sha: String,
+    /// The SHA-256 of another version, which does the same.
+    next: String,
     dir: tempfile::TempDir,
 }
 
@@ -118,6 +120,9 @@ fn held_harness(bytes: Vec<u8>) -> H {
     let gate = Arc::new(Semaphore::new(0));
     let other_gate = Arc::new(Semaphore::new(0));
     let sha = cache::sha256_hex(&bytes);
+    // With a custom section "x" more.
+    let next_bytes = Arc::new([bytes.as_slice(), &[0, 2, 1, b'x']].concat());
+    let next = cache::sha256_hex(&next_bytes);
     let bytes = Arc::new(bytes);
     let plugins = WasmPlugins::new(WasmOptions {
         cache_dir: dir.path().join("cache"),
@@ -131,9 +136,11 @@ fn held_harness(bytes: Vec<u8>) -> H {
         }),
         fetch: {
             let (fetched, gate, other_gate, ours) = (fetched.clone(), gate.clone(), other_gate.clone(), sha.clone());
+            let next = next.clone();
             Arc::new(move |_id, sha| {
                 fetched.fetch_add(1, Ordering::SeqCst);
                 let gate = if sha == ours { &gate } else { &other_gate };
+                let bytes = if sha == next { &next_bytes } else { &bytes };
                 let (bytes, gate) = (bytes.clone(), gate.clone());
                 Box::pin(async move {
                     let _open = gate.acquire().await.unwrap();
@@ -155,6 +162,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
         gate,
         other_gate,
         sha,
+        next,
         dir,
     }
 }
@@ -195,11 +203,47 @@ impl H {
             .unwrap_or((DaemonPluginStatusState::Off, None))
     }
 
-    /// Waits for `id` to run (compiling may take a while: in CI, many tests compile at once).
+    /// Whether a version of `id` is being made ready.
+    fn starting(&self, id: &str) -> bool {
+        let inner = self.plugins.inner.lock().unwrap();
+        inner.slots.get(id).is_some_and(|s| s.starting.is_some())
+    }
+
+    /// How many requests to `id` wait for it to be ready.
+    fn waiting(&self, id: &str) -> usize {
+        let inner = self.plugins.inner.lock().unwrap();
+        inner.slots.get(id).map_or(0, |s| s.waiting.len())
+    }
+
+    /// A call of `method` of "probe", answered in a task of its own.
+    fn calling(&self, method: &str, params: Value) -> tokio::task::JoinHandle<Result<Option<Value>, Fail>> {
+        let (plugins, method) = (self.plugins.clone(), method.to_string());
+        tokio::spawn(async move {
+            plugins
+                .request(
+                    "probe",
+                    None,
+                    method,
+                    Some(params),
+                    Duration::from_secs(120),
+                    false,
+                    "app",
+                )
+                .await
+        })
+    }
+
+    /// The version of "probe" that answers.
+    async fn version(&self) -> Value {
+        self.call("probe", "info", json!({}), false).await.unwrap()["version"].clone()
+    }
+
+    /// Waits for `id` to run, in the version it was given last (compiling may take a while: in CI, many tests compile
+    /// at once).
     async fn running(&self, id: &str) {
         for _ in 0..4800 {
             match self.state(id) {
-                (DaemonPluginStatusState::Running, _) => return,
+                (DaemonPluginStatusState::Running, _) if !self.starting(id) => return,
                 _ => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }
@@ -1413,6 +1457,258 @@ async fn a_replaced_version_that_fails_late_leaves_the_new_one_running() {
         h.call("probe", "info", json!({}), false).await.unwrap()["version"],
         h.sha
     );
+}
+
+// ---- while a component is made ready (4rtofl/Gasho.Daemon#467) ----
+
+// 完了の条件 1: a call that comes while the component is made ready is answered once it is; one whose time is up before
+// says so as with daemon.js, and never runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_waits_until_the_part_is_ready_for_as_long_as_it_may_take() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    let file = h.dir.path().join("data/probe/late");
+    let late = h
+        .plugins
+        .request(
+            "probe",
+            None,
+            "write".into(),
+            Some(json!({"path": file, "text": "x"})),
+            Duration::from_millis(50),
+            true,
+            "app",
+        )
+        .await;
+    assert_eq!(late, Err(Fail::user("working server から応答がありません。")));
+    let call = h.calling("echo", json!({"a": 1}));
+    crate::plugin_host::testing::until(|| h.waiting("probe") == 1).await;
+    assert!(!call.is_finished());
+    h.gate.add_permits(1);
+    assert_eq!(call.await.unwrap().unwrap().unwrap()["params"], json!({"a": 1}));
+    assert!(!file.exists());
+}
+
+// 完了の条件 2: when it cannot be made ready, the calls that wait say why.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_calls_that_wait_say_why_the_part_could_not_be_made_ready() {
+    let h = held_harness(b"not the component".to_vec());
+    h.plugins
+        .update(vec![entry("probe", &cache::sha256_hex(b"another"), &[], &[])]);
+    let calls = [h.calling("echo", json!({})), h.calling("info", json!({}))];
+    crate::plugin_host::testing::until(|| h.waiting("probe") == 2).await;
+    h.other_gate.add_permits(1);
+    for c in calls {
+        assert_eq!(c.await.unwrap(), Err(Fail::user(cache::SHA256_MISMATCH)));
+    }
+}
+
+// 完了の条件 3: so do a view's render, its events and the contributions, in the order they came: a view closed meanwhile
+// is not left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_order() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes.clone());
+    // Compiled before: that is not in the time they have.
+    let engine = h.plugins.engine().unwrap().0;
+    ComponentCache::new(h.dir.path().join("cache"))
+        .load(engine.engine(), &h.sha, &bytes)
+        .unwrap();
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    let toast = json!({"action": "toast", "key": "k", "value": {"tag": "none"}});
+    let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
+    let mut pressing = Box::pin(h.plugins.event("probe", Some("v1".into()), None, &toast));
+    let mut listing = Box::pin(h.plugins.contributions("probe", "session-header".into(), None, None));
+    // Polled once, each has been asked.
+    assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
+    assert!(futures_util::FutureExt::now_or_never(&mut pressing).is_none());
+    assert!(futures_util::FutureExt::now_or_never(&mut listing).is_none());
+    h.plugins.close("probe", "v1".into());
+    assert_eq!(h.waiting("probe"), 4);
+    h.gate.add_permits(1);
+    let (drawn, pressed, listed) = tokio::join!(drawing, pressing, listing);
+    assert_eq!(drawn.unwrap()["nodes"][0]["part"]["val"]["text"], "instance v1");
+    // The view may still be drawn for the first time.
+    assert!(
+        matches!(&pressed, Ok(s) if s[0]["message"] == "probe: k") || pressed == Err(NO_VIEW.into()),
+        "{pressed:?}"
+    );
+    assert_eq!(listed.unwrap()["nodes"][0]["part"]["val"]["text"], "header ");
+    h.answers("dropped", json!(["v1"])).await;
+}
+
+// 完了の条件 4 and 5: the version before answers until the new one is ready; then the new one takes the calls, and the
+// one before ends those it took, also after its `stop`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_version_before_answers_until_the_new_one_is_ready_and_ends_the_calls_it_took() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    h.gate.add_permits(1);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let data = h.dir.path().join("data/probe");
+    let taken = h.calling("wait-file", json!({"path": data.join("go")}));
+    h.answers("waiting-calls", json!(1)).await;
+
+    h.plugins.update(vec![entry("probe", &h.next, &[], &[])]);
+    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    assert_eq!(h.version().await, h.sha);
+    let st = h.plugins.status().remove(0);
+    assert_eq!(
+        (st.state, st.sha256.as_deref()),
+        (DaemonPluginStatusState::Running, Some(h.sha.as_str()))
+    );
+    assert!(!data.join("stopped").exists());
+
+    h.other_gate.add_permits(1);
+    h.running("probe").await;
+    assert_eq!(h.version().await, h.next);
+    crate::plugin_host::testing::until(|| data.join("stopped").exists()).await;
+    assert_eq!(h.version().await, h.next);
+    assert!(!taken.is_finished());
+    std::fs::write(data.join("go"), "").unwrap();
+    assert_eq!(
+        taken.await.unwrap(),
+        Ok(Some(json!({"version": h.sha, "stopped": true})))
+    );
+}
+
+// What a command may be (4rtofl/Gasho.Daemon#455) and how much may be given (#456) hold as well for the calls that waited
+// for the part, and for those the version before goes on with once it is replaced.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rules_and_the_limits_hold_for_the_calls_that_waited_and_for_those_a_replaced_part_goes_on_with() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let refused = [
+        (json!({"command": "sh", "args": []}), NOT_A_COMMAND),
+        (json!({"command": "claude", "args": [], "cwd": "/"}), BAD_CWD),
+        (
+            json!({"command": "claude", "args": [], "env": {"LD_PRELOAD": "x"}}),
+            "コマンドに渡せる環境変数は、",
+        ),
+        (
+            json!({"command": "claude", "args": [], "stdin": "x".repeat(5 << 20)}),
+            GIVEN_TOO_MUCH,
+        ),
+    ];
+    let said = |r: Result<Option<Value>, Fail>| r.unwrap().unwrap()["error"].as_str().unwrap().to_string();
+    h.plugins
+        .update(vec![entry("probe", &h.sha, &["process"], &["claude"])]);
+    let waited: Vec<_> = refused.iter().map(|(p, _)| h.calling("run", p.clone())).collect();
+    crate::plugin_host::testing::until(|| h.waiting("probe") == refused.len()).await;
+    h.gate.add_permits(1);
+    for (call, (_, why)) in waited.into_iter().zip(&refused) {
+        let said = said(call.await.unwrap());
+        assert!(said.starts_with(why), "{said}");
+    }
+
+    h.running("probe").await;
+    let go = h.dir.path().join("data/probe/go");
+    let then = |params: &Value| {
+        let then = json!({"method": "run", "params": params});
+        h.calling("wait-file", json!({"path": go, "then": then}))
+    };
+    let taken: Vec<_> = refused.iter().map(|(p, _)| then(p)).collect();
+    let runs = then(&json!({"command": "claude", "args": ["-p"], "stdin": "q"}));
+    h.answers("waiting-calls", json!(refused.len() + 1)).await;
+    // The new version may run sh, and not claude: what the one before may run is its own.
+    h.other_gate.add_permits(1);
+    h.plugins.update(vec![entry("probe", &h.next, &["process"], &["sh"])]);
+    h.running("probe").await;
+    assert_eq!(h.version().await, h.next);
+    std::fs::write(&go, "").unwrap();
+    for (call, (_, why)) in taken.into_iter().zip(&refused) {
+        let said = said(call.await.unwrap());
+        assert!(said.starts_with(why), "{said}");
+    }
+    let ran = runs.await.unwrap().unwrap().unwrap();
+    assert!(ran["stdout"].as_str().unwrap().contains("args=-p stdin=q"), "{ran}");
+}
+
+// 完了の条件 5: the views the part before had drawn are drawn again. The Gasho server asks for it when the SHA-256
+// changes; with the same one (gasho-plugin.json declares something else), gasho-daemon does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_views_of_a_part_replaced_by_the_same_component_are_asked_to_be_drawn_again() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["echo"])]);
+    h.running("probe").await;
+    let wants = json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "v1"});
+    crate::plugin_host::testing::until(|| {
+        std::iter::from_fn(|| h.sent.try_recv().ok()).any(|m| serde_json::to_value(m).unwrap() == wants)
+    })
+    .await;
+    h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
+}
+
+// 完了の条件 6: turned off, removed, or gasho-daemon ending: the calls that wait fail at once, and nothing is made ready
+// any more. A call a part took before it is turned off is still answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_off_or_removed_the_calls_that_wait_fail_and_nothing_is_made_ready_any_more() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    let on = entry("probe", &h.sha, &[], &[]);
+    let off = DaemonPluginEntry {
+        run: false,
+        ..on.clone()
+    };
+    for (i, now) in [vec![off.clone()], Vec::new()].into_iter().enumerate() {
+        h.plugins.update(vec![on.clone()]);
+        let call = h.calling("echo", json!({}));
+        crate::plugin_host::testing::until(|| h.waiting("probe") == 1).await;
+        crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == i + 1).await;
+        h.plugins.update(now);
+        assert_eq!(call.await.unwrap(), Err(Fail::user(NOT_RUNNING)));
+        // Only this test holds the parts.
+        crate::plugin_host::testing::until(|| Arc::strong_count(&h.plugins) == 1).await;
+        assert_eq!(h.state("probe"), (DaemonPluginStatusState::Off, None));
+    }
+
+    h.gate.add_permits(1);
+    h.plugins.update(vec![on.clone()]);
+    h.running("probe").await;
+    let go = h.dir.path().join("data/probe/go");
+    let taken = h.calling("wait-file", json!({"path": go}));
+    h.answers("waiting-calls", json!(1)).await;
+    h.plugins.update(vec![off]);
+    let e = h.call("probe", "echo", json!({}), false).await;
+    assert_eq!(e, Err(Fail::user(NOT_RUNNING)));
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(taken.await.unwrap().unwrap().unwrap()["version"], h.sha);
+
+    let h = held_harness(b"not got".to_vec());
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    let call = h.calling("echo", json!({}));
+    crate::plugin_host::testing::until(|| h.waiting("probe") == 1).await;
+    h.plugins.stop_all().await;
+    assert_eq!(call.await.unwrap(), Err(Fail::user(NOT_RUNNING)));
+}
+
+// 完了の条件 7: when the new version cannot be made ready, the one before goes on answering; plugin.status says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_version_that_fails_leaves_the_one_before_answering_and_the_status_says_why() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let was = entry("probe", &h.sha, &[], &[]);
+    h.plugins.update(vec![was.clone()]);
+    h.running("probe").await;
+    h.plugins
+        .update(vec![entry("probe", &cache::sha256_hex(b"another"), &[], &[])]);
+    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    let st = h.plugins.status().remove(0);
+    assert_eq!(
+        (st.error.as_deref(), st.sha256.as_deref()),
+        (Some(cache::SHA256_MISMATCH), Some(h.sha.as_str()))
+    );
+    assert_eq!(h.version().await, h.sha);
+    assert!(!h.dir.path().join("data/probe/stopped").exists());
+    // Given back the version that runs, nothing has failed.
+    h.plugins.update(vec![was]);
+    assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
 }
 
 // 完了の条件 6: the daemon part's hub.call goes to the Gasho server (plugin.hub.call) when it relays it (hub.features
