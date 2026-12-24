@@ -30,7 +30,7 @@ pub fn drawn_by(app: u32, parts: u32) -> Result<(), String> {
 /// A tree, as the part gave it.
 pub enum Tree {
     One(ui_1::import::parts::Tree),
-    Two(import::parts_2::Tree),
+    Two(Box<import::parts_2::Tree>),
 }
 
 /// A tree for a screen (plugin.view.tree).
@@ -197,7 +197,7 @@ impl<T: Send + 'static> Ui<T> {
         };
         Ok(match &self.guest {
             Guest::One(g) => Tree::One(g.view().call_render(a, made).await?),
-            Guest::Two(g) => Tree::Two(g.view().call_render(a, made).await?),
+            Guest::Two(g) => Tree::Two(Box::new(g.view().call_render(a, made).await?)),
         })
     }
 
@@ -213,7 +213,7 @@ impl<T: Send + 'static> Ui<T> {
         let worktree = worktree.map(|w| self.give(a, w)).transpose()?;
         Ok(match &self.guest {
             Guest::One(g) => Tree::One(g.call_contributions(a, place, session, worktree).await?),
-            Guest::Two(g) => Tree::Two(g.call_contributions(a, place, session, worktree).await?),
+            Guest::Two(g) => Tree::Two(Box::new(g.call_contributions(a, place, session, worktree).await?)),
         })
     }
 
