@@ -6341,6 +6341,9 @@
           },
           "type": "array"
         },
+        "count": {
+          "$ref": "#/definitions/Int"
+        },
         "hint": {
           "type": "string"
         },
@@ -6358,6 +6361,9 @@
             "$ref": "#/definitions/Int"
           },
           "type": "array"
+        },
+        "width": {
+          "$ref": "#/definitions/Int"
         }
       },
       "required": [
@@ -6830,6 +6836,9 @@
         },
         "icon": {
           "$ref": "#/definitions/PluginIcon"
+        },
+        "image": {
+          "type": "string"
         },
         "onToggle": {
           "type": "string"
@@ -10395,6 +10404,9 @@
       "additionalProperties": false,
       "properties": {
         "main": {
+          "$ref": "#/definitions/Int"
+        },
+        "mainWidth": {
           "$ref": "#/definitions/Int"
         },
         "narrow": {

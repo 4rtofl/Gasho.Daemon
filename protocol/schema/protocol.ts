@@ -1962,6 +1962,8 @@ export interface PluginContribution {
   title?: string;
   /** A session panel, only in some sessions: "github", those of a repository on GitHub. */
   when?: "github";
+  /** A session panel: its button only in the sessions of these agents (AgentKind; "claude" for one without `agent`). */
+  agents?: string[];
   /** A session panel: the id of another one of the plugin's, which this one's button is marked as open for too. */
   opens?: string;
   /** A page as wide and as high as the screen has room for, without margins. */
@@ -2618,6 +2620,7 @@ export interface PluginSplit {
   side: Int;
   sideFirst: boolean;
   sideWidth?: Int;
+  mainWidth?: Int;
   narrow: "side-above" | "side-below" | "main-only" | "side-only";
 }
 
@@ -2832,6 +2835,7 @@ export interface PluginTabs2 {
 export interface PluginDisclosure2 {
   summary: string;
   icon?: PluginIcon;
+  image?: string;
   trailing: Int[];
   open: boolean;
   onToggle?: string;
@@ -2934,6 +2938,8 @@ export interface PluginBoardColumn2 {
   hint?: string;
   trailing: Int[];
   cards: Int[];
+  count?: Int;
+  width?: Int;
 }
 
 export interface PluginBoard2 {

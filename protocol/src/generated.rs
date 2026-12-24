@@ -12043,6 +12043,9 @@ impl ::std::convert::From<&PluginBoardColumn> for PluginBoardColumn {
 ///        "$ref": "#/definitions/Int"
 ///      }
 ///    },
+///    "count": {
+///      "$ref": "#/definitions/Int"
+///    },
 ///    "hint": {
 ///      "type": "string"
 ///    },
@@ -12060,6 +12063,9 @@ impl ::std::convert::From<&PluginBoardColumn> for PluginBoardColumn {
 ///      "items": {
 ///        "$ref": "#/definitions/Int"
 ///      }
+///    },
+///    "width": {
+///      "$ref": "#/definitions/Int"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -12071,12 +12077,16 @@ impl ::std::convert::From<&PluginBoardColumn> for PluginBoardColumn {
 pub struct PluginBoardColumn2 {
     pub cards: ::std::vec::Vec<crate::int::Int>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub count: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hint: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub icon: ::std::option::Option<PluginIcon>,
     pub id: ::std::string::String,
     pub title: ::std::string::String,
     pub trailing: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub width: ::std::option::Option<crate::int::Int>,
 }
 impl ::std::convert::From<&PluginBoardColumn2> for PluginBoardColumn2 {
     fn from(value: &PluginBoardColumn2) -> Self {
@@ -13112,6 +13122,9 @@ impl ::std::convert::From<&PluginDisclosure> for PluginDisclosure {
 ///    "icon": {
 ///      "$ref": "#/definitions/PluginIcon"
 ///    },
+///    "image": {
+///      "type": "string"
+///    },
 ///    "onToggle": {
 ///      "type": "string"
 ///    },
@@ -13138,6 +13151,8 @@ pub struct PluginDisclosure2 {
     pub children: ::std::vec::Vec<crate::int::Int>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub icon: ::std::option::Option<PluginIcon>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<::std::string::String>,
     #[serde(rename = "onToggle", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub on_toggle: ::std::option::Option<::std::string::String>,
     pub open: bool,
@@ -19074,6 +19089,9 @@ impl ::std::convert::From<&PluginShortcut> for PluginShortcut {
 ///    "main": {
 ///      "$ref": "#/definitions/Int"
 ///    },
+///    "mainWidth": {
+///      "$ref": "#/definitions/Int"
+///    },
 ///    "narrow": {
 ///      "type": "string",
 ///      "enum": [
@@ -19101,6 +19119,12 @@ impl ::std::convert::From<&PluginShortcut> for PluginShortcut {
 #[serde(deny_unknown_fields)]
 pub struct PluginSplit {
     pub main: crate::int::Int,
+    #[serde(
+        rename = "mainWidth",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub main_width: ::std::option::Option<crate::int::Int>,
     pub narrow: PluginSplitNarrow,
     pub side: crate::int::Int,
     #[serde(rename = "sideFirst")]
