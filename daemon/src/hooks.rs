@@ -1233,8 +1233,7 @@ mod tests {
     fn version_with(usage: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let program = crate::install::binary_in(dir.path());
-        std::fs::write(&program, format!("#!/bin/sh\ncat >&2 <<'EOF'\n{usage}\nEOF\nexit 1\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&program, &format!("#!/bin/sh\ncat >&2 <<'EOF'\n{usage}\nEOF\nexit 1\n"));
         dir
     }
 
