@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # wasm のプラグイン（plugin API 2）
 
-gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebAssembly の component として wasmtime で動かします（4rtofl/Gasho.Epic#1175）。`gasho-plugin.json` に `wasm` があり、その `wasm.api` を受けられる（major が同じで、minor がこの gasho-daemon の `2.1` 以下）プラグインは、daemon.js の代わりに component の `daemon` を動かします。受けられないときは、今までどおり daemon.js を動かします。`GASHO_PLUGINS=none` のときは、どちらも動かしません。
+gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebAssembly の component として wasmtime で動かします（4rtofl/Gasho.Epic#1175）。`gasho-plugin.json` に `wasm` があり、その `wasm.api` を受けられる（major が同じで、minor がこの gasho-daemon の `2.2` 以下）プラグインは、daemon.js の代わりに component の `daemon` を動かします。受けられないときは、今までどおり daemon.js を動かします。`GASHO_PLUGINS=none` のときは、どちらも動かしません。
 
 ## 受け取りと確かめ
 
@@ -45,7 +45,7 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 
 | interface | gasho-daemon がすること |
 | --- | --- |
-| `host` | id、版（component の SHA-256）、API（`2.1`）、machine、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
+| `host` | id、版（component の SHA-256）、API（`2.2`）、machine、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
 | `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける）。`read-attachment` は下の「GitHub に付けた画像」 |
 | `files` | git のリポジトリのファイルを読む（下の「リポジトリのファイル」） |
 | `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd は data-dir（既定）、セッションのフォルダー、Gasho が示すフォルダーの中だけ |
@@ -53,7 +53,7 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 | `worktrees` | 登録したリポジトリの worktree と、セッションの worktree。`remove` は画面のコマンドと同じ（権限 `worktree.remove`） |
 | `shared` | `get` は `DaemonPluginEntry.shared`、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
 | `hub` | `call` は `plugin.hub.call` を Gasho サーバーに送り、`plugin.hub.result` を待つ（130 秒）。Gasho サーバーが `hub.features` で `plugin.hub` を言わないあいだは、「hub part がありません」の誤りで返す。hub part は gasho-plugin-host が動かす（[plugin-host.md](plugin-host.md)） |
-| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る |
+| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る。`screen-of` は、view が開いていればその画面を返す（閉じていれば none）。下の「画面への頼み」 |
 
 ### GitHub に付けた画像（`github.read-attachment`）
 
@@ -81,7 +81,20 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 - `lifecycle`：起動で `init`、続けて `run`。止めるときに `stop`（5 秒まで）。設定・shared・フォルダーが変わると `changed`。起動している途中に変わった設定と shared は、`init` が答えたあとに渡して `changed` を呼ぶ
 - `methods`：`plugin.request` を `methods.call` に渡す（caller は `plugin.request` の `caller`。無ければ `app`。hub part の `daemons.call` は `hub`。kind は write か read）。答えと誤りは daemon.js のときと同じ形で返す
 - `hooks`：Gasho から始めたセッションのターンが終わると `session-stopped` を聞く（5 秒まで）。daemon.js のプラグインと同じく、最初の答えを通知にする
-- `ui`：`plugin.view.render` で view を作って（無ければ）`render`、`plugin.view.event` で `handle`（画面への操作を `plugin.view.result` の `screen` で返す）、`plugin.view.contributions` で `contributions`、`plugin.view.close` で view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。木は確かめてから送り、だめな木（前でない node を指す、1 つの node が 2 か所、10000 node か 1 MiB を超える）は誤りで返す。view は gasho-daemon がつなぎ直すと無くなり、次の render で作り直す
+- `ui-2`（2.2 の component）と `ui`（2.0・2.1 の component）：どちらを export しているかで、部品の組（`revision` 2 と 1）を見分ける。`plugin.view.render` で view を作って（無ければ）`render`、`plugin.view.event` で `handle`（画面への操作を `plugin.view.result` の `screen` で返す）、`plugin.view.contributions` で `contributions`、`plugin.view.close` で view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。木は確かめてから送り、だめな木（前でない node を指す、1 つの node が 2 か所、10000 node か 4 MiB を超える）は誤りで返す。view は gasho-daemon がつなぎ直すと無くなり、次の render で作り直す
+
+### 部品の 2 つめの組（`ui-2`）
+
+- 画面が描ける組（`app.revision`）が component の組より古いと、component には聞かずに、Gasho を更新するよう言う誤りを返す
+- 木の確かめに、見出し（`header.actions`）が指す node と、`card.menu`・`row.menu` の指す先が `menu` か `popover` であることが加わる。node の無い木は「見せるものが無い」という答えで、view でもそのまま送る（`ui` の view では今までどおり誤り）
+- 開いている view の context（params・セッション・worktree・`app`・下書きなど）が前と違う `plugin.view.render` では、`render` の前に `update` を 1 回呼ぶ。セッションと worktree は、同じものを指しているかだけを見る。JSON の項目の順番の違いは数えない
+
+### 画面への頼み（`screen`）
+
+- `handle` と `contribution-event` に渡した `screen` への頼みは、答えの `plugin.view.result` に入れる
+- 答えたあとに `ui-host.screen-of` の `screen` へ頼んだことは、view ごとに 30 ms のあいだまとめて、`plugin.view.screen` で送る
+- どちらも、1 通に 100 個・256 KiB まで。超えた分は送らない
+- `end-terminal` には権限 `terminal`、`send-input` には権限 `session.input` が要る。無ければ、足りない権限の名前を言う誤りを返す
 
 ## 確かめる
 

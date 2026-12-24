@@ -334,9 +334,10 @@ impl HubParts {
         self.changed();
     }
 
-    /// Tells a part what changed in its plugin.start: its version, its settings, its shared values.
+    /// Tells a part what changed in its plugin.start: its version, its permissions, its settings, its shared values.
     fn tell(p: &Part, was: &Start, now: &Start) {
         *p.ctx.version.lock().unwrap() = now.version.clone();
+        *p.ctx.permissions.lock().unwrap() = now.permissions.clone().into();
         Self::tell_settings(p, &was.settings, now.settings.clone());
         for (key, value) in changed_keys(&was.shared, &now.shared) {
             Self::tell_shared(p, key, value);
@@ -578,7 +579,7 @@ impl HubParts {
             settings: Mutex::new(start.settings.clone()),
             shared: Mutex::new(start.shared.clone()),
             data_dir: start.data_dir.clone(),
-            permissions: start.permissions.clone().into(),
+            permissions: Mutex::new(start.permissions.clone().into()),
             views: Arc::default(),
             screens: {
                 let (send, plugin) = (self.send.clone(), start.plugin.clone());
@@ -1118,7 +1119,7 @@ impl Serve {
                 reply,
             } => {
                 let _g = self.watch.begin(HANDLE_LIMIT);
-                let screen = Screen::of_event(a.with(|mut s| s.get().ctx.permissions.clone()));
+                let screen = Screen::of_event(a.with(|mut s| s.get().ctx.permissions.lock().unwrap().clone()));
                 let asked = screen.clone();
                 let r = match instance {
                     Some(i) => self.ui.handle(a, &i, event, screen).await,

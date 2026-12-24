@@ -41,8 +41,8 @@ pub struct PartCtx {
     pub settings: Mutex<Map<String, Value>>,
     pub shared: Mutex<Map<String, Value>>,
     pub data_dir: PathBuf,
-    /// Those of gasho-plugin.json, as plugin.start had them when it started.
-    pub permissions: Arc<[String]>,
+    /// Those of gasho-plugin.json (they may change with the same component).
+    pub permissions: Mutex<Arc<[String]>>,
     pub views: Arc<Views>,
     /// What is asked of the views' screens once their handlers have answered.
     pub screens: Arc<Later>,
@@ -354,7 +354,8 @@ impl ui_host::Host for PartState {
         if !self.ctx.views.has(&instance) {
             return Ok(None);
         }
-        let screen = Screen::of_view(instance, self.ctx.screens.clone(), self.ctx.permissions.clone());
+        let permissions = self.ctx.permissions.lock().unwrap().clone();
+        let screen = Screen::of_view(instance, self.ctx.screens.clone(), permissions);
         Ok(Some(self.core.table.push(screen)?))
     }
 }

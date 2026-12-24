@@ -14,9 +14,9 @@ main のルールセットは、PR に次のチェックを求めます。すべ
 
 - `fmt`（`reuse lint` も流す。下の「著作権とライセンスの表示」）
 - `clippy (linux-x64)`
-- `test (linux-x64)`（試験の前に、plugin API 2 の試験の component `wasm-host/probe` を `wasm32-wasip3` で作り、`GASHO_WASM_PROBE` で試験に渡す。plugin API 2.0 の WIT でも作り、`GASHO_WASM_PROBE_2_0` で渡す。CI では、これらが無いと試験が落ちる）
+- `test (linux-x64)`（試験の前に、plugin API 2 の試験の component `wasm-host/probe` を `wasm32-wasip3` で作り、`GASHO_WASM_PROBE` で試験に渡す。plugin API 2.0 と 2.1 の WIT でも作り、`GASHO_WASM_PROBE_2_0`・`GASHO_WASM_PROBE_2_1` で渡す。hub の部分の試験の component `plugin-host/probe` も同じく作り、`GASHO_HUB_PROBE`・`GASHO_HUB_PROBE_2_1` で渡す。CI では、これらが無いと試験が落ちる）
 - `darwin-arm64`（macOS の job はこれ 1 つ。clippy と test（その前に試験の component を作る）のあと、PR では、darwin-arm64 の release と次の版を release より軽い `ci` の profile で作り、署名した gasho-daemon が試験の component を動かすか（`gasho-daemon wasm-check`。entitlement は `scripts/gasho-daemon.entitlements`。CI の Mac では entitlement が足りなくても動くので、entitlement か wasmtime の版を変えたら、SIP が有効な Mac でも流す。`docs/wasm-plugins.md` の「確かめる」）、tarball・install.sh・update を続けて確かめる。main への push では clippy と test だけを流す。Draft の PR では流れず、Draft を外すと流れる。`.github/workflows/ci.yml`）
-- `protocol`（`protocol/generate.sh` で作り直した `protocol/schema/protocol.schema.json` と `protocol/src/generated.rs` が、リポジトリにあるものと同じか。`daemon/src/plugins.rs` の `PLUGIN_API` が、Gasho.Web の main のプラグインの SDK の `PLUGIN_API` より古くないか。プラグインの WIT の写し `wasm-host/wit` が、Gasho.Plugins の main の `wit/` と同じか（main に `wit/` が無いあいだは比べない。`scripts/check-wit.ts`））
+- `protocol`（`protocol/generate.sh` で作り直した `protocol/schema/protocol.schema.json` と `protocol/src/generated.rs` が、リポジトリにあるものと同じか。`daemon/src/plugins.rs` の `PLUGIN_API` が、Gasho.Web の main のプラグインの SDK の `PLUGIN_API` より古くないか。プラグインの WIT の写し `wasm-host/wit` が、Gasho.Plugins の main か、開いている PR（fork からのものを除く）のどれかの `wit/` と同じか（main に `wit/` が無いあいだは比べない。`scripts/check-wit.ts`））
 - `epic-approved`（承認の要る Epic の sub PR を、その Epic の PR が承認されるまで main に入れない。[4rtofl/Gasho.Epic#894](https://github.com/4rtofl/Gasho.Epic/issues/894)）
   - 承認の要る Epic（Epic の bot が、その Epic の PR に承認を求めるもの）の sub PR には、Gasho.Epic の sub PR の bot（Gasho Triage の App）が pending を付けます。Epic の PR が承認されると、Epic の bot が success にします。それまで、必須のチェックが通っても、人の手でもマージできません
   - ほかの PR（承認の要らない Epic の sub PR、sub PR でない PR）には、sub PR の bot がすぐ success を付けます。マージは今までどおりです
@@ -58,7 +58,7 @@ git diff --exit-code -- protocol
 node scripts/check-plugin-api.ts
 ```
 
-`wasm-host/wit`（プラグインの WIT の写し）を変えたときと、Gasho.Plugins の `wit/` が変わったときは、次も流します。違うと落ちます。そのときは、Gasho.Plugins の `wit/` を deps ごと写し直します（`wasm-host/README.md`）。Gasho.Plugins のまだマージされていない PR のブランチと比べるときは、`GASHO_PLUGINS_REF=<ブランチ>` を付けます。
+`wasm-host/wit`（プラグインの WIT の写し）を変えたときと、Gasho.Plugins の `wit/` が変わったときは、次も流します。Gasho.Plugins の main とも、開いている PR（fork からのものを除く）のどれとも違うと落ちます。そのときは、Gasho.Plugins の `wit/` を deps ごと写し直します（`wasm-host/README.md`）。決まったブランチとだけ比べるときは、`GASHO_PLUGINS_REF=<ブランチ>` を付けます。
 
 ```sh
 node scripts/check-wit.ts

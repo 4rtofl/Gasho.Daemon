@@ -18,7 +18,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 
 - gasho-hub は、Unix の socketpair の片方を fd 3 に渡して起動します。1 行に 1 つの JSON のメッセージを送り合います（gasho-daemon と `node daemon.js` と同じ形）。gasho-hub から送るのは `HubToPluginHost`、gasho-plugin-host から送るのは `PluginHostToHub` です（`protocol/schema/protocol.ts`）
 - fd 3 が開いていないか、Unix の stream の socket でないとき（ファイルや pipe）は、何も書かずに、理由（`fd 3 is not open`・`fd 3 is not a Unix socket`）を stderr に書いて終わります
-- 起動するとすぐ `hello`（`version` と `api`、いまは `2.1`）を送ります
+- 起動するとすぐ `hello`（`version` と `api`、いまは `2.2`）を送ります
 - socket が閉じるか SIGTERM で、どの part にも `stop`（5 秒まで）を呼んでから終わります
 - ログは stderr に 1 行ずつ書きます。part の stdout と stderr も、プラグインの id を付けて書きます
 - `--cache-dir` には compile したコードを `compiled/<wasmtime の版と設定>/<sha256>.cwasm` に置きます。同じ SHA-256 は 2 回目から compile しません。そのコードは native のコードとして読み込むので、`--cache-dir` は 0700 で作ります。もうあるときは、この利用者のフォルダーでなければ使わず、ほかの人が入れるなら 0700 にします
@@ -26,10 +26,10 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 
 ## part の始まりと終わり
 
-- `plugin.start` で、`path` のファイル（64 MiB まで）を読み、SHA-256 が `sha256` と合うかを確かめ、`api` を受けられるか（major が同じで、minor が `2.1` 以下）を確かめてから、`lifecycle.init`、続けて `lifecycle.run` を呼びます。`init` が答えたら `plugin.status` で `running` を送ります。動かせないときは `failed` と理由を送ります
+- `plugin.start` で、`path` のファイル（64 MiB まで）を読み、SHA-256 が `sha256` と合うかを確かめ、`api` を受けられるか（major が同じで、minor が `2.2` 以下）を確かめてから、`lifecycle.init`、続けて `lifecycle.run` を呼びます。`init` が答えたら `plugin.status` で `running` を送ります。動かせないときは `failed` と理由を送ります
 - `plugin.status` は、いつも全部のプラグインの状態を送ります（`running`・起動中の `stopped`・`failed`）
 - `dataDir` は 0700 で作ります。part が開けるのはその中だけです
-- 同じ `sha256` の `plugin.start` は、版・設定・shared の変わったところを part に渡します（`changed`）。part が起動している途中に届いた `plugin.start`・`plugin.settings`・`plugin.shared` の変わったところは、`init` が答えたあとに渡します
+- 同じ `sha256` の `plugin.start` は、版・権限・設定・shared の変わったところを part に渡します（設定と shared は `changed` で知らせます）。part が起動している途中に届いた `plugin.start`・`plugin.settings`・`plugin.shared` の変わったところは、`init` が答えたあとに渡します
 - 違う `sha256` の `plugin.start` は、新しい版を並べて起動します。新しい版が動くまでは古い版が呼び出しを受け、動いたら新しい版が受けます。古い版は、受けた呼び出しに答え終わるまで（130 秒まで）待ってから止めます。新しい版が動く前に、動いている版の `plugin.start` がもう一度届くと、その版を動かし続け、新しい版は止めます
 - `plugin.stop` で `stop` を呼んで止め、一覧から外します
 - trap した part（限りを超えた、プラグインの不具合）は `failed` と理由を送り、1 秒から 60 秒まで間を空けて起動し直します。10 分間に 5 回止まると、新しい `plugin.start` まで起動しません。ほかの part は動き続けます
@@ -39,8 +39,8 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 | メッセージ | すること |
 | --- | --- |
 | `plugin.request` | `methods.call` に渡し、`plugin.response` で答える。call-context は `kind`（`write` なら write）、`caller`、`machine`、`session`（`daemons` の一覧から引く）。`timeoutMs` は 1 秒から 120 秒（0 は 15 秒）で、超えると「時間がかかりすぎたので止めました。」で返す |
-| `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree`（`revision` 1）で返す |
-| `plugin.view.contributions` | `contributions` の木を `plugin.view.tree` で返す |
+| `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree` で返す。`revision` は、2.2 の component（`ui-2`）なら 2、2.0・2.1 の component（`ui`）なら 1。画面が描ける組（`view.app.revision`）がそれより古ければ、Gasho を更新するよう言う誤りで返す。2.2 の開いている view では、context が前と違えば、`render` の前に `update` を呼ぶ（[wasm-plugins.md](wasm-plugins.md) の「部品の 2 つめの組」） |
+| `plugin.view.contributions` | `contributions` の木を `plugin.view.tree` で返す（`revision` は上と同じ） |
 | `plugin.view.event` | `handle`（`instance` があるとき）か `contribution-event`、画面への操作を `plugin.view.result` の `screen` で返す |
 | `plugin.view.close` | view を捨てる（その view の `render` か `handle` が動いている間は、終わってから） |
 | `plugin.settings`・`plugin.shared` | part の設定（scope が hub）と shared の値を変え、`changed` を呼ぶ |
@@ -50,17 +50,17 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 
 | interface | gasho-plugin-host がすること |
 | --- | --- |
-| `hub-host` | id、版（`plugin.start` の `version`）、API（`2.1`）、設定（scope が hub）、data-dir、ログ |
+| `hub-host` | id、版（`plugin.start` の `version`）、API（`2.2`）、設定（scope が hub）、data-dir、ログ |
 | `daemons` | `all`・`sessions`・`worktrees` は `daemons` の一覧。`call` は `daemons.call` を gasho-hub に送り、`daemons.result` を待つ（130 秒） |
 | `shared` | `get` は `plugin.start` と `plugin.shared` の値、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
-| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を送る |
+| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を送る。`screen-of` の画面への頼みは、まとめて `plugin.view.screen` で送る（gasho-daemon と同じ） |
 | WASI | data-dir の中のファイル、時計、乱数だけ。環境変数・引数・ネットワーク・コマンドは無い |
 
 `commands`・`github` は hub part にはありません（world に無い）。
 
 ## 確かめる
 
-- 試験（`plugin-host/tests/host.rs`）は、gasho-plugin-host を socketpair つきで起動し、gasho-hub の代わりに話します。試験の hub part は `plugin-host/probe` で、`cargo build --release --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml` で作り、`GASHO_HUB_PROBE` でパスを渡します（daemon part の試験の component は `GASHO_WASM_PROBE`）
+- 試験（`plugin-host/tests/host.rs`）は、gasho-plugin-host を socketpair つきで起動し、gasho-hub の代わりに話します。試験の hub part は `plugin-host/probe` で、`cargo build --release --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml` で作り、`GASHO_HUB_PROBE` でパスを渡します（daemon part の試験の component は `GASHO_WASM_PROBE`）。`--features api-2-1` で 2.1 の WIT でも作り、`GASHO_HUB_PROBE_2_1` で渡します
 - `gasho-plugin-host check <hub.wasm>` は、component を hub part として 1 回動かし、メソッド `echo` と view `ok` を呼んで、答えと、起動にかかった時間と、プロセスの最大 RSS（動かす前と後）を出します。CI の darwin-arm64 は、署名した gasho-plugin-host（hardened runtime と、`scripts/gasho-daemon.entitlements` の entitlement）でこれを流します
 - CI の Mac では、entitlement が足りない gasho-plugin-host でも hub part が動きます（gasho-daemon と同じ。4rtofl/Gasho.Epic#1319、[wasm-plugins.md](wasm-plugins.md) の「確かめる」）。entitlement か wasmtime の版を変えたら、SIP が有効な Apple Silicon の Mac で、PR の CI が作ったものを流します。entitlement が足りなければ、終了コード 137 で終わります
 

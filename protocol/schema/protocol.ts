@@ -3348,7 +3348,7 @@ export type HubToPluginHost =
    * Runs the plugin's hub part: lifecycle.init, then lifecycle.run, and plugin.status says it runs. Sent again with
    * another `sha256` (a new version), the new one starts beside the one that runs and takes the calls once it runs; the
    * old one gets the calls' answers it owes for at most 130 s, then lifecycle.stop. Sent again with the same `sha256`,
-   * only what changed of `version`, `settings` and `shared` is taken (as plugin.settings and plugin.shared).
+   * only what changed of `version`, `permissions`, `settings` and `shared` is taken (as plugin.settings and plugin.shared).
    */
   | ({ type: "plugin.start" } & HubPartStart)
   /** Stops the plugin's hub part (lifecycle.stop, at most 5 s): disabled or removed. */

@@ -1067,11 +1067,11 @@ async fn a_view_of_the_second_parts_is_told_what_changed_and_asks_its_screen() {
     let mut h = start().await;
     h.daemons().await;
     let path = h.file("probe.wasm", &bytes);
-    let start = json!({
+    let mut start = json!({
         "type": "plugin.start", "plugin": "probe", "version": "1.0.0", "api": "2.2", "sha256": sha256(&bytes),
         "path": path, "dataDir": h.data_dir("probe"), "settings": {}, "shared": {}, "permissions": ["session.input"],
     });
-    h.send(start).await;
+    h.send(start.clone()).await;
     h.state("probe", "running").await;
     let mut view = page("ok", 2);
     h.draw("v1", &view).await;
@@ -1104,6 +1104,13 @@ async fn a_view_of_the_second_parts_is_told_what_changed_and_asks_its_screen() {
     );
     let r = h.act("v1", "end-terminal", json!({"tag": "none"})).await;
     assert!(r["error"].as_str().is_some_and(|e| e.ends_with("terminal")), "{r}");
+    // The same component with other permissions: taken as it runs.
+    start["permissions"] = json!(["terminal"]);
+    h.send(start).await;
+    let r = h.act("v1", "end-terminal", json!({"tag": "none"})).await;
+    assert_eq!(r["screen"][0]["type"], "end-terminal", "{r}");
+    let r = h.act("v1", "send-input", json!({"tag": "none"})).await;
+    assert!(r["error"].as_str().is_some_and(|e| e.ends_with("session.input")), "{r}");
 
     let r = h.act("v1", "later", json!({"tag": "none"})).await;
     assert_eq!(r["screen"], json!([]));
