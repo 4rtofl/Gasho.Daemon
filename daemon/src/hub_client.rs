@@ -47,6 +47,8 @@ pub enum HubEvent {
 #[derive(Clone)]
 pub struct Hub {
     ready: Arc<AtomicBool>,
+    /// When the Gasho server last welcomed gasho-daemon.
+    since: Arc<Mutex<Option<Instant>>>,
     out: mpsc::UnboundedSender<String>,
     queue: Arc<Mutex<VecDeque<DaemonToHub>>>,
     /// The bytes sent and not yet written to the connection: the terminals' output waits while it is much
@@ -65,6 +67,13 @@ impl Hub {
 
     pub fn connected(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
+    }
+
+    /// How long it has been connected; None when it is not.
+    pub fn connected_for(&self) -> Option<Duration> {
+        // In this order: `since` is set before `ready`. It is None only in the tests, for one that was always there.
+        self.connected()
+            .then(|| self.since.lock().unwrap().map_or(Duration::MAX, |at| at.elapsed()))
     }
 
     #[cfg(test)]
@@ -245,6 +254,7 @@ pub fn new() -> (Hub, Connector) {
     let (out_tx, out) = mpsc::unbounded_channel::<String>();
     let hub = Hub {
         ready: Arc::new(AtomicBool::new(false)),
+        since: Arc::default(),
         out: out_tx,
         queue: Arc::new(Mutex::new(VecDeque::new())),
         pending: Arc::new(AtomicUsize::new(0)),
@@ -331,6 +341,7 @@ pub fn connect(
                                                 // Anything still in the channel belongs to the connection before.
                                                 while out_rx.try_recv().is_ok() {}
                                                 h.pending.store(0, Ordering::SeqCst);
+                                                *h.since.lock().unwrap() = Some(Instant::now());
                                                 h.ready.store(true, Ordering::SeqCst);
                                                 backoff = Duration::from_secs(1);
                                                 told = None;

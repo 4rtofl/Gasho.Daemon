@@ -226,7 +226,8 @@ pub struct State {
     pub(crate) unlisted: HashMap<String, (u32, Instant)>,
     /// How many rows `claude agents` printed last.
     listed: usize,
-    /// Whether the last refresh to end had read them: else what is tracked is older, or nothing yet.
+    /// Whether the last refresh to end had read them, or there is no Claude Code here to have any: else what is tracked
+    /// is older, or nothing yet.
     pub(crate) listed_last: bool,
     /// The callers waiting for the first refresh to end (see first_refresh).
     first_refresh_waiters: Vec<oneshot::Sender<()>>,
@@ -1242,7 +1243,7 @@ impl Daemon {
                 self.state.lock().unwrap().listed_last = true;
             }
             Err(e) => {
-                self.state.lock().unwrap().listed_last = false;
+                self.state.lock().unwrap().listed_last = !machine::found(&self.cfg.claude_bin);
                 log!("refresh failed {e}");
             }
         }
