@@ -1976,6 +1976,8 @@ fn plugin_parts(
         }),
         github: github.clone(),
         attachments: crate::wasm_plugins::Attachments::new(github.clone()),
+        // Not a plugin's id either.
+        assets: crate::wasm_plugins::Assets::new(cfg.plugin_cache_dir.join("_images")),
         changed: {
             let runner = runner.clone();
             Arc::new(move || {

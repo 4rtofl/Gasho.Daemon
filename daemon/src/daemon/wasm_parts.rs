@@ -5,7 +5,7 @@
 // What gasho-daemon gives the components of plugins of plugin API 2 (wasm_plugins.rs): its sessions and worktrees as
 // the screens see them, the folders it offers, and the screens' commands (sessions.launch, …), run as the screens run
 // them: a command.result of one goes back to the component (Hub::ask). And the views' messages of the Gasho server
-// (plugin.view.*, plugin.shared.result, plugin.hub.result).
+// (plugin.view.*, plugin.shared.result, plugin.hub.result), and the images they show (plugin.asset.get).
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::Daemon;
 use super::plugin_work::RemoveUnused;
 use crate::hub_client::Hub;
+use crate::media::MediaFailed;
 use crate::wasm_plugins::{self, PartHost};
 
 /// How long a command run for a component may take.
@@ -267,7 +268,7 @@ impl Daemon {
                         None => Err(NOT_ON.to_string()),
                         Some(w) => {
                             let event = serde_json::to_value(&event).unwrap_or_default();
-                            w.event(&plugin, instance, place, &event).await
+                            w.event(&request_id, &plugin, instance, place, &event).await
                         }
                     };
                     let (screen, error) = match r.and_then(|a| {
@@ -303,13 +304,33 @@ impl Daemon {
                     w.hub_result(&request_id, result, error);
                 }
             }
-            // No plugin has images to show yet.
-            H::PluginAssetGet { request_id, .. } => d.hub.send(DaemonToHub::PluginAsset {
-                error: None,
-                media: None,
-                not_found: Some(true),
+            H::PluginAssetGet {
+                length,
+                name,
+                offset,
+                plugin,
                 request_id,
-            }),
+            } => {
+                tokio::spawn(async move {
+                    let r = match d.plugins.components() {
+                        Some(w) => w.asset(&plugin, &name, offset, length).await,
+                        None => Err(MediaFailed {
+                            error: NOT_ON.into(),
+                            not_found: true,
+                        }),
+                    };
+                    let (media, failed) = match r {
+                        Ok(m) => (Some(m), None),
+                        Err(e) => (None, Some(e)),
+                    };
+                    d.hub.send(DaemonToHub::PluginAsset {
+                        media,
+                        not_found: failed.as_ref().filter(|e| e.not_found).map(|_| true),
+                        error: failed.map(|e| e.error),
+                        request_id,
+                    });
+                });
+            }
             other => return Some(other),
         }
         None

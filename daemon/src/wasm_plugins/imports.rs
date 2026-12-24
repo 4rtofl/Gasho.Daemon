@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What a daemon part of plugin API 2 imports from gasho-daemon (world gasho:plugin/daemon-plugin): its own state
-// (host), gh (github: a write only in a method of kind "write"), the commands gasho-plugin.json `commands` names
+// (host), gh (github: a write only in a method of kind "write", or, since plugin API 2.2, as the person does something in
+// a view), the commands gasho-plugin.json `commands` names
 // (process, with the permission "process"), the sessions and worktrees of this working server, the values the Gasho
 // server keeps for it (shared), its hub part (hub: through the Gasho server), and the apps' redraws (ui-host).
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use gasho_protocol::{CommandResult, DaemonToHub, MachineWire};
 use gasho_wasm_host::bindings::import::{
     files, github, host, hub, process, sessions, shared, types, ui_host, worktrees,
 };
+use gasho_wasm_host::cache;
 use gasho_wasm_host::core::{
     AskOptions, Asked, Child, Core, GithubImage, InputOptions, LaunchOptions, Message, Session, Worktree,
 };
@@ -29,6 +31,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use types::{ExecError, LogLevel, PluginError};
 
+use super::assets::Assets;
 use super::attachments::Attachments;
 use super::{PartHost, WasmPlugins, ask, messages};
 use crate::daemon::plugin_work::RemoveUnused;
@@ -37,6 +40,10 @@ use crate::log;
 
 pub const READ_ONLY: &str =
     "GitHub を変える操作（github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。";
+/// The same for a part of plugin API 2.2, whose screens may.
+pub const READ_ONLY_2: &str = "GitHub を変える操作（github.write）は、gasho-plugin.json の kind が write のメソッドの中と、利用者が画面で操作したとき（view の handle と contribution-event）にだけできます。";
+/// The plugin API whose views' handlers may write to GitHub.
+pub const SCREENS_WRITE_SINCE: &str = "2.2";
 pub const NO_PROCESS: &str = "コマンドを動かすには、gasho-plugin.json の wasm.permissions に process が要ります。";
 pub const NOT_A_COMMAND: &str = "gasho-plugin.json の wasm.commands に無いコマンドは動かせません。";
 pub const BAD_CWD: &str =
@@ -59,8 +66,9 @@ const PERMISSIONS: [(&str, &str); 5] = [
     (SESSION_ASK, "セッションの写しに聞く権限"),
 ];
 const BAD_JSON: &str = "値が JSON ではありません。";
-/// What plugin API 2.2 has and gasho-daemon does not do yet (4rtofl/Gasho.Daemon#476).
-const NOT_YET: &str = "この gasho-daemon では、この操作はまだできません。";
+/// The most the operations log is told of a write, and of each argument of its command, in characters.
+const SUMMARY_MAX: usize = 200;
+const ARG_MAX: usize = 60;
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 const NO_SHARED_ANSWER: &str = "Gasho サーバーから答えがありません。";
 /// How long hub.call is waited for: longer than the longest method of the hub part (120 s), and gasho-hub's own wait.
@@ -93,6 +101,7 @@ pub struct PartCtx {
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
     pub attachments: Arc<Attachments>,
+    pub assets: Arc<Assets>,
     pub send: Arc<dyn Fn(DaemonToHub) + Send + Sync>,
     pub plugins: Weak<WasmPlugins>,
 }
@@ -259,13 +268,78 @@ impl github::HostAttachment for PartState {
     fn data(&mut self, a: Resource<GithubImage>) -> Result<Vec<u8>> {
         Ok(self.core.table.get(&a)?.data.to_vec())
     }
-    /// Shown nowhere yet (4rtofl/Gasho.Daemon#476).
-    fn src(&mut self, _a: Resource<GithubImage>) -> Result<String> {
-        Ok(String::new())
+    fn src(&mut self, a: Resource<GithubImage>) -> Result<String> {
+        let image = self.core.table.get(&a)?;
+        let name = image.sha256.get_or_init(|| cache::sha256_hex(&image.data));
+        self.ctx.assets.keep(&self.ctx.id, name, &image.data);
+        Ok(format!("gasho-asset:{}/{name}", self.ctx.machine.id))
     }
     fn drop(&mut self, a: Resource<GithubImage>) -> Result<()> {
         self.core.table.delete(a)?;
         Ok(())
+    }
+}
+
+/// Words for the operations log: on one line, and not too long.
+fn in_short(words: &str, max: usize) -> String {
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    line.chars().take(max - 1).chain(['…']).collect()
+}
+
+/// What the operations log says of a write: `summary`, or the command where the plugin says nothing. A long argument (the
+/// text of a comment) is cut.
+fn said_of(summary: Option<&str>, args: &[String]) -> String {
+    match summary.map(|s| in_short(s, SUMMARY_MAX)) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let args: Vec<String> = args.iter().map(|a| in_short(a, ARG_MAX)).collect();
+            in_short(&format!("gh {}", args.join(" ")), SUMMARY_MAX)
+        }
+    }
+}
+
+/// github.write, and write-noted with its `summary`.
+fn write_github(
+    ctx: Arc<PartCtx>,
+    summary: Option<String>,
+    args: Vec<String>,
+    options: github::WriteOptions,
+) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
+    // Asked as the import is called, before it waits: the call it comes from runs now.
+    let write = ctx.groups.may_write();
+    async move {
+        if let Err(e) = ctx.github_permitted(GITHUB_WRITE) {
+            return Ok(Err(e));
+        }
+        let Some(write) = write else {
+            let since_2_2 = gasho_wasm_host::since(&ctx.api, SCREENS_WRITE_SINCE);
+            return Ok(Err(exec_error(if since_2_2 { READ_ONLY_2 } else { READ_ONLY }, true)));
+        };
+        // The call of a "write" method is in the log already. Told before gh runs: also what fails, or is cut, is there.
+        if write.screen || summary.is_some() {
+            (ctx.send)(DaemonToHub::PluginOperation {
+                plugin: ctx.id.clone(),
+                request_id: Some(write.request.clone()),
+                summary: said_of(summary.as_deref(), &args),
+            });
+        }
+        let ask = GitHubAsk {
+            args,
+            repo: Some(options.repo),
+            max_age_seconds: None,
+            timeout_ms: options.timeout_ms.map(i64::from),
+            max_buffer: options.max_output.map(i64::from),
+        };
+        Ok(match ctx.github.write(ask).await {
+            Ok(o) => Ok(github::Output {
+                stdout: o.stdout,
+                stderr: o.stderr,
+            }),
+            Err(e) => Err(gh_error(e)),
+        })
     }
 }
 
@@ -297,45 +371,21 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
         }
     }
 
-    fn write_noted(
-        _accessor: &Accessor<T, Self>,
-        _summary: String,
-        _args: Vec<String>,
-        _options: github::WriteOptions,
-    ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
-        async { Ok(Err(exec_error(NOT_YET, true))) }
-    }
-
     fn write(
         accessor: &Accessor<T, Self>,
         args: Vec<String>,
         options: github::WriteOptions,
     ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
-        // Asked as the import is called, before it waits: the call it comes from runs now.
-        let ctx = ctx_of(accessor);
-        let may_write = ctx.groups.may_write();
-        async move {
-            if let Err(e) = ctx.github_permitted(GITHUB_WRITE) {
-                return Ok(Err(e));
-            }
-            if !may_write {
-                return Ok(Err(exec_error(READ_ONLY, true)));
-            }
-            let ask = GitHubAsk {
-                args,
-                repo: Some(options.repo),
-                max_age_seconds: None,
-                timeout_ms: options.timeout_ms.map(i64::from),
-                max_buffer: options.max_output.map(i64::from),
-            };
-            Ok(match ctx.github.write(ask).await {
-                Ok(o) => Ok(github::Output {
-                    stdout: o.stdout,
-                    stderr: o.stderr,
-                }),
-                Err(e) => Err(gh_error(e)),
-            })
-        }
+        write_github(ctx_of(accessor), None, args, options)
+    }
+
+    fn write_noted(
+        accessor: &Accessor<T, Self>,
+        summary: String,
+        args: Vec<String>,
+        options: github::WriteOptions,
+    ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
+        write_github(ctx_of(accessor), Some(summary), args, options)
     }
 
     async fn read_attachment(

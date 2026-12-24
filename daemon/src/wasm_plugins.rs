@@ -12,6 +12,7 @@
 // on. Calls come as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
 // (hooks.session-stopped), and as the views' messages (plugin.view.*: ui).
 mod ask;
+mod assets;
 mod attachments;
 mod files;
 mod imports;
@@ -28,7 +29,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use gasho_protocol::{
     CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, Int, MachineWire,
-    PluginAnyTree, PluginPartKind, PluginScreenAction, PluginStopNotification, PluginTree, PluginTree2,
+    MediaPart, PluginAnyTree, PluginPartKind, PluginScreenAction, PluginStopNotification, PluginTree, PluginTree2,
 };
 use gasho_wasm_host::bindings::export::{hooks, lifecycle};
 use gasho_wasm_host::bindings::import::types::PluginError;
@@ -37,7 +38,7 @@ use gasho_wasm_host::core::{
     AppInfo, AskOptions, CallContext, Core, LaunchOptions, Message, Screen, Session, ViewContext, Worktree,
 };
 use gasho_wasm_host::engine::HostEngine;
-use gasho_wasm_host::groups::Groups;
+use gasho_wasm_host::groups::{Groups, Write};
 use gasho_wasm_host::screens::Later;
 use gasho_wasm_host::tree_2;
 use gasho_wasm_host::views::{self, Drawn, Tree, Ui, Views};
@@ -51,10 +52,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::GitHubProxy;
 use crate::log;
+use crate::media::MediaFailed;
+pub use assets::Assets;
 pub use attachments::Attachments;
 #[cfg(test)]
-use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
-use imports::{PartCtx, PartState};
+use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY, READ_ONLY_2};
+use imports::{PartCtx, PartState, SCREENS_WRITE_SINCE};
 
 /// A part that ends this many times within the window is not started again (until it is changed).
 const MAX_CRASHES: usize = 5;
@@ -151,6 +154,8 @@ pub struct WasmOptions {
     pub github: Arc<GitHubProxy>,
     /// The images attached on GitHub, read with that gh's token.
     pub attachments: Arc<Attachments>,
+    /// The images that the plugins' screens show.
+    pub assets: Arc<Assets>,
     /// What runs changed: plugins.rs tells the Gasho server (plugin.status).
     pub changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -189,7 +194,8 @@ enum Req {
         method: String,
         params: String,
         context: CallContext,
-        write: bool,
+        /// Of a method of kind "write".
+        write: Option<Write>,
         limit: Duration,
         reply: Reply<String>,
     },
@@ -212,6 +218,7 @@ enum Req {
         instance: Option<String>,
         place: Option<String>,
         event: views::Event,
+        write: Option<Write>,
         reply: Reply<Vec<Value>>,
     },
     Close {
@@ -492,6 +499,8 @@ impl WasmPlugins {
         {
             let mut inner = self.inner.lock().unwrap();
             let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+            let there: Vec<&str> = ids.iter().map(String::as_str).collect();
+            self.opts.assets.only(&there);
             let gone: Vec<String> = inner.slots.keys().filter(|id| !ids.contains(id)).cloned().collect();
             for id in gone {
                 if let Some(mut slot) = inner.slots.shift_remove(&id) {
@@ -741,6 +750,7 @@ impl WasmPlugins {
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
             attachments: self.opts.attachments.clone(),
+            assets: self.opts.assets.clone(),
             send: self.opts.send.clone(),
             plugins: self.me.clone(),
         });
@@ -965,6 +975,7 @@ impl WasmPlugins {
     #[allow(clippy::too_many_arguments)]
     pub async fn request(
         &self,
+        request_id: &str,
         plugin: &str,
         session: Option<Session>,
         method: String,
@@ -981,6 +992,10 @@ impl WasmPlugins {
             session: session.map(|s| self.whole(s)),
         };
         let params = params.unwrap_or(Value::Null).to_string();
+        let write = write.then(|| Write {
+            screen: false,
+            request: request_id.into(),
+        });
         let r = part
             .ask(
                 |reply| Req::Call {
@@ -1155,9 +1170,15 @@ impl WasmPlugins {
         tree.of_contributions()
     }
 
+    /// Part of an image that the plugin's screens show (plugin.asset.get).
+    pub async fn asset(&self, plugin: &str, name: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
+        self.opts.assets.read(plugin, name, offset, length).await
+    }
+
     /// plugin.view.event: what the handler asked of the screen.
     pub async fn event(
         &self,
+        request_id: &str,
         plugin: &str,
         instance: Option<String>,
         place: Option<String>,
@@ -1165,11 +1186,16 @@ impl WasmPlugins {
     ) -> Result<Vec<Value>, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
         let event = views::Event::read(part.revision, event)?;
+        let write = gasho_wasm_host::since(&part.version.api, SCREENS_WRITE_SINCE).then(|| Write {
+            screen: true,
+            request: request_id.into(),
+        });
         part.ask(
             |reply| Req::Event {
                 instance,
                 place,
                 event,
+                write,
                 reply,
             },
             EVENT_WAIT,
@@ -1398,8 +1424,8 @@ impl Serve {
                 let _g = self.watch.begin(limit);
                 let context = a.with(|mut s| s.get().core.table.push(context))?;
                 let call = a.with(|s| self.call.start_call_concurrent(s, (method, params, context)))?;
-                if write {
-                    self.groups.allow_write(call.group());
+                if let Some(w) = write {
+                    self.groups.allow_write(call.group(), w);
                 }
                 let r = self.call.finish_call_concurrent(a, call).await;
                 match r {
@@ -1444,16 +1470,21 @@ impl Serve {
                 instance,
                 place,
                 event,
+                write,
                 reply,
             } => {
                 let _g = self.watch.begin(HANDLE_LIMIT);
                 let screen = Screen::of_event(a.with(|mut s| s.get().ctx.permissions.clone()));
                 let asked = screen.clone();
+                let write = write.map(|w| (&self.groups, w));
                 let r = match instance {
-                    Some(i) => self.ui.handle(a, &i, event, screen).await,
+                    Some(i) => self.ui.handle(a, &i, event, screen, write).await,
                     None => {
                         let place = place.unwrap_or_default();
-                        self.ui.contribution_event(a, place, event, screen).await.map(Some)
+                        self.ui
+                            .contribution_event(a, place, event, screen, write)
+                            .await
+                            .map(Some)
                     }
                 };
                 let r = r.map(|r| match r {
@@ -1640,6 +1671,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
             }),
             host: Arc::new(CheckHost),
             attachments: Attachments::new(github.clone()),
+            assets: Assets::new(dir.join("images")),
             github,
             changed: Arc::new(|| {}),
         });
@@ -1679,6 +1711,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
         let ran = started.elapsed();
         let echo = plugins
             .request(
+                "check",
                 "check-0",
                 None,
                 "echo".into(),

@@ -130,7 +130,7 @@ impl ComponentCache {
 }
 
 /// Writes `bytes` to `path` through a file beside it, so that no one reads it half written.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(

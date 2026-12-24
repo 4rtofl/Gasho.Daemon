@@ -17,7 +17,7 @@ plugin API 2 のプラグインの部分（WebAssembly の component、WIT は `
 - `views`：part の view と contributions。part がどちらの組で描くかを export（`ui-2` か `ui`）で見分け、2 つめの組の view には、変わった context を `update` で渡す
 - `screens`：part が画面に頼むこと。`handle` の答えに入れるものと、答えたあとに送るものと、その限り
 - `streams`：子のプロセスの stdin・stdout・stderr を WASI 0.3 の stream につなぐ
-- `groups`：import の呼び出しが、どの呼び出し（task group）から来たか（`github.write` を kind が write のメソッドに限る）
+- `groups`：import の呼び出しが、どの呼び出し（task group）から来たか（`github.write` を、kind が write のメソッドと、画面の操作に限る）
 - `bindings`：world `gasho:plugin/daemon-plugin` と `gasho:plugin/hub-plugin` の bindgen と、2.0・2.1 の part の `ui`
 
 ## WIT の写し

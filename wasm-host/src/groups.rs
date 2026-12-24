@@ -4,18 +4,28 @@
 
 // Which of the host's calls a part's import comes from. Each call into a part (methods.call, a render, …) is a task
 // group of wasmtime's (TaskGroupHook): the host marks the groups of the calls that may change things (a method of kind
-// "write"), and an import (github.write) asks whether the group running now is one of them. The guest cannot change
-// the group it runs in, so a read method cannot write by calling from a task of its own.
-use std::collections::HashSet;
+// "write", or, since plugin API 2.2, what the person did in a view), and an import (github.write) asks whether the group
+// running now is one of them. The guest cannot change the group it runs in, so a read method cannot write by calling from
+// a task of its own.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wasmtime::Result;
 use wasmtime::component::{TaskGroupHook, TaskGroupId};
 
+/// What a call that may change things came of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Write {
+    /// What the person did in a view or a contribution; else a method of kind "write".
+    pub screen: bool,
+    /// The message that asked for it.
+    pub request: String,
+}
+
 #[derive(Default)]
 struct State {
     current: Option<TaskGroupId>,
-    writes: HashSet<TaskGroupId>,
+    writes: HashMap<TaskGroupId, Arc<Write>>,
 }
 
 /// The groups of a store (Groups::hook), and those that may write.
@@ -36,15 +46,27 @@ impl Groups {
         }
     }
 
-    /// The call of `group` may write, until it ends.
-    pub fn allow_write(&self, group: TaskGroupId) {
-        self.state.lock().unwrap().writes.insert(group);
+    /// The call of `group` may write until it ends, with the tasks it left, or until `end_write`.
+    pub fn allow_write(&self, group: TaskGroupId, write: Write) -> Arc<Write> {
+        let write = Arc::new(write);
+        self.state.lock().unwrap().writes.insert(group, write.clone());
+        write
     }
 
-    /// Whether the code running now is of a call that may write: asked when an import is called, before it waits.
-    pub fn may_write(&self) -> bool {
+    /// The tasks that the call of `group` left may not write any more. `write`: what allow_write gave, as the group's id
+    /// may be another call's by now.
+    pub fn end_write(&self, group: TaskGroupId, write: &Arc<Write>) {
+        let mut s = self.state.lock().unwrap();
+        if s.writes.get(&group).is_some_and(|w| Arc::ptr_eq(w, write)) {
+            s.writes.remove(&group);
+        }
+    }
+
+    /// What the code running now came of, when it is of a call that may write: asked when an import is called, before it
+    /// waits.
+    pub fn may_write(&self) -> Option<Arc<Write>> {
         let s = self.state.lock().unwrap();
-        s.current.is_some_and(|g| s.writes.contains(&g))
+        s.writes.get(&s.current?).cloned()
     }
 }
 

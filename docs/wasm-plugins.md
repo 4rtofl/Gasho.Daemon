@@ -31,7 +31,7 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 | 権限 | 要る呼び出し |
 | --- | --- |
 | `github.read` | `github.read`・`github.read-attachment` |
-| `github.write` | `github.write` |
+| `github.write` | `github.write`・`github.write-noted` |
 | `files.read` | `files` |
 | `session.read` | `sessions.messages` |
 | `session.ask` | `sessions.ask-copy`（無いと、`can-ask-copy` も「聞けない」と答える） |
@@ -46,7 +46,7 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 | interface | gasho-daemon がすること |
 | --- | --- |
 | `host` | id、版（component の SHA-256）、API（`2.2`）、machine、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
-| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける）。`read-attachment` は下の「GitHub に付けた画像」 |
+| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` と `write-noted` は、下の「GitHub への書き込み」。`read-attachment` は下の「GitHub に付けた画像」 |
 | `files` | git のリポジトリのファイルを読む（下の「リポジトリのファイル」） |
 | `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd は data-dir（既定）、セッションのフォルダー、Gasho が示すフォルダーの中だけ |
 | `sessions` | 画面に送るのと同じセッションの一覧。`send-input`・`launch`・`resume`・`wake`・`remove` は、画面のコマンドと同じ道で動かす（権限 `session.input`・`session.launch`・`session.remove`）。`messages` は下の「会話」。`ask-copy` は、セッションの写しに 1 回だけ聞く。`asked` を捨てるか、part が止まると、写しも止める |
@@ -55,12 +55,22 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 | `hub` | `call` は `plugin.hub.call` を Gasho サーバーに送り、`plugin.hub.result` を待つ（130 秒）。Gasho サーバーが `hub.features` で `plugin.hub` を言わないあいだは、「hub part がありません」の誤りで返す。hub part は gasho-plugin-host が動かす（[plugin-host.md](plugin-host.md)） |
 | `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る。`screen-of` は、view が開いていればその画面を返す（閉じていれば none）。下の「画面への頼み」 |
 
+### GitHub への書き込み（`github.write`・`github.write-noted`）
+
+- できるのは、kind が write のメソッドの呼び出しの中と、2.2 の component では、利用者が画面で操作したとき（`ui-2` の `view.handle` と `contribution-event`）の中だけ。`render`・`contributions`・kind が read のメソッド・`run`・`session-stopped` からは断る。2.1 までのプラグインの `handle` からも断る
+- どの呼び出しから来たかは、wasmtime の task group で見分ける。`handle` が答えたあとに残した仕事からは、もう書けない
+- 操作の記録のために `plugin.operation` を送る。画面の操作からの書き込みは、そのすべて。kind が write のメソッドからは `write-noted` だけ（呼び出しそのものは、Gasho サーバーが記録する）。gh を動かす直前に送るので、失敗した書き込みも残る。`requestId` は、元の `plugin.view.event` か `plugin.request` のもの
+- `summary` は、`write-noted` の文か、gh のコマンドを 1 行にしたもの（引数は 60 文字ずつ、全部で 200 文字まで）
+
 ### GitHub に付けた画像（`github.read-attachment`）
 
 - 受ける URL は `https://github.com/user-attachments/assets/<uuid>` だけ。ほかは、通信せずに誤りにする
 - まず何も付けずに聞く。redirect が返れば、誰でも読める画像なので none。404 なら、gh の token（`gh auth token`）を付けて github.com に 1 回だけ聞き、その redirect の先（https だけ、3 回まで）を token なしで読む。token も redirect の先も、ログと誤りに出さない
 - 8 MB まで。content-type が `image/` でないものは誤り。1 枚にかける時間は、全部で 20 秒まで
 - 読んだ画像は 32 MB まで覚えて、使っていないものから捨てる。誰でも読めるものは 1 時間、読めなかったものは 1 分、聞き直さない
+- `src`（2.2）は、中身を `~/.cache/gasho/daemon-plugins/_images/<プラグインの id>/<SHA-256>` に置き、`gasho-asset:<working server の id>/<SHA-256>` を返す。木には中身を入れない。Gasho サーバーは、画面が読むときに `plugin.asset.get` で部分ごとに頼む
+- 置くのも渡すのも、中身のはじめのバイトが PNG・JPEG・GIF・WebP のものだけ。ほかのプラグインのもの、無いもの、名前の形でないものは `notFound`
+- 1 つのプラグインで 100 MB まで。超えたら、最後に使ったのが古いものから消す。プラグインを外すと、全部消す
 
 ### リポジトリのファイル（`files`）
 

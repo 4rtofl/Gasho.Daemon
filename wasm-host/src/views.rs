@@ -9,12 +9,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
-use wasmtime::component::{Accessor, Instance, InstancePre, Resource, ResourceAny};
+use wasmtime::component::{
+    Accessor, ComponentNamedList, Instance, InstancePre, Lower, Resource, ResourceAny, TypedFunc,
+};
 use wasmtime::{Result, Store};
 
 use crate::bindings::import::types::PluginError;
 use crate::bindings::{export, import, ui_1};
 use crate::core::{Core, Session, ViewContext, Worktree};
+use crate::groups::{Groups, Write};
 use crate::screens::Screen;
 use crate::{tree, tree_2};
 
@@ -119,7 +122,56 @@ async fn let_go<T: Send + 'static>(a: &Accessor<T>, view: Arc<View>) -> Result<(
 
 enum Guest {
     One(ui_1::export::ui::Guest),
-    Two(export::ui_2::Guest),
+    Two(export::ui_2::Guest, Handlers),
+}
+
+type Handled = (Result<(), PluginError>,);
+type Event2 = import::parts_2::UiEvent;
+
+/// The handlers of ui-2, called directly: their task groups are marked when they may write to GitHub (groups.rs).
+#[derive(Clone, Copy)]
+struct Handlers {
+    handle: TypedFunc<(ResourceAny, Event2, Resource<Screen>), Handled>,
+    contribution_event: TypedFunc<(String, Event2, Resource<Screen>), Handled>,
+}
+
+impl Handlers {
+    fn load<T>(store: &mut Store<T>, instance: &Instance) -> Result<Self> {
+        let name = format!("gasho:plugin/ui-2@{}.0", crate::API);
+        let ui = instance.get_export_index(&mut *store, None, &name);
+        let mut index = |f: &str| {
+            let i = ui
+                .as_ref()
+                .and_then(|ui| instance.get_export_index(&mut *store, Some(ui), f));
+            i.ok_or_else(|| wasmtime::Error::msg(format!("no {f} in {name}")))
+        };
+        let (handle, contribution_event) = (index("[method]view.handle")?, index("contribution-event")?);
+        Ok(Handlers {
+            handle: instance.get_typed_func(&mut *store, handle)?,
+            contribution_event: instance.get_typed_func(&mut *store, contribution_event)?,
+        })
+    }
+}
+
+/// Calls a handler, which may write to GitHub until it has answered when `write` says so.
+async fn call_handler<T, P>(
+    a: &Accessor<T>,
+    f: TypedFunc<P, Handled>,
+    params: P,
+    write: Option<(&Groups, Write)>,
+) -> Result<Result<(), PluginError>>
+where
+    T: Send + 'static,
+    P: ComponentNamedList + Lower + 'static,
+{
+    let call = a.with(|s| f.start_call_concurrent(s, params))?;
+    let group = call.group();
+    let marked = write.map(|(groups, w)| (groups, groups.allow_write(group, w)));
+    let r = f.finish_call_concurrent(a, call).await;
+    if let Some((groups, w)) = marked {
+        groups.end_write(group, &w);
+    }
+    Ok(r?.0)
 }
 
 /// The views and the contributions of an instance (its export ui-2 or ui).
@@ -141,8 +193,8 @@ impl<T: Send + 'static> Ui<T> {
             export::ui_2::GuestIndices::new(pre),
             ui_1::export::ui::GuestIndices::new(pre),
         ) {
-            (Ok(i), _) => Guest::Two(i.load(store, instance)?),
-            (Err(_), Ok(i)) => Guest::One(i.load(store, instance)?),
+            (Ok(i), _) => Guest::Two(i.load(&mut *store, instance)?, Handlers::load(store, instance)?),
+            (Err(_), Ok(i)) => Guest::One(i.load(&mut *store, instance)?),
             (Err(e), Err(_)) => return Err(e),
         };
         Ok(Self { guest, core, views })
@@ -152,7 +204,7 @@ impl<T: Send + 'static> Ui<T> {
     pub fn revision(&self) -> u32 {
         match self.guest {
             Guest::One(_) => tree::REVISION,
-            Guest::Two(_) => tree_2::REVISION,
+            Guest::Two(..) => tree_2::REVISION,
         }
     }
 
@@ -180,13 +232,13 @@ impl<T: Send + 'static> Ui<T> {
                     let context = self.give(a, context)?;
                     let made = match guest {
                         Guest::One(g) => g.view().call_constructor(a, instance, context).await?,
-                        Guest::Two(g) => g.view().call_constructor(a, instance, context).await?,
+                        Guest::Two(g, _) => g.view().call_constructor(a, instance, context).await?,
                     };
                     let _ = view.resource.set(made);
                     *shows = key;
                     made
                 }
-                (Some(made), Guest::Two(g)) if *shows != key => {
+                (Some(made), Guest::Two(g, _)) if *shows != key => {
                     let context = self.give(a, context)?;
                     g.view().call_update(a, made, context).await?;
                     *shows = key;
@@ -197,7 +249,7 @@ impl<T: Send + 'static> Ui<T> {
         };
         Ok(match &self.guest {
             Guest::One(g) => Tree::One(g.view().call_render(a, made).await?),
-            Guest::Two(g) => Tree::Two(g.view().call_render(a, made).await?),
+            Guest::Two(g, _) => Tree::Two(g.view().call_render(a, made).await?),
         })
     }
 
@@ -213,17 +265,18 @@ impl<T: Send + 'static> Ui<T> {
         let worktree = worktree.map(|w| self.give(a, w)).transpose()?;
         Ok(match &self.guest {
             Guest::One(g) => Tree::One(g.call_contributions(a, place, session, worktree).await?),
-            Guest::Two(g) => Tree::Two(g.call_contributions(a, place, session, worktree).await?),
+            Guest::Two(g, _) => Tree::Two(g.call_contributions(a, place, session, worktree).await?),
         })
     }
 
-    /// view.handle of the view `instance`; none when there is no such view.
+    /// view.handle of the view `instance`; none when there is no such view. `write`: that of ui-2 may write to GitHub.
     pub async fn handle(
         &self,
         a: &Accessor<T>,
         instance: &str,
         event: Event,
         screen: Screen,
+        write: Option<(&Groups, Write)>,
     ) -> Result<Option<Result<(), PluginError>>> {
         let view = self.views.all.lock().unwrap().get(instance).cloned();
         let Some((view, made)) = view.and_then(|v| {
@@ -235,25 +288,26 @@ impl<T: Send + 'static> Ui<T> {
         let screen = self.give(a, screen)?;
         let r = match (&self.guest, event) {
             (Guest::One(g), Event::One(e)) => g.view().call_handle(a, made, e, screen).await?,
-            (Guest::Two(g), Event::Two(e)) => g.view().call_handle(a, made, e, screen).await?,
+            (Guest::Two(_, h), Event::Two(e)) => call_handler(a, h.handle, (made, e, screen), write).await?,
             _ => return Err(other_revision()),
         };
         let_go(a, view).await?;
         Ok(Some(r))
     }
 
-    /// ui.contribution-event.
+    /// ui.contribution-event. `write`: as handle's.
     pub async fn contribution_event(
         &self,
         a: &Accessor<T>,
         place: String,
         event: Event,
         screen: Screen,
+        write: Option<(&Groups, Write)>,
     ) -> Result<Result<(), PluginError>> {
         let screen = self.give(a, screen)?;
         match (&self.guest, event) {
             (Guest::One(g), Event::One(e)) => g.call_contribution_event(a, place, e, screen).await,
-            (Guest::Two(g), Event::Two(e)) => g.call_contribution_event(a, place, e, screen).await,
+            (Guest::Two(_, h), Event::Two(e)) => call_handler(a, h.contribution_event, (place, e, screen), write).await,
             _ => Err(other_revision()),
         }
     }

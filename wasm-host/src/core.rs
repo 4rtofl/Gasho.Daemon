@@ -5,7 +5,7 @@
 // What every part's store holds, whatever host runs it: WASI, the table of the resources the host made, the memory
 // limit. And those resources that are only data (types and ui-types of the WIT): a session, a worktree, a call, the
 // place of a view, the app it shows in, and the screen (screens.rs) an event came from.
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value, json};
 use wasmtime::Result;
@@ -291,6 +291,8 @@ pub struct GithubImage {
     /// "image/png", "image/jpeg", …
     pub media_type: String,
     pub data: Arc<Vec<u8>>,
+    /// Of the data, once it was asked for.
+    pub sha256: Arc<OnceLock<String>>,
 }
 
 /// A command a part started with process.spawn; the host that runs it fills it in (and stops it when it is dropped).

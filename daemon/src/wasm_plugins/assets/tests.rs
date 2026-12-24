@@ -44,7 +44,10 @@ async fn an_image_is_read_part_by_part_also_after_gasho_daemon_started_again() {
     let mut got = Vec::new();
     for offset in [0, 1000, 2000, 3000] {
         let part = read(&a, "p", &name, offset, 1000).await.unwrap();
-        assert_eq!((part.mime.as_str(), part.size.0, part.offset.0), ("image/png", 3000, offset));
+        assert_eq!(
+            (part.mime.as_str(), part.size.0, part.offset.0),
+            ("image/png", 3000, offset)
+        );
         got.extend(bytes(&part));
     }
     assert_eq!(got, image);

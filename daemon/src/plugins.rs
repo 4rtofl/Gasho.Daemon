@@ -332,7 +332,16 @@ impl PluginRunner {
             let timeout_ms = if timeout_ms == 0 { 15_000 } else { timeout_ms };
             let timeout = Duration::from_millis(timeout_ms.clamp(1000, 120_000) as u64);
             return match w
-                .request(&plugin, session, method.clone(), params, timeout, write, caller)
+                .request(
+                    &request_id,
+                    &plugin,
+                    session,
+                    method.clone(),
+                    params,
+                    timeout,
+                    write,
+                    caller,
+                )
                 .await
             {
                 Ok(data) => reply(data, None),
@@ -1105,6 +1114,7 @@ mod tests {
             host: Arc::new(NoHost),
             github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
             attachments: crate::wasm_plugins::Attachments::new(Arc::new(GitHubProxy::new("gh".into()))),
+            assets: crate::wasm_plugins::Assets::new(dir.path().join("images")),
             changed: Arc::new(|| {}),
         });
         let runner = PluginRunner::new(PluginOptions {
