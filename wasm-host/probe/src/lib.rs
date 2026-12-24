@@ -7,18 +7,22 @@
 // - "echo": its params, the caller, the kind and the session of the call.
 // - "info": host.id, version, api, machine, settings, folders, data-dir.
 // - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
-// - "run": process.run of params.command with params.args (params.cwd).
-// - "spawn": process.spawn of params.command, writing params.stdin and reading its stdout until it ends.
+// - "run": process.run of params.command with params.args (params.cwd, params.env: an object).
+// - "spawn": process.spawn of params.command (as "run"), writing params.stdin and reading its stdout until it ends.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
 // - "spin": a loop that never ends; "alloc": params.mb megabytes, touched.
-// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
+// - "big": a string of params.mb megabytes.
+// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh; "redraw": both, for each of
+//   params.instances, params.times times over.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
 // - "hub": hub.call(params.method, params.params): "x" and {} where they are not given.
 // - "changed": what lifecycle.changed was told, in order.
 // - "waiting": how many handlers wait (action "wait"); "go": lets them end; "dropped": the instances of the views
 //   dropped, in order.
+// - "wait-file": waits until params.path is there, then does params.then (its method and params), if any;
+//   "waiting-calls": how many wait so.
 // - "log": host.log, and a line on stdout and stderr.
 //
 // And what plugin API 2.1 added (not with the feature api-2-0, which builds the same part against plugin API 2.0's WIT,
@@ -34,7 +38,8 @@
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
 // handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
-// screen.toast once "go" was called. session-stopped answers with "probe: <session id>".
+// screen.toast once "go" was called. session-stopped answers with "probe: <session id>". `run` goes on until `stop`,
+// which leaves the file "stopped" in the data-dir.
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::sync::Mutex;
@@ -71,6 +76,9 @@ static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 /// The handlers that wait (action "wait"), and whether they may end.
 static WAITING: AtomicU32 = AtomicU32::new(0);
 static GO: AtomicBool = AtomicBool::new(false);
+/// The calls of "wait-file" that wait.
+static WAITING_CALLS: AtomicU32 = AtomicU32::new(0);
+static STOPPED: AtomicBool = AtomicBool::new(false);
 /// The instances of the views dropped, in order.
 static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -86,6 +94,18 @@ fn strings(p: &Value, k: &str) -> Vec<String> {
     p.get(k)
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// The names and texts of an object.
+fn pairs(p: &Value, k: &str) -> Vec<(String, String)> {
+    p.get(k)
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -110,10 +130,16 @@ impl lifecycle::Guest for Probe {
     }
 
     async fn run() -> Result<(), PluginError> {
+        while !STOPPED.load(Ordering::SeqCst) {
+            wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+        }
         Ok(())
     }
 
-    async fn stop() {}
+    async fn stop() {
+        STOPPED.store(true, Ordering::SeqCst);
+        let _ = std::fs::write(format!("{}/stopped", host::data_dir()), "");
+    }
 
     fn changed(what: String, key: Option<String>) {
         CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
@@ -163,7 +189,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         "run" => {
             let options = process::RunOptions {
                 cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
-                env: vec![("PROBE".into(), "1".into())],
+                env: pairs(&p, "env"),
                 stdin: p.get("stdin").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
                 timeout_ms: None,
                 max_output: None,
@@ -175,8 +201,8 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         }
         "spawn" => {
             let options = process::SpawnOptions {
-                cwd: None,
-                env: Vec::new(),
+                cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
+                env: pairs(&p, "env"),
             };
             let child = match process::spawn(&s(&p, "command"), &strings(&p, "args"), &options) {
                 Ok(c) => c,
@@ -232,6 +258,20 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             }
             json!({"len": v.len()})
         }
+        "big" => {
+            let mb = p.get("mb").and_then(Value::as_u64).unwrap_or(1) as usize;
+            Value::String("x".repeat(mb << 20))
+        }
+        "redraw" => {
+            let instances = strings(&p, "instances");
+            for _ in 0..p.get("times").and_then(Value::as_u64).unwrap_or(1) {
+                ui_host::refresh();
+                for i in &instances {
+                    ui_host::invalidate(i);
+                }
+            }
+            json!({})
+        }
         "invalidate" => {
             ui_host::invalidate(&s(&p, "instance"));
             json!({})
@@ -264,6 +304,19 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             GO.store(true, Ordering::SeqCst);
             json!({})
         }
+        "wait-file" => {
+            WAITING_CALLS.fetch_add(1, Ordering::SeqCst);
+            while !std::path::Path::new(&s(&p, "path")).exists() {
+                wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+            }
+            WAITING_CALLS.fetch_sub(1, Ordering::SeqCst);
+            if let Some(then) = p.get("then") {
+                let params = then.get("params").cloned().unwrap_or_default();
+                return Box::pin(call(&s(then, "method"), params, context)).await;
+            }
+            json!({"version": host::version(), "stopped": STOPPED.load(Ordering::SeqCst)})
+        }
+        "waiting-calls" => json!(WAITING_CALLS.load(Ordering::SeqCst)),
         "dropped" => json!(DROPPED.lock().unwrap().clone()),
         "log" => {
             host::log(LogLevel::Warn, "probe: host.log");

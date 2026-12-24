@@ -62,7 +62,7 @@ const KEEP_VERSIONS: usize = 5;
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
 const NOT_HERE: &str = "この working server の gasho-daemon は、プラグインを動かさない設定です（GASHO_PLUGINS）。";
 const NO_SESSION: &str = "このセッションは見つかりません。";
-const NO_ANSWER: &str = "working server から応答がありません。";
+pub(crate) const NO_ANSWER: &str = "working server から応答がありません。";
 const NO_CODE: &str = "Gasho サーバーから daemon.js を受け取れませんでした。";
 const BAD_PLUGIN: &str = "プラグインの指定が正しくありません。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
@@ -1091,6 +1091,11 @@ mod tests {
     const OFFLINE: &str = "offline";
 
     fn probe(enabled: bool) -> Probe {
+        probe_with(enabled, |_| {})
+    }
+
+    /// A probe whose messages go to `also` too.
+    fn probe_with(enabled: bool, also: impl Fn(DaemonToHub) + Send + Sync + 'static) -> Probe {
         let dir = tempfile::tempdir().unwrap();
         let (tx, sent) = mpsc::unbounded_channel();
         let wasm = crate::wasm_plugins::WasmPlugins::new(crate::wasm_plugins::WasmOptions {
@@ -1114,8 +1119,9 @@ mod tests {
                 id: "m".into(),
                 name: "host".into(),
             },
-            send: Arc::new(move |m| {
-                let _ = tx.send(m);
+            send: Arc::new(move |m: DaemonToHub| {
+                let _ = tx.send(m.clone());
+                also(m);
             }),
             session: Arc::new(|id| {
                 Box::pin(async move {
@@ -1382,6 +1388,52 @@ mod tests {
         p.runner.stop_all().await;
         assert!(stopped.exists());
         assert!(at.elapsed() < Duration::from_secs(5));
+    }
+
+    // 4rtofl/Gasho.Daemon#456, 2: the SDK says so itself past 15 MB, and it is not said again; gasho-daemon does for a
+    // daemon.js whose SDK does not.
+    #[tokio::test]
+    async fn an_answer_of_a_daemon_js_too_large_for_the_gasho_server_is_an_error_said_once() {
+        if !have_node() {
+            return;
+        }
+        let (hub, mut out) = crate::hub_client::connected();
+        let mut p = probe_with(true, move |m| hub.send(m));
+        let checks = sdk_with(
+            "nothing: () => void 0,",
+            "nothing: () => \"x\".repeat(17 * 1024 * 1024),",
+        );
+        const LIMIT: &str = "var MAX_RESULT_BYTES = 15728640;";
+        assert!(checks.contains(LIMIT));
+        let does_not = checks.replace(LIMIT, "var MAX_RESULT_BYTES = Infinity;");
+        for (version, code, said) in [
+            (V1, checks, "nothing の答えが大きすぎます（JSON にして 15MB まで）。"),
+            (V2, does_not, crate::hub_client::ANSWER_TOO_LARGE),
+        ] {
+            p.runner.update(vec![entry(version)]);
+            p.give_code(version, code).await;
+            p.next(|m| match m {
+                DaemonToHub::PluginStatus { plugins, .. } => plugins
+                    .into_iter()
+                    .find(|s| s.state == DaemonPluginStatusState::Running && s.hash.as_deref() == Some(version)),
+                _ => None,
+            })
+            .await;
+            p.call("nothing", None, None).await;
+            let sent = loop {
+                let text = out.recv().await.unwrap();
+                if text.contains(r#""type":"plugin.response""#) {
+                    break text;
+                }
+            };
+            assert!(sent.len() < 1000, "{}", sent.len());
+            assert_eq!(
+                serde_json::from_str::<Value>(&sent).unwrap(),
+                json!({"type": "plugin.response", "requestId": "r1", "error": said})
+            );
+        }
+        // The daemon part goes on.
+        assert_eq!(p.call("echo", None, Some(json!(1))).await.0.unwrap()["params"], 1);
     }
 
     // 4rtofl/Gasho.Epic#1652: the version that runs is asked for again while a new one starts, and goes on running; the new

@@ -26,6 +26,16 @@ interface host {
 /// gh of the working server, run by gasho-daemon for every plugin. It keeps what gh said for the same arguments, and
 /// drops that when a write changes the repository. There is no folder of the plugin's own: name the repository with
 /// --repo.
+///
+/// Only the subcommands listed at `read` and `write` run, with the flags listed for each in docs/wasm-plugins.md of
+/// Gasho.Daemon; anything else is an exec-error that says which argument is refused and why, and gh is not started:
+/// - The subcommand comes first, as it is written here: no alias, no extension, no flag before it, no `--`.
+/// - github.com alone. `--repo OWNER/REPO` is required where a subcommand takes it. An issue, a pull request and a run
+///   are named by their number: no URL, no branch. `gh api` takes a path (`repos/OWNER/REPO/…`), without gh's
+///   placeholders (`{owner}`), or `graphql` with one `-f query=…`: a document without block strings (`"""`; give a
+///   text as a variable), `tempCloneToken` and `recoveryCodes`.
+/// - Nothing of the machine is read: no `--input`, `--template` or `--web`, no `env` in `--jq`. A text comes from a
+///   file only in `write`.
 interface github {
   use types.{exec-error};
 
@@ -46,15 +56,26 @@ interface github {
   }
 
   record write-options {
-    /// The repository it changes (owner/name): what gasho-daemon kept of it is dropped.
+    /// The repository it changes (owner/name): what gasho-daemon kept of it is dropped. The same as the one of `--repo`
+    /// or of the path of `gh api repos/<owner>/<name>/…`, or it is an exec-error.
     repo: string,
     timeout-ms: option<u32>,
     max-output: option<u32>,
   }
 
-  /// Reads GitHub: answered from what gh said for the same arguments when that is new enough.
+  /// Reads GitHub: answered from what gh said for the same arguments when that is new enough. `issue list|view`,
+  /// `pr list|view|checks`, `run list|view`, `workflow list`, `label list`, `repo list`, and `api`: a GET (no
+  /// `--method`, and no `-f` or `-F`, which make it a POST), or `graphql` with queries alone (the words `mutation` and
+  /// `subscription` are nowhere in the document). A GET takes `user` and `rate_limit`; `user/packages`,
+  /// `orgs|users/<name>/packages`, and in `repos/<owner>/<name>/` `assignees`, `branches`, `commits`, `compare`,
+  /// `issues`, `labels`, `milestones`, `pulls` and `actions/runs|jobs|workflows`, each with what is under it.
   read: async func(args: list<string>, options: read-options) -> result<output, exec-error>;
   /// Changes GitHub (assign, comment, …). The operations log records each one, with the plugin's id.
+  /// `issue close|reopen|edit|lock|unlock|pin|unpin|transfer|comment`,
+  /// `pr close|reopen|edit|lock|unlock|comment|merge|ready|update-branch`, `run rerun`, and `api`: with `--method`
+  /// (POST, PATCH, PUT or DELETE) `issues`, `labels`, `milestones` and `pulls` in `repos/<owner>/<name>/`, each with
+  /// what is under it, or `graphql` with queries and mutations. `--body-file` and `-F key=@file` take only a regular
+  /// file in host.data-dir (by its absolute path, through no symbolic link, 1 MiB at most).
   write: async func(args: list<string>, options: write-options) -> result<output, exec-error>;
 
   /// An image attached to an issue, a pull request or a comment on GitHub.
@@ -74,7 +95,10 @@ interface github {
 }
 
 /// Commands of the working server (needs the permission "process"; only those gasho-plugin.json `commands` names), run
-/// without a shell and without a terminal, with GH_PROMPT_DISABLED=1 and GIT_TERMINAL_PROMPT=0.
+/// without a shell and without a terminal, with GH_PROMPT_DISABLED=1 and GIT_TERMINAL_PROMPT=0. A name is looked for in
+/// the absolute folders of gasho-daemon's PATH, never in the folder the command runs in, and the command gets a PATH of
+/// these folders alone; the agents and gh are those gasho-daemon itself runs (GASHO_CLAUDE_BIN, …). One that is not
+/// there is an exec-error with not-found.
 interface process {
   use types.{exec-error};
 
@@ -84,9 +108,12 @@ interface process {
   }
 
   record run-options {
-    /// The folder it runs in: the plugin's data-dir, a session's folder or one of host.folders.
+    /// The folder it runs in: the plugin's data-dir (when absent) or a folder in it, one of host.folders or a folder in
+    /// it, or a session's folder. An absolute path of a folder that is there; where it leads counts, after ".." and
+    /// symbolic links.
     cwd: option<string>,
-    /// Added to its environment.
+    /// Added to its environment, which is gasho-daemon's: GIT_OPTIONAL_LOCKS, LC_ALL, LANG and NO_COLOR alone. Any
+    /// other name is an exec-error, and nothing runs.
     env: list<tuple<string, string>>,
     /// Written to its stdin, which then closes.
     stdin: option<list<u8>>,
@@ -100,7 +127,9 @@ interface process {
   run: async func(command: string, args: list<string>, options: run-options) -> result<output, exec-error>;
 
   record spawn-options {
+    /// As in run-options.
     cwd: option<string>,
+    /// As in run-options.
     env: list<tuple<string, string>>,
   }
 
