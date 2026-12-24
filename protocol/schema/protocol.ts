@@ -2610,7 +2610,7 @@ export interface PluginConfirmation {
   button?: string;
 }
 
-export type PluginButtonStyle = "primary" | "secondary" | "ghost" | "danger";
+export type PluginButtonStyle2 = "primary" | "secondary" | "ghost" | "danger";
 
 export interface PluginSplit {
   main: Int;
@@ -2725,7 +2725,7 @@ export interface PluginShortcut {
 export interface PluginButton2 {
   label: string;
   press: PluginPress;
-  style: PluginButtonStyle;
+  style: PluginButtonStyle2;
   icon?: string;
   tooltip?: string;
   badge?: string;
@@ -2767,7 +2767,7 @@ export type PluginMenuEntry =
 export interface PluginMenu2 {
   label: string;
   icon?: string;
-  style: PluginButtonStyle;
+  style: PluginButtonStyle2;
   tooltip?: string;
   disabled: boolean;
   entries: PluginMenuEntry[];
@@ -2788,7 +2788,7 @@ export interface PluginPickerOption {
 export interface PluginPicker {
   label: string;
   icon?: string;
-  style: PluginButtonStyle;
+  style: PluginButtonStyle2;
   tooltip?: string;
   disabled: boolean;
   placeholder?: string;
@@ -2806,7 +2806,7 @@ export interface PluginPicker {
 export interface PluginPopover {
   label: string;
   icon?: string;
-  style: PluginButtonStyle;
+  style: PluginButtonStyle2;
   tooltip?: string;
   disabled: boolean;
   onOpen?: string;
@@ -2848,7 +2848,7 @@ export interface PluginDialog {
 export interface PluginSubmit {
   label: string;
   action: string;
-  style: PluginButtonStyle;
+  style: PluginButtonStyle2;
   icon?: string;
   disabled: boolean;
   confirm?: PluginConfirmation;

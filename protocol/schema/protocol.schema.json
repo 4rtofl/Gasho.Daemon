@@ -6435,7 +6435,7 @@
           "$ref": "#/definitions/PluginShortcut"
         },
         "style": {
-          "$ref": "#/definitions/PluginButtonStyle"
+          "$ref": "#/definitions/PluginButtonStyle2"
         },
         "tooltip": {
           "type": "string"
@@ -6450,7 +6450,7 @@
       ],
       "type": "object"
     },
-    "PluginButtonStyle": {
+    "PluginButtonStyle2": {
       "enum": [
         "primary",
         "secondary",
@@ -7834,7 +7834,7 @@
           "type": "string"
         },
         "style": {
-          "$ref": "#/definitions/PluginButtonStyle"
+          "$ref": "#/definitions/PluginButtonStyle2"
         },
         "tooltip": {
           "type": "string"
@@ -9419,7 +9419,7 @@
           "type": "string"
         },
         "style": {
-          "$ref": "#/definitions/PluginButtonStyle"
+          "$ref": "#/definitions/PluginButtonStyle2"
         },
         "tooltip": {
           "type": "string"
@@ -9526,7 +9526,7 @@
           "type": "boolean"
         },
         "style": {
-          "$ref": "#/definitions/PluginButtonStyle"
+          "$ref": "#/definitions/PluginButtonStyle2"
         },
         "tooltip": {
           "type": "string"
@@ -10511,7 +10511,7 @@
           "type": "string"
         },
         "style": {
-          "$ref": "#/definitions/PluginButtonStyle"
+          "$ref": "#/definitions/PluginButtonStyle2"
         }
       },
       "required": [

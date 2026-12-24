@@ -12186,7 +12186,7 @@ impl ::std::convert::From<&PluginButton> for PluginButton {
 ///      "$ref": "#/definitions/PluginShortcut"
 ///    },
 ///    "style": {
-///      "$ref": "#/definitions/PluginButtonStyle"
+///      "$ref": "#/definitions/PluginButtonStyle2"
 ///    },
 ///    "tooltip": {
 ///      "type": "string"
@@ -12213,7 +12213,7 @@ pub struct PluginButton2 {
     pub pressed: ::std::option::Option<bool>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub shortcut: ::std::option::Option<PluginShortcut>,
-    pub style: PluginButtonStyle,
+    pub style: PluginButtonStyle2,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tooltip: ::std::option::Option<::std::string::String>,
 }
@@ -12298,7 +12298,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle {
         value.parse()
     }
 }
-///`PluginButtonStyle`
+///`PluginButtonStyle2`
 ///
 /// <details><summary>JSON schema</summary>
 ///
@@ -12315,7 +12315,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle {
 /// ```
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum PluginButtonStyle {
+pub enum PluginButtonStyle2 {
     #[serde(rename = "primary")]
     Primary,
     #[serde(rename = "secondary")]
@@ -12328,12 +12328,12 @@ pub enum PluginButtonStyle {
     #[serde(other, skip_serializing)]
     Unrecognized,
 }
-impl ::std::convert::From<&Self> for PluginButtonStyle {
-    fn from(value: &PluginButtonStyle) -> Self {
+impl ::std::convert::From<&Self> for PluginButtonStyle2 {
+    fn from(value: &PluginButtonStyle2) -> Self {
         value.clone()
     }
 }
-impl ::std::fmt::Display for PluginButtonStyle {
+impl ::std::fmt::Display for PluginButtonStyle2 {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Primary => f.write_str("primary"),
@@ -12344,7 +12344,7 @@ impl ::std::fmt::Display for PluginButtonStyle {
         }
     }
 }
-impl ::std::str::FromStr for PluginButtonStyle {
+impl ::std::str::FromStr for PluginButtonStyle2 {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
@@ -12356,19 +12356,19 @@ impl ::std::str::FromStr for PluginButtonStyle {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for PluginButtonStyle {
+impl ::std::convert::TryFrom<&str> for PluginButtonStyle2 {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<&::std::string::String> for PluginButtonStyle {
+impl ::std::convert::TryFrom<&::std::string::String> for PluginButtonStyle2 {
     type Error = self::error::ConversionError;
     fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle {
+impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle2 {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
@@ -14944,7 +14944,7 @@ impl ::std::convert::From<&PluginMenu> for PluginMenu {
 ///      "type": "string"
 ///    },
 ///    "style": {
-///      "$ref": "#/definitions/PluginButtonStyle"
+///      "$ref": "#/definitions/PluginButtonStyle2"
 ///    },
 ///    "tooltip": {
 ///      "type": "string"
@@ -14962,7 +14962,7 @@ pub struct PluginMenu2 {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub icon: ::std::option::Option<::std::string::String>,
     pub label: ::std::string::String,
-    pub style: PluginButtonStyle,
+    pub style: PluginButtonStyle2,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tooltip: ::std::option::Option<::std::string::String>,
 }
@@ -17401,7 +17401,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginPermission {
 ///      "type": "string"
 ///    },
 ///    "style": {
-///      "$ref": "#/definitions/PluginButtonStyle"
+///      "$ref": "#/definitions/PluginButtonStyle2"
 ///    },
 ///    "tooltip": {
 ///      "type": "string"
@@ -17434,7 +17434,7 @@ pub struct PluginPicker {
     pub options: ::std::vec::Vec<PluginPickerOption>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub placeholder: ::std::option::Option<::std::string::String>,
-    pub style: PluginButtonStyle,
+    pub style: PluginButtonStyle2,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tooltip: ::std::option::Option<::std::string::String>,
 }
@@ -17592,7 +17592,7 @@ impl ::std::convert::From<&PluginPlace> for PluginPlace {
 ///      "type": "boolean"
 ///    },
 ///    "style": {
-///      "$ref": "#/definitions/PluginButtonStyle"
+///      "$ref": "#/definitions/PluginButtonStyle2"
 ///    },
 ///    "tooltip": {
 ///      "type": "string"
@@ -17614,7 +17614,7 @@ pub struct PluginPopover {
     pub on_open: ::std::option::Option<::std::string::String>,
     #[serde(rename = "stayOpen")]
     pub stay_open: bool,
-    pub style: PluginButtonStyle,
+    pub style: PluginButtonStyle2,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tooltip: ::std::option::Option<::std::string::String>,
 }
@@ -19551,7 +19551,7 @@ impl ::std::convert::From<&PluginStopNotification> for PluginStopNotification {
 ///      "type": "string"
 ///    },
 ///    "style": {
-///      "$ref": "#/definitions/PluginButtonStyle"
+///      "$ref": "#/definitions/PluginButtonStyle2"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -19568,7 +19568,7 @@ pub struct PluginSubmit {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub icon: ::std::option::Option<::std::string::String>,
     pub label: ::std::string::String,
-    pub style: PluginButtonStyle,
+    pub style: PluginButtonStyle2,
 }
 impl ::std::convert::From<&PluginSubmit> for PluginSubmit {
     fn from(value: &PluginSubmit) -> Self {
