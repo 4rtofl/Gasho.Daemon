@@ -225,6 +225,7 @@ test("the gitlink moving past changes outside the sources releases nothing, unle
 for (const [name, file] of [
   ["wasm-host's source", "wasm-host/src/lib.rs"],
   ["the plugins' WIT", "wasm-host/wit/host.wit"],
+  ["gasho-daemon's build script", "daemon/build.rs"],
   ["the entitlements gasho-daemon is signed with", "scripts/gasho-daemon.entitlements"],
 ]) {
   test(`a change of ${name} alone (${file}) releases z + 1`, async () => {
