@@ -3262,8 +3262,9 @@ export interface HubPartStart {
   /**
    * All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API
    * 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.
+   * Strings (PluginPermission), as HubPartAgent's.
    */
-  permissions?: PluginPermission[];
+  permissions?: string[];
 }
 
 /** A working server, for the hub parts (WIT daemons.working-server). */
@@ -3277,31 +3278,41 @@ export interface HubPartMachine {
   // Sent only to a gasho-plugin-host that serves plugin API 2.2 (hello `api`).
   /** The agents installed there (MachineInfo.agents). */
   agents?: HubPartAgent[];
-  /** MachineInfo.profiles. */
-  profiles?: SessionProfile[];
+  /** MachineInfo.profiles (strings, as HubPartAgent's). */
+  profiles?: string[];
 }
 
-/** An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. */
+/**
+ * An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over
+ * time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values
+ * as they came (of an enum's, one it does not know is lost as it is read).
+ */
 export interface HubPartAgent {
-  id: AgentKind;
-  status: AgentStatus;
+  /** AgentKind. */
+  id: string;
+  /** AgentStatus. */
+  status: string;
   canLaunch: boolean;
-  operations: AgentOperation[];
+  /** AgentOperation. */
+  operations: string[];
   /** Empty when it does not tell them. */
   models: AgentModel[];
 }
 
-/** A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. */
+/**
+ * A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind),
+ * `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.
+ */
 export interface HubPartSession {
   /** The working server it runs on. */
   machine: string;
   sessionId: string;
-  agent?: AgentKind;
+  agent?: string;
   cwd: string;
   name?: string;
   managed?: boolean;
-  profile?: SessionProfile;
-  status: SessionStatus;
+  profile?: string;
+  status: string;
   github?: GitHubRepo;
   gitBranch?: string;
   /** SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent. */

@@ -7016,13 +7016,13 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
         value.parse()
     }
 }
-///An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo.
+///An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values as they came (of an enum's, one it does not know is lost as it is read).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo.",
+///  "description": "An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values as they came (of an enum's, one it does not know is lost as it is read).",
 ///  "type": "object",
 ///  "required": [
 ///    "canLaunch",
@@ -7036,7 +7036,8 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
 ///      "type": "boolean"
 ///    },
 ///    "id": {
-///      "$ref": "#/definitions/AgentKind"
+///      "description": "AgentKind.",
+///      "type": "string"
 ///    },
 ///    "models": {
 ///      "description": "Empty when it does not tell them.",
@@ -7046,13 +7047,15 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
 ///      }
 ///    },
 ///    "operations": {
+///      "description": "AgentOperation.",
 ///      "type": "array",
 ///      "items": {
-///        "$ref": "#/definitions/AgentOperation"
+///        "type": "string"
 ///      }
 ///    },
 ///    "status": {
-///      "$ref": "#/definitions/AgentStatus"
+///      "description": "AgentStatus.",
+///      "type": "string"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -7064,11 +7067,14 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
 pub struct HubPartAgent {
     #[serde(rename = "canLaunch")]
     pub can_launch: bool,
-    pub id: AgentKind,
+    ///AgentKind.
+    pub id: ::std::string::String,
     ///Empty when it does not tell them.
     pub models: ::std::vec::Vec<AgentModel>,
-    pub operations: ::std::vec::Vec<AgentOperation>,
-    pub status: AgentStatus,
+    ///AgentOperation.
+    pub operations: ::std::vec::Vec<::std::string::String>,
+    ///AgentStatus.
+    pub status: ::std::string::String,
 }
 impl ::std::convert::From<&HubPartAgent> for HubPartAgent {
     fn from(value: &HubPartAgent) -> Self {
@@ -7115,10 +7121,10 @@ impl ::std::convert::From<&HubPartAgent> for HubPartAgent {
 ///      }
 ///    },
 ///    "profiles": {
-///      "description": "MachineInfo.profiles.",
+///      "description": "MachineInfo.profiles (strings, as HubPartAgent's).",
 ///      "type": "array",
 ///      "items": {
-///        "$ref": "#/definitions/SessionProfile"
+///        "type": "string"
 ///      }
 ///    }
 ///  },
@@ -7138,22 +7144,22 @@ pub struct HubPartMachine {
     pub online: bool,
     ///The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`).
     pub plugins: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
-    ///MachineInfo.profiles.
+    ///MachineInfo.profiles (strings, as HubPartAgent's).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub profiles: ::std::option::Option<::std::vec::Vec<SessionProfile>>,
+    pub profiles: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
     fn from(value: &HubPartMachine) -> Self {
         value.clone()
     }
 }
-///A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.
+///A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind), `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.",
+///  "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind), `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.",
 ///  "type": "object",
 ///  "required": [
 ///    "cwd",
@@ -7163,7 +7169,7 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 ///  ],
 ///  "properties": {
 ///    "agent": {
-///      "$ref": "#/definitions/AgentKind"
+///      "type": "string"
 ///    },
 ///    "awaiting": {
 ///      "type": "string"
@@ -7206,7 +7212,7 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 ///      }
 ///    },
 ///    "profile": {
-///      "$ref": "#/definitions/SessionProfile"
+///      "type": "string"
 ///    },
 ///    "repos": {
 ///      "description": "SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.",
@@ -7240,7 +7246,7 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "status": {
-///      "$ref": "#/definitions/SessionStatus"
+///      "type": "string"
 ///    },
 ///    "title": {
 ///      "type": "string"
@@ -7254,7 +7260,7 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 #[serde(deny_unknown_fields)]
 pub struct HubPartSession {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub agent: ::std::option::Option<AgentKind>,
+    pub agent: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub awaiting: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -7295,7 +7301,7 @@ pub struct HubPartSession {
     )]
     pub previous_session_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub profile: ::std::option::Option<SessionProfile>,
+    pub profile: ::std::option::Option<::std::string::String>,
     ///SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repos: ::std::option::Option<::std::vec::Vec<HubPartSessionReposItem>>,
@@ -7307,7 +7313,7 @@ pub struct HubPartSession {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub started_at: ::std::option::Option<crate::int::Int>,
-    pub status: SessionStatus,
+    pub status: ::std::string::String,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
 }
@@ -9977,10 +9983,10 @@ impl ::std::convert::From<&Self> for HubToDaemon {
 ///          "type": "string"
 ///        },
 ///        "permissions": {
-///          "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.",
+///          "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message. Strings (PluginPermission), as HubPartAgent's.",
 ///          "type": "array",
 ///          "items": {
-///            "$ref": "#/definitions/PluginPermission"
+///            "type": "string"
 ///          }
 ///        },
 ///        "plugin": {
@@ -10357,9 +10363,9 @@ pub enum HubToPluginHost {
         data_dir: ::std::string::String,
         ///The component's file on the Gasho server: an absolute path, read once as the part starts.
         path: ::std::string::String,
-        ///All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.
+        ///All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message. Strings (PluginPermission), as HubPartAgent's.
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-        permissions: ::std::option::Option<::std::vec::Vec<PluginPermission>>,
+        permissions: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
         plugin: ::std::string::String,
         ///The values of its settings with scope "hub", defaults included (hub-host.settings).
         settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,

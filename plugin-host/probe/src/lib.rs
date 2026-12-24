@@ -110,7 +110,10 @@ impl lifecycle::Guest for Probe {
 }
 
 fn session_json(s: &Session) -> Value {
-    json!({"id": s.id(), "machine": s.machine(), "cwd": s.cwd(), "status": s.status(), "agent": s.agent()})
+    json!({
+        "id": s.id(), "machine": s.machine(), "cwd": s.cwd(), "status": s.status(), "agent": s.agent(),
+        "profile": s.profile(),
+    })
 }
 
 fn worktree_json(w: &Worktree) -> Value {

@@ -291,11 +291,7 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             data_dir: PathBuf::from(data_dir),
             settings,
             shared,
-            permissions: permissions
-                .iter()
-                .flatten()
-                .filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string))
-                .collect(),
+            permissions: permissions.unwrap_or_default(),
         }),
         H::PluginStop { plugin } => parts.stop(&plugin),
         H::PluginSettings { plugin, settings } => parts.settings(&plugin, settings),

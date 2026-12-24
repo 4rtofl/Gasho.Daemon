@@ -3219,13 +3219,14 @@
     },
     "HubPartAgent": {
       "additionalProperties": false,
-      "description": "An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo.",
+      "description": "An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values as they came (of an enum's, one it does not know is lost as it is read).",
       "properties": {
         "canLaunch": {
           "type": "boolean"
         },
         "id": {
-          "$ref": "#/definitions/AgentKind"
+          "description": "AgentKind.",
+          "type": "string"
         },
         "models": {
           "description": "Empty when it does not tell them.",
@@ -3235,13 +3236,15 @@
           "type": "array"
         },
         "operations": {
+          "description": "AgentOperation.",
           "items": {
-            "$ref": "#/definitions/AgentOperation"
+            "type": "string"
           },
           "type": "array"
         },
         "status": {
-          "$ref": "#/definitions/AgentStatus"
+          "description": "AgentStatus.",
+          "type": "string"
         }
       },
       "required": [
@@ -3282,9 +3285,9 @@
           "type": "object"
         },
         "profiles": {
-          "description": "MachineInfo.profiles.",
+          "description": "MachineInfo.profiles (strings, as HubPartAgent's).",
           "items": {
-            "$ref": "#/definitions/SessionProfile"
+            "type": "string"
           },
           "type": "array"
         }
@@ -3299,10 +3302,10 @@
     },
     "HubPartSession": {
       "additionalProperties": false,
-      "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.",
+      "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind), `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.",
       "properties": {
         "agent": {
-          "$ref": "#/definitions/AgentKind"
+          "type": "string"
         },
         "awaiting": {
           "type": "string"
@@ -3345,7 +3348,7 @@
           "type": "array"
         },
         "profile": {
-          "$ref": "#/definitions/SessionProfile"
+          "type": "string"
         },
         "repos": {
           "description": "SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.",
@@ -3379,7 +3382,7 @@
           "$ref": "#/definitions/Int"
         },
         "status": {
-          "$ref": "#/definitions/SessionStatus"
+          "type": "string"
         },
         "title": {
           "type": "string"
@@ -5316,9 +5319,9 @@
               "type": "string"
             },
             "permissions": {
-              "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.",
+              "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message. Strings (PluginPermission), as HubPartAgent's.",
               "items": {
-                "$ref": "#/definitions/PluginPermission"
+                "type": "string"
               },
               "type": "array"
             },

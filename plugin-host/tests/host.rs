@@ -556,8 +556,8 @@ async fn daemons_call_goes_to_gasho_hub_and_its_answer_back() {
     assert_eq!(
         d["sessions"],
         json!([
-            {"id": "s1", "machine": "m1", "cwd": "/w/a", "status": "idle", "agent": "claude"},
-            {"id": "s2", "machine": "m2", "cwd": "/w/b", "status": "busy", "agent": "codex"},
+            {"id": "s1", "machine": "m1", "cwd": "/w/a", "status": "idle", "agent": "claude", "profile": null},
+            {"id": "s2", "machine": "m2", "cwd": "/w/b", "status": "busy", "agent": "codex", "profile": null},
         ])
     );
     assert_eq!(
@@ -578,6 +578,63 @@ async fn daemons_call_goes_to_gasho_hub_and_its_answer_back() {
         );
     }
     assert_eq!(h.call("probe", "daemons", json!({})).await.unwrap()["all"], json!([]));
+}
+
+// A working server may be newer than gasho-plugin-host: what it says of its agents and sessions that is not known here
+// leaves the message whole, reaches the part as it came, and a change of it is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn values_of_a_newer_working_server_reach_the_part_as_they_came() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let daemons = |agent: &str| {
+        json!({
+            "type": "daemons",
+            "machines": [{
+                "id": "m1", "name": "one", "online": true, "plugins": {"probe": "1.0.0"},
+                "agents": [{
+                    "id": agent, "status": "resting", "canLaunch": true, "operations": ["model", "juggle"], "models": [],
+                }],
+                "profiles": ["chat", "poem"],
+            }],
+            "sessions": [
+                {"machine": "m1", "sessionId": "s1", "agent": agent, "cwd": "/w/a", "status": "dreaming", "profile": "poem"},
+            ],
+            "worktrees": [{"machine": "m1", "path": "/w/a", "sessions": ["s1"]}],
+        })
+    };
+    h.send(daemons("newer")).await;
+    // A status the WIT does not name is "unknown" there.
+    let session = |agent: &str| {
+        json!([{
+            "id": "s1", "machine": "m1", "cwd": "/w/a", "status": "unknown", "agent": agent, "profile": "poem",
+        }])
+    };
+    let mut said = Value::Null;
+    for _ in 0..200 {
+        said = h.call("probe", "daemons", json!({})).await.unwrap();
+        if said["sessions"] == session("newer") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(said["sessions"], session("newer"));
+    assert_eq!(said["all"][0]["id"], "m1");
+    assert_eq!(said["worktrees"][0]["path"], "/w/a");
+
+    let told = |v: &Value| {
+        let all = v.as_array().unwrap();
+        ["machines", "sessions"].map(|w| all.iter().filter(|c| c["what"] == w).count())
+    };
+    let before = told(&h.call("probe", "changed", json!({})).await.unwrap());
+    h.send(daemons("newest")).await;
+    for _ in 0..200 {
+        let now = told(&h.call("probe", "changed", json!({})).await.unwrap());
+        if now.iter().zip(&before).all(|(now, was)| now > was) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the part was not told that an agent changed");
 }
 
 // 完了の条件 4: the hub part cannot open files outside its data-dir, read the environment, connect to the network, or

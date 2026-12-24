@@ -22,22 +22,18 @@ fn github(g: &Option<GitHubRepo>) -> Option<(String, String)> {
     g.as_ref().map(|g| (g.owner.clone(), g.name.clone()))
 }
 
-/// A string of the protocol's (an enum's value) as it is written.
-fn wire<T: serde::Serialize>(v: &T) -> Option<String> {
-    serde_json::to_value(v).ok()?.as_str().map(str::to_string)
-}
-
 pub fn session_of(s: &HubPartSession) -> Session {
     Session {
         id: s.session_id.clone(),
         machine: s.machine.clone(),
-        agent: s.agent.as_ref().and_then(wire).unwrap_or_else(|| "claude".into()),
+        agent: s.agent.clone().unwrap_or_else(|| "claude".into()),
         cwd: s.cwd.clone(),
         name: s.name.clone().filter(|n| !n.is_empty()),
         managed: s.managed == Some(true),
-        profile: s.profile.as_ref().and_then(wire),
-        status: match wire(&s.status).as_deref() {
-            Some(st @ ("idle" | "busy" | "waiting")) => st.into(),
+        profile: s.profile.clone(),
+        // Those the WIT names; another one is a status it does not know.
+        status: match s.status.as_str() {
+            st @ ("idle" | "busy" | "waiting") => st.into(),
             _ => "unknown".into(),
         },
         github: github(&s.github),
