@@ -89,6 +89,13 @@ fn install_takes_a_registration_or_nothing() {
 
 #[test]
 fn a_release_is_copied_flat_into_its_folder_through_a_hidden_one_with_the_link_for_the_typescript_skills() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "a_release_is_copied_flat_into_its_folder_through_a_hidden_one_with_the_link_for_the_typescript_skills",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().join("unpacked");
     unpacked(&from, "1.0.0");
@@ -138,6 +145,13 @@ fn a_release_is_copied_flat_into_its_folder_through_a_hidden_one_with_the_link_f
 /// a placed release has the one at native/, which runs the release's gasho-daemon.
 #[test]
 fn a_placed_release_has_the_program_where_the_typescript_one_looks_for_it() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "a_placed_release_has_the_program_where_the_typescript_one_looks_for_it",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().join("unpacked");
     unpacked(&from, "1.0.0");
