@@ -3642,10 +3642,12 @@ export type DaemonToHub =
    */
   | { type: "plugin.view.screen"; plugin: string; instance: string; actions: PluginScreenAction[] }
   /**
-   * What the plugin's daemon part did on GitHub, for the operations log (plugin API 2.2): every github.write and
+   * What the plugin's daemon part did, for the operations log (plugin API 2.2): every github.write and
    * write-noted that came of what the person did in a view or a contribution, and write-noted in a "write" method (whose
-   * call the Gasho server records itself). Also when it failed. `requestId`: of the plugin.view.event or plugin.request
-   * it came of, whose screen the log names.
+   * call the Gasho server records itself). Also when it failed. And every session it started, opened again, woke, sent a
+   * message to or removed, and every worktree it removed, outside a "write" method, once that was done. `requestId`: of
+   * the plugin.view.event or plugin.request it came of, whose screen the log names; absent for what the part did by
+   * itself.
    */
   | { type: "plugin.operation"; plugin: string; summary: string; requestId?: string }
   /** Keeps a JSON value of the plugin on the Gasho server (the `shared` interface): answered with plugin.shared.result. */
@@ -3756,6 +3758,11 @@ export type HubToDaemon =
    * /plugin-assets/<working server's id>/<plugin's id>/<SHA-256>), and only a gasho-daemon that serves plugin API 2.2.
    */
   | { type: "plugin.asset.get"; requestId: string; plugin: string; name: string; offset: Int; length: Int }
+  /**
+   * The name this working server is registered by, for its plugins' daemon parts (host.machine, plugin API 2): sent once
+   * connected, and when the person changes it. An older gasho-daemon ignores it, and gives them its host name.
+   */
+  | { type: "machine.name"; name: string }
   | ({ requestId: string } & SessionCommand)
   /** The plugins with a daemon part: sent once connected, and whenever they change. */
   | { type: "plugins"; plugins: DaemonPluginEntry[] }

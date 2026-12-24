@@ -65,7 +65,7 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 
 | interface | gasho-daemon がすること |
 | --- | --- |
-| `host` | id、版（component の SHA-256）、API（`2.2`）、machine、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
+| `host` | id、版（component の SHA-256）、API（`2.2`）、machine（名前は、Gasho サーバーが `machine.name` で知らせたもの。知らされるまでと、知らせない Gasho サーバーではホスト名）、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
 | `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` と `write-noted` は、下の「GitHub への書き込み」。通すのは「[github が通す引数](#github-が通す引数)」のものだけ。`read-attachment` は下の「GitHub に付けた画像」 |
 | `files` | git のリポジトリのファイルを読む（下の「リポジトリのファイル」） |
 | `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd・env・プログラムの探し方は「[process の決まり](#process-の決まり)」 |
@@ -139,6 +139,15 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - どの呼び出しから来たかは、wasmtime の task group で見分ける。`handle` が答えたあとに残した仕事からは、もう書けない
 - 操作の記録のために `plugin.operation` を送る。画面の操作からの書き込みは、そのすべて。kind が write のメソッドからは `write-noted` だけ（呼び出しそのものは、Gasho サーバーが記録する）。gh を動かす直前に送るので、失敗した書き込みも残る。`requestId` は、元の `plugin.view.event` か `plugin.request` のもの
 - `summary` は、`write-noted` の文か、gh のコマンドを 1 行にしたもの（引数は 60 文字ずつ、全部で 200 文字まで）
+
+### 操作の記録（`plugin.operation`、2.2）
+
+- GitHub への書き込みは、上の「GitHub への書き込み」のとおり
+- 2.2 の component が、「write」のメソッドの外（画面の操作・`lifecycle.run`・残した仕事・「read」のメソッド）で、セッションを変えたとき（`sessions` の `launch`・`start`・`resume`・`wake`・`send-input`・`remove`）と、worktree を削除したとき（`worktrees` の `remove`・`remove-unused`）も、1 つごとに 1 つ送る。「write」のメソッドの中からのものは、Gasho サーバーが呼び出しそのものを記録するので送らない
+- 送るのは、できたあとだけ。断ったものと失敗したものは送らない。部分が答えを待つのをやめても、部分が終わっても、できれば送る
+- `requestId` は、画面の操作（`handle`・`contribution-event`）の中からのものだけに付ける
+- `summary` は gasho-daemon が作る（「セッションを起動：#7 をレビュー（/src/app）」「worktree を削除：/w（feat/7-login）」）。送った文は入れない
+- 同じ文を gasho-daemon のログにも書く。Gasho サーバーにつながっていないあいだのものは、ログにだけ残る
 
 ### GitHub に付けた画像（`github.read-attachment`）
 

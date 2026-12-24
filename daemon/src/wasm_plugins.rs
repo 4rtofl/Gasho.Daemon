@@ -21,6 +21,7 @@ mod files;
 mod gh_args;
 mod imports;
 pub(crate) mod messages;
+mod operations;
 mod redraws;
 mod run_rules;
 
@@ -388,6 +389,8 @@ pub struct WasmPlugins {
     engine: OnceLock<Built>,
     inner: Mutex<Inner>,
     told: Mutex<Told>,
+    /// What machine.name said, for the parts that run and those to come.
+    machine_name: Arc<Mutex<Option<String>>>,
     me: Weak<WasmPlugins>,
 }
 
@@ -561,6 +564,7 @@ impl WasmPlugins {
             engine: OnceLock::new(),
             inner: Mutex::new(Inner::default()),
             told: Mutex::default(),
+            machine_name: Arc::default(),
             me: me.clone(),
         })
     }
@@ -835,6 +839,7 @@ impl WasmPlugins {
             version: version.sha256.clone(),
             api: version.api.clone(),
             machine: self.opts.machine.clone(),
+            machine_name: self.machine_name.clone(),
             settings: Mutex::new(entry.settings.clone()),
             shared: Mutex::new(entry.shared.clone()),
             data_dir: data_dir.clone(),
@@ -1208,6 +1213,11 @@ impl WasmPlugins {
     /// The folders Gasho offers changed.
     pub fn folders_changed(&self) {
         self.changed_all("folders");
+    }
+
+    /// machine.name: the name this working server is registered by.
+    pub fn machine_named(&self, name: String) {
+        *self.machine_name.lock().unwrap() = Some(name);
     }
 
     /// The sessions may have changed: the parts that know plugin API 2.2 are told, a while after the first change.

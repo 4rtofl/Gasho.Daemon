@@ -7815,6 +7815,23 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "name",
+///        "type"
+///      ],
+///      "properties": {
+///        "name": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "machine.name"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "cwd",
 ///        "requestId",
 ///        "type"
@@ -9502,6 +9519,8 @@ pub enum HubToDaemon {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
+    #[serde(rename = "machine.name")]
+    MachineName { name: ::std::string::String },
     #[serde(rename = "session.launch")]
     SessionLaunch {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]

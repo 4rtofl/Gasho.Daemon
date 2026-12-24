@@ -33,6 +33,7 @@ use types::{ExecError, LogLevel, PluginError};
 
 use super::assets::Assets;
 use super::attachments::Attachments;
+use super::operations::{self, Origin};
 use super::redraws::Redraws;
 use super::{PartHost, Views, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
 use crate::daemon::plugin_work::RemoveUnused;
@@ -78,7 +79,7 @@ const SHARED_LIMIT: usize = 64 << 10;
 const SHARED_TOO_LARGE: &str = "値が大きすぎます（64KB まで）。";
 const BAD_JSON: &str = "値が JSON ではありません。";
 /// The most the operations log is told of a write, and of each argument of its command, in characters.
-const SUMMARY_MAX: usize = 200;
+pub const SUMMARY_MAX: usize = 200;
 const ARG_MAX: usize = 60;
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 const NO_SHARED_ANSWER: &str = "Gasho サーバーから答えがありません。";
@@ -98,6 +99,8 @@ pub struct PartCtx {
     /// The plugin API it was built for (wasm.api).
     pub api: String,
     pub machine: MachineWire,
+    /// The name the Gasho server said its working server goes by (machine.name), once it did: before, the machine's.
+    pub machine_name: Arc<Mutex<Option<String>>>,
     pub settings: Mutex<Map<String, Value>>,
     pub shared: Mutex<Map<String, Value>>,
     pub data_dir: PathBuf,
@@ -250,7 +253,7 @@ impl host::Host for PartState {
     fn machine(&mut self) -> Result<types::MachineInfo> {
         Ok(types::MachineInfo {
             id: self.ctx.machine.id.clone(),
-            name: self.ctx.machine.name.clone(),
+            name: (self.ctx.machine_name.lock().unwrap().clone()).unwrap_or_else(|| self.ctx.machine.name.clone()),
         })
     }
     fn settings(&mut self) -> Result<String> {
@@ -299,7 +302,7 @@ impl github::HostAttachment for PartState {
 }
 
 /// Words for the operations log: on one line, and not too long.
-fn in_short(words: &str, max: usize) -> String {
+pub fn in_short(words: &str, max: usize) -> String {
     let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
         return line;
@@ -853,6 +856,7 @@ async fn start<T: Send + 'static>(
         (s.ctx.clone(), s.core.table.get(&options).cloned())
     });
     let o = o?;
+    let origin = Origin::now(&ctx);
     if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("session.launch") {
         return Ok(Err(sessions::LaunchError::Failed(e)));
     }
@@ -860,7 +864,10 @@ async fn start<T: Send + 'static>(
     if given(texts_given.into_iter().flatten().chain([&o.cwd])) > GIVEN_LIMIT {
         return Ok(Err(sessions::LaunchError::Failed(GIVEN_TOO_MUCH.into())));
     }
-    let r = json_of(ctx.host.launch(o).await);
+    let host = ctx.host.clone();
+    let summary = operations::launched(&o);
+    let run = async move { Ok(json_of(host.launch(o).await)) };
+    let r = done(operations::changed(&ctx, origin, |_| summary, Box::pin(run)).await);
     if r["needsTrust"] == json!(true) {
         return Ok(Err(sessions::LaunchError::NeedsTrust(texts(&r["trustWarnings"]))));
     }
@@ -908,12 +915,20 @@ fn json_of(r: CommandResult) -> Value {
     serde_json::to_value(r).unwrap_or(Value::Null)
 }
 
-/// A command of the screens (HubToDaemon, as JSON without its requestId), run as they run it: its result, as JSON.
-async fn command_of(ctx: &PartCtx, m: Value) -> Value {
+/// A command of the screens (HubToDaemon, as JSON without its requestId), run as they run it: its result, as JSON. It
+/// changes a session or a worktree: `origin` and `summary` are for the operations log.
+async fn command_of(ctx: &PartCtx, origin: Origin, summary: impl FnOnce(&PartCtx) -> String, m: Value) -> Value {
     if given([m.to_string()]) > GIVEN_LIMIT {
         return json!({"ok": false, "error": GIVEN_TOO_MUCH});
     }
-    json_of(ctx.host.command(m).await)
+    let host = ctx.host.clone();
+    let run = async move { Ok(json_of(host.command(m).await)) };
+    done(operations::changed(ctx, origin, summary, Box::pin(run)).await)
+}
+
+/// What a change came to, when it is always tried.
+fn done(r: Result<Value, String>) -> Value {
+    r.unwrap_or_else(|e| json!({"ok": false, "error": e}))
 }
 
 fn failed(r: &Value) -> Option<String> {
@@ -972,6 +987,7 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
             let s = a.get();
             (s.ctx.clone(), s.core.table.get(&options).cloned())
         });
+        let origin = Origin::now(&ctx);
         async move {
             let o = o?;
             if let Err(e) = ctx.permitted("session.input") {
@@ -979,9 +995,11 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
             }
             let r = command_of(
                 &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションに送信", &id),
                 object(vec![
                     ("type", "session.input".into()),
-                    ("sessionId", id.into()),
+                    ("sessionId", id.as_str().into()),
                     ("text", text.into()),
                     ("model", o.model.map_or(Value::Null, Into::into)),
                     ("effort", o.effort.map_or(Value::Null, Into::into)),
@@ -1022,11 +1040,18 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
         id: String,
     ) -> impl Future<Output = Result<Result<sessions::Resumed, PluginError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(e) = ctx.permitted("session.launch") {
                 return Ok(Err(e));
             }
-            let r = command_of(&ctx, json!({"type": "session.resume", "sessionId": id})).await;
+            let r = command_of(
+                &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションを開き直し", &id),
+                json!({"type": "session.resume", "sessionId": id}),
+            )
+            .await;
             if let Some(e) = failed(&r) {
                 return Ok(Err(PluginError::User(e)));
             }
@@ -1039,11 +1064,18 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
 
     fn wake(accessor: &Accessor<T, Self>, id: String) -> impl Future<Output = Result<Result<(), PluginError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(e) = ctx.permitted("session.launch") {
                 return Ok(Err(e));
             }
-            let r = command_of(&ctx, json!({"type": "session.wake", "sessionId": id})).await;
+            let r = command_of(
+                &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションを休止から復帰", &id),
+                json!({"type": "session.wake", "sessionId": id}),
+            )
+            .await;
             Ok(failed(&r).map_or(Ok(()), |e| Err(PluginError::User(e))))
         }
     }
@@ -1053,12 +1085,19 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
         id: String,
     ) -> impl Future<Output = Result<Result<(), PluginError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(e) = ctx.permitted("session.remove") {
                 return Ok(Err(e));
             }
             let via = format!("plugin:{}", ctx.id);
-            let r = command_of(&ctx, json!({"type": "session.remove", "sessionId": id, "via": via})).await;
+            let r = command_of(
+                &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションを削除", &id),
+                json!({"type": "session.remove", "sessionId": id, "via": via}),
+            )
+            .await;
             Ok(failed(&r).map_or(Ok(()), |e| Err(PluginError::User(e))))
         }
     }
@@ -1082,6 +1121,7 @@ impl<T: Send + 'static> worktrees::HostWithStore<T> for PartData {
     ) -> Result<Result<worktrees::Removed, worktrees::RemoveUnusedError>> {
         use worktrees::RemoveUnusedError as E;
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("worktree.remove") {
             return Ok(Err(E::Failed(e)));
         }
@@ -1089,15 +1129,18 @@ impl<T: Send + 'static> worktrees::HostWithStore<T> for PartData {
             return Ok(Err(E::Failed(GIVEN_TOO_MUCH.into())));
         }
         let asked = RemoveUnused {
-            path,
-            branch: options.branch,
+            path: path.clone(),
+            branch: options.branch.clone(),
             force: options.force,
             pushed: options.pushed,
             unused_for: Duration::from_millis(unused_for_ms),
         };
-        Ok(match ctx.host.remove_unused(asked).await {
+        let host = ctx.host.clone();
+        let run = async move { host.remove_unused(asked).await.map(json_of) };
+        let summary = |ctx: &PartCtx| operations::worktree_removed(ctx, &path, options.branch.as_deref());
+        Ok(match operations::changed(&ctx, origin, summary, Box::pin(run)).await {
             Err(why) => Err(E::InUse(why)),
-            Ok(r) => match removal(&json_of(r)) {
+            Ok(r) => match removal(&r) {
                 Removal::Removed(r) => Ok(r),
                 Removal::HasChanges(c) => Err(E::HasChanges(c)),
                 Removal::Failed(e) => Err(E::Failed(e)),
@@ -1111,16 +1154,19 @@ impl<T: Send + 'static> worktrees::HostWithStore<T> for PartData {
         options: worktrees::RemoveOptions,
     ) -> impl Future<Output = Result<Result<worktrees::Removed, worktrees::RemoveError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("worktree.remove") {
                 return Ok(Err(worktrees::RemoveError::Failed(e)));
             }
             let r = command_of(
                 &ctx,
+                origin,
+                |ctx| operations::worktree_removed(ctx, &path, options.branch.as_deref()),
                 object(vec![
                     ("type", "worktree.remove".into()),
-                    ("path", path.into()),
-                    ("branch", options.branch.map_or(Value::Null, Into::into)),
+                    ("path", path.as_str().into()),
+                    ("branch", json!(options.branch)),
                     ("force", options.force.into()),
                     ("pushed", json!(options.pushed)),
                     ("via", format!("plugin:{}", ctx.id).into()),
