@@ -31,11 +31,12 @@ interface parts-2 {
   /// The index of a node in `tree.nodes`.
   type node-id = u32;
 
-  /// At most 10,000 nodes, and 4 MiB as the JSON that the apps get. A larger one is not shown at all, but an error in its
-  /// place: of a list without end, give the rest when the person asks for it.
+  /// At most 10,000 nodes, 64 deep, and 4 MiB as the JSON that the apps get. A larger one is not shown at all, but an error
+  /// in its place: of a list without end, give the rest when the person asks for it.
   record tree {
-    /// The last one is the root. None: there is nothing to show now, and the place of the view is not drawn either (no
-    /// line, no space); a page or a panel shows its head.
+    /// The last one is the root. When it is one of the head's `actions`, there is a head and nothing below it. None: there
+    /// is nothing to show now, and the place of the view is not drawn either (no line, no space); a page or a panel shows
+    /// its head.
     nodes: list<node>,
     /// The head of the page or the panel, in place of its label in gasho-plugin.json. A place with no head of its own (a
     /// home tile, a part of a session's screen) shows it at the top of the view.

@@ -456,7 +456,7 @@ fn a_bad_tree_is_an_error() {
     check(&nodes(vec![text(&"a".repeat(MAX_JSON - 1000))])).unwrap();
 }
 
-// 3: a tree with no node says that there is nothing to show; it may have a head.
+// 3: nor deeper than the Gasho server and the screens read.
 #[test]
 fn a_tree_is_64_nodes_deep_at_most_under_the_head_too() {
     let deep = |n: u32| {
@@ -474,6 +474,7 @@ fn a_tree_is_64_nodes_deep_at_most_under_the_head_too() {
     assert_eq!(check(&in_the_head).unwrap_err(), said);
 }
 
+// 3: a tree with no node says that there is nothing to show; it may have a head.
 #[test]
 fn a_tree_with_no_node_is_sent() {
     assert_eq!(check(&nodes(Vec::new())), Ok(json!({"nodes": [], "fill": false})));
