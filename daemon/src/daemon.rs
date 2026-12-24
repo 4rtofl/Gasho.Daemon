@@ -14,8 +14,6 @@
 mod accounts;
 mod answering;
 pub(crate) mod antigravity;
-// Asked by the plugins' components once 4rtofl/Gasho.Daemon#462 connects them.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod ask_copy;
 pub(crate) mod automations;
 pub(crate) mod awaiting;
