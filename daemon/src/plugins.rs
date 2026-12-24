@@ -31,7 +31,7 @@ pub const PLUGIN_API: &str = "1.31";
 
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
 const NOT_HERE: &str = "この working server の gasho-daemon は、プラグインを動かさない設定です（GASHO_PLUGINS）。";
-const OLD_PLUGIN: &str =
+pub(crate) const OLD_PLUGIN: &str =
     "このプラグインは古い作り（daemon.js）なので、動かせません。新しいバージョンに更新してください。";
 
 type SendFn = Arc<dyn Fn(DaemonToHub) + Send + Sync>;
