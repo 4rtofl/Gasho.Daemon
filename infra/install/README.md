@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # gasho-daemon-install
 
-`https://gasho.4rtofl.org/daemon/` から gasho-daemon のリリースを返す Cloudflare Worker（#24）。ファイルの本体は、このリポジトリの GitHub Releases（tag は `daemon-v<版>`。リポジトリの README の「リリース（GitHub Releases）」）に置き、この Worker が返す。install.sh（#25）・gasho-daemon の更新（#26）・Gasho サーバーには、この URL だけを教える。置き場を変えるときは、この Worker（`wrangler.jsonc` の `vars.RELEASES` と `src/install.ts`）だけを直し、出した gasho-daemon は作り直さない。
+`https://gasho.4rtofl.org/daemon/` から gasho-daemon のリリースを返す Cloudflare Worker（#24）。ファイルの本体は、このリポジトリの GitHub Releases（tag は `daemon-v<版>`。リポジトリの README の「リリース（GitHub Releases）」）に置き、この Worker が返す。install.sh（#25）・gasho-daemon の更新（#26）・Gasho サーバーには、この URL だけを教える。置き場を変えるときは、この Worker（`cloudflare.config.ts` の `env.RELEASES` と `src/install.ts`）だけを直し、出した gasho-daemon は作り直さない。
 
 | パス | 返すもの |
 |---|---|
@@ -33,7 +33,7 @@ gasho-daemon の版は 1 本で、Stable のチャネルは無い（4rtofl/Gasho
 
 ## デプロイの手順
 
-4rtofl.org の Cloudflare に入れる人が流す。Cloudflare には `npx wrangler login` でログインしておく。
+4rtofl.org の Cloudflare に入れる人が流す。Cloudflare には `npx cf auth login` でログインしておく（wrangler のログインは引き継がれない）。`cf` がビルドのときに中で wrangler を呼ぶので、`devDependencies` には wrangler も残している。
 
 ### 1. DNS のレコードを作る（最初だけ）
 
@@ -50,12 +50,12 @@ Cloudflare のダッシュボードで `4rtofl.org` の DNS を開き、`gasho.4
 ```sh
 cd infra/install
 npm install
-npx wrangler deploy
+npx cf deploy
 ```
 
-route（`gasho.4rtofl.org/daemon/*`、zone `4rtofl.org`）は `wrangler.jsonc` の `routes` に書いてあるので、deploy で付く。`workers.dev` には出さない（`workers_dev: false`）。
+route（`gasho.4rtofl.org/daemon/*`、zone `4rtofl.org`）は `cloudflare.config.ts` の `triggers` に書いてあるので、deploy で付く。`workers.dev` には出さない（`workersDev: false`）。
 
-`npx wrangler tail` を開いておくと、要求と、GitHub が 404 のほかを返したときのログが見られる。
+`npx cf observability tail --worker gasho-daemon-install` を開いておくと、要求と、GitHub が 404 のほかを返したときのログが見られる。
 
 ### 3. 確かめる
 
@@ -72,10 +72,10 @@ curl -fsSL https://gasho.4rtofl.org/daemon/stable/install.sh | grep '^VERSION=' 
 
 ```sh
 npm install
-npx wrangler dev        # http://localhost:8787/daemon/1.0.0/manifest.json などで、本物の GitHub から取って返す
+npx cf dev        # http://localhost:8787/daemon/1.0.0/manifest.json などで、本物の GitHub から取って返す
 ```
 
-`wrangler dev` は Cloudflare へのログインが要らない（手元の workerd で動く）。キャッシュは `.wrangler/` に置かれる。
+`cf dev` は Cloudflare へのログインが要らない（手元の workerd で動く）。キャッシュは `.cloudflare/` に置かれる。
 
 ## テスト
 

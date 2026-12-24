@@ -391,6 +391,14 @@ impl H {
         said.as_str().unwrap().to_string()
     }
 
+    /// The write method "write-on-go" of "probe", which writes before it answers, given `time` to answer.
+    async fn write_on_go(&self, time: Duration) -> Result<Option<Value>, Fail> {
+        let ask = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r"});
+        self.plugins
+            .request("probe", None, "write-on-go".into(), Some(ask), time, true, "app")
+            .await
+    }
+
     /// The messages of ui-host sent until none has come for a while.
     async fn redraws(&mut self) -> Vec<Value> {
         let mut seen = Vec::new();
@@ -509,6 +517,69 @@ async fn methods_get_the_caller_and_github_writes_only_in_write_methods() {
     assert_eq!(r["stdout"], "issue pin 1 --repo o/r ");
     let r = h.call("probe", "fail", json!({}), false).await.unwrap_err();
     assert_eq!(r, Fail::user("probe: failed"));
+}
+
+// 4rtofl/Gasho.Daemon#457, 1: a task a write method leaves behind may not write once the method has answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn github_write_is_refused_once_the_method_has_answered() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let ran = watched_gh(&h);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let ask = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r", "answer": true});
+    h.call("probe", "write-on-go", ask.clone(), true).await.unwrap();
+    h.answers("waiting", json!(1)).await;
+    h.call("probe", "go", json!({}), false).await.unwrap();
+    h.answers("late", json!([READ_ONLY])).await;
+    assert_eq!(ran(), "");
+    // A write method called after it may.
+    let ask = json!({"args": ["issue", "pin", "2", "--repo", "o/r"], "repo": "o/r"});
+    let r = h.call("probe", "gh-write", ask, true).await.unwrap();
+    assert_eq!(r["error"], json!(null), "{r}");
+    assert_eq!(ran(), "issue pin 2\n");
+}
+
+// 4rtofl/Gasho.Daemon#457, 2: nor may the method itself, once its time (timeoutSeconds) has passed without an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn github_write_is_refused_once_the_time_of_the_method_has_passed() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let ran = watched_gh(&h);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let e = h.write_on_go(Duration::from_secs(1)).await.unwrap_err();
+    assert_eq!(e.error, TIMED_OUT);
+    h.answers("waiting", json!(1)).await;
+    h.call("probe", "go", json!({}), false).await.unwrap();
+    h.answers("late", json!([READ_ONLY])).await;
+    assert_eq!(ran(), "");
+}
+
+// 4rtofl/Gasho.Daemon#457, 3 and 4: a write asked for in time runs to its end, and is answered, also when the method's
+// time passes meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_under_way_goes_on_when_the_time_of_the_method_passes() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (started, end) = (h.dir.path().join("gh-started"), h.dir.path().join("gh-end"));
+    crate::util::write_program(
+        &h.dir.path().join("gh"),
+        &format!(
+            "#!/bin/sh\n: >'{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho pinned\n",
+            started.display(),
+            end.display()
+        ),
+    );
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    h.call("probe", "go", json!({}), false).await.unwrap();
+    let e = h.write_on_go(Duration::from_secs(5)).await.unwrap_err();
+    assert_eq!(e.error, TIMED_OUT);
+    assert!(started.exists());
+    assert_eq!(h.call("probe", "late", json!({}), false).await.unwrap(), json!([]));
+    std::fs::write(&end, "").unwrap();
+    h.answers("late", json!(["pinned\n"])).await;
 }
 
 // 完了の条件 5: no file outside data-dir, no environment, no network.
@@ -715,6 +786,32 @@ async fn gh_reads_a_text_the_part_wrote_to_its_data_dir() {
     let r = h.call("probe", "gh-write", params, true).await.unwrap();
     assert_eq!(r["error"], json!(null), "{r}");
     assert_eq!(ran(), "pr comment 12\n本文");
+}
+
+// 4rtofl/Gasho.Daemon#457, 5: max-output is what the part gives, up to 64 MB.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_keeps_no_more_than_64_mb_of_a_stream() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["head"])]);
+    h.running("probe").await;
+    const MB_64: usize = 64 << 20;
+    for (max, len, over) in [
+        (1000, 1000, None),
+        (1000, 1001, Some(1000)),
+        (100 << 20, MB_64, None),
+        (100 << 20, MB_64 + 1, Some(MB_64)),
+        (u32::MAX as usize, MB_64 + 1, Some(MB_64)),
+    ] {
+        let args = json!(["-c", len.to_string(), "/dev/zero"]);
+        let params = json!({"command": "head", "args": args, "maxOutput": max, "lengths": true});
+        let r = h.call("probe", "run", params, false).await.unwrap();
+        let want = match over {
+            None => json!({"stdout": len, "stderr": 0}),
+            Some(most) => json!({"error": format!("head の出力が {most} バイトを超えました。"), "killed": true}),
+        };
+        assert_eq!(r, want, "{max} {len}");
+    }
 }
 
 // 4rtofl/Gasho.Epic#1338, 完了の条件 7: a variable that is not on the list starts nothing; one that is reaches it.

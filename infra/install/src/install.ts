@@ -37,7 +37,7 @@ export const TEXT = "text/plain; charset=utf-8";
 export const JSON_TYPE = "application/json";
 
 export interface Env {
-	/** The Releases of the repository, e.g. https://github.com/4rtofl/Gasho.Daemon/releases (vars in wrangler.jsonc). */
+	/** The Releases of the repository, e.g. https://github.com/4rtofl/Gasho.Daemon/releases (env in cloudflare.config.ts). */
 	RELEASES: string;
 }
 
