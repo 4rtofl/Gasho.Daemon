@@ -1529,6 +1529,50 @@ mod tests {
         assert_eq!(p.call("echo", None, None).await, (None, Some(NOT_HERE.into())));
     }
 
+    // 4rtofl/Gasho.Daemon#487, 2: a daemon.js that fails with an error larger than a message may be does not keep the
+    // state of the other plugins from the Gasho server.
+    #[tokio::test]
+    async fn a_long_error_of_daemon_js_leaves_plugin_status_with_every_plugin() {
+        if !have_node() {
+            return;
+        }
+        let (hub, mut out) = crate::hub_client::connected();
+        let mut p = probe_with(true, move |m| hub.send(m));
+        p.runner.update(vec![entry(V1)]);
+        p.give(V1, "daemon-sdk-1.32.0.mjs").await;
+        p.status(DaemonPluginStatusState::Running).await;
+
+        let mut bad = entry(V2);
+        bad.id = "bad".into();
+        bad.settings.insert("failStart".into(), json!(true));
+        p.runner.update(vec![entry(V1), bad]);
+        p.next(|m| matches!(&m, DaemonToHub::PluginCodeGet { hash, .. } if hash == V2).then_some(()))
+            .await;
+        let code = sdk_with("\"start failed\"", "\"x\".repeat(17 * 1024 * 1024)");
+        // It ends soon after it has told why: later here, for a slow machine to have read all of it.
+        const END: &str = "setTimeout(() => process.exit(1), 100);";
+        assert!(code.contains(END));
+        let code = code.replace(END, "setTimeout(() => process.exit(1), 60000);");
+        p.runner.on_code("bad".into(), V2.into(), Some(code), None);
+        let (failed, runs) = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let m: Value = serde_json::from_str(&out.recv().await.unwrap()).unwrap();
+                let of = |id: &str| m["plugins"].as_array()?.iter().find(|p| p["id"] == id).cloned();
+                if m["type"] == "plugin.status"
+                    && let (Some(bad), Some(probe)) = (of("bad"), of("probe"))
+                    && bad["state"] == "failed"
+                {
+                    return (bad, probe);
+                }
+            }
+        })
+        .await
+        .expect("no plugin.status says that it failed");
+        assert_eq!(failed["error"].as_str().unwrap(), "x".repeat(2000));
+        assert_eq!(runs["state"], "running");
+        p.runner.stop_all().await;
+    }
+
     #[tokio::test]
     async fn code_not_handed_over_is_a_failure_tried_again() {
         let mut p = probe(true);

@@ -25,6 +25,8 @@
 //   "waiting-calls": how many wait so.
 // - "log": host.log, and a line on stdout and stderr.
 //
+// Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any.
+//
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
 // handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
@@ -107,7 +109,11 @@ fn plugin_error(e: PluginError) -> Value {
 impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         host::log(LogLevel::Info, "probe: init");
-        Ok(())
+        let settings: Value = serde_json::from_str(&host::settings()).unwrap_or(Value::Null);
+        match settings.get("initErrorMb").and_then(Value::as_u64) {
+            Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
+            None => Ok(()),
+        }
     }
 
     async fn run() -> Result<(), PluginError> {
