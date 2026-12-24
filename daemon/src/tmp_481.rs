@@ -160,6 +160,8 @@ fn tmp_481_measure() {
                 }
                 probes.push(tokio::spawn(probe()));
             }
+            // They start first, and run while it asks.
+            tokio::task::yield_now().await;
             // As quit() calls it now.
             let at = Instant::now();
             let (yes, ms) = (crate::hooks::version_relays(dir.path()), at.elapsed().as_millis());
