@@ -2991,10 +2991,19 @@ export interface PluginMessageInput2 {
 export interface PluginGroup2 {
   id: string;
   title: string;
+  /** Dimmer, after the title. */
+  subtitle?: string;
+  /** Shown when the heading is pointed at. */
+  tooltip?: string;
   icon?: PluginIcon;
   collapsed: boolean;
   children: Int[];
   onDrop?: string;
+  /**
+   * In the sidebar's lists: the worktree whose folder the "＋" of the heading starts a session in. No "＋" without it, nor
+   * where the app does not know the worktree or its working server cannot start a session.
+   */
+  launch?: PluginWorktreeRef;
 }
 
 export interface PluginWorktreeTab {

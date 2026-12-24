@@ -21,6 +21,14 @@ use crate::accounts::Agent;
 use crate::launch::{launch_model, word};
 use crate::util::{is_inside, now_ms};
 
+/// Why a worktree is taken to be used when gasho-daemon cannot tell.
+const NOT_CONNECTED: &str = "Gasho サーバーとつながっていないので、どの画面に出ているか分かりません。";
+const JUST_CONNECTED: &str = "Gasho サーバーとつながり直したばかりなので、どの画面に出ているか分かりません。";
+const NOT_LISTED: &str = "セッションの一覧を読めなかったので、使っているか分かりません。";
+
+/// How long after gasho-daemon has connected the screens' questions may not have come again.
+const ASKED_AGAIN: Duration = Duration::from_secs(30);
+
 /// worktrees.remove-unused: as worktree.remove, when no session in it did anything for `unused_for`.
 #[derive(Clone, Debug)]
 pub struct RemoveUnused {
@@ -66,8 +74,18 @@ pub(crate) fn used_by(
 }
 
 impl Daemon {
-    /// Why the worktree whose top folder is `top` is used, by what the sessions in it are told to be now.
+    /// Why the worktree whose top folder is `top` is used, by what the sessions in it are told to be now; also when
+    /// gasho-daemon cannot tell that it is not.
     pub(crate) fn worktree_in_use(&self, top: &Path, unused_for: Duration) -> Option<String> {
+        // Neither the plugin's refresh nor the screens' questions get through: it counts none that show the worktree.
+        match self.hub.connected_for() {
+            None => return Some(NOT_CONNECTED.into()),
+            Some(t) if t < ASKED_AGAIN => return Some(JUST_CONNECTED.into()),
+            Some(_) => {}
+        }
+        if !self.state.lock().unwrap().listed_last {
+            return Some(NOT_LISTED.into());
+        }
         let scheduled = self.scheduled_messages();
         let now = now_ms();
         self.plugin_sessions()

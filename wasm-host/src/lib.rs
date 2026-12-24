@@ -9,6 +9,7 @@
 //!
 //! - `engine`: wasmtime's engine, and the thread that advances its epochs.
 //! - `cache`: the components given, checked against their SHA-256, and their compiled code.
+//! - `turns`: the components are compiled one at a time, the smallest first.
 //! - `sandbox`: WASI's fence: the part's folder only, no environment, no network, stdout and stderr to the log.
 //! - `watch`: the limits: memory, how much a part gives the host in one call, and how long its code may run at a time.
 //! - `core`: what every store holds, and the resources that are only data (types, ui-types).
@@ -33,6 +34,7 @@ pub mod screens;
 pub mod streams;
 pub mod tree;
 pub mod tree_2;
+pub mod turns;
 pub mod views;
 pub mod watch;
 

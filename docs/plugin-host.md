@@ -21,7 +21,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 - 起動するとすぐ `hello`（`version` と `api`、いまは `2.2`）を送ります
 - socket が閉じるか SIGTERM で、どの part にも `stop`（5 秒まで）を呼んでから終わります
 - ログは stderr に 1 行ずつ書きます。part の stdout と stderr も、プラグインの id を付けて書きます
-- `--cache-dir` には compile したコードを `compiled/<wasmtime の版と設定>/<sha256>.cwasm` に置きます。同じ SHA-256 は 2 回目から compile しません。そのコードは native のコードとして読み込むので、`--cache-dir` は 0700 で作ります。もうあるときは、この利用者のフォルダーでなければ使わず、ほかの人が入れるなら 0700 にします
+- `--cache-dir` には compile したコードを `compiled/<wasmtime の版と設定>/<sha256>.cwasm` に置きます。同じ SHA-256 は 2 回目から compile しません。初めてのものは 1 つずつ、待っているうちの小さいものから compile します（compile 済みのものは待ちません）。そのコードは native のコードとして読み込むので、`--cache-dir` は 0700 で作ります。もうあるときは、この利用者のフォルダーでなければ使わず、ほかの人が入れるなら 0700 にします
 - `check` は、`$TMPDIR` の下に、毎回新しい 0700 のフォルダーを作って動かし、終わったら消します。ほかの人が前に置いたフォルダーは使いません
 
 ## part の始まりと終わり

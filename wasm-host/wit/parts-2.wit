@@ -824,12 +824,21 @@ interface parts-2 {
     on-sent: option<string>,
   }
 
+  /// A heading that folds, and what is under it. In the sidebar's lists it is drawn as a heading of the app's own.
   record group {
     id: string,
     title: string,
+    /// Dimmer, after the title: what tells it from another of the same title, the working server it is on.
+    subtitle: option<string>,
+    /// Shown when its heading is pointed at.
+    tooltip: option<string>,
     icon: option<icon>,
     collapsed: bool,
     children: list<node-id>,
+    /// In the sidebar's lists: the worktree whose folder the "＋" at the right of the heading starts a session in, as in
+    /// the headings of the app's own lists. No "＋" without it, nor where the app does not know the worktree or its
+    /// working server cannot start a session.
+    launch: option<worktree-ref>,
     /// Sent to `handle` when the person drops a session or a worktree in it (a drop).
     on-drop: option<string>,
   }

@@ -1677,6 +1677,28 @@ async fn the_calls_that_wait_say_why_the_part_could_not_be_made_ready() {
     }
 }
 
+// 4rtofl/Gasho.Daemon#475, 11: a component waits for its turn to be compiled, and is not compiled when its plugin is
+// removed meanwhile; the others go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_that_waits_to_be_compiled_is_not_once_its_plugin_is_removed() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let held = h.plugins.turns.turn(0).await;
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    crate::plugin_host::testing::until(|| h.plugins.turns.waiting() == 1).await;
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Stopped);
+    h.plugins.update(vec![]);
+    drop(held);
+    let turn = tokio::time::timeout(Duration::from_secs(10), h.plugins.turns.turn(0));
+    drop(turn.await.unwrap());
+    let engine = h.plugins.engine().unwrap().0;
+    let cache = ComponentCache::new(h.dir.path().join("cache"));
+    assert!(!cache.has_compiled(engine.engine(), &h.sha));
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    assert!(cache.has_compiled(engine.engine(), &h.sha));
+}
+
 // 完了の条件 3: so do a view's render, its events and the contributions, in the order they came: a view closed meanwhile
 // is not left behind.
 #[tokio::test(flavor = "multi_thread")]

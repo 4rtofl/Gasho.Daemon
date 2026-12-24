@@ -675,10 +675,13 @@ fn part_json(part: &Part) -> Value {
             obj(vec![
                 ("id", g.id.clone().into()),
                 ("title", g.title.clone().into()),
+                ("subtitle", opt(&g.subtitle)),
+                ("tooltip", opt(&g.tooltip)),
                 ("icon", some(&g.icon, icon)),
                 ("collapsed", g.collapsed.into()),
                 ("children", json!(g.children)),
                 ("onDrop", opt(&g.on_drop)),
+                ("launch", some(&g.launch, worktree_ref)),
             ]),
         ),
         Part::SessionItem(s) => tag("session-item", session_ref(s)),
