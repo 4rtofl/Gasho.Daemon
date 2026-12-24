@@ -15,12 +15,14 @@
 //! - `redraws`: what a part asks to be drawn again (ui-host), told together.
 //! - `tree`: the checks of a view's tree, and its JSON.
 //! - `streams`: the streams of the commands a part talks with.
+//! - `errors`: how much of a plugin's error the hosts keep.
 //! - `groups`: which call an import comes from (whether it may write).
 //! - `bindings`: world gasho:plugin/daemon-plugin, and gasho:plugin/hub-plugin (`bindings::hub`).
 pub mod bindings;
 pub mod cache;
 pub mod core;
 pub mod engine;
+pub mod errors;
 pub mod groups;
 pub mod redraws;
 pub mod sandbox;
