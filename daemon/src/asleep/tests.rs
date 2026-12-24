@@ -345,8 +345,7 @@ async fn setup() -> Setup {
     let dir = std::fs::canonicalize(tmp.path()).unwrap();
     let agents = dir.join("agents.json");
     let claude = dir.join("claude");
-    std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", agents.display())).unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::util::write_program(&claude, &format!("#!/bin/sh\ncat '{}'\n", agents.display()));
     let folder = dir.join("work");
     std::fs::create_dir(&folder).unwrap();
     let folder = folder.to_string_lossy().into_owned();
@@ -2305,14 +2304,13 @@ fn a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session
 /// holds a file `logged-out`.
 fn switching(s: &Setup) {
     let agents = s.dir.join("agents.json");
-    std::fs::write(
-        &s.claude,
-        format!(
+    crate::util::write_program(
+        Path::new(&s.claude),
+        &format!(
             "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  if [ -e \"$CLAUDE_CONFIG_DIR/logged-out\" ]; then echo '{{\"loggedIn\":false}}'; exit 1; fi\n  echo '{{\"loggedIn\":true}}'; exit 0\nfi\ncat '{}'\n",
             agents.display()
         ),
-    )
-    .unwrap();
+    );
 }
 
 fn account_of(s: &Setup) -> Option<String> {
