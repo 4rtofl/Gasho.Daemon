@@ -7,7 +7,10 @@
 // - "echo": its params, the caller, the kind and the session of the call.
 // - "info": host.id, version, api, machine, settings, folders, data-dir.
 // - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
-// - "run": process.run of params.command with params.args (params.cwd, params.env: an object).
+// - "write-on-go": github.write as "gh-write", once "go" was called, and what came of it for "late"; with params.answer,
+//   the method answers at once, and a task it leaves behind writes. "late": what came of these, in order.
+// - "run": process.run of params.command with params.args (params.cwd, params.env: an object; params.maxOutput); with
+//   params.lengths, how long stdout and stderr are, in their place.
 // - "spawn": process.spawn of params.command (as "run"), writing params.stdin and reading its stdout until it ends.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
@@ -19,7 +22,7 @@
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
 // - "hub": hub.call(params.method, params.params): "x" and {} where they are not given.
 // - "changed": what lifecycle.changed was told, in order.
-// - "waiting": how many handlers wait (action "wait"); "go": lets them end; "dropped": the instances of the views
+// - "waiting": how many handlers wait (action "wait") or writes ("write-on-go"); "go": lets them go on; "dropped": the instances of the views
 //   dropped, in order.
 // - "wait-file": waits until params.path is there, then does params.then (its method and params), if any;
 //   "waiting-calls": how many wait so.
@@ -73,7 +76,7 @@ struct Probe;
 
 // Statics, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
 static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-/// The handlers that wait (action "wait"), and whether they may end.
+/// The handlers (action "wait") and the writes ("write-on-go") that wait, and whether they may go on.
 static WAITING: AtomicU32 = AtomicU32::new(0);
 static GO: AtomicBool = AtomicBool::new(false);
 /// The calls of "wait-file" that wait.
@@ -81,6 +84,8 @@ static WAITING_CALLS: AtomicU32 = AtomicU32::new(0);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 /// The instances of the views dropped, in order.
 static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What came of the writes of "write-on-go", in order: gh's stdout, or why not.
+static LATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -146,6 +151,29 @@ impl lifecycle::Guest for Probe {
     }
 }
 
+/// Waits until "go" was called.
+async fn go() {
+    WAITING.fetch_add(1, Ordering::SeqCst);
+    while !GO.load(Ordering::SeqCst) {
+        wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+    }
+    WAITING.fetch_sub(1, Ordering::SeqCst);
+}
+
+async fn write_on_go(args: Vec<String>, repo: String) {
+    go().await;
+    let options = github::WriteOptions {
+        repo,
+        timeout_ms: None,
+        max_output: None,
+    };
+    let came = match github::write(args, options).await {
+        Ok(o) => o.stdout,
+        Err(e) => e.message,
+    };
+    LATE.lock().unwrap().push(came);
+}
+
 async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, PluginError> {
     Ok(match method {
         "echo" => json!({
@@ -186,15 +214,32 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 Err(e) => exec_error(e),
             }
         }
+        "write-on-go" => {
+            let write = write_on_go(strings(&p, "args"), s(&p, "repo"));
+            if p.get("answer") == Some(&json!(true)) {
+                wit_bindgen::spawn_local(write);
+            } else {
+                write.await;
+            }
+            json!({})
+        }
+        "late" => json!(LATE.lock().unwrap().clone()),
         "run" => {
             let options = process::RunOptions {
                 cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
                 env: pairs(&p, "env"),
                 stdin: p.get("stdin").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
                 timeout_ms: None,
-                max_output: None,
+                max_output: p.get("maxOutput").and_then(Value::as_u64).map(|m| m as u32),
             };
-            match process::run(s(&p, "command"), strings(&p, "args"), options).await {
+            let r = process::run(s(&p, "command"), strings(&p, "args"), options).await;
+            if p.get("lengths") == Some(&json!(true)) {
+                return Ok(match r {
+                    Ok(o) => json!({"stdout": o.stdout.len(), "stderr": o.stderr.len()}),
+                    Err(e) => json!({"error": e.message, "killed": e.killed}),
+                });
+            }
+            match r {
                 Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
                 Err(e) => exec_error(e),
             }
@@ -518,11 +563,7 @@ impl ui::GuestView for View {
             "open" => screen.open_url("https://example.com/probe"),
             "fail" => return Err(user("probe: handle failed")),
             "wait" => {
-                WAITING.fetch_add(1, Ordering::SeqCst);
-                while !GO.load(Ordering::SeqCst) {
-                    wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
-                }
-                WAITING.fetch_sub(1, Ordering::SeqCst);
+                go().await;
                 // The view is still there, even when it was closed meanwhile.
                 screen.toast(&format!("waited: {}", self.instance));
             }
