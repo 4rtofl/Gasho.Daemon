@@ -31,7 +31,7 @@ use types::{ExecError, LogLevel, PluginError};
 
 use super::attachments::Attachments;
 use super::redraws::Redraws;
-use super::{PartHost, Views, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
+use super::{PartHost, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 
