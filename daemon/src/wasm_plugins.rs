@@ -15,6 +15,7 @@
 // views' messages (plugin.view.*: ui).
 mod ask;
 mod attachments;
+mod commands;
 mod data_files;
 mod files;
 mod gh_args;
@@ -60,6 +61,7 @@ use crate::log;
 use crate::plugin_host::DRAIN;
 use crate::plugins::NO_ANSWER;
 pub use attachments::Attachments;
+use commands::Commands;
 #[cfg(test)]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
 use imports::{PartCtx, PartState};
@@ -369,6 +371,8 @@ pub struct WasmPlugins {
     cache: ComponentCache,
     engine: OnceLock<Built>,
     inner: Mutex<Inner>,
+    /// The commands the parts run.
+    commands: Arc<Commands>,
     me: Weak<WasmPlugins>,
 }
 
@@ -503,6 +507,7 @@ impl WasmPlugins {
             opts,
             engine: OnceLock::new(),
             inner: Mutex::new(Inner::default()),
+            commands: Arc::default(),
             me: me.clone(),
         })
     }
@@ -798,6 +803,7 @@ impl WasmPlugins {
                 }))
             },
             commands: version.commands.clone(),
+            running: self.commands.clone(),
             groups: Groups::new(),
             redraws: redraws::of(entry.id.clone(), self.opts.send.clone()),
             host: self.opts.host.clone(),
@@ -1274,14 +1280,17 @@ impl WasmPlugins {
         }
     }
 
-    /// Stops every part, as gasho-daemon is stopping; none starts again.
+    /// Stops every part, as gasho-daemon is stopping, and the commands they ran; none starts again.
     pub async fn stop_all(&self) {
+        // What a part may take (stop_part), which its commands then have too.
+        let by = tokio::time::Instant::now() + STOP + Duration::from_secs(1);
         let parts: Vec<Arc<Part>> = {
             let mut inner = self.inner.lock().unwrap();
             inner.closed = true;
             inner.slots.values_mut().filter_map(Self::halt).collect()
         };
         futures_util::future::join_all(parts.iter().map(|p| Self::stop_part(p, false))).await;
+        self.commands.end_all(by).await;
     }
 }
 
