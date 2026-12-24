@@ -83,6 +83,8 @@ mod skills;
 mod statusline;
 mod steps;
 mod terminal;
+#[cfg(test)]
+mod tmp_481;
 mod token_days;
 mod tokens;
 mod tool_hold;
