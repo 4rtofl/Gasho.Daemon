@@ -788,6 +788,55 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert_eq!(current_version(&layout).as_deref(), Some("1.0.1"));
     }
 
+    // 4rtofl/Gasho.Epic#1682: on macOS, what gasho-daemon starts while it asks the new version for `hooks relay` can get
+    // the pipe of the answer, which then does not end: the version was taken for one without it.
+    #[test]
+    fn as_it_ends_after_an_update_it_starts_nothing_else_while_it_asks_the_new_version_for_hooks_relay() {
+        const FOLDER: &str = "GASHO_TEST_QUIT_IN";
+        if let Some(dir) = std::env::var_os(FOLDER).map(std::path::PathBuf::from) {
+            // The process that ends (quit).
+            crate::runtime().unwrap().block_on(async {
+                let layout = layout_in(&dir.join("daemon"));
+                let (d, _sent) = make(&dir);
+                assert!(d.updater.set(updater_of(&layout, FROM, TRIAL_MS)).is_ok());
+                tokio::spawn(async move {
+                    loop {
+                        if dir.join("asked").exists() && !dir.join("answered").exists() {
+                            std::fs::write(dir.join("beside"), "").unwrap();
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                });
+                d.quit(crate::self_update::UPDATE_EXIT_CODE).await;
+            });
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(&dir.path().join("daemon"));
+        installed(&layout, "1.0.1");
+        // It takes a while to say its usage.
+        crate::util::write_program(
+            &binary_in(&version_dir(&layout, "1.0.1")),
+            &format!(
+                "#!/bin/sh\n: >'{0}/asked'\n/bin/sleep 0.5\necho 'hooks relay' >&2\n: >'{0}/answered'\nexit 1\n",
+                dir.path().display()
+            ),
+        );
+        switch_to(&layout, "1.0.1").unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = "as_it_ends_after_an_update_it_starts_nothing_else_while_it_asks_the_new_version_for_hooks_relay";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::{name}")])
+            .env(FOLDER, dir.path())
+            .env("GASHO_CLAUDE_DIR", dir.path().join("claude-dir"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(crate::self_update::UPDATE_EXIT_CODE), "{said}");
+        assert!(dir.path().join("answered").exists(), "it asked the new version: {said}");
+        assert!(!dir.path().join("beside").exists(), "something else ran meanwhile");
+    }
+
     // 4rtofl/Gasho.Epic#1425
     #[tokio::test]
     async fn a_version_on_trial_whose_port_another_program_has_says_so_and_is_confirmed_by_its_hook_socket() {
