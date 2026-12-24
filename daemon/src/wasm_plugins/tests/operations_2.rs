@@ -146,7 +146,7 @@ async fn what_the_part_no_longer_waits_for_is_told_once_it_is_done() {
     let held = Arc::new(Semaphore::new(0));
     *h.host.held.lock().unwrap() = Some(held.clone());
     h.call("probe", "change-in-run", json!({}), false).await.unwrap();
-    crate::plugin_host::testing::until(|| h.host.launched.lock().unwrap().len() == 1).await;
+    crate::wasm_plugins::testing::until(|| h.host.launched.lock().unwrap().len() == 1).await;
     h.plugins.stop_all().await;
     assert!(h.told_operations().is_empty());
     held.add_permits(1);

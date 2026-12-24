@@ -33,7 +33,7 @@ use crate::log;
 use crate::plugin_host::{Answer, HostEvent, HostProcess, Init, NOT_RUNNING};
 use crate::plugin_runs::RunOf;
 use crate::util::js_len;
-use crate::wasm_plugins::WasmPlugins;
+use crate::wasm_plugins::{NO_ANSWER, WasmPlugins};
 
 /// The plugin API this gasho-daemon runs plugins of: PLUGIN_API of the plugin SDK (packages/plugin-sdk/src/exports.js
 /// of 4rtofl/Gasho.Web), which the Gasho server holds against a plugin's `api` to tell whether this gasho-daemon is too
@@ -63,7 +63,6 @@ const KEEP_VERSIONS: usize = 5;
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
 const NOT_HERE: &str = "この working server の gasho-daemon は、プラグインを動かさない設定です（GASHO_PLUGINS）。";
 const NO_SESSION: &str = "このセッションは見つかりません。";
-pub(crate) const NO_ANSWER: &str = "working server から応答がありません。";
 const NO_CODE: &str = "Gasho サーバーから daemon.js を受け取れませんでした。";
 const BAD_PLUGIN: &str = "プラグインの指定が正しくありません。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";

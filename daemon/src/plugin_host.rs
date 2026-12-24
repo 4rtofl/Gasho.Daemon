@@ -23,13 +23,12 @@ use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 use crate::plugin_runs::{RunAsk, RunOf, Runs};
 use crate::util::js_len;
+use crate::wasm_plugins::DRAIN;
 
 /// How long a new process may take to load the plugin and run its `start`.
 const READY: Duration = Duration::from_secs(10);
 /// How long `stop` may take before SIGTERM, and SIGTERM before SIGKILL.
 pub const STOP: Duration = Duration::from_secs(5);
-/// How long an old version keeps answering the calls it took before it is stopped.
-pub(crate) const DRAIN: Duration = Duration::from_secs(130);
 /// The heap a daemon part's Node.js may use.
 const MAX_OLD_SPACE: &str = "--max-old-space-size=512";
 
@@ -604,6 +603,8 @@ pub(crate) fn from_host(line: &[u8]) -> Option<FromHost> {
 pub(crate) mod testing {
     use std::path::{Path, PathBuf};
 
+    pub use crate::wasm_plugins::testing::{fake_gh, until};
+
     pub fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/probe")
@@ -632,30 +633,9 @@ pub(crate) mod testing {
         there
     }
 
-    /// A gh that prints its arguments, and fails (4) when the first is "fail".
-    pub fn fake_gh(dir: &Path) -> String {
-        let gh = dir.join("gh");
-        crate::util::write_program(
-            &gh,
-            "#!/bin/sh\nif [ \"$1\" = fail ]; then echo bad >&2; exit 4; fi\nprintf '%s ' \"$@\"\n",
-        );
-        gh.to_string_lossy().into_owned()
-    }
-
     /// What runs no session's agent: every session is "not found".
     pub fn no_runs() -> crate::plugin_runs::RunOf {
         std::sync::Arc::new(|_| Box::pin(async { Err("このセッションは見つかりません。".to_string()) }))
-    }
-
-    /// Waits until `f` is true, for at most 10 s.
-    pub async fn until(mut f: impl FnMut() -> bool) {
-        for _ in 0..200 {
-            if f() {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("did not happen within 10 s");
     }
 }
 
