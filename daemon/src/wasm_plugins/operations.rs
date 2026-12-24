@@ -5,8 +5,6 @@
 // What the operations log is told of the sessions and the worktrees that a plugin's daemon part changed
 // (plugin.operation, plugin API 2.2): what its screens, its tasks and its lifecycle.run changed. The call of a "write"
 // method is in the log already: the Gasho server writes it there itself. What a part writes on GitHub: imports.rs.
-use std::sync::Arc;
-
 use futures_util::future::BoxFuture;
 use gasho_protocol::DaemonToHub;
 use gasho_wasm_host::core::LaunchOptions;
