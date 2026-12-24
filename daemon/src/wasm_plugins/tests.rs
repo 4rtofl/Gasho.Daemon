@@ -1583,10 +1583,11 @@ async fn a_child_that_ignores_sigterm_does_not_outlive_gasho_daemon_when_its_com
         "(trap '' TERM; echo > ready; {STUBBORN}) </dev/null >/dev/null 2>&1 & \
          until [ -e ready ]; do sleep 0.05; done; echo $! > child; echo $$ > command; wait"
     );
-    let _spawned = h.sh("spawn", &script);
+    // Its time is up.
+    let params = json!({"command": "sh", "args": ["-c", script], "timeoutMs": 3000});
+    let r = h.call("probe", "run", params, false).await.unwrap();
+    assert_eq!(r["killed"], true, "{r}");
     let (command, child) = (h.pid("command").await, h.pid("child").await);
-    // Turned off, the part ends, and what it ran is stopped.
-    h.plugins.update(Vec::new());
     crate::plugin_host::testing::until(|| !alive(command)).await;
     assert!(alive(child));
     h.plugins.stop_all().await;

@@ -7,7 +7,7 @@
 // - "echo": its params, the caller, the kind and the session of the call.
 // - "info": host.id, version, api, machine, settings, folders, data-dir.
 // - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
-// - "run": process.run of params.command with params.args (params.cwd).
+// - "run": process.run of params.command with params.args (params.cwd, params.timeoutMs).
 // - "spawn": process.spawn of params.command, writing params.stdin and reading its stdout until it ends.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
@@ -157,7 +157,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
                 env: vec![("PROBE".into(), "1".into())],
                 stdin: p.get("stdin").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
-                timeout_ms: None,
+                timeout_ms: p.get("timeoutMs").and_then(Value::as_u64).map(|t| t as u32),
                 max_output: None,
             };
             match process::run(s(&p, "command"), strings(&p, "args"), options).await {
