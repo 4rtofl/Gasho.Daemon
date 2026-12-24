@@ -181,7 +181,7 @@ async fn a_view_is_told_once_when_what_it_shows_for_changed() {
         assert_eq!(seen[0]["update"][what], want, "{what}: {seen:?}");
         assert_eq!(seen[1], render, "{what}");
         h.draw("v1", view.clone()).await.unwrap();
-        assert_eq!(h.seen(&mut from).await, [render.clone()], "{what}");
+        assert_eq!(h.seen(&mut from).await, std::slice::from_ref(&render), "{what}");
     }
     // Another view starts with its own.
     h.draw("v2", view).await.unwrap();
