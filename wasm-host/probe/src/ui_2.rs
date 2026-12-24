@@ -178,6 +178,10 @@ impl ui_2::GuestView for View {
             "large" => (vec![text(&"a".repeat(5 << 20))], None),
             "large-ok" => (vec![text(&"a".repeat(3 << 20))], None),
             "none" => (Vec::new(), None),
+            "writes" => {
+                crate::gh_write_now("render");
+                (Vec::new(), None)
+            }
             "spin" => {
                 spin();
                 (Vec::new(), None)
@@ -221,6 +225,18 @@ impl ui_2::GuestView for View {
                 screen.notify("plain", NoticeOptions::new());
                 screen.end_terminal("m1", "s1")?;
                 screen.send_input("m1", "s1", "text")?;
+            }
+            "write" => crate::gh_write("handle").await,
+            "write-noted" => crate::gh_write_noted("#17 のラベルを変える", "handle").await,
+            "write-fails" => crate::gh_write_noted("失敗する", "fail").await,
+            // Goes on after it answered: writes once "go" was called.
+            "write-later" => {
+                wit_bindgen::spawn_local(async {
+                    while !GO.load(Ordering::SeqCst) {
+                        wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+                    }
+                    crate::gh_write("later").await;
+                });
             }
             "end-terminal" => screen.end_terminal("m1", "s1")?,
             "send-input" => screen.send_input("m1", "s1", "text")?,
@@ -269,6 +285,10 @@ impl ui_2::Guest for Probe {
                 })),
                 node(Part::Rows(vec![0])),
             ],
+            "writes" => {
+                crate::gh_write_now("contributions");
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         Tree {
@@ -279,6 +299,9 @@ impl ui_2::Guest for Probe {
     }
 
     async fn contribution_event(_place: String, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
+        if event.action == "write" {
+            crate::gh_write("contribution-event").await;
+        }
         screen.toast(&event.action);
         Ok(())
     }

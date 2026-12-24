@@ -38,6 +38,11 @@
 //   params.tables).
 // - "remove-unused": worktrees.remove-unused of params.path (params.branch, params.force, params.pushed,
 //   params.unusedForMs).
+// - "gh-write-noted": github.write-noted with params.summary, else as "gh-write".
+// - "attachment-src": the src of github.read-attachment of params.url, or null when anyone may read it.
+//
+// "wrote" says what became of each github.write called outside a method, in order: {"from", "said"}. lifecycle.run and
+// session-stopped ask for one, and so do the views (action "write", and what ui_2.rs says).
 //
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
@@ -49,7 +54,9 @@
 // params.times toasts there. They draw "ok" with a head, "ahead", "twice", "many" and "spin" as above, "header-twice" a
 // node that the head holds too, "wrong-menu" a card whose menu is a text, "large" 5 MiB, "large-ok" 3 MiB, "none" no
 // node. Their handle answers "echo" with the value of the event, "asks" with all that 2.2 added to `screen`, and
-// "later" asks the view's screen after it returned, once "go" was called.
+// "later" asks the view's screen after it returned, once "go" was called. GitHub is written to by the render of "writes"
+// and the contributions of "writes", by the actions "write", "write-noted" and "write-fails", and
+// by "write-later" after it returned, once "go" was called.
 use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -99,6 +106,51 @@ static GO: AtomicBool = AtomicBool::new(false);
 /// The instances of the views dropped, in order.
 static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// What became of the github.write called outside a method.
+static WROTE: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// Changes GitHub from what `from` names: `gh issue edit <from>`.
+async fn gh_write(from: &str) {
+    let args = ["issue", "edit", from].map(String::from).to_vec();
+    let r = github::write(args, write_options("o/r".into())).await;
+    wrote(from, r);
+}
+
+/// The same from an export that is not async, which cannot wait: what is refused is answered at once.
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+fn gh_write_now(from: &str) {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    if std::pin::pin!(gh_write(from)).poll(&mut cx).is_pending() {
+        WROTE.lock().unwrap().push(json!({"from": from, "said": "not refused"}));
+    }
+}
+
+/// The same with github.write-noted; `gh fail` when `from` is "fail".
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+async fn gh_write_noted(summary: &str, from: &str) {
+    let args = if from == "fail" {
+        vec!["fail"]
+    } else {
+        vec!["issue", "edit", from]
+    };
+    let args = args.into_iter().map(String::from).collect();
+    let r = github::write_noted(summary.into(), args, write_options("o/r".into())).await;
+    wrote(from, r);
+}
+
+fn wrote(from: &str, r: Result<github::Output, gasho::plugin::types::ExecError>) {
+    let said = r.map_or_else(|e| e.message, |o| o.stdout);
+    WROTE.lock().unwrap().push(json!({"from": from, "said": said}));
+}
+
+fn write_options(repo: String) -> github::WriteOptions {
+    github::WriteOptions {
+        repo,
+        timeout_ms: None,
+        max_output: None,
+    }
+}
+
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
 }
@@ -135,6 +187,7 @@ impl lifecycle::Guest for Probe {
     }
 
     async fn run() -> Result<(), PluginError> {
+        gh_write("run").await;
         Ok(())
     }
 
@@ -176,17 +229,24 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 Err(e) => exec_error(e),
             }
         }
-        "gh-write" => {
-            let options = github::WriteOptions {
-                repo: s(&p, "repo"),
-                timeout_ms: None,
-                max_output: None,
-            };
-            match github::write(strings(&p, "args"), options).await {
+        "gh-write" => match github::write(strings(&p, "args"), write_options(s(&p, "repo"))).await {
+            Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
+            Err(e) => exec_error(e),
+        },
+        #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+        "gh-write-noted" => {
+            let options = write_options(s(&p, "repo"));
+            match github::write_noted(s(&p, "summary"), strings(&p, "args"), options).await {
                 Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
                 Err(e) => exec_error(e),
             }
         }
+        #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+        "attachment-src" => match github::read_attachment(s(&p, "url")).await {
+            Ok(a) => json!(a.map(|a| a.src())),
+            Err(e) => exec_error(e),
+        },
+        "wrote" => Value::Array(WROTE.lock().unwrap().clone()),
         "run" => {
             let options = process::RunOptions {
                 cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
@@ -473,6 +533,7 @@ impl methods::Guest for Probe {
 
 impl hooks::Guest for Probe {
     async fn session_stopped(session: Session) -> Option<Notification> {
+        gh_write("session-stopped").await;
         Some(Notification {
             title: format!("probe: {}", session.id()),
             body: Some(session.cwd()),

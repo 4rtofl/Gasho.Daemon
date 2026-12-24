@@ -34,7 +34,7 @@ impl H {
 
     async fn asked(&self, action: &str, value: Value) -> Result<Vec<Value>, String> {
         let event = json!({"action": action, "key": "k", "value": value});
-        self.plugins.event("probe", Some("v1".into()), None, &event).await
+        self.plugins.event("r1", "probe", Some("v1".into()), None, &event).await
     }
 
     /// The plugin.view.screen sent so far, as (instance, actions).
@@ -293,7 +293,7 @@ async fn what_is_asked_of_a_screen_after_the_handler_answered_is_told_once() {
     let later = json!({"action": "later", "value": {"tag": "none"}});
     for v in ["v1", "v2"] {
         h.draw(v, h.view("ok")).await.unwrap();
-        let r = h.plugins.event("probe", Some(v.into()), None, &later).await;
+        let r = h.plugins.event("r1", "probe", Some(v.into()), None, &later).await;
         assert_eq!(r, Ok(Vec::new()));
     }
     h.answers("waiting", json!(2)).await;

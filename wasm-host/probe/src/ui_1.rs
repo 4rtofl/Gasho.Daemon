@@ -86,6 +86,7 @@ impl ui::GuestView for View {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "open" => screen.open_url("https://example.com/probe"),
             "fail" => return Err(user("probe: handle failed")),
+            "write" => crate::gh_write("handle").await,
             "wait" => {
                 WAITING.fetch_add(1, Ordering::SeqCst);
                 while !GO.load(Ordering::SeqCst) {
@@ -114,6 +115,9 @@ impl ui::Guest for Probe {
     }
 
     async fn contribution_event(_place: String, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
+        if event.action == "write" {
+            crate::gh_write("contribution-event").await;
+        }
         screen.toast(&event.action);
         Ok(())
     }

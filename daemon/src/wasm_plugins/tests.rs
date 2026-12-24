@@ -24,6 +24,7 @@ use tokio::sync::{Semaphore, mpsc};
 use super::*;
 use crate::plugin_host::testing::fake_gh;
 
+mod github_2;
 mod parts_2;
 mod sessions_2;
 
@@ -231,6 +232,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
         },
         host: host.clone(),
         attachments: Attachments::new(github.clone()),
+        assets: Assets::new(dir.path().join("images")),
         github,
         changed: Arc::new(|| {}),
     });
@@ -303,6 +305,7 @@ impl H {
     async fn call(&self, id: &str, method: &str, params: Value, write: bool) -> Result<Value, Fail> {
         self.plugins
             .request(
+                "r1",
                 id,
                 None,
                 method.into(),
@@ -347,7 +350,7 @@ impl H {
     fn event(&self, instance: &str, action: &str) -> tokio::task::JoinHandle<Result<Vec<Value>, String>> {
         let (plugins, instance) = (self.plugins.clone(), instance.to_string());
         let event = json!({"action": action, "key": "k", "value": {"tag": "none"}});
-        tokio::spawn(async move { plugins.event("probe", Some(instance), None, &event).await })
+        tokio::spawn(async move { plugins.event("r1", "probe", Some(instance), None, &event).await })
     }
 
     /// Waits until the method `method` of "probe" answers `want`.
@@ -688,6 +691,7 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
     let screen = h
         .plugins
         .event(
+            "r1",
             "probe",
             Some("v1".into()),
             None,
@@ -702,6 +706,7 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
     let e = h
         .plugins
         .event(
+            "r1",
             "probe",
             Some("v1".into()),
             None,
@@ -849,6 +854,7 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
     let set = tokio::spawn(async move {
         plugins
             .request(
+                "r1",
                 "probe",
                 None,
                 "shared-set".into(),
@@ -1067,6 +1073,7 @@ async fn hub_call_goes_through_the_gasho_server_to_the_hub_part() {
         tokio::spawn(async move {
             plugins
                 .request(
+                    "r1",
                     "probe",
                     None,
                     "hub".into(),
@@ -1294,6 +1301,7 @@ async fn hub_call_reaches_the_hub_part_that_gasho_plugin_host_runs() {
     let call = tokio::spawn(async move {
         plugins
             .request(
+                "r1",
                 "probe",
                 None,
                 "hub".into(),
@@ -1350,6 +1358,7 @@ async fn a_call_from_the_hub_part_has_the_caller_hub() {
     let r = h
         .plugins
         .request(
+            "r1",
             "probe",
             None,
             "echo".into(),

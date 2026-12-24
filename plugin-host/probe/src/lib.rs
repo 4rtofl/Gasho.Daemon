@@ -95,6 +95,11 @@ fn plugin_error(e: PluginError) -> Value {
     }
 }
 
+// What ui_2.rs asks of GitHub, which a hub part does not have.
+async fn gh_write(_from: &str) {}
+fn gh_write_now(_from: &str) {}
+async fn gh_write_noted(_summary: &str, _from: &str) {}
+
 impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         INITS.fetch_add(1, Ordering::SeqCst);
