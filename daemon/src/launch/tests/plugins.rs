@@ -194,15 +194,7 @@ fn a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sess
         f.registry(mine, json!({ "pid": mine, "sessionId": "mine", "status": "busy" }));
         d.managed()
             .add(ManagedSession::new("mine", "t-mine", mine, &done, "done-impl"));
-        let remove = || {
-            d.remove_unused_worktree(RemoveUnused {
-                path: done.clone(),
-                branch: None,
-                force: false,
-                pushed: Vec::new(),
-                unused_for: Duration::ZERO,
-            })
-        };
+        let remove = || d.remove_unused_worktree(unused(&done));
         assert!(remove().await.unwrap_err().contains("作業中"));
         f.registry(mine, json!({ "pid": mine, "sessionId": "mine", "status": "idle" }));
         let id = d
@@ -220,5 +212,118 @@ fn a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sess
         assert_eq!(r.ended, Some(vec!["mine".to_string()]), "{r:?}");
         assert!(!t.done.exists() && !is_alive(mine));
         kill_child(&mine_c);
+    });
+}
+
+fn unused(path: &str) -> RemoveUnused {
+    RemoveUnused {
+        path: path.into(),
+        branch: None,
+        force: false,
+        pushed: Vec::new(),
+        unused_for: Duration::ZERO,
+    }
+}
+
+// 9: without the Gasho server, no plugin knows which screens show a worktree: it stays, also when the connection is lost
+// while its changes are counted, and for the 30 seconds after it was made.
+#[test]
+fn a_worktree_is_not_removed_as_unused_without_the_gasho_server() {
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let done = t.done.to_string_lossy().into_owned();
+        d.hub.set_connected_for_tests(None);
+        let why = d.remove_unused_worktree(unused(&done)).await.unwrap_err();
+        assert!(why.contains("Gasho サーバーとつながっていない"), "{why}");
+        assert!(t.done.exists());
+
+        // To count them, git reads a file whose time has changed through this filter, which waits for `go`.
+        let (counts, go) = (t.dir.join("counts"), t.dir.join("go"));
+        let filter = t.dir.join("filter");
+        let script = format!(
+            "#!/bin/sh\n: >'{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec cat\n",
+            counts.display(),
+            go.display()
+        );
+        crate::util::write_program(&filter, &script);
+        t.run(&t.repo, &["config", "filter.wait.clean", &filter.to_string_lossy()]);
+        let info = t.repo.join(".git/info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("attributes"), "*.txt filter=wait\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(t.done.join("done-work.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        d.hub.set_connected_for_tests(Some(Duration::from_secs(31)));
+        let lost = async {
+            until("the changes to be counted", || counts.exists()).await;
+            d.hub.set_connected_for_tests(None);
+            std::fs::write(&go, "").unwrap();
+        };
+        let (r, ()) = tokio::join!(d.remove_unused_worktree(unused(&done)), lost);
+        let why = r.unwrap_err();
+        assert!(why.contains("Gasho サーバーとつながっていない"), "{why}");
+        assert!(t.done.exists());
+
+        // Counting takes less than what is left of the 30 seconds.
+        d.hub.set_connected_for_tests(Some(Duration::from_secs(5)));
+        let why = d.remove_unused_worktree(unused(&done)).await.unwrap_err();
+        assert!(why.contains("つながり直したばかり"), "{why}");
+        assert!(t.done.exists());
+
+        d.hub.set_connected_for_tests(Some(Duration::from_secs(31)));
+        let r = d.remove_unused_worktree(unused(&done)).await.unwrap();
+        assert!(r.ok && !t.done.exists(), "{r:?}");
+    });
+}
+
+// 10: nor when the sessions could not be read just before, as one that works there may not be known. "削除…" of a screen
+// (worktree.remove) removes it all the same, as before.
+#[test]
+fn a_worktree_is_not_removed_as_unused_when_the_sessions_could_not_be_read() {
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let done = t.done.to_string_lossy().into_owned();
+        let not_read = async || {
+            std::fs::write(&f.agents, "not json").unwrap();
+            let why = d.remove_unused_worktree(unused(&done)).await.unwrap_err();
+            assert!(why.contains("セッションの一覧を読めなかった"), "{why}");
+            assert!(t.done.exists());
+        };
+        // Never read since gasho-daemon started.
+        not_read().await;
+        // Read: what keeps it is its changes.
+        f.write_agents(json!([]));
+        std::fs::write(t.done.join("new.txt"), "x").unwrap();
+        let r = d.remove_unused_worktree(unused(&done)).await.unwrap();
+        assert_eq!(r.changes.map(|c| c.uncommitted.0), Some(1));
+        std::fs::remove_file(t.done.join("new.txt")).unwrap();
+        // Read before, and not this time.
+        not_read().await;
+        d.hub.set_connected_for_tests(None);
+        let r = d.remove_worktree(&done, None, false, &[]).await;
+        assert!(r.ok && !t.done.exists(), "{r:?}");
+    });
+}
+
+// 10: where there is no Claude Code, it has no sessions: a worktree there is removed as before.
+#[test]
+fn a_worktree_that_is_not_used_is_removed_where_there_is_no_claude_code() {
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::remove_file(&f.claude).unwrap();
+        let (d, _sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let r = d
+            .remove_unused_worktree(unused(&t.done.to_string_lossy()))
+            .await
+            .unwrap();
+        assert!(r.ok && !t.done.exists(), "{r:?}");
     });
 }

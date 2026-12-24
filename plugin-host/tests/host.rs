@@ -952,6 +952,9 @@ async fn a_version_taken_back_while_it_started_does_not_run() {
     let Some(bytes) = probe() else { return };
     let (mut h, sha) = running_probe(&bytes).await;
     let v2 = other_version(&bytes, "2");
+    // Compiled before: one that is not is not even compiled (the next test).
+    h.start_plugin("other", "2.0.0", &v2, json!({})).await;
+    h.state("other", "running").await;
     let start = json!({"version": "2.0.0", "settings": {"mode": "b"}, "shared": {"k": 2}});
     let mut held = h.start_held(&v2, &start).await;
     h.start_plugin("probe", "1.0.1", &bytes, json!({"mode": "b"})).await;
@@ -974,6 +977,31 @@ async fn a_version_taken_back_while_it_started_does_not_run() {
         (json!("1.0.1"), json!({"mode": "b"}))
     );
     assert_eq!(h.state("probe", "running").await["sha256"], sha.as_str());
+}
+
+// 4rtofl/Gasho.Daemon#475, 11: a version taken back before it was compiled is not compiled, and the next has its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_taken_back_before_it_was_compiled_is_not_compiled() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let v2 = other_version(&bytes, "2");
+    let start = json!({"version": "2.0.0", "settings": {}, "shared": {}});
+    let mut held = h.start_held(&v2, &start).await;
+    h.start_plugin("probe", "1.0.0", &bytes, json!({"mode": "a"})).await;
+    assert_eq!(h.call("probe", "info", json!({})).await.unwrap()["version"], "1.0.0");
+    held.write_all(&v2).await.unwrap();
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // An empty component, which has none of the exports: it fails once it is compiled, after the one before.
+    h.start_plugin("empty", "1.0.0", b"\0asm\x0d\0\x01\0", json!({})).await;
+    h.state("empty", "failed").await;
+    let compiled = |bytes: &[u8]| {
+        let name = format!("{}.cwasm", sha256(bytes));
+        let engines = std::fs::read_dir(h.dir.path().join("cache/compiled")).unwrap();
+        engines.into_iter().any(|e| e.unwrap().path().join(&name).exists())
+    };
+    assert!(compiled(&bytes) && !compiled(&v2));
+    assert_eq!(h.state_of("probe").unwrap()["state"], "running");
 }
 
 // 4rtofl/Gasho.Epic#1478: the version, the settings and the shared values that change while a hub part is starting are
@@ -1086,7 +1114,9 @@ async fn views_contributions_and_shared_values_go_over_the_socket() {
     let t = h.take(|m| m["requestId"] == "c1", Duration::from_secs(10)).await;
     let nodes = t["tree"]["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 3);
-    assert_eq!(nodes[2]["part"]["tag"], "group");
+    // As before 2.2, which added to the group of revision 2 only (4rtofl/Gasho.Daemon#474, 9).
+    let group = json!({"id": "all", "title": "all", "collapsed": false, "children": [0, 1]});
+    assert_eq!(nodes[2]["part"], json!({"tag": "group", "val": group}));
     assert_eq!(nodes[0]["part"]["val"], json!({"machine": "m1", "sessionId": "s1"}));
 
     h.call("probe", "invalidate", json!({"instance": "i1"})).await.unwrap();

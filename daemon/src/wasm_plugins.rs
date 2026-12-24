@@ -49,6 +49,7 @@ use gasho_wasm_host::errors::cut;
 use gasho_wasm_host::groups::{Groups, Write};
 use gasho_wasm_host::screens::Later;
 use gasho_wasm_host::tree_2;
+use gasho_wasm_host::turns::Turns;
 use gasho_wasm_host::views::{self, Drawn, Tree, Ui};
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, TypedFunc};
 use gasho_wasm_host::wasmtime::{self, Store};
@@ -400,6 +401,8 @@ pub struct WasmPlugins {
     opts: WasmOptions,
     cache: ComponentCache,
     engine: OnceLock<Built>,
+    /// Whose component is compiled.
+    turns: Arc<Turns>,
     inner: Mutex<Inner>,
     told: Mutex<Told>,
     /// What machine.name said, for the parts that run and those to come.
@@ -577,6 +580,7 @@ impl WasmPlugins {
             cache: ComponentCache::new(opts.cache_dir.clone()),
             opts,
             engine: OnceLock::new(),
+            turns: Turns::new(),
             inner: Mutex::new(Inner::default()),
             told: Mutex::default(),
             machine_name: Arc::default(),
@@ -839,17 +843,14 @@ impl WasmPlugins {
         bytes: Vec<u8>,
     ) -> Result<(Part, BoxFuture<'static, Result<String, String>>), String> {
         let (engine, linker) = self.engine()?;
-        let component = {
-            let (engine, cache, sha) = (
-                engine.clone(),
-                ComponentCache::new(self.opts.cache_dir.clone()),
-                version.sha256.clone(),
-            );
-            tokio::task::spawn_blocking(move || cache.load(engine.engine(), &sha, &bytes))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| format!("component を読めませんでした：{e:#}"))?
-        };
+        let cache = ComponentCache::new(self.opts.cache_dir.clone());
+        // One that is not wanted any more is dropped with its task (give_up_start), and its place in the line with it.
+        let component = self
+            .turns
+            .load(cache, engine.engine(), version.sha256.clone(), bytes, || true)
+            .await
+            .map_err(|e| format!("component を読めませんでした：{e:#}"))?
+            .ok_or(STOPPED)?;
         if component.compiled {
             log!("plugin {}: compiled its component", entry.id);
         }

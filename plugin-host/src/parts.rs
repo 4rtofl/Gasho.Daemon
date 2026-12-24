@@ -26,6 +26,7 @@ use gasho_wasm_host::core::{CallContext, Core, Screen, Session, ViewContext, Wor
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::errors::cut;
 use gasho_wasm_host::screens::Later;
+use gasho_wasm_host::turns::Turns;
 use gasho_wasm_host::views::{self, Drawn, Tree, Ui};
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker};
 use gasho_wasm_host::wasmtime::{self, Store};
@@ -248,6 +249,8 @@ pub struct HubParts {
     send: Arc<dyn Fn(PluginHostToHub) + Send + Sync>,
     pub world: Arc<Mutex<World>>,
     engine: OnceLock<Built>,
+    /// Whose component is compiled.
+    turns: Arc<Turns>,
     inner: Mutex<Inner>,
     me: Weak<HubParts>,
 }
@@ -259,6 +262,7 @@ impl HubParts {
             send,
             world: Arc::new(Mutex::new(World::default())),
             engine: OnceLock::new(),
+            turns: Turns::new(),
             inner: Mutex::new(Inner::default()),
             me: me.clone(),
         })
@@ -484,7 +488,7 @@ impl HubParts {
             }
         };
         let sha = start.sha256.clone();
-        let started = match self.instantiate(&start).await {
+        let started = match self.instantiate(&start, serial).await {
             Ok(s) => s,
             Err(e) => return self.fail(&id, serial, &sha, &e),
         };
@@ -543,7 +547,11 @@ impl HubParts {
 
     /// Compiles (or loads the compiled code of) the component, and starts its store: the part once init answered,
     /// and its run, which gives why it ended.
-    async fn instantiate(self: &Arc<Self>, start: &Start) -> Result<(Part, BoxFuture<'static, String>), String> {
+    async fn instantiate(
+        self: &Arc<Self>,
+        start: &Start,
+        serial: u64,
+    ) -> Result<(Part, BoxFuture<'static, String>), String> {
         if !gasho_wasm_host::serves(&start.api) {
             return Err(format!(
                 "この gasho-plugin-host は plugin API {} の hub part を動かせません（{} まで）。",
@@ -561,17 +569,20 @@ impl HubParts {
         let bytes = Self::component_bytes(start.path.clone(), start.sha256.clone()).await?;
         // Its compiled code is loaded from there and run as native code: a folder only this user can write in.
         private_cache_dir(&self.cache_dir).await?;
-        let component = {
-            let (engine, cache, sha) = (
-                engine.clone(),
-                ComponentCache::new(self.cache_dir.clone()),
-                start.sha256.clone(),
-            );
-            tokio::task::spawn_blocking(move || cache.load(engine.engine(), &sha, &bytes))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| format!("component を読めませんでした：{e:#}"))?
+        let cache = ComponentCache::new(self.cache_dir.clone());
+        // Not when it was stopped, or another version was asked for, while it waited for its turn: nobody is told of
+        // the error then (fail).
+        let wanted = || {
+            let inner = self.inner.lock().unwrap();
+            let slot = inner.slots.get(&start.plugin).filter(|s| s.serial == serial);
+            !inner.closed && slot.is_some_and(|s| s.starting.as_ref() == Some(&start.sha256))
         };
+        let component = self
+            .turns
+            .load(cache, engine.engine(), start.sha256.clone(), bytes, wanted)
+            .await
+            .map_err(|e| format!("component を読めませんでした：{e:#}"))?
+            .ok_or(STOPPED)?;
         if component.compiled {
             log!("plugin {}: compiled its hub part", start.plugin);
         }
