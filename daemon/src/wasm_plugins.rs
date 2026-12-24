@@ -942,8 +942,6 @@ impl WasmPlugins {
         ))
     }
 
-    /// A call of a method (plugin.request: methods.call).
-    #[allow(clippy::too_many_arguments)]
     /// A session gasho-daemon hands over, with what plugin API 2.2 tells of one: it is taken from the list the screens
     /// are told, as a call's, a view's or a hook's session says less (SessionWire).
     fn whole(&self, session: Session) -> Session {
@@ -963,6 +961,8 @@ impl WasmPlugins {
         }
     }
 
+    /// A call of a method (plugin.request: methods.call).
+    #[allow(clippy::too_many_arguments)]
     pub async fn request(
         &self,
         plugin: &str,
