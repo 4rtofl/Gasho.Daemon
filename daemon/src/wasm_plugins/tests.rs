@@ -387,12 +387,12 @@ async fn methods_get_the_caller_and_github_writes_only_in_write_methods() {
         r,
         json!({"params": {"a": 1}, "caller": "app", "kind": "read", "session": null})
     );
-    let args = json!({"args": ["issue", "edit", "1"], "repo": "o/r"});
+    let args = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r"});
     let r = h.call("probe", "gh-write", args.clone(), false).await.unwrap();
     assert_eq!(r["error"], READ_ONLY);
     assert_eq!(r["forPerson"], true);
     let r = h.call("probe", "gh-write", args, true).await.unwrap();
-    assert_eq!(r["stdout"], "issue edit 1 ");
+    assert_eq!(r["stdout"], "issue pin 1 --repo o/r ");
     let r = h.call("probe", "fail", json!({}), false).await.unwrap_err();
     assert_eq!(r, Fail::user("probe: failed"));
 }
@@ -525,6 +525,185 @@ async fn process_runs_only_the_commands_named_with_the_permission() {
         (r["stdout"].clone(), r["code"].clone()),
         (json!("from spawn\n"), json!(0))
     );
+}
+
+/// gh of `h`, which writes what it is run with to a file (and the text of `--body-file`); what it wrote so far.
+fn watched_gh(h: &H) -> impl Fn() -> String {
+    let ran = h.dir.path().join("gh-ran");
+    crate::util::write_program(
+        &h.dir.path().join("gh"),
+        &format!(
+            "#!/bin/sh\nran='{}'\necho \"$1 $2 $3\" >>\"$ran\"\nfor a; do case $a in --body-file=*) cat \"${{a#*=}}\"              >>\"$ran\";; esac; done\n",
+            ran.display()
+        ),
+    );
+    move || std::fs::read_to_string(&ran).unwrap_or_default()
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 1〜5: what may not be asked of gh does not start it, and says why for the person;
+// what may starts it. Which arguments: gh_args/tests.rs.
+#[tokio::test(flavor = "multi_thread")]
+async fn gh_is_not_started_with_arguments_that_are_not_allowed() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let ran = watched_gh(&h);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let mutation = "query=mutation { addStar(input: {}) { clientMutationId } }";
+    for (method, args) in [
+        ("gh-read", json!(["auth", "token"])),
+        ("gh-read", json!(["pr", "list", "--repo", "o/r", "--web"])),
+        ("gh-read", json!(["issue", "close", "1", "--repo", "o/r"])),
+        ("gh-read", json!(["api", "repos/o/r/labels", "-f", "name=x"])),
+        ("gh-read", json!(["api", "graphql", "-f", mutation])),
+        ("gh-read", json!(["api", "https://example.com/x"])),
+        ("gh-read", json!(["pr", "list", "--repo", "example.com/o/r"])),
+        ("gh-read", json!(["api", "repos/o/r/hooks"])),
+        ("gh-write", json!(["repo", "delete", "o/r"])),
+        ("gh-write", json!(["issue", "pin", "1", "--repo", "o/other"])),
+        ("gh-write", json!(["api", "--method", "DELETE", "repos/o/r"])),
+        ("gh-write", json!(["pr", "merge", "1", "--repo", "o/r", "--admin"])),
+        (
+            "gh-write",
+            json!(["pr", "comment", "1", "--repo", "o/r", "--body-file=/etc/passwd"]),
+        ),
+    ] {
+        let params = json!({"args": args, "repo": "o/r"});
+        let r = h.call("probe", method, params, true).await.unwrap();
+        let why = r["error"].as_str().unwrap_or_default();
+        assert!(why.starts_with("このプラグインは、gh "), "{args}: {r}");
+        assert_eq!(
+            (&r["forPerson"], &r["exitCode"]),
+            (&json!(true), &json!(null)),
+            "{args}"
+        );
+    }
+    assert_eq!(ran(), "");
+    let ask = json!({"args": ["api", "graphql", "-f", "query={ viewer { login } }"]});
+    let r = h.call("probe", "gh-read", ask, false).await.unwrap();
+    assert_eq!(r["error"], json!(null), "{r}");
+    assert_eq!(ran(), "api graphql -f\n");
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 6: a text in a file of the data-dir reaches gh.
+#[tokio::test(flavor = "multi_thread")]
+async fn gh_reads_a_text_the_part_wrote_to_its_data_dir() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let ran = watched_gh(&h);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let file = h.dir.path().join("data/probe/body.md").to_string_lossy().into_owned();
+    let params = json!({"path": file, "text": "本文"});
+    assert_eq!(h.call("probe", "write", params, false).await.unwrap()["text"], "本文");
+    let args = json!(["pr", "comment", "12", "--repo", "o/r", format!("--body-file={file}")]);
+    let params = json!({"args": args, "repo": "o/r"});
+    let r = h.call("probe", "gh-write", params, true).await.unwrap();
+    assert_eq!(r["error"], json!(null), "{r}");
+    assert_eq!(ran(), "pr comment 12\n本文");
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 7: a variable that is not on the list starts nothing; one that is reaches it.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_gives_only_the_variables_of_the_list() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["sh"])]);
+    h.running("probe").await;
+    let made = h.dir.path().join("made");
+    let ask = |script: &str, env: Value| json!({"command": "sh", "args": ["-c", script], "env": env});
+    for name in ["PATH", "GIT_SSH_COMMAND", "PROBE"] {
+        let params = ask(
+            &format!("touch '{}'", made.display()),
+            json!({"LANG": "C", name: "/tmp"}),
+        );
+        for method in ["run", "spawn"] {
+            let r = h.call("probe", method, params.clone(), false).await.unwrap();
+            assert!(r["error"].as_str().unwrap().ends_with(name), "{method} {name}: {r}");
+            assert_eq!(r["forPerson"], true);
+        }
+    }
+    assert!(!made.exists());
+    let params = ask("echo $NO_COLOR $LC_ALL", json!({"NO_COLOR": "1", "LC_ALL": "C"}));
+    for method in ["run", "spawn"] {
+        let r = h.call("probe", method, params.clone(), false).await.unwrap();
+        assert_eq!(r["stdout"], "1 C\n", "{method}: {r}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 8: a file of the data-dir named as a command is not what runs, and a command that is
+// nowhere on PATH is not found. PATH's relative folders: run_rules.rs.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_runs_the_program_on_path_and_not_one_of_the_data_dir() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let commands = ["echo", "gasho-no-such-command", "sh"];
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &commands)]);
+    h.running("probe").await;
+    let data = h.dir.path().join("data/probe");
+    for name in &commands[..2] {
+        crate::util::write_program(&data.join(name), "#!/bin/sh\nprintf 'of the data-dir'\n");
+    }
+    assert_eq!(h.run("echo", &["hi"]).await, "hi\n");
+    // The programs it runs in turn look in the same folders.
+    let path = run_rules::absolute_path(std::env::var_os("PATH").as_deref()).unwrap();
+    assert_eq!(
+        h.run("sh", &["-c", "echo \"$PATH\""]).await,
+        format!("{}\n", path.to_string_lossy())
+    );
+    let params = json!({"command": commands[1], "args": []});
+    for method in ["run", "spawn"] {
+        let r = h.call("probe", method, params.clone(), false).await.unwrap();
+        assert_eq!(r["notFound"], true, "{method}: {r}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1338, 完了の条件 9・10: a folder is where its path leads. In the data-dir the command runs there;
+// outside, by ".." or a symbolic link, nothing starts. What was allowed stays so: a folder Gasho offers, with what is
+// in it, and a session's (/tmp, a symbolic link on macOS).
+#[tokio::test(flavor = "multi_thread")]
+async fn process_runs_in_the_folder_a_path_leads_to_when_it_is_allowed() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["pwd"])]);
+    h.running("probe").await;
+    let top = std::fs::canonicalize(h.dir.path()).unwrap();
+    let data = top.join("data/probe");
+    for d in ["data/probe/work", "folder/inner", "outside"] {
+        std::fs::create_dir_all(top.join(d)).unwrap();
+    }
+    std::os::unix::fs::symlink(top.join("outside"), data.join("link")).unwrap();
+    std::os::unix::fs::symlink(data.join("work"), data.join("to-work")).unwrap();
+    // As the part writes them: from host.data-dir, which may itself go through a symbolic link.
+    let given = h.dir.path().join("data/probe");
+    let work = data.join("work");
+    for (cwd, runs_in) in [
+        (given.join("work"), &work),
+        (given.join("work/../work"), &work),
+        (given.join("to-work"), &work),
+        (h.dir.path().join("folder/inner"), &top.join("folder/inner")),
+        ("/tmp".into(), &std::fs::canonicalize("/tmp").unwrap()),
+    ] {
+        for method in ["run", "spawn"] {
+            let params = json!({"command": "pwd", "args": ["-P"], "cwd": cwd});
+            let r = h.call("probe", method, params, false).await.unwrap();
+            assert_eq!(r["stdout"], format!("{}\n", runs_in.display()), "{method} {cwd:?}: {r}");
+        }
+    }
+    for cwd in [
+        given.join("../../outside"),
+        given.join("link"),
+        given.join("link/."),
+        given.join("none"),
+        given.join(".."),
+        "work".into(),
+    ] {
+        for method in ["run", "spawn"] {
+            let params = json!({"command": "pwd", "args": [], "cwd": cwd});
+            let r = h.call("probe", method, params, false).await.unwrap();
+            assert_eq!(r["error"], BAD_CWD, "{method} {cwd:?}: {r}");
+        }
+    }
 }
 
 // 完了の条件 7: a render that never ends, and a method, are stopped by the epoch with an error of time; gasho-daemon
