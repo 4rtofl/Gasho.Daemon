@@ -1082,12 +1082,7 @@ impl Serve {
             } => {
                 let _g = self.watch.begin(limit);
                 let context = a.with(|mut s| s.get().core.table.push(context))?;
-                match self
-                    .guest
-                    .gasho_plugin_methods()
-                    .call_call(a, method, params, context)
-                    .await
-                {
+                match self.methods.call_call(a, method, params, context).await {
                     Ok(r) => {
                         let _ = reply.send(r.map_err(Fail::of));
                     }
