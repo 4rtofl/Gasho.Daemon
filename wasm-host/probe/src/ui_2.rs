@@ -238,6 +238,16 @@ impl ui_2::GuestView for View {
                     crate::gh_write("later").await;
                 });
             }
+            "change-all" => crate::change_all().await,
+            // Goes on after it answered, once "go" was called.
+            "change-later" => {
+                wit_bindgen::spawn_local(async {
+                    while !GO.load(Ordering::SeqCst) {
+                        wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+                    }
+                    crate::change_all().await;
+                });
+            }
             "end-terminal" => screen.end_terminal("m1", "s1")?,
             "send-input" => screen.send_input("m1", "s1", "text")?,
             // Goes on after it answered: asks the view's screen once "go" was called.

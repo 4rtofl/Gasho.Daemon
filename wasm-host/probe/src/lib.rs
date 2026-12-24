@@ -43,6 +43,8 @@
 // - "remove-unused": worktrees.remove-unused of params.path (params.branch, params.force, params.pushed,
 //   params.unusedForMs).
 // - "gh-write-noted": github.write-noted with params.summary, else as "gh-write".
+// - "change-all": every import that changes a session or a worktree, once each (change_all); "change-in-run": the same,
+//   from lifecycle.run.
 // - "attachment-src": the src of github.read-attachment of params.url, or null when anyone may read it.
 //
 // "wrote" says what became of each github.write called outside a method, in order: {"from", "said"}. lifecycle.run and
@@ -61,7 +63,8 @@
 // node. Their handle answers "echo" with the value of the event, "asks" with all that 2.2 added to `screen`, and
 // "later" asks the view's screen after it returned, once "go" was called. GitHub is written to by the render of "writes"
 // and the contributions of "writes", by the actions "write", "write-noted" and "write-fails", and
-// by "write-later" after it returned, once "go" was called.
+// by "write-later" after it returned, once "go" was called. "change-all" and "change-later" are the method "change-all"
+// from there.
 use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -113,6 +116,10 @@ static WAITING_CALLS: AtomicU32 = AtomicU32::new(0);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 /// The instances of the views dropped, in order.
 static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether lifecycle.run is to change the sessions and the worktrees (method "change-in-run").
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+static CHANGE_IN_RUN: AtomicBool = AtomicBool::new(false);
 
 /// What became of the github.write called outside a method.
 static WROTE: Mutex<Vec<Value>> = Mutex::new(Vec::new());
@@ -211,6 +218,10 @@ impl lifecycle::Guest for Probe {
     async fn run() -> Result<(), PluginError> {
         gh_write("run").await;
         while !STOPPED.load(Ordering::SeqCst) {
+            #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+            if CHANGE_IN_RUN.swap(false, Ordering::SeqCst) {
+                change_all().await;
+            }
             wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
         }
         Ok(())
@@ -536,6 +547,28 @@ fn launch_error(e: sessions::LaunchError) -> Value {
     }
 }
 
+/// Calls every import that changes a session or a worktree, one after the other: of the session "s1" and the worktree
+/// "/w".
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+async fn change_all() {
+    let named = json!({"cwd": "/src/app"});
+    let options = launch_options(&named);
+    options.set_name("#7 をレビュー");
+    let _ = sessions::launch(options).await;
+    let _ = sessions::start(launch_options(&named)).await;
+    let _ = sessions::resume("s1".into()).await;
+    let _ = sessions::wake("s1".into()).await;
+    let _ = sessions::send_input("s1".into(), "秘密の文".into(), sessions::InputOptions::new()).await;
+    let _ = sessions::remove("s1".into()).await;
+    let how = || worktrees::RemoveOptions {
+        branch: None,
+        force: false,
+        pushed: Vec::new(),
+    };
+    let _ = worktrees::remove("/w".into(), how()).await;
+    let _ = worktrees::remove_unused("/w".into(), how(), 0).await;
+}
+
 #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
 async fn call_2_2(method: &str, p: Value) -> Result<Value, PluginError> {
     Ok(match method {
@@ -548,6 +581,14 @@ async fn call_2_2(method: &str, p: Value) -> Result<Value, PluginError> {
             Ok(id) => json!({"id": id}),
             Err(e) => launch_error(e),
         },
+        "change-all" => {
+            change_all().await;
+            Value::Null
+        }
+        "change-in-run" => {
+            CHANGE_IN_RUN.store(true, Ordering::SeqCst);
+            Value::Null
+        }
         "remove-unused" => {
             let options = worktrees::RemoveOptions {
                 branch: p.get("branch").and_then(Value::as_str).map(str::to_string),

@@ -27,6 +27,7 @@ use super::*;
 use crate::plugin_host::testing::fake_gh;
 
 mod github_2;
+mod operations_2;
 mod parts_2;
 mod sessions_2;
 
@@ -72,8 +73,11 @@ struct FakeHost {
     /// What was asked to be started, and to be removed when it is not used.
     launched: Mutex<Vec<LaunchOptions>>,
     removed: Mutex<Vec<RemoveUnused>>,
-    /// The command.result of both, and what the worktree is used by.
+    /// The command.result of both and of the commands, and what the worktree is used by.
     answer: Mutex<Value>,
+    /// They are answered once this has a permit, when it is set.
+    held: Mutex<Option<Arc<Semaphore>>>,
+    worktrees: Mutex<Vec<Worktree>>,
     in_use: Mutex<Option<String>>,
 }
 
@@ -120,8 +124,7 @@ impl PartHost for FakeHost {
     }
     fn launch(&self, options: LaunchOptions) -> BoxFuture<'static, CommandResult> {
         self.launched.lock().unwrap().push(options);
-        let r = serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap();
-        Box::pin(async { r })
+        self.answered()
     }
     fn remove_unused(&self, options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>> {
         self.removed.lock().unwrap().push(options);
@@ -135,7 +138,7 @@ impl PartHost for FakeHost {
         (None, None)
     }
     fn worktrees(&self) -> Vec<Worktree> {
-        Vec::new()
+        self.worktrees.lock().unwrap().clone()
     }
     fn folders(&self) -> Vec<String> {
         self.folders.clone()
@@ -148,7 +151,20 @@ impl PartHost for FakeHost {
         }
     }
     fn command(&self, _m: Value) -> BoxFuture<'static, CommandResult> {
-        Box::pin(async { serde_json::from_value(json!({"ok": false, "error": "no"})).unwrap() })
+        self.answered()
+    }
+}
+
+impl FakeHost {
+    fn answered(&self) -> BoxFuture<'static, CommandResult> {
+        let r = serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap();
+        let held = self.held.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                held.acquire().await.unwrap().forget();
+            }
+            r
+        })
     }
 }
 
@@ -213,6 +229,8 @@ fn held_harness(bytes: Vec<u8>) -> H {
         removed: Mutex::default(),
         answer: Mutex::new(json!({"ok": false, "error": "no"})),
         in_use: Mutex::default(),
+        held: Mutex::default(),
+        worktrees: Mutex::default(),
     });
     let github = Arc::new(GitHubProxy::new(fake_gh(dir.path())));
     let plugins = WasmPlugins::new(WasmOptions {

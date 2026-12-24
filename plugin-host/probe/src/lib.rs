@@ -100,13 +100,15 @@ fn plugin_error(e: PluginError) -> Value {
     }
 }
 
-// What ui_2.rs asks of GitHub, which a hub part does not have.
+// What ui_2.rs asks of GitHub and of the sessions, which a hub part does not have.
 #[cfg(not(feature = "api-2-1"))]
 async fn gh_write(_from: &str) {}
 #[cfg(not(feature = "api-2-1"))]
 fn gh_write_now(_from: &str) {}
 #[cfg(not(feature = "api-2-1"))]
 async fn gh_write_noted(_summary: &str, _from: &str) {}
+#[cfg(not(feature = "api-2-1"))]
+async fn change_all() {}
 
 impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {

@@ -40,19 +40,8 @@ impl H {
 
     /// The plugin.operation sent so far, as (summary, requestId).
     fn operations(&mut self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        while let Ok(m) = self.sent.try_recv() {
-            if let DaemonToHub::PluginOperation {
-                plugin,
-                request_id,
-                summary,
-            } = m
-            {
-                assert_eq!(plugin, "probe");
-                out.push((summary, request_id.unwrap()));
-            }
-        }
-        out
+        let all = self.told_operations();
+        all.into_iter().map(|(summary, id)| (summary, id.unwrap())).collect()
     }
 }
 

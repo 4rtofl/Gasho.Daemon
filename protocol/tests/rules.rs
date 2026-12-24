@@ -299,6 +299,7 @@ fn the_messages_of_plugin_api_2_2_are_read_and_written() {
         json!({"type": "plugin.view.event", "requestId": "r", "plugin": "p", "instance": "i", "event": {
             "action": "task", "value": {"tag": "task", "val": {"index": 2, "checked": true}}}}),
         json!({"type": "plugin.asset.get", "requestId": "r", "plugin": "p", "name": "00", "offset": 0, "length": 10}),
+        json!({"type": "machine.name", "name": "書斎の Mac"}),
     ] {
         assert_eq!(serde_json::to_value(h2d(&m.to_string()).unwrap()).unwrap(), m);
     }
