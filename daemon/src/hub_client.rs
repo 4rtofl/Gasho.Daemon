@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
+use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
@@ -22,6 +22,12 @@ use crate::log;
 const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
 /// Hook events kept while disconnected, at most.
 const MAX_QUEUED: usize = 500;
+/// The most a message may be, as JSON, in bytes: the Gasho server closes the connection for one of more than 16 MB. Above
+/// the 15 MB an answer of a daemon.js may be (MAX_RESULT_BYTES of the plugin SDK), with room for what goes around it.
+const MAX_MESSAGE: usize = (16 << 20) - (64 << 10);
+/// What goes in place of an answer larger than that, for the person: in the words of the plugin SDK, whose own check
+/// comes first.
+pub const ANSWER_TOO_LARGE: &str = "答えが大きすぎます（JSON にして 15MB まで）。";
 /// How long a connection may take to open: what takes the TCP connection may never answer.
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
 /// How long a connection may bring nothing before it is taken to be gone. The Gasho server pings every 30 seconds and
@@ -84,6 +90,19 @@ impl Hub {
         };
         if self.connected() {
             match serde_json::to_string(&m) {
+                Ok(text) if text.len() > MAX_MESSAGE => {
+                    let (kind, len) = (kind_of(&text), text.len());
+                    let instead = error_in_place_of(m);
+                    let what = if instead.is_some() {
+                        "an error goes instead"
+                    } else {
+                        "it is dropped"
+                    };
+                    log!("hub: a message ({kind}) of {len} bytes is too large for the Gasho server: {what}");
+                    if let Some(e) = instead {
+                        self.send(e);
+                    }
+                }
                 Ok(text) => {
                     let len = text.len();
                     if self.out.send(text).is_ok() {
@@ -100,6 +119,104 @@ impl Hub {
             }
         }
     }
+}
+
+/// The type of a message, from its JSON (which starts with it).
+fn kind_of(text: &str) -> &str {
+    text.strip_prefix(r#"{"type":""#)
+        .and_then(|t| t.split('"').next())
+        .unwrap_or("?")
+}
+
+/// The same answer as an error (ANSWER_TOO_LARGE), as the Gasho server and the screens take it; none for what answers
+/// nothing.
+fn error_in_place_of(m: DaemonToHub) -> Option<DaemonToHub> {
+    use DaemonToHub as D;
+    let error = Some(ANSWER_TOO_LARGE.to_string());
+    Some(match m {
+        D::PluginResponse { request_id, .. } => D::PluginResponse {
+            error,
+            request_id,
+            result: None,
+        },
+        D::PluginViewTree { request_id, .. } => D::PluginViewTree {
+            error,
+            request_id,
+            revision: None,
+            tree: None,
+        },
+        D::PluginViewResult { request_id, .. } => D::PluginViewResult {
+            error,
+            request_id,
+            screen: None,
+        },
+        D::CommandResult { request_id, .. } => D::CommandResult {
+            request_id,
+            result: serde_json::from_value(serde_json::json!({ "ok": false, "error": ANSWER_TOO_LARGE })).ok()?,
+        },
+        D::TranscriptPage {
+            request_id, session_id, ..
+        } => D::TranscriptPage {
+            entries: Vec::new(),
+            error,
+            request_id,
+            session_id,
+            start: Int(0),
+            total: Int(0),
+            turns: None,
+        },
+        D::GitGraph {
+            repo,
+            request_id,
+            session_id,
+            ..
+        } => D::GitGraph {
+            error,
+            graph: None,
+            repo,
+            request_id,
+            session_id,
+        },
+        D::Dir {
+            path,
+            request_id,
+            session_id,
+            ..
+        } => D::Dir {
+            dir: None,
+            error,
+            path,
+            request_id,
+            session_id,
+        },
+        D::File {
+            path,
+            request_id,
+            session_id,
+            ..
+        } => D::File {
+            error,
+            file: None,
+            path,
+            request_id,
+            session_id,
+        },
+        D::Media { request_id, .. } => D::Media {
+            error,
+            media: None,
+            not_found: None,
+            request_id,
+        },
+        D::Usage { account, agent, .. } => D::Usage {
+            account,
+            agent,
+            antigravity: None,
+            codex: None,
+            error,
+            usage: None,
+        },
+        _ => return None,
+    })
 }
 
 impl Hub {

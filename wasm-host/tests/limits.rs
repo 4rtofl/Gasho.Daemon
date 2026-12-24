@@ -105,10 +105,13 @@ fn with_memories(memory: &str, count: usize) -> String {
     let instances: String = (0..count)
         .map(|n| format!("(core instance $i{n} (instantiate $m))"))
         .collect();
-    let exports: String = (0..count.min(2))
-        .map(|n| {
+    let exports: String = ["a", "b"]
+        .iter()
+        .take(count)
+        .enumerate()
+        .map(|(n, name)| {
             format!(
-                r#"(func (export "grow-{n}") (param "pages" u32) (result s32) (canon lift (core func $i{n} "grow")))"#
+                r#"(func (export "grow-{name}") (param "pages" u32) (result s32) (canon lift (core func $i{n} "grow")))"#
             )
         })
         .collect();
@@ -138,8 +141,8 @@ async fn memories_past_512_mb_together_stop_only_the_part_that_asks() {
     let other_instance = other_instance.unwrap();
     let exceeded = store.data().limits.exceeded();
 
-    let first = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-0").unwrap();
-    let second = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-1").unwrap();
+    let first = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-a").unwrap();
+    let second = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-b").unwrap();
     assert_eq!(first.call_async(&mut store, (PAGES_300_MB,)).await.unwrap(), (1,));
     assert!(!exceeded.load(Ordering::Relaxed));
     let e = second.call_async(&mut store, (PAGES_300_MB,)).await.unwrap_err();
@@ -147,7 +150,7 @@ async fn memories_past_512_mb_together_stop_only_the_part_that_asks() {
     assert!(exceeded.load(Ordering::Relaxed));
 
     let grow = other_instance
-        .get_typed_func::<(u32,), (i32,)>(&mut other, "grow-0")
+        .get_typed_func::<(u32,), (i32,)>(&mut other, "grow-a")
         .unwrap();
     assert_eq!(grow.call_async(&mut other, (PAGES_300_MB,)).await.unwrap(), (1,));
 }
@@ -160,8 +163,8 @@ async fn a_memory_that_could_not_grow_is_not_counted() {
     // 320 MB each at most.
     let (mut store, instance) = part_of(&engine, &watch, &with_memories("1 5120", 2)).await;
     let instance = instance.unwrap();
-    let first = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-0").unwrap();
-    let second = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-1").unwrap();
+    let first = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-a").unwrap();
+    let second = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-b").unwrap();
     for pages in [5120, 5120, 60_000] {
         assert_eq!(first.call_async(&mut store, (pages,)).await.unwrap(), (-1,));
     }

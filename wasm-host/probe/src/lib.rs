@@ -215,7 +215,10 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             }
             json!({"len": v.len()})
         }
-        "big" => json!("x".repeat(p.get("mb").and_then(Value::as_u64).unwrap_or(1) as usize * (1 << 20))),
+        "big" => {
+            let mb = p.get("mb").and_then(Value::as_u64).unwrap_or(1) as usize;
+            Value::String("x".repeat(mb << 20))
+        }
         "redraw" => {
             let instances = strings(&p, "instances");
             for _ in 0..p.get("times").and_then(Value::as_u64).unwrap_or(1) {

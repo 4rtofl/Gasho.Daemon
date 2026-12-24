@@ -760,7 +760,7 @@ async fn views_invalidated_again_and_again_are_told_of_once_each_at_a_time() {
     h.call("probe", "invalidate", json!({"instance": "v1"}), false)
         .await
         .unwrap();
-    assert_eq!(h.redraws().await, [json!(null); 0]);
+    assert!(h.redraws().await.is_empty());
 }
 
 /// The PluginRunner that answers the Gasho server with the parts of `h`, its messages written by hub_client.rs.
