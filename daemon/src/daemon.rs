@@ -14,6 +14,9 @@
 mod accounts;
 mod answering;
 pub(crate) mod antigravity;
+// Asked by the plugins' components once 4rtofl/Gasho.Daemon#462 connects them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod ask_copy;
 pub(crate) mod automations;
 pub(crate) mod awaiting;
 pub(crate) mod busy;
@@ -253,6 +256,8 @@ pub struct Daemon {
     plugins: Arc<PluginRunner>,
     /// Passes the hooks on to the Gasho server, a Stop with what the plugins say of it.
     hook_relay: Arc<HookRelay>,
+    /// The copies of sessions that are asked once (ask_copy.rs, 4rtofl/Gasho.Daemon#461).
+    ask_copies: Arc<ask_copy::AskCopies>,
     /// The conversations, the tokens and the plan's usage (#3).
     reading: Reading,
     /// The hooks held, and what typing while Claude works, switching and answering need (#15).
@@ -408,6 +413,7 @@ impl Daemon {
         let registered = RegisteredRepos::new(cfg.state_dir.join("repos.json"));
         let reading = Reading::new(&cfg);
         let cfg_state_dir = cfg.state_dir.clone();
+        let ask_copies = Arc::new(ask_copy::AskCopies::new(&cfg.plugin_data_dir));
         reading.token_days.lock().unwrap().load();
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
@@ -498,6 +504,7 @@ impl Daemon {
             hook_relay,
             hub,
             cfg,
+            ask_copies,
             state: Mutex::new(State::default()),
             launched,
             reading,
@@ -619,6 +626,8 @@ impl Daemon {
             log!("cannot start: {e}");
             return d.failed_to_start(&e);
         }
+        // After the hooks: no other gasho-daemon runs with this state folder.
+        spawn(&d, |d| async move { d.sweep_copies().await });
         d.start_control().await;
         d.start_refreshing();
         let watcher = d.watch_sessions();
@@ -758,11 +767,12 @@ impl Daemon {
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
     /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too. The agents that run in relays (acp_relay.rs) do not.
+    /// gasho-daemon started for the accounts stop too, and the copies of sessions being asked (ask_copy.rs). The agents
+    /// that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
-        self.plugins.stop_all().await;
+        tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
         self.codex.stop_all().await;
         // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
         tokio::join!(
@@ -879,9 +889,11 @@ impl Daemon {
     /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder
     /// (in the plugins' data folder): no session of Gasho's, neither listed nor heard. One that Gasho started there
     /// (session.launch, or opened again; managed.json keeps it across a restart) is one of Gasho's: a plugin's page
-    /// talks with it about the files of its folder (4rtofl/Gasho.Epic#351).
+    /// talks with it about the files of its folder (4rtofl/Gasho.Epic#351). A copy of a session that is asked
+    /// (ask_copy.rs) never is, whatever its id.
     pub(crate) fn runs_for_plugin(&self, cwd: &str, session_id: &str) -> bool {
-        is_inside(Path::new(cwd), &self.cfg.plugin_data_dir) && !self.managed().has(session_id)
+        self.ask_copies.holds(Path::new(cwd))
+            || is_inside(Path::new(cwd), &self.cfg.plugin_data_dir) && !self.managed().has(session_id)
     }
 
     /// Whether a hook comes from a Claude Code that a plugin's daemon part runs in its own folder (runs_for_plugin).
