@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// TEMPORARY (4rtofl/Gasho.Daemon#481): what the children of gasho-daemon hold besides their own ends, before anything
-// is changed. Removed before the pull request is ready.
+// TEMPORARY (4rtofl/Gasho.Daemon#481): what the children of gasho-daemon hold besides their own ends, before and
+// after the change. Removed before the pull request is ready.
 use std::collections::BTreeSet;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -141,7 +141,7 @@ fn tmp_481_measure() {
         .unwrap();
     rounds(&many, "four threads, not the daemon", &base);
 
-    // The one place that starts a process on another thread: hooks::version_relays, as the daemon ends after an update.
+    // hooks::version_relays, as the daemon ends after an update.
     let dir = tempfile::tempdir().unwrap();
     crate::util::write_program(
         &crate::install::binary_in(dir.path()),
@@ -152,32 +152,29 @@ fn tmp_481_measure() {
     let rt = current();
     while Instant::now() < end {
         rt.block_on(async {
-            let d = dir.path().to_path_buf();
-            let asked = tokio::task::spawn_blocking(move || {
-                let at = Instant::now();
-                (crate::hooks::version_relays(&d), at.elapsed().as_millis())
-            });
             let mut probes = Vec::new();
             let mut longs = Vec::new();
             for i in 0..4 {
                 if i == 1 {
-                    longs.push(long());
+                    longs.push(tokio::spawn(async { long() }));
                 }
                 probes.push(tokio::spawn(probe()));
             }
-            let (yes, ms) = asked.await.unwrap();
+            // As quit() calls it now.
+            let at = Instant::now();
+            let (yes, ms) = (crate::hooks::version_relays(dir.path()), at.elapsed().as_millis());
             relays += 1;
             not += usize::from(!yes);
             longest = longest.max(ms);
             for p in probes {
                 n.take(p.await.unwrap(), &base);
             }
-            for mut l in longs {
-                let _ = l.kill().await;
+            for l in longs {
+                let _ = l.await.unwrap().kill().await;
             }
         });
     }
-    n.say("version_relays on another thread, the commands beside it");
+    n.say("version_relays on the same thread, the commands beside it");
     println!("481 version_relays: asked {relays}, answered false {not}, longest {longest} ms");
 
     // A login's terminal, open while the commands start.
