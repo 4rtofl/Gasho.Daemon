@@ -68,8 +68,9 @@ impl Hub {
     }
 
     #[cfg(test)]
-    pub fn set_connected_for_tests(&self, connected: bool) {
-        self.ready.store(connected, Ordering::SeqCst);
+    pub fn set_connected_for_tests(&self, since: Option<Duration>) {
+        *self.since.lock().unwrap() = since.map(|d| Instant::now() - d);
+        self.ready.store(since.is_some(), Ordering::SeqCst);
     }
 
     /// The command.result of the command with `request_id`, once it is answered (Hub::send).
@@ -625,13 +626,16 @@ mod tests {
         let (hub_url, said, _) = fake_hub(vec![Answer::Welcome]).await;
         let (hub, mut rx, _) = start(&hub_url);
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        let just_now = || hub.connected_for().is_some_and(|t| t < Duration::from_secs(60));
+        assert!(just_now());
 
         time_passes(Duration::from_secs(120)).await;
         until("the silent connection to be left", || !hub.connected()).await;
+        assert_eq!(hub.connected_for(), None);
         hub.send(hook("kept".into()));
 
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
-        assert!(hub.connected());
+        assert!(hub.connected() && just_now());
         hub.flush_queued();
         until("the hook event kept", || said.lock().unwrap().len() >= 3).await;
         let said = said.lock().unwrap();
@@ -768,7 +772,7 @@ mod tests {
             let answer = ws.next().await;
             assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
         }
-        assert!(hub.connected());
+        assert!(hub.connected_for().is_some_and(|t| t >= Duration::from_secs(205)));
     }
 
     // 4rtofl/Gasho.Daemon#423, 3

@@ -226,7 +226,7 @@ fn unused(path: &str) -> RemoveUnused {
 }
 
 // 9: without the Gasho server, no plugin knows which screens show a worktree: it stays, also when the connection is lost
-// while its changes are counted.
+// while its changes are counted, and for the 30 seconds after it was made.
 #[test]
 fn a_worktree_is_not_removed_as_unused_without_the_gasho_server() {
     let t = crate::worktrees::tests::setup();
@@ -234,7 +234,7 @@ fn a_worktree_is_not_removed_as_unused_without_the_gasho_server() {
         let f = fixture();
         let (d, _sent) = f.daemon(Arc::new(FakeStart::new(&f)));
         let done = t.done.to_string_lossy().into_owned();
-        d.hub.set_connected_for_tests(false);
+        d.hub.set_connected_for_tests(None);
         let why = d.remove_unused_worktree(unused(&done)).await.unwrap_err();
         assert!(why.contains("Gasho サーバーとつながっていない"), "{why}");
         assert!(t.done.exists());
@@ -258,10 +258,10 @@ fn a_worktree_is_not_removed_as_unused_without_the_gasho_server() {
             .unwrap()
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
             .unwrap();
-        d.hub.set_connected_for_tests(true);
+        d.hub.set_connected_for_tests(Some(Duration::from_secs(31)));
         let lost = async {
             until("the changes to be counted", || counts.exists()).await;
-            d.hub.set_connected_for_tests(false);
+            d.hub.set_connected_for_tests(None);
             std::fs::write(&go, "").unwrap();
         };
         let (r, ()) = tokio::join!(d.remove_unused_worktree(unused(&done)), lost);
@@ -269,7 +269,13 @@ fn a_worktree_is_not_removed_as_unused_without_the_gasho_server() {
         assert!(why.contains("Gasho サーバーとつながっていない"), "{why}");
         assert!(t.done.exists());
 
-        d.hub.set_connected_for_tests(true);
+        // Counting takes less than what is left of the 30 seconds.
+        d.hub.set_connected_for_tests(Some(Duration::from_secs(5)));
+        let why = d.remove_unused_worktree(unused(&done)).await.unwrap_err();
+        assert!(why.contains("つながり直したばかり"), "{why}");
+        assert!(t.done.exists());
+
+        d.hub.set_connected_for_tests(Some(Duration::from_secs(31)));
         let r = d.remove_unused_worktree(unused(&done)).await.unwrap();
         assert!(r.ok && !t.done.exists(), "{r:?}");
     });
@@ -300,8 +306,24 @@ fn a_worktree_is_not_removed_as_unused_when_the_sessions_could_not_be_read() {
         std::fs::remove_file(t.done.join("new.txt")).unwrap();
         // Read before, and not this time.
         not_read().await;
-        d.hub.set_connected_for_tests(false);
+        d.hub.set_connected_for_tests(None);
         let r = d.remove_worktree(&done, None, false, &[]).await;
+        assert!(r.ok && !t.done.exists(), "{r:?}");
+    });
+}
+
+// 10: where there is no Claude Code, it has no sessions: a worktree there is removed as before.
+#[test]
+fn a_worktree_that_is_not_used_is_removed_where_there_is_no_claude_code() {
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::remove_file(&f.claude).unwrap();
+        let (d, _sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let r = d
+            .remove_unused_worktree(unused(&t.done.to_string_lossy()))
+            .await
+            .unwrap();
         assert!(r.ok && !t.done.exists(), "{r:?}");
     });
 }
