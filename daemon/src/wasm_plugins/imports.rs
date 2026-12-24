@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use types::{ExecError, LogLevel, PluginError};
 
-use super::{PartHost, WasmPlugins};
+use super::{PartHost, Views, WasmPlugins};
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 
@@ -63,6 +63,7 @@ pub struct PartCtx {
     /// wasm.commands.
     pub commands: Vec<String>,
     pub groups: Groups,
+    pub views: Arc<Views>,
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
     pub send: Arc<dyn Fn(DaemonToHub) + Send + Sync>,

@@ -9,7 +9,8 @@
 // checks it, keeps it with its compiled code, and runs each in a store of its own: 512 MB at most, its code stopped by
 // the epoch when it runs too long, its WASI only its data-dir (watch.rs, sandbox.rs of gasho-wasm-host). A part that
 // traps (past a limit, or a bug of its own) is failed with why, and started again later, as daemon.js is; the others go
-// on. Calls come as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
+// on. What is asked of a part being made ready waits for it. A new version is made ready beside the one that runs, and
+// takes the calls once it is; the one before ends when the calls it took have. Calls come as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
 // (hooks.session-stopped), and as the views' messages (plugin.view.*: ui).
 mod imports;
 
@@ -43,6 +44,8 @@ use tokio::sync::{OnceCell, mpsc, oneshot};
 
 use crate::github::GitHubProxy;
 use crate::log;
+use crate::plugin_host::DRAIN;
+use crate::plugins::NO_ANSWER;
 #[cfg(test)]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
 use imports::{PartCtx, PartState};
@@ -177,9 +180,43 @@ enum Req {
         what: String,
         key: Option<String>,
     },
+    /// The last one. `drain`: the calls taken before go on until they end (DRAIN at most). `done`: `stop` has ended.
     Stop {
+        drain: bool,
         done: oneshot::Sender<()>,
     },
+}
+
+/// What is asked of a part, and who asks: told the part that takes it, or why none does (none for a close, which nobody
+/// waits for).
+struct Waiting {
+    req: Req,
+    part: Option<oneshot::Sender<Result<Arc<Part>, Fail>>>,
+}
+
+impl Waiting {
+    /// Nobody waits for it any more.
+    fn given_up(&self) -> bool {
+        self.part.as_ref().is_some_and(oneshot::Sender::is_closed)
+    }
+
+    /// Gives it to `part`. In the lock of the slots: what a part is sent comes before its Stop.
+    fn give(self, part: &Arc<Part>) {
+        if self.given_up() {
+            return;
+        }
+        // When the part has ended, the answer is dropped: Part::answer says why.
+        let _ = part.tx.send(self.req);
+        if let Some(p) = self.part {
+            let _ = p.send(Ok(part.clone()));
+        }
+    }
+
+    fn refuse(self, why: Fail) {
+        if let Some(p) = self.part {
+            let _ = p.send(Err(why));
+        }
+    }
 }
 
 /// What a part keeps as long as it runs: its component, and what gasho-plugin.json declares. When any of it changes, the
@@ -222,13 +259,13 @@ struct Part {
 }
 
 impl Part {
-    /// Asks the store; the answer, or why it ended.
-    async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Req, wait: Duration) -> Result<T, Fail> {
-        let (reply, answer) = oneshot::channel();
-        if self.tx.send(make(reply)).is_err() {
-            return Err(self.why().await);
-        }
-        match tokio::time::timeout(wait, answer).await {
+    /// The answer to what the store was asked, or why it ended.
+    async fn answer<T>(
+        &self,
+        answer: oneshot::Receiver<Result<T, Fail>>,
+        until: tokio::time::Instant,
+    ) -> Result<T, Fail> {
+        match tokio::time::timeout_at(until, answer).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(self.why().await),
             Err(_) => Err(Fail::user(TIMED_OUT)),
@@ -245,12 +282,22 @@ impl Part {
     }
 }
 
+/// A version being made ready: got, compiled, started.
+struct Starting {
+    /// Tells it from another start, also of the same version.
+    id: u64,
+    version: Option<Version>,
+    task: tokio::task::AbortHandle,
+}
+
 struct Slot {
     serial: u64,
     entry: DaemonPluginEntry,
     part: Option<Arc<Part>>,
-    /// The version being started.
-    starting: Option<Version>,
+    /// The version being made ready.
+    starting: Option<Starting>,
+    /// What came while no part could take it, in order.
+    waiting: Vec<Waiting>,
     /// Why the version `.0` failed (none: the plugin has no daemon component); `.2`: it will be started again (after a
     /// crash).
     failed: Option<(Option<Version>, String, bool)>,
@@ -277,6 +324,35 @@ pub struct WasmPlugins {
     engine: OnceLock<Built>,
     inner: Mutex<Inner>,
     me: Weak<WasmPlugins>,
+}
+
+impl Slot {
+    /// Whether what runs is what the Gasho server asked for.
+    fn runs_wanted(&self) -> bool {
+        self.part
+            .as_ref()
+            .is_some_and(|p| Some(&p.version) == Version::of(&self.entry).as_ref())
+    }
+
+    fn is_start(&self, id: u64) -> bool {
+        self.starting.as_ref().is_some_and(|s| s.id == id)
+    }
+
+    /// Makes nothing ready any more, now or later.
+    fn give_up_start(&mut self) {
+        if let Some(s) = self.starting.take() {
+            s.task.abort();
+        }
+        if let Some(r) = self.restart.take() {
+            r.abort();
+        }
+    }
+
+    fn refuse_waiting(&mut self, why: &str) {
+        for w in self.waiting.drain(..) {
+            w.refuse(Fail::user(why));
+        }
+    }
 }
 
 /// The component of a plugin's daemon part.
@@ -415,6 +491,7 @@ impl WasmPlugins {
                             entry: entry.clone(),
                             part: None,
                             starting: None,
+                            waiting: Vec::new(),
                             failed: None,
                             crashes: Vec::new(),
                             backoff: BACKOFF,
@@ -435,24 +512,25 @@ impl WasmPlugins {
                     slot.crashes.clear();
                     slot.backoff = BACKOFF;
                 }
-                if let Some(p) = &slot.part {
-                    if Some(&p.version) == version.as_ref() {
-                        Self::tell(p, &was, &slot.entry);
-                        continue;
-                    }
-                    stops.extend(Self::halt(slot));
+                if let Some(p) = slot.part.as_ref().filter(|_| slot.runs_wanted()) {
+                    Self::tell(p, &was, &slot.entry);
+                    // Another version was asked for meanwhile, and is not any more.
+                    slot.give_up_start();
+                    continue;
                 }
-                if slot.starting.is_some() && slot.starting == version {
+                if slot.starting.as_ref().is_some_and(|s| s.version == version) {
                     continue;
                 }
                 if slot.failed.as_ref().is_some_and(|f| f.0 == version) {
                     continue;
                 }
+                // What runs goes on until this version is ready.
+                slot.give_up_start();
                 start.push((id, slot.serial));
             }
         }
         for p in stops {
-            tokio::spawn(async move { Self::stop_part(&p).await });
+            tokio::spawn(async move { Self::stop_part(&p, true).await });
         }
         for (id, serial) in start {
             self.start(id, serial);
@@ -486,89 +564,111 @@ impl WasmPlugins {
         }
     }
 
-    /// Takes the part off its slot (to stop it).
+    /// Takes the part off its slot (to stop it): nothing is made ready any more, and what waits for it is refused.
     fn halt(slot: &mut Slot) -> Option<Arc<Part>> {
-        if let Some(r) = slot.restart.take() {
-            r.abort();
-        }
-        slot.starting = None;
+        slot.give_up_start();
+        slot.refuse_waiting(NOT_RUNNING);
         slot.part.take()
     }
 
-    async fn stop_part(p: &Part) {
+    /// Stops a part taken off its slot, until its `stop` has ended. `drain`: the calls it took go on after that until
+    /// they end, as those of daemon.js do (HostProcess::retire).
+    async fn stop_part(p: &Part, drain: bool) {
         let (done, wait) = oneshot::channel();
-        if p.tx.send(Req::Stop { done }).is_ok() {
+        if p.tx.send(Req::Stop { drain, done }).is_ok() {
             let _ = tokio::time::timeout(STOP + Duration::from_secs(1), wait).await;
         }
     }
 
     fn start(&self, id: String, serial: u64) {
         let me = self.me.clone();
-        {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.closed {
-                return;
-            }
-            let Some(slot) = inner.slots.get_mut(&id).filter(|s| s.serial == serial) else {
-                return;
-            };
-            slot.starting = Version::of(&slot.entry);
+        let mut inner = self.inner.lock().unwrap();
+        if inner.closed {
+            return;
         }
-        tokio::spawn(async move {
+        inner.serial += 1;
+        let start = inner.serial;
+        let Some(slot) = inner.slots.get_mut(&id).filter(|s| s.serial == serial) else {
+            return;
+        };
+        // It takes the lock first: `starting` is set by then.
+        let task = tokio::spawn(async move {
             let Some(me) = me.upgrade() else { return };
-            me.run_slot(id, serial).await;
+            me.run_slot(id, serial, start).await;
+        });
+        slot.starting = Some(Starting {
+            id: start,
+            version: Version::of(&slot.entry),
+            task: task.abort_handle(),
         });
     }
 
-    /// Gets the component (from the cache, or the Gasho server), checks it, and runs it until it ends.
-    async fn run_slot(self: &Arc<Self>, id: String, serial: u64) {
-        let Some(entry) = self.entry_of(&id, serial) else {
+    /// Gets the component (from the cache, or the Gasho server), checks it, and runs it until it ends. The version before
+    /// it takes the calls until it is ready.
+    async fn run_slot(self: &Arc<Self>, id: String, serial: u64, start: u64) {
+        let Some(entry) = self.entry_of(&id, serial, start) else {
             return;
         };
         let (Some(version), Some(c)) = (Version::of(&entry), daemon_component(&entry)) else {
-            return self.fail(&id, serial, None, NO_COMPONENT, false);
+            return self.fail(&id, serial, start, NO_COMPONENT, false);
         };
         let bytes = match self.component_bytes(&id, &version.sha256, c.size.0).await {
             Ok(b) => b,
-            Err((e, retry)) => return self.fail(&id, serial, Some(version), &e, retry),
+            Err((e, retry)) => return self.fail(&id, serial, start, &e, retry),
         };
         let started = self.instantiate(&entry, &version, bytes).await;
         let (part, run) = match started {
             Ok(s) => s,
-            Err(e) => return self.fail(&id, serial, Some(version), &e, false),
+            Err(e) => return self.fail(&id, serial, start, &e, false),
         };
         let part = Arc::new(part);
-        {
+        let before = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner
                 .slots
                 .get_mut(&id)
-                .filter(|s| s.serial == serial && s.starting.as_ref() == Some(&version))
+                .filter(|s| s.serial == serial && s.is_start(start))
             else {
                 drop(inner);
-                tokio::spawn(async move { Self::stop_part(&part).await });
+                tokio::spawn(async move { Self::stop_part(&part, false).await });
                 return;
             };
             slot.starting = None;
             // What `update` changed while it was starting is only in the slot: told in the same lock, so that none is
             // missed.
             Self::tell(&part, &entry, &slot.entry);
-            slot.part = Some(part.clone());
+            for w in slot.waiting.drain(..) {
+                w.give(&part);
+            }
             slot.failed = None;
-        }
+            slot.part.replace(part.clone())
+        };
         let sha = &version.sha256;
         log!("plugin {id}: its component {} runs", &sha[..12.min(sha.len())]);
         (self.opts.changed)();
+        if let Some(b) = before {
+            if b.version.sha256 == *sha {
+                // plugin.status is the same: the Gasho server does not know that the views are gone.
+                let views: Vec<String> = b.ctx.views.lock().unwrap().keys().cloned().collect();
+                for instance in views {
+                    (self.opts.send)(DaemonToHub::PluginViewInvalidate {
+                        instance,
+                        plugin: id.clone(),
+                    });
+                }
+            }
+            tokio::spawn(async move { Self::stop_part(&b, true).await });
+        }
         let why = run.await.unwrap_or_else(|e| e.to_string());
         self.ended(&id, serial, &part, why);
     }
 
-    fn entry_of(&self, id: &str, serial: u64) -> Option<DaemonPluginEntry> {
+    fn entry_of(&self, id: &str, serial: u64, start: u64) -> Option<DaemonPluginEntry> {
         let inner = self.inner.lock().unwrap();
         inner
             .slots
             .get(id)
-            .filter(|s| s.serial == serial)
+            .filter(|s| s.serial == serial && s.is_start(start))
             .map(|s| s.entry.clone())
     }
 
@@ -628,6 +728,7 @@ impl WasmPlugins {
             permissions: version.permissions.clone(),
             commands: version.commands.clone(),
             groups: Groups::new(),
+            views: Arc::default(),
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
             send: self.opts.send.clone(),
@@ -664,6 +765,7 @@ impl WasmPlugins {
             call,
             watch,
             groups: ctx.groups.clone(),
+            views: ctx.views.clone(),
             exceeded,
         };
         let run: BoxFuture<'static, Result<String, String>> = Box::pin(async move {
@@ -693,20 +795,21 @@ impl WasmPlugins {
         ))
     }
 
-    fn fail(&self, id: &str, serial: u64, version: Option<Version>, error: &str, retry: bool) {
-        log!("plugin {id}: its component does not run: {error}");
+    fn fail(&self, id: &str, serial: u64, start: u64, error: &str, retry: bool) {
         {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
                 return;
             };
-            if slot.starting != version {
-                // Replaced while it was starting: the one that took its place goes on.
+            // Replaced while it was starting: the one that took its place goes on.
+            let Some(s) = slot.starting.take_if(|s| s.id == start) else {
                 return;
-            }
-            slot.starting = None;
-            slot.failed = Some((version, error.into(), retry));
+            };
+            // A part that runs goes on, and nothing waits then.
+            slot.failed = Some((s.version, error.into(), retry));
+            slot.refuse_waiting(error);
         }
+        log!("plugin {id}: its component does not run: {error}");
         if retry {
             self.restart_later(id, serial);
         }
@@ -724,7 +827,14 @@ impl WasmPlugins {
                 // Stopped (or replaced): nothing failed.
                 return;
             }
+            let wanted = slot.runs_wanted();
             slot.part = None;
+            if !wanted {
+                // Another version is made ready, or could not be: that one is started, not this.
+                log!("plugin {id}: the component before stopped: {why}");
+                drop(inner);
+                return (self.opts.changed)();
+            }
             let now = Instant::now();
             slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             slot.crashes.push(now);
@@ -760,11 +870,14 @@ impl WasmPlugins {
                 let Some(slot) = inner.slots.get_mut(&id).filter(|s| s.serial == serial) else {
                     return;
                 };
-                if !slot.entry.run || slot.part.is_some() {
+                if !slot.entry.run || slot.starting.is_some() || slot.runs_wanted() {
                     return;
                 }
                 slot.restart = None;
-                slot.failed = None;
+                // While the version before runs, this one has failed until it runs.
+                if slot.part.is_none() {
+                    slot.failed = None;
+                }
             }
             me.start(id, serial);
         }));
@@ -789,11 +902,14 @@ impl WasmPlugins {
                     return st;
                 }
                 if let Some(p) = &s.part {
-                    st.state = DaemonPluginStatusState::Running;
                     st.sha256 = Some(p.version.sha256.clone());
-                } else if let Some((_, error, _)) = &s.failed {
+                }
+                // A new version that failed is said also while the one before runs.
+                if let Some((_, error, _)) = &s.failed {
                     st.state = DaemonPluginStatusState::Failed;
                     st.error = Some(error.clone());
+                } else if s.part.is_some() {
+                    st.state = DaemonPluginStatusState::Running;
                 } else {
                     st.state = DaemonPluginStatusState::Stopped;
                 }
@@ -806,19 +922,40 @@ impl WasmPlugins {
         self.inner.lock().unwrap().slots.contains_key(plugin)
     }
 
-    fn part(&self, plugin: &str) -> Result<Arc<Part>, Fail> {
-        let inner = self.inner.lock().unwrap();
-        let slot = inner
-            .slots
-            .get(plugin)
-            .filter(|s| s.entry.run)
-            .ok_or_else(|| Fail::user(NOT_RUNNING))?;
-        if let Some(p) = &slot.part {
-            return Ok(p.clone());
+    /// Asks the plugin's part, once it is ready: its answer, or why there is none, within `wait` in all.
+    async fn ask<T>(&self, plugin: &str, make: impl FnOnce(Reply<T>) -> Req, wait: Duration) -> Result<T, Fail> {
+        let until = tokio::time::Instant::now() + wait;
+        let (reply, answer) = oneshot::channel();
+        let (tx, part) = oneshot::channel();
+        self.hand(
+            plugin,
+            Waiting {
+                req: make(reply),
+                part: Some(tx),
+            },
+        );
+        match tokio::time::timeout_at(until, part).await {
+            Ok(Ok(part)) => part?.answer(answer, until).await,
+            Ok(Err(_)) => Err(Fail::user(NOT_RUNNING)),
+            Err(_) => Err(Fail::user(NO_ANSWER)),
         }
-        Err(Fail::user(
-            slot.failed.as_ref().map_or(NOT_RUNNING.to_string(), |f| f.1.clone()),
-        ))
+    }
+
+    /// Gives what is asked to the plugin's part, or keeps it until one is ready.
+    fn hand(&self, plugin: &str, w: Waiting) {
+        let mut inner = self.inner.lock().unwrap();
+        let closed = inner.closed;
+        let Some(slot) = inner.slots.get_mut(plugin).filter(|s| s.entry.run && !closed) else {
+            return w.refuse(Fail::user(NOT_RUNNING));
+        };
+        if let Some(p) = &slot.part {
+            return w.give(p);
+        }
+        if let Some((_, error, _)) = slot.failed.as_ref().filter(|_| slot.starting.is_none()) {
+            return w.refuse(Fail::user(error));
+        }
+        slot.waiting.retain(|w| !w.given_up());
+        slot.waiting.push(w);
     }
 
     /// A call of a method (plugin.request: methods.call).
@@ -833,7 +970,6 @@ impl WasmPlugins {
         write: bool,
         caller: &str,
     ) -> Result<Option<Value>, Fail> {
-        let part = self.part(plugin)?;
         let context = CallContext {
             kind: if write { "write" } else { "read" }.into(),
             caller: caller.into(),
@@ -841,8 +977,9 @@ impl WasmPlugins {
             session,
         };
         let params = params.unwrap_or(Value::Null).to_string();
-        let r = part
+        let r = self
             .ask(
+                plugin,
                 |reply| Req::Call {
                     method,
                     params,
@@ -869,36 +1006,38 @@ impl WasmPlugins {
 
     /// What the parts say of a session that ended a turn: the first answer, in the order of the plugins.
     pub async fn session_stop(&self, session: Session) -> Option<PluginStopNotification> {
-        let parts: Vec<(String, Arc<Part>)> = {
+        let until = tokio::time::Instant::now() + SESSION_STOP;
+        // One being made ready is not waited for, as with daemon.js.
+        let asked: Vec<_> = {
             let inner = self.inner.lock().unwrap();
             inner
                 .slots
                 .values()
-                .filter_map(|s| Some((s.entry.id.clone(), s.part.clone().filter(|p| p.version.hears_stop)?)))
+                .filter_map(|s| {
+                    let p = s.part.clone().filter(|p| p.version.hears_stop)?;
+                    let (reply, answer) = oneshot::channel();
+                    let session = session.clone();
+                    let _ = p.tx.send(Req::SessionStopped { session, reply });
+                    Some((s.entry.id.clone(), p, answer))
+                })
                 .collect()
         };
-        let answers = futures_util::future::join_all(parts.into_iter().map(|(id, p)| {
-            let session = session.clone();
-            async move {
-                match p
-                    .ask(|reply| Req::SessionStopped { session, reply }, SESSION_STOP)
-                    .await
-                {
-                    Ok(Some((title, body))) => {
-                        let title = title.trim();
-                        (!title.is_empty()).then(|| PluginStopNotification {
-                            body: body
-                                .map(|b| js_slice(b.trim(), STOP_BODY_MAX))
-                                .filter(|b| !b.is_empty()),
-                            plugin: id.clone(),
-                            title: js_slice(title, STOP_TITLE_MAX),
-                        })
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        log!("plugin {id}: session-stopped failed: {}", e.error);
-                        None
-                    }
+        let answers = futures_util::future::join_all(asked.into_iter().map(|(id, p, answer)| async move {
+            match p.answer(answer, until).await {
+                Ok(Some((title, body))) => {
+                    let title = title.trim();
+                    (!title.is_empty()).then(|| PluginStopNotification {
+                        body: body
+                            .map(|b| js_slice(b.trim(), STOP_BODY_MAX))
+                            .filter(|b| !b.is_empty()),
+                        plugin: id.clone(),
+                        title: js_slice(title, STOP_TITLE_MAX),
+                    })
+                }
+                Ok(None) => None,
+                Err(e) => {
+                    log!("plugin {id}: session-stopped failed: {}", e.error);
+                    None
                 }
             }
         }))
@@ -923,9 +1062,9 @@ impl WasmPlugins {
 
     /// plugin.view.render: the view's tree, checked, as JSON.
     pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Value, String> {
-        let part = self.part(plugin).map_err(|f| f.error)?;
-        let tree = part
+        let tree = self
             .ask(
+                plugin,
                 |reply| Req::Render {
                     instance,
                     view: Box::new(view),
@@ -946,9 +1085,9 @@ impl WasmPlugins {
         session: Option<Session>,
         worktree: Option<Worktree>,
     ) -> Result<Value, String> {
-        let part = self.part(plugin).map_err(|f| f.error)?;
-        let tree = part
+        let tree = self
             .ask(
+                plugin,
                 |reply| Req::Contributions {
                     place,
                     session,
@@ -970,9 +1109,9 @@ impl WasmPlugins {
         place: Option<String>,
         event: &Value,
     ) -> Result<Vec<Value>, String> {
-        let part = self.part(plugin).map_err(|f| f.error)?;
         let event = tree::event_from_json(event)?;
-        part.ask(
+        self.ask(
+            plugin,
             |reply| Req::Event {
                 instance,
                 place,
@@ -987,9 +1126,13 @@ impl WasmPlugins {
 
     /// plugin.view.close.
     pub fn close(&self, plugin: &str, instance: String) {
-        if let Ok(p) = self.part(plugin) {
-            let _ = p.tx.send(Req::Close { instance });
-        }
+        self.hand(
+            plugin,
+            Waiting {
+                req: Req::Close { instance },
+                part: None,
+            },
+        );
     }
 
     /// A plugin.shared.set to send: its requestId, and the answer (an error, or none).
@@ -1052,7 +1195,7 @@ impl WasmPlugins {
             inner.closed = true;
             inner.slots.values_mut().filter_map(Self::halt).collect()
         };
-        futures_util::future::join_all(parts.iter().map(|p| Self::stop_part(p))).await;
+        futures_util::future::join_all(parts.iter().map(|p| Self::stop_part(p, false))).await;
     }
 }
 
@@ -1110,6 +1253,7 @@ struct Serve {
     call: CallFn,
     watch: Watch,
     groups: Groups,
+    views: Arc<Views>,
     exceeded: Arc<AtomicBool>,
 }
 
@@ -1152,31 +1296,57 @@ impl Serve {
                             }
                         }
                     }
-                    let views = &Views::default();
-                    let mut tasks: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
+                    let views = &*me.views;
+                    let mut calls: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
                         FuturesUnordered::new();
-                    tasks.push(Box::pin(async move {
+                    let mut run = std::pin::pin!(async {
                         match lifecycle.call_run(a).await? {
                             Ok(()) => {}
                             Err(e) => log!("plugin: run failed: {}", Fail::of(e).error),
                         }
-                        Ok(())
-                    }));
-                    loop {
+                        Ok::<_, wasmtime::Error>(())
+                    });
+                    let mut runs = true;
+                    let (drain, mut done) = loop {
                         tokio::select! {
                             req = rx.recv() => match req {
-                                None => return Ok(STOPPED.into()),
-                                Some(Req::Stop { done }) => {
-                                    let _g = me.watch.begin(STOP);
-                                    let _ = tokio::time::timeout(STOP, lifecycle.call_stop(a)).await;
-                                    let _ = done.send(());
-                                    return Ok(STOPPED.into());
-                                }
-                                Some(req) => tasks.push(Box::pin(me.handle(a, views, req))),
+                                // Given up before it took a call.
+                                None => break (false, None),
+                                Some(Req::Stop { drain, done }) => break (drain, Some(done)),
+                                Some(req) => calls.push(Box::pin(me.handle(a, views, req))),
                             },
-                            Some(r) = tasks.next(), if !tasks.is_empty() => r?,
+                            r = &mut run, if runs => {
+                                runs = false;
+                                r?;
+                            }
+                            Some(r) = calls.next() => r?,
+                        }
+                    };
+                    // `stop` ends `run`. The calls go on meanwhile and, with `drain`, after: a call cannot be ended but
+                    // with the store.
+                    let until = tokio::time::Instant::now() + DRAIN;
+                    let mut stop = std::pin::pin!(async {
+                        let _g = me.watch.begin(STOP);
+                        let _ = tokio::time::timeout(STOP, lifecycle.call_stop(a)).await;
+                    });
+                    let mut stops = true;
+                    while stops || (drain && !calls.is_empty()) {
+                        tokio::select! {
+                            () = &mut stop, if stops => {
+                                stops = false;
+                                if let Some(done) = done.take() {
+                                    let _ = done.send(());
+                                }
+                            }
+                            r = &mut run, if runs => {
+                                runs = false;
+                                r?;
+                            }
+                            Some(r) = calls.next() => r?,
+                            () = tokio::time::sleep_until(until), if !stops => break,
                         }
                     }
+                    Ok(STOPPED.into())
                 },
             )
             .await;
