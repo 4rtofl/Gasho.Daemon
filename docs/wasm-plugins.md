@@ -29,13 +29,67 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 | interface | gasho-daemon がすること |
 | --- | --- |
 | `host` | id、版（component の SHA-256）、API（`2.0`）、machine、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
-| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける） |
-| `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd は data-dir（既定）、セッションのフォルダー、Gasho が示すフォルダーの中だけ |
+| `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` は、kind が write のメソッドの呼び出しの中だけ（wasmtime の task group で見分ける）。通すのは「[github が通す引数](#github-が通す引数)」のものだけ |
+| `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd・env・プログラムの探し方は「[process の決まり](#process-の決まり)」 |
 | `sessions` | 画面に送るのと同じセッションの一覧。`send-input`・`launch`・`resume`・`wake`・`remove` は、画面のコマンドと同じ道で動かす（権限 `session.input`・`session.launch`・`session.remove`） |
 | `worktrees` | 登録したリポジトリの worktree と、セッションの worktree。`remove` は画面のコマンドと同じ（権限 `worktree.remove`） |
 | `shared` | `get` は `DaemonPluginEntry.shared`、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
 | `hub` | `call` は `plugin.hub.call` を Gasho サーバーに送り、`plugin.hub.result` を待つ（130 秒）。Gasho サーバーが `hub.features` で `plugin.hub` を言わないあいだは、「hub part がありません」の誤りで返す。hub part は gasho-plugin-host が動かす（[plugin-host.md](plugin-host.md)） |
 | `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を Gasho サーバーに送る |
+
+### github が通す引数
+
+gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_args.rs` の一覧と比べます（4rtofl/Gasho.Epic#1338）。一覧に無い副コマンド・オプションと、読めない形は断り、gh を起動せずに、どの引数がなぜだめかを書いた誤り（`exec-error` の `for-person` が true）を返します。1.x の `ctx.github` は変わりません。
+
+`github.read`：
+
+| 副コマンド | オプション |
+| --- | --- |
+| `issue list` | `--repo` `--json` `--jq` `--limit` `--state` `--label` `--author` `--app` `--assignee` `--mention` `--milestone` `--search` |
+| `pr list` | `--repo` `--json` `--jq` `--limit` `--state` `--base` `--head` `--label` `--author` `--app` `--assignee` `--search` `--draft` |
+| `issue view <番号>`・`pr view <番号>` | `--repo` `--json` `--jq` `--comments` |
+| `pr checks <番号>` | `--repo` `--json` `--jq` `--required` |
+| `run list` | `--repo` `--json` `--jq` `--limit` `--workflow` `--branch` `--user` `--event` `--created` `--commit` `--status` `--all` |
+| `run view <ID>` | `--repo` `--json` `--jq` `--attempt` `--job` `--log` `--log-failed` `--verbose` `--exit-status` |
+| `workflow list` | `--repo` `--json` `--jq` `--limit` `--all` |
+| `label list` | `--repo` `--json` `--jq` `--limit` `--search` `--order` `--sort` |
+| `repo list <OWNER>` | `--json` `--jq` `--limit` `--visibility` `--source` `--fork` `--archived` `--no-archived` `--language` `--topic` |
+| `api <path>`（GET） | `--jq` `--allow-escape-sequences` |
+| `api graphql`（query だけ） | `-f`/`--raw-field` `-F`/`--field` `--jq` `--allow-escape-sequences` |
+
+`github.write`：
+
+| 副コマンド | オプション |
+| --- | --- |
+| `issue close <番号>` | `--repo` `--comment` `--reason` |
+| `pr close <番号>`・`issue reopen <番号>`・`pr reopen <番号>` | `--repo` `--comment` |
+| `issue edit <番号>`・`pr edit <番号>` | `--repo` `--title` `--body` `--body-file` `--add-assignee` `--remove-assignee` `--add-label` `--remove-label` `--add-project` `--remove-project` `--milestone` `--remove-milestone`。`pr edit` は `--base` `--add-reviewer` `--remove-reviewer` も |
+| `issue lock <番号>`・`pr lock <番号>` | `--repo` `--reason` |
+| `issue unlock <番号>`・`pr unlock <番号>`・`issue pin <番号>`・`issue unpin <番号>` | `--repo` |
+| `issue transfer <番号> <OWNER/REPO>` | `--repo` |
+| `issue comment <番号>`・`pr comment <番号>` | `--repo` `--body` `--body-file` |
+| `pr merge <番号>` | `--repo` `--merge` `--squash` `--rebase` `--auto` `--disable-auto` `--delete-branch` `--match-head-commit` `--subject` `--body` `--body-file` |
+| `pr ready <番号>` | `--repo` `--undo` |
+| `pr update-branch <番号>` | `--repo` `--rebase` |
+| `run rerun <ID>` | `--repo` `--failed` `--job` |
+| `api --method <POST・PATCH・PUT・DELETE> <path>` | `-f`/`--raw-field` `-F`/`--field` `--jq` `--silent` `--allow-escape-sequences` |
+| `api graphql`（query と mutation） | 同じ（`--method` は使えない） |
+
+- オプションは、gh と同じ読み方をする（`--flag value`・`--flag=value`・1 文字のオプションの `-Fvalue`・`-F value`・`-F=value` と、値の無いものをつなげた形）。1 文字のオプションは、gh にあるものだけを、その副コマンドでの意味で読む
+- 副コマンドは、最初に、一覧のとおりに書く。別名（`pr ls`）、拡張、前に置いたオプション、`--` は断る
+- 行き先は github.com だけ。`--repo` は `OWNER/REPO`（`github.com/OWNER/REPO` もよい）で、一覧にある副コマンドでは必ず要る（無いと、gh は gasho-daemon の作業フォルダーのリポジトリを見る）。番号と ID は数字だけで、URL とブランチの名前は断る
+- `api` の path は `repos/OWNER/REPO/…` の形。URL、`{owner}`・`:repo` などの置き換え、`..`、エンコードしていない記号は断る。`github.read` の `graphql` のほかでは、`-f`・`-F` を断る（gh が POST にする）
+- `graphql` は、`-f query=…` が 1 つ要る。文書を読んで操作を見分け（`gh_args/graphql.rs`）、`operationName` によらず、すべての操作を数える。subscription と、読めない文書は断る。変数の名前は英数字と `_` だけで、同じ名前は 2 回使えない
+- 値をファイルから読めるのは `github.write` の `--body-file` と `-F <名前>=@<ファイル>` だけ。data-dir の中の普通のファイル（絶対パス、symlink を通らない、1 MiB まで）を gasho-daemon が開いて写しを作り、gh には写しを渡して、終わったら消す。標準入力（`-`）は断る
+- `--jq` の中では `env`・`$ENV`（gasho-daemon の環境変数が読める）と `import`・`include` を断る。項目の名前や文字列が `env` のときも断る
+
+一覧を広げるときは、`gh_args.rs` の表、`gh_args/tests.rs`、この節と、Gasho.Plugins の `wit/host.wit`・README を直します。Gasho.Plugins の 1.x のプラグインが gh に渡している引数は、`gh_args/table.rs` に写してあり、すべて通ることを試験で確かめます。
+
+### process の決まり
+
+- プログラム：名前は、gasho-daemon の `PATH` の絶対パスの項目だけから探し、絶対パスで起動する。相対の項目は見ないので、`cwd` に同じ名前のファイルがあっても動かない。無ければ `not-found` の誤り。`GASHO_CLAUDE_BIN` などのパスは、そのまま使う（相対のパスは gasho-daemon の作業フォルダーから）
+- `env`：`GIT_OPTIONAL_LOCKS`・`LC_ALL`・`LANG`・`NO_COLOR` だけ。ほかの名前が 1 つでもあれば、起動せずに誤りを返す。gasho-daemon から引き継ぐ環境は変えない（CLI のログインに要る）
+- `cwd`：data-dir（既定）とその中、Gasho が示すフォルダーとその中、セッションのフォルダー。許すフォルダーと渡されたパスの両方の `..` と symlink を解いて比べ、解いたパスで起動する。相対のパスと、無いフォルダーは断る
 
 ## export
 
