@@ -1060,7 +1060,7 @@ async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_
     h.plugins.close("probe", "v1".into());
     assert_eq!(h.waiting("probe"), 4);
     h.gate.add_permits(1);
-    let (drawn, pressed, listed) = futures_util::join!(drawing, pressing, listing);
+    let (drawn, pressed, listed) = tokio::join!(drawing, pressing, listing);
     assert_eq!(drawn.unwrap()["nodes"][0]["part"]["val"]["text"], "instance v1");
     // The view may still be drawn for the first time.
     assert!(
