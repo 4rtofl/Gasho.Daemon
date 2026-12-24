@@ -12,8 +12,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use gasho_protocol::{DaemonToHub, MachineWire};
-use gasho_wasm_host::bindings::import::{github, host, hub, process, sessions, shared, types, ui_host, worktrees};
-use gasho_wasm_host::core::{Child, Core, InputOptions, LaunchOptions, Session, Worktree};
+use gasho_wasm_host::bindings::import::{
+    files, github, host, hub, process, sessions, shared, types, ui_host, worktrees,
+};
+use gasho_wasm_host::core::{
+    AskOptions, Asked, Child, Core, GithubImage, InputOptions, LaunchOptions, Message, Session, Worktree,
+};
 use gasho_wasm_host::groups::Groups;
 use gasho_wasm_host::streams;
 use gasho_wasm_host::wasmtime::component::{Access, Accessor, FutureReader, HasData, Linker, Resource, StreamReader};
@@ -23,7 +27,8 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use types::{ExecError, LogLevel, PluginError};
 
-use super::{PartHost, WasmPlugins};
+use super::attachments::Attachments;
+use super::{PartHost, WasmPlugins, ask, messages};
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 
@@ -37,6 +42,19 @@ pub const NO_HUB: &str = "このプラグインには、Gasho サーバーで動
 /// hub.call while the Gasho server has not said it relays it (hub.features "plugin.hub"): an older one, say.
 pub const NOT_RELAYED: &str =
     "この Gasho サーバーは、hub part への呼び出し（hub.call）を中継できません。gasho-hub を更新すると使えます。";
+/// The permissions plugin API 2.1 added: what a part misses without each is said in words (NO_PERMISSION otherwise).
+pub const GITHUB_READ: &str = "github.read";
+pub const GITHUB_WRITE: &str = "github.write";
+pub const FILES_READ: &str = "files.read";
+pub const SESSION_READ: &str = "session.read";
+pub const SESSION_ASK: &str = "session.ask";
+const PERMISSIONS: [(&str, &str); 5] = [
+    (GITHUB_READ, "GitHub を読む権限"),
+    (GITHUB_WRITE, "GitHub を変える権限"),
+    (FILES_READ, "リポジトリのファイルを読む権限"),
+    (SESSION_READ, "セッションの会話を読む権限"),
+    (SESSION_ASK, "セッションの写しに聞く権限"),
+];
 const NO_PERMISSION: &str = "gasho-plugin.json の permissions に、この操作の権限がありません：";
 const BAD_JSON: &str = "値が JSON ではありません。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
@@ -54,6 +72,8 @@ pub struct PartCtx {
     pub id: String,
     /// The version that runs: the component's SHA-256 (the Gasho server names a plugin's versions by it).
     pub version: String,
+    /// The plugin API it was built for (wasm.api).
+    pub api: String,
     pub machine: MachineWire,
     pub settings: Mutex<Map<String, Value>>,
     pub shared: Mutex<Map<String, Value>>,
@@ -65,17 +85,30 @@ pub struct PartCtx {
     pub groups: Groups,
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
+    pub attachments: Arc<Attachments>,
     pub send: Arc<dyn Fn(DaemonToHub) + Send + Sync>,
     pub plugins: Weak<WasmPlugins>,
 }
 
 impl PartCtx {
-    fn permitted(&self, p: &str) -> Result<(), PluginError> {
+    pub fn permitted(&self, p: &str) -> Result<(), PluginError> {
         if self.permissions.iter().any(|x| x == p) {
-            Ok(())
-        } else {
-            Err(PluginError::User(format!("{NO_PERMISSION}{p}")))
+            return Ok(());
         }
+        Err(PluginError::User(
+            match PERMISSIONS.iter().find(|(name, _)| *name == p) {
+                Some((name, what)) => format!("このプラグインには、{what}（{name}）がありません。"),
+                None => format!("{NO_PERMISSION}{p}"),
+            },
+        ))
+    }
+
+    /// As `permitted`, for github. A part built for plugin API 2.0, which knew no such permission, uses gh without it.
+    fn github_permitted(&self, p: &str) -> Result<(), ExecError> {
+        if !gasho_wasm_host::since(&self.api, "2.1") {
+            return Ok(());
+        }
+        self.permitted(p).map_err(no_permission)
     }
 
     /// Whether `command` is one of wasm.commands: a name without "/", looked for on PATH (or as gasho-daemon finds
@@ -121,6 +154,7 @@ pub fn linker(engine: &wasmtime::Engine) -> Result<Linker<PartState>> {
     }
     host::add_to_linker::<PartState, PartData>(&mut l, get)?;
     github::add_to_linker::<PartState, PartData>(&mut l, get)?;
+    files::add_to_linker::<PartState, PartData>(&mut l, get)?;
     process::add_to_linker::<PartState, PartData>(&mut l, get)?;
     // sessions.conversation is @unstable(feature = conversation): not linked, a component that imports it does not run.
     sessions::add_to_linker::<PartState, PartData>(&mut l, &sessions::LinkOptions::default(), get)?;
@@ -131,7 +165,7 @@ pub fn linker(engine: &wasmtime::Engine) -> Result<Linker<PartState>> {
     Ok(l)
 }
 
-fn ctx_of<T>(accessor: &Accessor<T, PartData>) -> Arc<PartCtx> {
+pub fn ctx_of<T>(accessor: &Accessor<T, PartData>) -> Arc<PartCtx> {
     accessor.with(|mut a| a.get().ctx.clone())
 }
 
@@ -145,6 +179,11 @@ fn exec_error(message: impl Into<String>, for_person: bool) -> ExecError {
         stderr: String::new(),
         for_person,
     }
+}
+
+fn no_permission(e: PluginError) -> ExecError {
+    let (PluginError::User(e) | PluginError::Internal(e)) = e;
+    exec_error(e, true)
 }
 
 fn gh_error(e: crate::github::ExecError) -> ExecError {
@@ -206,6 +245,19 @@ impl host::Host for PartState {
 
 impl github::Host for PartState {}
 
+impl github::HostAttachment for PartState {
+    fn media_type(&mut self, a: Resource<GithubImage>) -> Result<String> {
+        Ok(self.core.table.get(&a)?.media_type.clone())
+    }
+    fn data(&mut self, a: Resource<GithubImage>) -> Result<Vec<u8>> {
+        Ok(self.core.table.get(&a)?.data.to_vec())
+    }
+    fn drop(&mut self, a: Resource<GithubImage>) -> Result<()> {
+        self.core.table.delete(a)?;
+        Ok(())
+    }
+}
+
 impl<T: Send + 'static> github::HostWithStore<T> for PartData {
     fn read(
         accessor: &Accessor<T, Self>,
@@ -214,6 +266,9 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
         let ctx = ctx_of(accessor);
         async move {
+            if let Err(e) = ctx.github_permitted(GITHUB_READ) {
+                return Ok(Err(e));
+            }
             let ask = GitHubAsk {
                 args,
                 repo: options.repo,
@@ -240,6 +295,9 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
         let ctx = ctx_of(accessor);
         let may_write = ctx.groups.may_write();
         async move {
+            if let Err(e) = ctx.github_permitted(GITHUB_WRITE) {
+                return Ok(Err(e));
+            }
             if !may_write {
                 return Ok(Err(exec_error(READ_ONLY, true)));
             }
@@ -258,6 +316,22 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
                 Err(e) => Err(gh_error(e)),
             })
         }
+    }
+
+    async fn read_attachment(
+        accessor: &Accessor<T, Self>,
+        url: String,
+    ) -> Result<Result<Option<Resource<GithubImage>>, ExecError>> {
+        let ctx = ctx_of(accessor);
+        // Whatever plugin API it says: 2.0 has no such import.
+        if let Err(e) = ctx.permitted(GITHUB_READ) {
+            return Ok(Err(no_permission(e)));
+        }
+        Ok(match ctx.attachments.read(&url).await {
+            Ok(Some(image)) => Ok(Some(accessor.with(|mut a| a.get().core.table.push(image))?)),
+            Ok(None) => Ok(None),
+            Err(e) => Err(exec_error(e, true)),
+        })
     }
 }
 
@@ -549,6 +623,23 @@ impl sessions::Host for PartState {
             }),
         })
     }
+
+    fn can_ask_copy(&mut self, id: String) -> Result<Result<(), String>> {
+        Ok(ask::can_ask(&self.ctx, &id))
+    }
+
+    fn ask_copy(
+        &mut self,
+        id: String,
+        prompt: String,
+        options: Resource<AskOptions>,
+    ) -> Result<Result<Resource<Asked>, PluginError>> {
+        let options = self.core.table.delete(options)?;
+        Ok(match ask::ask(&self.ctx, &id, prompt, options) {
+            Ok(asked) => Ok(self.core.table.push(asked)?),
+            Err(e) => Err(e),
+        })
+    }
 }
 
 impl sessions::HostInputOptions for PartState {
@@ -651,6 +742,23 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
         Ok(Err(PluginError::Internal(
             "sessions.conversation はまだありません。".into(),
         )))
+    }
+
+    async fn messages(
+        accessor: &Accessor<T, Self>,
+        id: String,
+        max: u32,
+    ) -> Result<Result<Vec<Resource<Message>>, PluginError>> {
+        let ctx = ctx_of(accessor);
+        let said = match messages::messages(&ctx, &id, max).await {
+            Ok(said) => said,
+            Err(e) => return Ok(Err(e)),
+        };
+        accessor.with(|mut a| {
+            let table = &mut a.get().core.table;
+            let said: Result<_> = said.into_iter().map(|m| Ok(table.push(m)?)).collect();
+            Ok(Ok(said?))
+        })
     }
 
     fn send_input(

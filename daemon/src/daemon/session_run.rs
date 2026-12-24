@@ -11,8 +11,8 @@ use super::Daemon;
 use crate::accounts::Agent;
 use crate::managed::own_clean_env;
 use crate::plugin_runs::RunSpec;
+use crate::wasm_plugins::NO_SESSION;
 
-const NO_SESSION: &str = "このセッションは見つかりません。";
 const NOT_THIS_AGENT: &str = "このエージェントのセッションでは、プラグインからエージェントを動かせません。";
 
 impl Daemon {

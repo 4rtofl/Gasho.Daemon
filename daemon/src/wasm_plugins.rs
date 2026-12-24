@@ -11,7 +11,11 @@
 // traps (past a limit, or a bug of its own) is failed with why, and started again later, as daemon.js is; the others go
 // on. Calls come as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
 // (hooks.session-stopped), and as the views' messages (plugin.view.*: ui).
+mod ask;
+mod attachments;
+mod files;
 mod imports;
+pub(crate) mod messages;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,7 +34,7 @@ use gasho_wasm_host::bindings::DaemonPlugin;
 use gasho_wasm_host::bindings::import::parts::{Tree, UiEvent};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
-use gasho_wasm_host::core::{AppInfo, CallContext, Core, Screen, Session, ViewContext, Worktree};
+use gasho_wasm_host::core::{AppInfo, AskOptions, CallContext, Core, Message, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::groups::Groups;
 use gasho_wasm_host::tree;
@@ -39,10 +43,11 @@ use gasho_wasm_host::wasmtime::{self, Store};
 use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use tokio::sync::{OnceCell, mpsc, oneshot};
+use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 
 use crate::github::GitHubProxy;
 use crate::log;
+pub use attachments::Attachments;
 #[cfg(test)]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
 use imports::{PartCtx, PartState};
@@ -67,6 +72,7 @@ const STOP_BODY_MAX: usize = 300;
 pub const NO_COMPONENT: &str = "このプラグインには、working server で動く component（daemon）がありません。";
 pub const NOT_RUNNING: &str = "このプラグインは、この working server で動いていません。";
 pub const NO_VIEW: &str = "この view はありません。開き直してください。";
+pub const NO_SESSION: &str = "このセッションは見つかりません。";
 pub const STOPPED: &str = "プラグインが止まりました。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
@@ -92,6 +98,26 @@ pub trait PartHost: Send + Sync + 'static {
     fn program(&self, name: &str) -> String;
     /// Runs a command of the screens (a HubToDaemon as JSON, without its requestId) as they run it.
     fn command(&self, m: Value) -> BoxFuture<'static, CommandResult>;
+    /// The end of what the person and the agent said in a session, whole, the oldest first (messages.rs): `max`
+    /// messages, or more; none before its first. Why it cannot be read, for the person.
+    fn messages(&self, _id: &str, _max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
+        Box::pin(async { Err(NO_SESSION.into()) })
+    }
+    /// Whether a copy of the session can be asked, or why not, for the person.
+    fn can_ask_copy(&self, _id: &str) -> Result<(), String> {
+        Err(NO_SESSION.into())
+    }
+    /// Asks a copy of the session, and gives its answer. Stopped once `stop` is true or its sender is gone; ends once
+    /// what the copy left is removed.
+    fn ask_copy(
+        &self,
+        _id: &str,
+        _prompt: String,
+        _options: AskOptions,
+        _stop: watch::Receiver<bool>,
+    ) -> BoxFuture<'static, Result<String, PluginError>> {
+        Box::pin(async { Err(PluginError::User(NO_SESSION.into())) })
+    }
 }
 
 /// Gets a component from the Gasho server: (plugin, sha256) -> its bytes.
@@ -107,6 +133,8 @@ pub struct WasmOptions {
     pub fetch: Fetch,
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
+    /// The images attached on GitHub, read with that gh's token.
+    pub attachments: Arc<Attachments>,
     /// What runs changed: plugins.rs tells the Gasho server (plugin.status).
     pub changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -187,6 +215,8 @@ enum Req {
 #[derive(Clone, Debug, PartialEq)]
 struct Version {
     sha256: String,
+    /// wasm.api.
+    api: String,
     /// gasho-plugin.json `permissions` and wasm.permissions.
     permissions: Vec<String>,
     /// wasm.commands.
@@ -200,6 +230,7 @@ impl Version {
         let wasm = entry.wasm.as_ref()?;
         Some(Version {
             sha256: daemon_component(entry)?.sha256.clone(),
+            api: wasm.api.clone(),
             permissions: wasm
                 .permissions
                 .iter()
@@ -621,6 +652,7 @@ impl WasmPlugins {
         let ctx = Arc::new(PartCtx {
             id: entry.id.clone(),
             version: version.sha256.clone(),
+            api: version.api.clone(),
             machine: self.opts.machine.clone(),
             settings: Mutex::new(entry.settings.clone()),
             shared: Mutex::new(entry.shared.clone()),
@@ -630,6 +662,7 @@ impl WasmPlugins {
             groups: Groups::new(),
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
+            attachments: self.opts.attachments.clone(),
             send: self.opts.send.clone(),
             plugins: self.me.clone(),
         });
@@ -1081,7 +1114,7 @@ type CallFn = TypedFunc<(String, String, Resource<CallContext>), (Result<String,
 /// methods.call, called directly: its task group is marked when the method may write (groups.rs).
 fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::Instance) -> Result<CallFn, String> {
     let iface = instance
-        .get_export_index(&mut *store, None, "gasho:plugin/methods@2.0.0")
+        .get_export_index(&mut *store, None, "gasho:plugin/methods@2.1.0")
         .ok_or("component に gasho:plugin/methods がありません。")?;
     let f = instance
         .get_export_index(&mut *store, Some(&iface), "call")
@@ -1455,6 +1488,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
     let before = max_rss();
     let r = rt.block_on(async {
         let bytes = Arc::new(bytes);
+        let github = Arc::new(GitHubProxy::new("gh".into()));
         let plugins = WasmPlugins::new(WasmOptions {
             cache_dir: dir.join("cache"),
             data_dir: dir.join("data"),
@@ -1468,7 +1502,8 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
                 Box::pin(async move { Ok(bytes.to_vec()) })
             }),
             host: Arc::new(CheckHost),
-            github: Arc::new(GitHubProxy::new("gh".into())),
+            attachments: Attachments::new(github.clone()),
+            github,
             changed: Arc::new(|| {}),
         });
         let entry = |n: usize| DaemonPluginEntry {

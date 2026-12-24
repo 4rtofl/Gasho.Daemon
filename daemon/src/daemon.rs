@@ -22,6 +22,7 @@ pub(crate) mod conversation;
 pub(crate) mod pins;
 mod reactions;
 mod reads;
+mod said;
 pub(crate) mod scheduled;
 pub(crate) mod screen;
 mod session_run;
@@ -1965,6 +1966,7 @@ fn plugin_parts(
             machine: cfg.machine_id.clone(),
         }),
         github: github.clone(),
+        attachments: crate::wasm_plugins::Attachments::new(github.clone()),
         changed: {
             let runner = runner.clone();
             Arc::new(move || {

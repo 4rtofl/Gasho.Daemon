@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, PluginTree};
-use gasho_wasm_host::core::{Session, Worktree};
+use gasho_wasm_host::core::{Message, Session, Worktree};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
@@ -157,6 +157,11 @@ impl PartHost for DaemonParts {
                 _ => failed(NO_ANSWER),
             }
         })
+    }
+
+    fn messages(&self, id: &str, max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
+        let (d, id) = (self.daemon(), id.to_string());
+        Box::pin(async move { d.ok_or(NO_ANSWER)?.said_in(&id, max).await })
     }
 }
 
