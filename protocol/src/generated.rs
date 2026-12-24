@@ -14322,10 +14322,22 @@ impl ::std::convert::From<&PluginGroup> for PluginGroup {
 ///    "id": {
 ///      "type": "string"
 ///    },
+///    "launch": {
+///      "description": "In the sidebar's lists: the worktree whose folder the \"＋\" of the heading starts a session in. No \"＋\" without it, nor where the app does not know the worktree or its working server cannot start a session.",
+///      "$ref": "#/definitions/PluginWorktreeRef"
+///    },
 ///    "onDrop": {
 ///      "type": "string"
 ///    },
+///    "subtitle": {
+///      "description": "Dimmer, after the title.",
+///      "type": "string"
+///    },
 ///    "title": {
+///      "type": "string"
+///    },
+///    "tooltip": {
+///      "description": "Shown when the heading is pointed at.",
 ///      "type": "string"
 ///    }
 ///  },
@@ -14341,9 +14353,18 @@ pub struct PluginGroup2 {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub icon: ::std::option::Option<PluginIcon>,
     pub id: ::std::string::String,
+    ///In the sidebar's lists: the worktree whose folder the "＋" of the heading starts a session in. No "＋" without it, nor where the app does not know the worktree or its working server cannot start a session.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub launch: ::std::option::Option<PluginWorktreeRef>,
     #[serde(rename = "onDrop", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub on_drop: ::std::option::Option<::std::string::String>,
+    ///Dimmer, after the title.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtitle: ::std::option::Option<::std::string::String>,
     pub title: ::std::string::String,
+    ///Shown when the heading is pointed at.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
 }
 impl ::std::convert::From<&PluginGroup2> for PluginGroup2 {
     fn from(value: &PluginGroup2) -> Self {

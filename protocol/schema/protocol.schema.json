@@ -7405,10 +7405,22 @@
         "id": {
           "type": "string"
         },
+        "launch": {
+          "$ref": "#/definitions/PluginWorktreeRef",
+          "description": "In the sidebar's lists: the worktree whose folder the \"＋\" of the heading starts a session in. No \"＋\" without it, nor where the app does not know the worktree or its working server cannot start a session."
+        },
         "onDrop": {
           "type": "string"
         },
+        "subtitle": {
+          "description": "Dimmer, after the title.",
+          "type": "string"
+        },
         "title": {
+          "type": "string"
+        },
+        "tooltip": {
+          "description": "Shown when the heading is pointed at.",
           "type": "string"
         }
       },
