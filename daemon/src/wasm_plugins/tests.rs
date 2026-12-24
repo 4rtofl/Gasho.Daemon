@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gasho_protocol::{
-    CommandResult, DaemonPluginEntry, DaemonPluginStatusState, DaemonPluginWasm, DaemonToHub, MachineWire,
-    PluginComponent, PluginPartKind,
+    CommandResult, DaemonPluginEntry, DaemonPluginStatusState, DaemonPluginWasm, DaemonToHub, PluginComponent,
+    PluginPartKind,
 };
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, Session, ViewContext};
@@ -236,7 +236,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
     let plugins = WasmPlugins::new(WasmOptions {
         cache_dir: dir.path().join("cache"),
         data_dir: dir.path().join("data"),
-        machine: MachineWire {
+        machine: Machine {
             id: "m1".into(),
             name: "test".into(),
         },
@@ -1228,19 +1228,19 @@ fn daemon_js(id: &str) -> DaemonPluginEntry {
 fn runner(h: &H) -> (Arc<crate::plugins::PluginRunner>, mpsc::UnboundedReceiver<String>) {
     let (hub, out) = crate::hub_client::connected();
     let runner = crate::plugins::PluginRunner::new(crate::plugins::PluginOptions {
-        cache_dir: h.dir.path().join("js-cache"),
-        data_dir: h.dir.path().join("data"),
-        machine: MachineWire {
-            id: "m1".into(),
-            name: "test".into(),
-        },
         send: Arc::new(move |m| hub.send(m)),
-        session: Arc::new(|_| Box::pin(async { None })),
-        folders: Arc::new(Vec::new),
-        github: Arc::new(GitHubProxy::new(fake_gh(h.dir.path()))),
-        run: crate::plugin_host::testing::no_runs(),
+        // "s1" was started from Gasho.
+        session: Arc::new(|id| {
+            let session = matches!(id.as_str(), "s1" | "not-gashos").then(|| Session {
+                managed: id == "s1",
+                cwd: "/w".into(),
+                id,
+                ..Default::default()
+            });
+            Box::pin(async move { session })
+        }),
         enabled: true,
-        wasm: Some(h.plugins.clone()),
+        wasm: h.plugins.clone(),
     });
     (runner, out)
 }
@@ -1693,7 +1693,7 @@ async fn a_replaced_version_that_fails_late_leaves_the_new_one_running() {
 // ---- while a component is made ready (4rtofl/Gasho.Daemon#467) ----
 
 // 完了の条件 1: a call that comes while the component is made ready is answered once it is; one whose time is up before
-// says so as with daemon.js, and never runs.
+// says so, and never runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_waits_until_the_part_is_ready_for_as_long_as_it_may_take() {
     let Some(bytes) = probe() else { return };
@@ -2348,7 +2348,7 @@ impl H {
     async fn pid(&self, name: &str) -> i32 {
         let file = self.dir.path().join("data/probe").join(name);
         let read = || std::fs::read_to_string(&file).ok()?.strip_suffix('\n')?.parse().ok();
-        crate::plugin_host::testing::until(|| read().is_some()).await;
+        crate::wasm_plugins::testing::until(|| read().is_some()).await;
         read().unwrap()
     }
 }
@@ -2391,7 +2391,7 @@ async fn a_child_that_ignores_sigterm_does_not_outlive_gasho_daemon_when_its_com
     let r = h.call("probe", "run", params, false).await.unwrap();
     assert_eq!(r["killed"], true, "{r}");
     let (command, child) = (h.pid("command").await, h.pid("child").await);
-    crate::plugin_host::testing::until(|| !alive(command)).await;
+    crate::wasm_plugins::testing::until(|| !alive(command)).await;
     assert!(alive(child));
     h.plugins.stop_all().await;
     gone_at_once(child).await;

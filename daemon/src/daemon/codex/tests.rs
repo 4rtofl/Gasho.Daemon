@@ -981,7 +981,7 @@ async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
     assert!(
         d.plugin_session(THREAD)
             .await
-            .is_some_and(|w| w.managed && w.agent == Some(AgentKind::Codex))
+            .is_some_and(|w| w.managed && w.agent == "codex")
     );
 }
 

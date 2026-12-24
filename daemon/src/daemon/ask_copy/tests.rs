@@ -534,9 +534,9 @@ async fn a_copy_runs_with_the_api_connection_of_its_session() {
     assert!(ran.env("CLAUDE_CONFIG_DIR").unwrap().ends_with(&id));
     f.assert_nothing_left().await;
 
-    // Without its key: why, as ctx.session.run says it, and nothing runs.
+    // Without its key: why, and nothing runs.
     std::fs::remove_file(f.dir.join("accounts/api-keys").join(&id)).unwrap();
-    let why = d.plugin_run("s1").err().unwrap();
+    let why = d.session_runnable("s1").err().unwrap();
     assert_eq!(d.can_ask_copy("s1"), Err(why.clone()));
     assert_eq!(ask(&d, "s1").await, say(&why));
     assert!(d.can_ask_copy("gone").is_err());

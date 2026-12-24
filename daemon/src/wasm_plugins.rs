@@ -3,16 +3,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The daemon parts of plugins of plugin API 2 (4rtofl/Gasho.Epic#1175): WebAssembly components of world
-// gasho:plugin/daemon-plugin, run in gasho-daemon with wasmtime (gasho-wasm-host), in place of daemon.js (plugins.rs
-// chooses). The Gasho server names a plugin's component by its SHA-256
-// (DaemonPluginEntry.wasm); gasho-daemon gets it once over HTTP (GET <origin>/plugins/<id>/components/<sha256>),
-// checks it, keeps it with its compiled code, and runs each in a store of its own: 512 MB at most, its code stopped by
-// the epoch when it runs too long, its WASI only its data-dir (watch.rs, sandbox.rs of gasho-wasm-host). A part that
-// traps (past a limit, or a bug of its own) is failed with why, and started again later, as daemon.js is; the others go
-// on. What is asked of a part being made ready waits for it. A new version is made ready beside the one that runs, and
-// takes the calls once it is; the one before ends when the calls it took have. Calls come as plugin.request
-// (methods.call, with the caller "app"), as the hook of a session that stopped (hooks.session-stopped), and as the
-// views' messages (plugin.view.*: ui).
+// gasho:plugin/daemon-plugin, run in gasho-daemon with wasmtime (gasho-wasm-host). The Gasho server names a plugin's
+// component by its SHA-256 (DaemonPluginEntry.wasm); gasho-daemon gets it once over HTTP
+// (GET <origin>/plugins/<id>/components/<sha256>), checks it, keeps it with its compiled code, and runs each in a store
+// of its own: 512 MB at most, its code stopped by the epoch when it runs too long, its WASI only its data-dir (watch.rs,
+// sandbox.rs of gasho-wasm-host). A part that traps (past a limit, or a bug of its own) is failed with why, and started
+// again later; the others go on. What is asked of a part being made ready waits for it. A new version is made ready
+// beside the one that runs, and takes the calls once it is; the one before ends when the calls it took have. Calls come
+// as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
+// (hooks.session-stopped), and as the views' messages (plugin.view.*: ui).
 mod ask;
 mod assets;
 mod attachments;
@@ -36,8 +35,8 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use gasho_protocol::{
-    CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, Int, MachineWire,
-    MediaPart, PluginAnyTree, PluginPartKind, PluginScreenAction, PluginStopNotification, PluginTree, PluginTree2,
+    CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, Int, MediaPart,
+    PluginAnyTree, PluginPartKind, PluginScreenAction, PluginStopNotification, PluginTree, PluginTree2,
 };
 use gasho_wasm_host::bindings::export::{hooks, lifecycle};
 use gasho_wasm_host::bindings::import::types::PluginError;
@@ -154,15 +153,22 @@ pub trait PartHost: Send + Sync + 'static {
     }
 }
 
+/// The working server, as host.machine tells of it.
+#[derive(Clone, Debug)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+}
+
 /// Gets a component from the Gasho server: (plugin, sha256) -> its bytes.
 pub type Fetch = Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 
 pub struct WasmOptions {
     /// Where the components and their compiled code are kept.
     pub cache_dir: PathBuf,
-    /// Where each part keeps its own files, one folder per plugin (the same as daemon.js's).
+    /// Where each part keeps its own files, one folder per plugin.
     pub data_dir: PathBuf,
-    pub machine: MachineWire,
+    pub machine: Machine,
     pub send: Arc<dyn Fn(DaemonToHub) + Send + Sync>,
     pub fetch: Fetch,
     pub host: Arc<dyn PartHost>,
@@ -455,7 +461,7 @@ impl Slot {
 }
 
 /// The component of a plugin's daemon part.
-fn daemon_component(entry: &DaemonPluginEntry) -> Option<&gasho_protocol::PluginComponent> {
+pub fn daemon_component(entry: &DaemonPluginEntry) -> Option<&gasho_protocol::PluginComponent> {
     entry
         .wasm
         .as_ref()?
@@ -464,7 +470,7 @@ fn daemon_component(entry: &DaemonPluginEntry) -> Option<&gasho_protocol::Plugin
         .find(|c| c.part == PluginPartKind::Daemon)
 }
 
-/// Whether gasho-daemon runs `entry`'s component (and not its daemon.js): it has one of part "daemon", for a plugin
+/// Whether gasho-daemon runs `entry`'s component: it has one of part "daemon", for a plugin
 /// API 2 this gasho-daemon serves.
 pub fn runs_component(entry: &DaemonPluginEntry) -> bool {
     entry
@@ -482,7 +488,7 @@ fn js_slice(s: &str, max: usize) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// A session, from what gasho-daemon says of it (SessionInfo or SessionWire, as JSON).
+/// A session, from what gasho-daemon tells the screens of it (SessionInfo, as JSON).
 pub fn session_of(machine: &str, v: &Value) -> Session {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let gh = |g: &Value| {
@@ -704,7 +710,7 @@ impl WasmPlugins {
     }
 
     /// Stops a part taken off its slot, until its `stop` has ended. `drain`: the calls it took go on after that until
-    /// they end, as those of daemon.js do (HostProcess::retire).
+    /// they end.
     async fn stop_part(p: &Part, drain: bool) {
         let (done, wait) = oneshot::channel();
         if p.tx.send(Req::Stop { drain, done }).is_ok() {
@@ -1118,7 +1124,7 @@ impl WasmPlugins {
     }
 
     /// A session gasho-daemon hands over, with what plugin API 2.2 tells of one: it is taken from the list the screens
-    /// are told, as a call's, a view's or a hook's session says less (SessionWire).
+    /// are told, as a call's, a view's or a hook's session says less (Daemon::plugin_session).
     fn whole(&self, session: Session) -> Session {
         let listed = self.opts.host.sessions().into_iter().find(|s| s.id == session.id);
         let Some(l) = listed else { return session };
@@ -1195,7 +1201,7 @@ impl WasmPlugins {
     pub async fn session_stop(&self, session: Session) -> Option<PluginStopNotification> {
         let session = self.whole(session);
         let until = tokio::time::Instant::now() + SESSION_STOP;
-        // One being made ready is not waited for, as with daemon.js.
+        // One being made ready is not waited for.
         let asked: Vec<_> = {
             let inner = self.inner.lock().unwrap();
             inner
@@ -1882,7 +1888,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
         let plugins = WasmPlugins::new(WasmOptions {
             cache_dir: dir.join("cache"),
             data_dir: dir.join("data"),
-            machine: MachineWire {
+            machine: Machine {
                 id: "wasm-check".into(),
                 name: "wasm-check".into(),
             },

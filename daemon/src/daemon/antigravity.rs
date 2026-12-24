@@ -13,8 +13,9 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AgentOperation, AgentStatus, CommandResult, DaemonToHub, HubToDaemon,
-    InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
+    InputFile, Int, PastConversation, SwitchField,
 };
+use gasho_wasm_host::core::Session;
 
 use super::{Daemon, every, spawn};
 use crate::acp_relay::{AgentCommand, Relays, process_launch};
@@ -976,30 +977,11 @@ impl Daemon {
     }
 
     /// A session of Antigravity as a plugin's call gets it (see plugin_session).
-    pub(super) async fn antigravity_plugin_session(&self, session_id: &str) -> Option<SessionWire> {
+    pub(super) async fn antigravity_plugin_session(&self, session_id: &str) -> Option<Session> {
         let acp = self.acp_of(session_id)?;
         let agent = acp.flavor().kind;
         let info = acp.sessions().into_iter().find(|s| s.session_id == session_id)?;
-        let (_, repos, _) = self.folder_details(&info.cwd).await;
-        Some(SessionWire {
-            agent: Some(agent),
-            cwd: info.cwd,
-            git_branch: info.git_branch,
-            github: info.github,
-            managed: true,
-            name: info.name.filter(|n| !n.is_empty()),
-            repos: repos
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| SessionWireReposItem {
-                    branch: r.branch,
-                    github: r.github,
-                    path: r.path,
-                })
-                .collect(),
-            run: self.plugin_run_wire(session_id),
-            session_id: session_id.into(),
-        })
+        Some(self.session_for_plugins(agent, info, true).await)
     }
 }
 

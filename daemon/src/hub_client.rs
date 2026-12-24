@@ -23,10 +23,9 @@ const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
 /// Hook events kept while disconnected, at most.
 const MAX_QUEUED: usize = 500;
 /// The most a message may be, as JSON, in bytes: the Gasho server closes the connection for one of more than 16 MB. Above
-/// the 15 MB an answer of a daemon.js may be (MAX_RESULT_BYTES of the plugin SDK), with room for what goes around it.
+/// the 15 MB an answer is to be at most (ANSWER_TOO_LARGE), with room for what goes around it.
 const MAX_MESSAGE: usize = (16 << 20) - (64 << 10);
-/// What goes in place of an answer larger than that, for the person: in the words of the plugin SDK, whose own check
-/// comes first.
+/// What goes in place of an answer larger than that, for the person.
 pub const ANSWER_TOO_LARGE: &str = "答えが大きすぎます（JSON にして 15MB まで）。";
 /// How long a connection may take to open: what takes the TCP connection may never answer.
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
@@ -695,7 +694,7 @@ mod tests {
         let (hub, mut rx, _) = start(&hub_url);
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
 
-        // The largest a daemon.js gives (15 MB as JSON) still goes, whole.
+        // The largest an answer is to be (15 MB as JSON) still goes, whole.
         let whole = "x".repeat((15 << 20) - 2);
         let (_, m) = large_answers(&whole).remove(0);
         hub.send(m);

@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, InputFile, Int,
-    PastConversation, SessionWire, SessionWireReposItem, SwitchField,
+    PastConversation, SwitchField,
 };
+use gasho_wasm_host::core::Session;
 
 use super::{Daemon, every, spawn};
 use crate::codex::{start_codex_server, stop_codex_server};
@@ -746,28 +747,9 @@ impl Daemon {
     }
 
     /// A session of Codex as a plugin's call gets it (see plugin_session).
-    pub(super) async fn codex_plugin_session(&self, session_id: &str) -> Option<SessionWire> {
+    pub(super) async fn codex_plugin_session(&self, session_id: &str) -> Option<Session> {
         let info = self.codex.sessions().into_iter().find(|s| s.session_id == session_id)?;
-        let (_, repos, _) = self.folder_details(&info.cwd).await;
-        Some(SessionWire {
-            agent: Some(AgentKind::Codex),
-            cwd: info.cwd,
-            git_branch: info.git_branch,
-            github: info.github,
-            managed: true,
-            name: info.name.filter(|n| !n.is_empty()),
-            repos: repos
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| SessionWireReposItem {
-                    branch: r.branch,
-                    github: r.github,
-                    path: r.path,
-                })
-                .collect(),
-            run: self.plugin_run_wire(session_id),
-            session_id: session_id.into(),
-        })
+        Some(self.session_for_plugins(AgentKind::Codex, info, true).await)
     }
 }
 

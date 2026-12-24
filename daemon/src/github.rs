@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The GitHub CLI (`gh`) of the working server, run for the plugins' daemon parts (ctx.github; github.ts and exec.ts).
+// The GitHub CLI (`gh`) of the working server, run for the plugins' daemon parts (github.read and github.write of the components; github.ts and exec.ts).
 // They ask gasho-daemon to run it rather than run it themselves, so that what several plugins and browsers ask again is
 // answered from what gh said before: GitHub's API allows only so much an hour (GraphQL 5000 points).
 use std::collections::HashMap;
@@ -201,7 +201,7 @@ const MAX_STORED_BYTES: usize = 64 * 1024 * 1024;
 /// The tag of answers whose repository is not known: any write drops them.
 const ANY: &str = "";
 
-const READ_REPO: &str = "ctx.github.write: give the repository it changes as repo (owner/name)";
+const READ_REPO: &str = "github.write: give the repository it changes as repo (owner/name)";
 
 /// What a daemon part asks gh for (GitHubAsk).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -653,117 +653,65 @@ mod tests {
 
     // github.test.ts:74
     #[tokio::test]
-    async fn the_limits_a_plugin_gives_with_a_fraction_are_rounded_to_whole_numbers() {
+    async fn gh_is_run_again_for_other_limits_and_for_what_is_older_than_asked() {
         let (p, runs, clock) = controlled();
         let list = ["pr", "list", "--repo", "o/n"];
-        // As plugin_host reads them from the daemon part: the protocol's Int rounds a number with a fraction.
-        let int = |v: &str| Some(serde_json::from_str::<gasho_protocol::Int>(v).unwrap().0);
-        start(
-            &p,
-            GitHubAsk {
-                timeout_ms: int("1500.4"),
-                max_buffer: int("2048.5"),
-                ..ask(&list)
-            },
-        );
+        let limited = GitHubAsk {
+            timeout_ms: Some(1500),
+            max_buffer: Some(2049),
+            ..ask(&list)
+        };
+        start(&p, limited.clone());
         assert_eq!(runs.lock().unwrap()[0].limits, limits(1500, 2049));
-        // The same limits as whole numbers wait for the same gh.
-        start(
-            &p,
-            GitHubAsk {
-                timeout_ms: Some(1500),
-                max_buffer: Some(2049),
-                ..ask(&list)
-            },
-        );
+        // The same limits wait for the same gh.
+        start(&p, limited);
         assert_eq!(ran(&runs), 1);
         answer(&runs, 0);
         tick().await;
-        // 0.4 seconds is 0 (gh runs again), 9.6 is 10.
-        start(
-            &p,
-            GitHubAsk {
-                max_age_seconds: int("0.4"),
-                ..ask(&list)
-            },
-        );
+        let at_most = |seconds: i64| GitHubAsk {
+            max_age_seconds: Some(seconds),
+            ..ask(&list)
+        };
+        start(&p, at_most(0));
         assert_eq!(ran(&runs), 2);
         answer(&runs, 1);
         tick().await;
         clock.fetch_add(9_800, Ordering::SeqCst);
-        start(
-            &p,
-            GitHubAsk {
-                max_age_seconds: int("9.6"),
-                ..ask(&list)
-            },
-        );
+        start(&p, at_most(10));
         assert_eq!(ran(&runs), 2);
     }
 
-    /// The ask of a `github` line of a daemon part, as plugin_host reads it.
-    fn ask_of_line(limits: serde_json::Value) -> GitHubAsk {
-        let mut line =
-            serde_json::json!({"t": "github", "id": 1, "write": false, "args": ["pr", "list", "--repo", "o/n"]});
-        line.as_object_mut()
-            .unwrap()
-            .extend(limits.as_object().unwrap().clone());
-        match crate::plugin_host::from_host(line.to_string().as_bytes()) {
-            Some(gasho_protocol::FromHost::Github {
-                args,
-                repo,
-                max_age_seconds,
-                timeout_ms,
-                max_buffer,
-                ..
-            }) => GitHubAsk {
-                args,
-                repo,
-                max_age_seconds: max_age_seconds.map(|v| v.0),
-                timeout_ms: timeout_ms.map(|v| v.0),
-                max_buffer: max_buffer.map(|v| v.0),
-            },
-            m => panic!("{line} is read as {m:?}"),
-        }
-    }
-
-    // As github.ts's clamp: a limit that is no number is as not given, and a number past the range of i64 is as the
-    // nearest end of it (so at the limit's bound). Before, such a line was dropped and the call waited until aborted.
     #[tokio::test]
-    async fn the_limits_a_plugin_gives_that_are_no_number_or_too_large_are_the_default_or_the_bound() {
+    async fn the_limits_a_plugin_gives_are_held_to_their_bounds() {
         let (p, runs, clock) = controlled();
-        let mb8 = 8 * 1024 * 1024;
-        start(
-            &p,
-            ask_of_line(serde_json::json!({"timeoutMs": "1000", "maxBuffer": true})),
-        );
-        start(
-            &p,
-            ask_of_line(serde_json::json!({"timeoutMs": 1e20, "maxBuffer": -1e20})),
-        );
-        start(
-            &p,
-            ask_of_line(serde_json::json!({"timeoutMs": -1e20, "maxBuffer": 18446744073709551615u64})),
-        );
-        start(
-            &p,
-            ask_of_line(serde_json::json!({"timeoutMs": [1000], "maxBuffer": {"n": 1}})),
-        );
+        let list = ["pr", "list", "--repo", "o/n"];
+        let limited = |timeout_ms: Option<i64>, max_buffer: Option<i64>| GitHubAsk {
+            timeout_ms,
+            max_buffer,
+            ..ask(&list)
+        };
+        start(&p, limited(None, None));
+        start(&p, limited(Some(i64::MAX), Some(0)));
+        start(&p, limited(Some(0), Some(i64::MAX)));
         assert_eq!(
             runs.lock().unwrap().iter().map(|r| r.limits).collect::<Vec<_>>(),
             [
-                limits(30_000, mb8),
+                limits(30_000, 8 * 1024 * 1024),
                 limits(120_000, 1024),
                 limits(1000, 32 * 1024 * 1024),
             ]
         );
         answer(&runs, 0);
         tick().await;
-        // 100 s on: 1e20 seconds is at most 600 (kept), "1000" is the default 30 (gh runs again).
+        // 100 s on: what was kept is taken for as long as asked, 600 s at most; without it, for 30 s (gh runs again).
         clock.fetch_add(100_000, Ordering::SeqCst);
-        start(&p, ask_of_line(serde_json::json!({"maxAgeSeconds": 1e20})));
+        let long = GitHubAsk {
+            max_age_seconds: Some(i64::MAX),
+            ..ask(&list)
+        };
+        start(&p, long);
         assert_eq!(ran(&runs), 3);
-        start(&p, ask_of_line(serde_json::json!({"maxAgeSeconds": "1000"})));
+        start(&p, ask(&list));
         assert_eq!(ran(&runs), 4);
     }
 
