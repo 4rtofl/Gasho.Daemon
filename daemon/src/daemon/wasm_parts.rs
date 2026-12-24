@@ -12,12 +12,13 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
-use gasho_wasm_host::core::{Message, Session, Worktree};
+use gasho_wasm_host::core::{LaunchOptions, Message, Session, Worktree};
 use gasho_wasm_host::views::Drawn;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::Daemon;
+use super::plugin_work::RemoveUnused;
 use crate::hub_client::Hub;
 use crate::wasm_plugins::{self, PartHost};
 
@@ -158,6 +159,23 @@ impl PartHost for DaemonParts {
                 _ => failed(NO_ANSWER),
             }
         })
+    }
+
+    // Each in a task of its own: it goes on when the component stops waiting for it, as a command does.
+    fn launch(&self, options: LaunchOptions) -> BoxFuture<'static, CommandResult> {
+        let Some(d) = self.daemon() else {
+            return Box::pin(async { failed(NO_ANSWER) });
+        };
+        let started = tokio::spawn(async move { d.launch_for_plugin(options).await });
+        Box::pin(async move { started.await.unwrap_or_else(|_| failed(NO_ANSWER)) })
+    }
+
+    fn remove_unused(&self, options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>> {
+        let Some(d) = self.daemon() else {
+            return Box::pin(async { Ok(failed(NO_ANSWER)) });
+        };
+        let removed = tokio::spawn(async move { d.remove_unused_worktree(options).await });
+        Box::pin(async move { removed.await.unwrap_or_else(|_| Ok(failed(NO_ANSWER))) })
     }
 
     fn messages(&self, id: &str, max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {

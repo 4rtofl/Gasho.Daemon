@@ -33,7 +33,9 @@ use gasho_protocol::{
 use gasho_wasm_host::bindings::export::{hooks, lifecycle};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
-use gasho_wasm_host::core::{AppInfo, AskOptions, CallContext, Core, Message, Screen, Session, ViewContext, Worktree};
+use gasho_wasm_host::core::{
+    AppInfo, AskOptions, CallContext, Core, LaunchOptions, Message, Screen, Session, ViewContext, Worktree,
+};
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::groups::Groups;
 use gasho_wasm_host::screens::Later;
@@ -46,6 +48,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::GitHubProxy;
 use crate::log;
 pub use attachments::Attachments;
@@ -69,6 +72,14 @@ const EVENT_WAIT: Duration = Duration::from_secs(61);
 const MAX_COMPONENT: u64 = 64 << 20;
 const STOP_TITLE_MAX: usize = 120;
 const STOP_BODY_MAX: usize = 300;
+
+/// How long what changed of the sessions is gathered before the parts are told (lifecycle.changed("sessions")): longer
+/// where it is only when they were last used, which changes all the time while an agent works (gasho-hub tells the hub
+/// parts so too).
+const SESSIONS_WAIT: Duration = Duration::from_secs(1);
+const ACTIVITY_WAIT: Duration = Duration::from_secs(10);
+/// The plugin API whose daemon parts are told that the sessions changed.
+const SESSIONS_SINCE: &str = "2.2";
 
 pub const NO_COMPONENT: &str = "このプラグインには、working server で動く component（daemon）がありません。";
 pub const NOT_RUNNING: &str = "このプラグインは、この working server で動いていません。";
@@ -99,6 +110,10 @@ pub trait PartHost: Send + Sync + 'static {
     fn program(&self, name: &str) -> String;
     /// Runs a command of the screens (a HubToDaemon as JSON, without its requestId) as they run it.
     fn command(&self, m: Value) -> BoxFuture<'static, CommandResult>;
+    /// Starts a session, with the models picked in Gasho's settings where the plugin sets none.
+    fn launch(&self, options: LaunchOptions) -> BoxFuture<'static, CommandResult>;
+    /// Removes a worktree as worktree.remove does, when nothing uses it: by what (Err), otherwise.
+    fn remove_unused(&self, options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>>;
     /// The end of what the person and the agent said in a session, whole, the oldest first (messages.rs): `max`
     /// messages, or more; none before its first. Why it cannot be read, for the person.
     fn messages(&self, _id: &str, _max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
@@ -310,7 +325,30 @@ pub struct WasmPlugins {
     cache: ComponentCache,
     engine: OnceLock<Built>,
     inner: Mutex<Inner>,
+    told: Mutex<Told>,
     me: Weak<WasmPlugins>,
+}
+
+/// The sessions as the parts were told of them last, or will be.
+#[derive(Default)]
+struct Told {
+    sessions: Vec<Session>,
+    /// When they are told, and which telling that is: an earlier one takes its place.
+    due: Option<tokio::time::Instant>,
+    serial: u64,
+}
+
+/// How long the parts wait to be told that the sessions are `now` and no longer `was`; None when they are the same.
+fn told_after(was: &[Session], now: &[Session]) -> Option<Duration> {
+    if was == now {
+        return None;
+    }
+    let but_activity = |s: &Session| Session {
+        last_activity_at: None,
+        ..s.clone()
+    };
+    let same = was.len() == now.len() && was.iter().zip(now).all(|(a, b)| but_activity(a) == but_activity(b));
+    Some(if same { ACTIVITY_WAIT } else { SESSIONS_WAIT })
 }
 
 /// The component of a plugin's daemon part.
@@ -389,7 +427,23 @@ pub fn session_of(machine: &str, v: &Value) -> Session {
                     .collect()
             })
             .unwrap_or_default(),
+        title: s("title").filter(|t| !t.is_empty()),
+        started_at: v.get("startedAt").and_then(Value::as_u64),
+        last_activity_at: v.get("lastActivityAt").and_then(Value::as_u64),
+        pending_inputs: count(v.get("pendingInputs").and_then(Value::as_u64)),
+        background: count(v.get("background").and_then(Value::as_array).map(|b| b.len() as u64)),
+        awaiting: v.pointer("/awaiting/for").and_then(Value::as_str).map(str::to_string),
+        previous_ids: v
+            .get("previousSessionIds")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        model: s("model"),
     }
+}
+
+fn count(n: Option<u64>) -> u32 {
+    n.map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 pub fn app_of(app: &gasho_protocol::PluginAppInfo) -> AppInfo {
@@ -415,6 +469,7 @@ impl WasmPlugins {
             opts,
             engine: OnceLock::new(),
             inner: Mutex::new(Inner::default()),
+            told: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -889,6 +944,25 @@ impl WasmPlugins {
 
     /// A call of a method (plugin.request: methods.call).
     #[allow(clippy::too_many_arguments)]
+    /// A session gasho-daemon hands over, with what plugin API 2.2 tells of one: it is taken from the list the screens
+    /// are told, as a call's, a view's or a hook's session says less (SessionWire).
+    fn whole(&self, session: Session) -> Session {
+        let listed = self.opts.host.sessions().into_iter().find(|s| s.id == session.id);
+        let Some(l) = listed else { return session };
+        Session {
+            status: l.status,
+            title: l.title,
+            started_at: l.started_at,
+            last_activity_at: l.last_activity_at,
+            pending_inputs: l.pending_inputs,
+            background: l.background,
+            awaiting: l.awaiting,
+            previous_ids: l.previous_ids,
+            model: l.model,
+            ..session
+        }
+    }
+
     pub async fn request(
         &self,
         plugin: &str,
@@ -904,7 +978,7 @@ impl WasmPlugins {
             kind: if write { "write" } else { "read" }.into(),
             caller: caller.into(),
             machine: None,
-            session,
+            session: session.map(|s| self.whole(s)),
         };
         let params = params.unwrap_or(Value::Null).to_string();
         let r = part
@@ -943,6 +1017,7 @@ impl WasmPlugins {
                 .filter_map(|s| Some((s.entry.id.clone(), s.part.clone().filter(|p| p.version.hears_stop)?)))
                 .collect()
         };
+        let session = self.whole(session);
         let answers = futures_util::future::join_all(parts.into_iter().map(|(id, p)| {
             let session = session.clone();
             async move {
@@ -977,9 +1052,56 @@ impl WasmPlugins {
         self.changed_all("folders");
     }
 
+    /// The sessions may have changed: the parts that know plugin API 2.2 are told, a while after the first change.
+    pub fn sessions_now(&self, now: impl FnOnce() -> Vec<Session>) {
+        let heard = {
+            let inner = self.inner.lock().unwrap();
+            let mut parts = inner.slots.values().filter_map(|s| s.part.as_ref());
+            parts.any(|p| gasho_wasm_host::since(&p.version.api, SESSIONS_SINCE))
+        };
+        if !heard {
+            return;
+        }
+        let mut now = now();
+        now.sort_by(|a, b| a.id.cmp(&b.id));
+        let (due, serial) = {
+            let mut told = self.told.lock().unwrap();
+            let Some(wait) = told_after(&told.sessions, &now) else {
+                return;
+            };
+            told.sessions = now;
+            let due = tokio::time::Instant::now() + wait;
+            if told.due.is_some_and(|d| d <= due) {
+                return;
+            }
+            told.due = Some(due);
+            told.serial += 1;
+            (due, told.serial)
+        };
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            let Some(me) = me.upgrade() else { return };
+            {
+                let mut told = me.told.lock().unwrap();
+                if told.serial != serial {
+                    return;
+                }
+                told.due = None;
+            }
+            me.changed_since("sessions", SESSIONS_SINCE);
+        });
+    }
+
     fn changed_all(&self, what: &str) {
+        self.changed_since(what, "2.0");
+    }
+
+    /// Tells the parts built for the plugin API `api` or later.
+    fn changed_since(&self, what: &str, api: &str) {
         let inner = self.inner.lock().unwrap();
-        for p in inner.slots.values().filter_map(|s| s.part.as_ref()) {
+        let parts = inner.slots.values().filter_map(|s| s.part.as_ref());
+        for p in parts.filter(|p| gasho_wasm_host::since(&p.version.api, api)) {
             let _ = p.tx.send(Req::Changed {
                 what: what.into(),
                 key: None,
@@ -988,9 +1110,10 @@ impl WasmPlugins {
     }
 
     /// plugin.view.render: the view's tree, checked.
-    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Drawn, String> {
+    pub async fn render(&self, plugin: &str, instance: String, mut view: ViewContext) -> Result<Drawn, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
         views::drawn_by(view.app.revision, part.revision)?;
+        view.session = view.session.map(|s| self.whole(s));
         let tree = part
             .ask(
                 |reply| Req::Render {
@@ -1016,6 +1139,7 @@ impl WasmPlugins {
     ) -> Result<Drawn, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
         views::drawn_by(app_revision, part.revision)?;
+        let session = session.map(|s| self.whole(s));
         let tree = part
             .ask(
                 |reply| Req::Contributions {
@@ -1459,6 +1583,13 @@ impl PartHost for CheckHost {
         Box::pin(async {
             serde_json::from_value(json!({"ok": false, "error": "wasm-check"})).expect("a command.result")
         })
+    }
+    fn launch(&self, _options: LaunchOptions) -> BoxFuture<'static, CommandResult> {
+        self.command(Value::Null)
+    }
+    fn remove_unused(&self, _options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>> {
+        let r = self.command(Value::Null);
+        Box::pin(async { Ok(r.await) })
     }
 }
 

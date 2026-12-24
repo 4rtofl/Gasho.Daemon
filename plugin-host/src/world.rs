@@ -5,8 +5,8 @@
 // The working servers, and the sessions and worktrees of all of them, as gasho-hub last told them (daemons): what the
 // hub parts read with the `daemons` interface, in the order they came, and what calls and views name a session or a
 // worktree by.
-use gasho_protocol::{GitHubRepo, HubPartMachine, HubPartSession, HubPartWorktree};
-use gasho_wasm_host::core::{Session, WorkingServer, Worktree};
+use gasho_protocol::{GitHubRepo, HubPartAgent, HubPartMachine, HubPartSession, HubPartWorktree, Int};
+use gasho_wasm_host::core::{Agent, AgentModel, Session, WorkingServer, Worktree};
 use serde_json::Value;
 
 #[derive(Default)]
@@ -51,6 +51,41 @@ pub fn session_of(s: &HubPartSession) -> Session {
                     github(&r.github),
                     r.branch.clone(),
                 )
+            })
+            .collect(),
+        title: s.title.clone().filter(|t| !t.is_empty()),
+        started_at: time(&s.started_at),
+        last_activity_at: time(&s.last_activity_at),
+        pending_inputs: count(&s.pending_inputs),
+        background: count(&s.background),
+        awaiting: s.awaiting.clone(),
+        previous_ids: s.previous_session_ids.clone().unwrap_or_default(),
+        model: s.model.clone(),
+    }
+}
+
+fn time(ms: &Option<Int>) -> Option<u64> {
+    ms.as_ref().and_then(|n| u64::try_from(n.0).ok())
+}
+
+fn count(n: &Option<Int>) -> u32 {
+    n.as_ref().map_or(0, |n| u32::try_from(n.0.max(0)).unwrap_or(u32::MAX))
+}
+
+fn agent_of(a: &HubPartAgent) -> Agent {
+    Agent {
+        id: a.id.clone(),
+        status: a.status.clone(),
+        can_launch: a.can_launch,
+        operations: a.operations.clone(),
+        models: a
+            .models
+            .iter()
+            .map(|m| AgentModel {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                efforts: m.efforts.clone(),
+                default_effort: m.default_effort.clone(),
             })
             .collect(),
     }
@@ -111,7 +146,8 @@ impl World {
                 name: m.name.clone(),
                 online: m.online,
                 plugin_version: m.plugins.get(plugin).cloned(),
-                ..Default::default()
+                agents: m.agents.iter().flatten().map(agent_of).collect(),
+                profiles: m.profiles.clone().unwrap_or_default(),
             })
             .collect()
     }

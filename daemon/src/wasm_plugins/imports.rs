@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use gasho_protocol::{DaemonToHub, MachineWire};
+use gasho_protocol::{CommandResult, DaemonToHub, MachineWire};
 use gasho_wasm_host::bindings::import::{
     files, github, host, hub, process, sessions, shared, types, ui_host, worktrees,
 };
@@ -31,6 +31,7 @@ use types::{ExecError, LogLevel, PluginError};
 
 use super::attachments::Attachments;
 use super::{PartHost, WasmPlugins, ask, messages};
+use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 
@@ -58,7 +59,7 @@ const PERMISSIONS: [(&str, &str); 5] = [
     (SESSION_ASK, "セッションの写しに聞く権限"),
 ];
 const BAD_JSON: &str = "値が JSON ではありません。";
-/// What plugin API 2.2 has and gasho-daemon does not do yet (4rtofl/Gasho.Daemon#475, #476).
+/// What plugin API 2.2 has and gasho-daemon does not do yet (4rtofl/Gasho.Daemon#476).
 const NOT_YET: &str = "この gasho-daemon では、この操作はまだできません。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 const NO_SHARED_ANSWER: &str = "Gasho サーバーから答えがありません。";
@@ -722,8 +723,8 @@ impl sessions::HostLaunchOptions for PartState {
         self.core.table.get_mut(&o)?.profile = Some(profile);
         Ok(())
     }
-    /// Not told to the agent yet (4rtofl/Gasho.Daemon#475).
-    fn set_tables(&mut self, _o: Resource<LaunchOptions>, _on: bool) -> Result<()> {
+    fn set_tables(&mut self, o: Resource<LaunchOptions>, on: bool) -> Result<()> {
+        self.core.table.get_mut(&o)?.tables = on;
         Ok(())
     }
     fn drop(&mut self, o: Resource<LaunchOptions>) -> Result<()> {
@@ -732,10 +733,70 @@ impl sessions::HostLaunchOptions for PartState {
     }
 }
 
+/// sessions.launch and sessions.start.
+async fn start<T: Send + 'static>(
+    accessor: &Accessor<T, PartData>,
+    options: Resource<LaunchOptions>,
+) -> Result<Result<sessions::Started, sessions::LaunchError>> {
+    let (ctx, o) = accessor.with(|mut a| {
+        let s = a.get();
+        (s.ctx.clone(), s.core.table.get(&options).cloned())
+    });
+    let o = o?;
+    if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("session.launch") {
+        return Ok(Err(sessions::LaunchError::Failed(e)));
+    }
+    let r = json_of(ctx.host.launch(o).await);
+    if r["needsTrust"] == json!(true) {
+        return Ok(Err(sessions::LaunchError::NeedsTrust(texts(&r["trustWarnings"]))));
+    }
+    if let Some(e) = failed(&r) {
+        return Ok(Err(sessions::LaunchError::Failed(e)));
+    }
+    Ok(Ok(sessions::Started {
+        id: r["sessionId"].as_str().unwrap_or_default().to_string(),
+        warning: r["warning"].as_str().map(str::to_string),
+    }))
+}
+
+/// What worktrees.remove and worktrees.remove-unused come to.
+enum Removal {
+    Failed(String),
+    HasChanges(worktrees::Changes),
+    Removed(worktrees::Removed),
+}
+
+fn removal(r: &Value) -> Removal {
+    if let Some(c) = r.get("changes").filter(|c| c.is_object()) {
+        let n = |k: &str| c[k].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        return Removal::HasChanges(worktrees::Changes {
+            uncommitted: n("uncommitted"),
+            unpushed: n("unpushed"),
+        });
+    }
+    if let Some(e) = failed(r) {
+        return Removal::Failed(e);
+    }
+    Removal::Removed(worktrees::Removed {
+        sessions: texts(&r["ended"]),
+        warning: r["warning"].as_str().map(str::to_string),
+    })
+}
+
+/// The texts of a list; none for what is not one.
+fn texts(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn json_of(r: CommandResult) -> Value {
+    serde_json::to_value(r).unwrap_or(Value::Null)
+}
+
 /// A command of the screens (HubToDaemon, as JSON without its requestId), run as they run it: its result, as JSON.
 async fn command_of(ctx: &PartCtx, m: Value) -> Value {
-    let r = ctx.host.command(m).await;
-    serde_json::to_value(r).unwrap_or(Value::Null)
+    json_of(ctx.host.command(m).await)
 }
 
 fn failed(r: &Value) -> Option<String> {
@@ -820,60 +881,23 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
             Ok(Ok(sessions::InputResult {
                 queued: r["queued"] == json!(true),
                 warning: r["warning"].as_str().map(str::to_string),
-                unapplied: r["unapplied"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default(),
+                unapplied: texts(&r["unapplied"]),
             }))
         }
     }
 
     async fn start(
-        _accessor: &Accessor<T, Self>,
-        _options: Resource<LaunchOptions>,
-    ) -> Result<Result<sessions::Started, sessions::LaunchError>> {
-        Ok(Err(sessions::LaunchError::Failed(NOT_YET.into())))
-    }
-
-    fn launch(
         accessor: &Accessor<T, Self>,
         options: Resource<LaunchOptions>,
-    ) -> impl Future<Output = Result<Result<String, sessions::LaunchError>>> + Send {
-        let (ctx, o) = accessor.with(|mut a| {
-            let s = a.get();
-            (s.ctx.clone(), s.core.table.get(&options).cloned())
-        });
-        async move {
-            let o = o?;
-            if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("session.launch") {
-                return Ok(Err(sessions::LaunchError::Failed(e)));
-            }
-            let r = command_of(
-                &ctx,
-                object(vec![
-                    ("type", "session.launch".into()),
-                    ("cwd", o.cwd.into()),
-                    ("name", o.name.map_or(Value::Null, Into::into)),
-                    ("trust", o.trust.into()),
-                    ("agent", o.agent.map_or(Value::Null, Into::into)),
-                    ("model", o.model.map_or(Value::Null, Into::into)),
-                    ("effort", o.effort.map_or(Value::Null, Into::into)),
-                    ("profile", o.profile.map_or(Value::Null, Into::into)),
-                ]),
-            )
-            .await;
-            if r["needsTrust"] == json!(true) {
-                let warnings = r["trustWarnings"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                return Ok(Err(sessions::LaunchError::NeedsTrust(warnings)));
-            }
-            if let Some(e) = failed(&r) {
-                return Ok(Err(sessions::LaunchError::Failed(e)));
-            }
-            Ok(Ok(r["sessionId"].as_str().unwrap_or_default().to_string()))
-        }
+    ) -> Result<Result<sessions::Started, sessions::LaunchError>> {
+        start(accessor, options).await
+    }
+
+    async fn launch(
+        accessor: &Accessor<T, Self>,
+        options: Resource<LaunchOptions>,
+    ) -> Result<Result<String, sessions::LaunchError>> {
+        Ok(start(accessor, options).await?.map(|s| s.id))
     }
 
     fn resume(
@@ -934,12 +958,31 @@ impl worktrees::Host for PartState {
 
 impl<T: Send + 'static> worktrees::HostWithStore<T> for PartData {
     async fn remove_unused(
-        _accessor: &Accessor<T, Self>,
-        _path: String,
-        _options: worktrees::RemoveOptions,
-        _unused_for_ms: u64,
+        accessor: &Accessor<T, Self>,
+        path: String,
+        options: worktrees::RemoveOptions,
+        unused_for_ms: u64,
     ) -> Result<Result<worktrees::Removed, worktrees::RemoveUnusedError>> {
-        Ok(Err(worktrees::RemoveUnusedError::Failed(NOT_YET.into())))
+        use worktrees::RemoveUnusedError as E;
+        let ctx = ctx_of(accessor);
+        if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("worktree.remove") {
+            return Ok(Err(E::Failed(e)));
+        }
+        let asked = RemoveUnused {
+            path,
+            branch: options.branch,
+            force: options.force,
+            pushed: options.pushed,
+            unused_for: Duration::from_millis(unused_for_ms),
+        };
+        Ok(match ctx.host.remove_unused(asked).await {
+            Err(why) => Err(E::InUse(why)),
+            Ok(r) => match removal(&json_of(r)) {
+                Removal::Removed(r) => Ok(r),
+                Removal::HasChanges(c) => Err(E::HasChanges(c)),
+                Removal::Failed(e) => Err(E::Failed(e)),
+            },
+        })
     }
 
     fn remove(
@@ -964,24 +1007,11 @@ impl<T: Send + 'static> worktrees::HostWithStore<T> for PartData {
                 ]),
             )
             .await;
-            let ended: Vec<String> = r["ended"]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
-            if let Some(c) = r.get("changes").filter(|c| c.is_object()) {
-                let n = |k: &str| c[k].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
-                return Ok(Err(worktrees::RemoveError::HasChanges(worktrees::Changes {
-                    uncommitted: n("uncommitted"),
-                    unpushed: n("unpushed"),
-                })));
-            }
-            if let Some(e) = failed(&r) {
-                return Ok(Err(worktrees::RemoveError::Failed(e)));
-            }
-            Ok(Ok(worktrees::Removed {
-                sessions: ended,
-                warning: r["warning"].as_str().map(str::to_string),
-            }))
+            Ok(match removal(&r) {
+                Removal::Removed(r) => Ok(r),
+                Removal::HasChanges(c) => Err(worktrees::RemoveError::HasChanges(c)),
+                Removal::Failed(e) => Err(worktrees::RemoveError::Failed(e)),
+            })
         }
     }
 }

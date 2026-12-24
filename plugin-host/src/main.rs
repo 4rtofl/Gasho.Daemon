@@ -409,8 +409,8 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             request_id,
             result,
         } => parts.daemons_result(&request_id, result, error),
-        H::PluginSharedResult { error, request_id } => parts.shared_result(&request_id, error),
-        // No part sets a setting yet.
-        H::PluginSettingResult { .. } | H::Unrecognized => {}
+        H::PluginSharedResult { error, request_id } => parts.set_result(&request_id, error),
+        H::PluginSettingResult { error, request_id } => parts.set_result(&request_id, error),
+        H::Unrecognized => {}
     }
 }

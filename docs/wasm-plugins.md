@@ -76,9 +76,21 @@ gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebA
 - 返さないもの：ツールの呼び出しと結果、思考、Subagent、`!` で動かしたコマンドとその出力、割り込みの印、gasho-daemon が会話に書く知らせ、Claude Code が発言に足すもの（`<system-reminder>` など）
 - Claude Code は、記録（`~/.claude/projects/…/<id>.jsonl`）の終わりの 2 MB を読む。Codex と Antigravity は、gasho-daemon が持っている会話を終わりから読む。Codex の長い発言（40,000 文字を超えるもの）は、画面には切って見せているので、全文を Codex から読み直す
 
+### セッションの情報と起動（2.2）
+
+- `session` の `title`・`started-at`・`last-activity-at`・`pending-inputs`・`background`（数）・`awaiting`（`session wait --for` の文）・`previous-ids`・`model` は、画面に渡している `SessionInfo` の値。分からないものは none（数は 0）。呼び出し・view・フックのセッションにも、同じ一覧から入れる
+- セッションが変わると、2.2 の component に `changed("sessions")` を呼ぶ。はじめの変わり目から 1 秒のあいだの変わりは、まとめて 1 回。最後に使った時刻だけが変わったときは 10 秒に 1 回まで（作業中は変わり続けるため）。2.1 までの component には呼ばない
+- `launch` と `start` は、モデルと Effort を決めなければ、Gasho の設定で選んだものを使う（Claude Code は `launch.defaults`、ほかのエージェントは `agent.defaults`）。エージェントに渡せないものは使わずに始め、`start` の注意の文で知らせる。Claude Code のモデルの一覧に無い名前は、渡したうえで知らせる（一覧に出ないモデルもあるため）
+- `set-tables(true)` は、画面からの `session.launch` の `tables` と同じ
+
+### 使っていない worktree の削除（`worktrees.remove-unused`）
+
+- 中のどれかのセッションが、作業中・答え待ち・送る入力がある・裏で作業中・`session wait` 中・予約した送信（まだ送っていないもの）がある・決めた時間のうちに動いたか始まった、のどれかなら、何もせずに `in-use` でわけを返す
+- セッションの一覧を読み直してから見て、変更を数えたあと、セッションを終わらせる直前にもう一度見る。どれでもなければ、`remove` と同じに消す
+
 ## export
 
-- `lifecycle`：起動で `init`、続けて `run`。止めるときに `stop`（5 秒まで）。設定・shared・フォルダーが変わると `changed`。起動している途中に変わった設定と shared は、`init` が答えたあとに渡して `changed` を呼ぶ
+- `lifecycle`：起動で `init`、続けて `run`。止めるときに `stop`（5 秒まで）。設定・shared・フォルダー（2.2 ではセッションも）が変わると `changed`。起動している途中に変わった設定と shared は、`init` が答えたあとに渡して `changed` を呼ぶ
 - `methods`：`plugin.request` を `methods.call` に渡す（caller は `plugin.request` の `caller`。無ければ `app`。hub part の `daemons.call` は `hub`。kind は write か read）。答えと誤りは daemon.js のときと同じ形で返す
 - `hooks`：Gasho から始めたセッションのターンが終わると `session-stopped` を聞く（5 秒まで）。daemon.js のプラグインと同じく、最初の答えを通知にする
 - `ui-2`（2.2 の component）と `ui`（2.0・2.1 の component）：どちらを export しているかで、部品の組（`revision` 2 と 1）を見分ける。`plugin.view.render` で view を作って（無ければ）`render`、`plugin.view.event` で `handle`（画面への操作を `plugin.view.result` の `screen` で返す）、`plugin.view.contributions` で `contributions`、`plugin.view.close` で view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。木は確かめてから送り、だめな木（前でない node を指す、1 つの node が 2 か所、10000 node か 4 MiB を超える、入れ子が 64 段より深い）は誤りで返す。view は gasho-daemon がつなぎ直すと無くなり、次の render で作り直す

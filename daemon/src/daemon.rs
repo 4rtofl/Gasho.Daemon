@@ -20,6 +20,7 @@ pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
 pub(crate) mod pins;
+pub(crate) mod plugin_work;
 mod reactions;
 mod reads;
 mod said;
@@ -1439,6 +1440,13 @@ impl Daemon {
             return;
         }
         let mut sessions = self.sessions_view(tracked);
+        if let Some(w) = self.plugins.components() {
+            w.sessions_now(|| {
+                let json = sessions.iter().filter_map(|i| serde_json::to_value(i).ok());
+                json.map(|v| crate::wasm_plugins::session_of(&self.cfg.machine_id, &v))
+                    .collect()
+            });
+        }
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         if !self.hub.connected() {

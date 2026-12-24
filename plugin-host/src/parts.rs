@@ -235,7 +235,7 @@ struct Inner {
     slots: indexmap::IndexMap<String, Slot>,
     serial: u64,
     closed: bool,
-    shared_asks: HashMap<String, oneshot::Sender<Option<String>>>,
+    set_asks: HashMap<String, oneshot::Sender<Option<String>>>,
     daemons_asks: HashMap<String, oneshot::Sender<DaemonsAnswer>>,
     next_ask: u64,
 }
@@ -884,22 +884,23 @@ impl HubParts {
         format!("{kind}-{}", inner.next_ask)
     }
 
-    /// A plugin.shared.set to send: its requestId, and the answer (an error, or none).
-    pub(crate) fn ask_shared(&self) -> (String, oneshot::Receiver<Option<String>>) {
+    /// A plugin.shared.set ("shared") or a plugin.setting.set ("setting") to send: its requestId, and the answer (an
+    /// error, or none).
+    pub(crate) fn ask_set(&self, kind: &str) -> (String, oneshot::Receiver<Option<String>>) {
         let mut inner = self.inner.lock().unwrap();
-        let id = Self::next_ask(&mut inner, "shared");
+        let id = Self::next_ask(&mut inner, kind);
         let (tx, rx) = oneshot::channel();
-        inner.shared_asks.insert(id.clone(), tx);
+        inner.set_asks.insert(id.clone(), tx);
         (id, rx)
     }
 
-    pub(crate) fn forget_shared(&self, request_id: &str) {
-        self.inner.lock().unwrap().shared_asks.remove(request_id);
+    pub(crate) fn forget_set(&self, request_id: &str) {
+        self.inner.lock().unwrap().set_asks.remove(request_id);
     }
 
-    /// plugin.shared.result.
-    pub fn shared_result(&self, request_id: &str, error: Option<String>) {
-        if let Some(tx) = self.inner.lock().unwrap().shared_asks.remove(request_id) {
+    /// plugin.shared.result and plugin.setting.result.
+    pub fn set_result(&self, request_id: &str, error: Option<String>) {
+        if let Some(tx) = self.inner.lock().unwrap().set_asks.remove(request_id) {
             let _ = tx.send(error);
         }
     }

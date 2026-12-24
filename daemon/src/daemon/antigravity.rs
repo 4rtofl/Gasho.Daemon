@@ -701,13 +701,13 @@ impl Daemon {
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
         no_screen: bool,
         tables: bool,
         account: Option<String>,
     ) -> CommandResult {
-        let defaults: Option<AgentDefault> = self.agent_default(flavor.kind);
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("フォルダーがありません：{}", dir.display()));
@@ -760,7 +760,7 @@ impl Daemon {
                 &dir,
                 checked.as_deref(),
                 effort,
-                defaults.as_ref(),
+                defaults,
                 parent,
                 chat,
                 no_screen,

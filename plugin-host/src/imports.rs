@@ -26,11 +26,12 @@ use crate::parts::HubParts;
 use crate::world::World;
 
 const BAD_JSON: &str = "値が JSON ではありません。";
-/// What plugin API 2.2 has and gasho-plugin-host does not do yet (4rtofl/Gasho.Daemon#475).
-const NOT_YET: &str = "この gasho-plugin-host では、この操作はまだできません。";
-const SHARED_WAIT: Duration = Duration::from_secs(10);
+/// How long a value the Gasho server keeps (plugin.shared.set, plugin.setting.set) is waited for.
+const SET_WAIT: Duration = Duration::from_secs(10);
 /// How long a call of a daemon part (daemons.call) is waited for: longer than the longest method (120 s).
 const DAEMONS_WAIT: Duration = Duration::from_secs(130);
+/// …and past the time daemons.call-with gives.
+const DAEMONS_GRACE: Duration = Duration::from_secs(1);
 pub const NO_ANSWER: &str = "Gasho サーバーから答えがありません。";
 
 /// What a part's imports work with, the same for all its calls.
@@ -121,12 +122,30 @@ impl hub_host::Host for PartState {
 }
 
 impl<T: Send + 'static> hub_host::HostWithStore<T> for PartData {
-    async fn set_setting(
-        _accessor: &Accessor<T, Self>,
-        _name: String,
-        _value: String,
-    ) -> Result<Result<(), PluginError>> {
-        Ok(Err(PluginError::User(NOT_YET.into())))
+    async fn set_setting(accessor: &Accessor<T, Self>, name: String, value: String) -> Result<Result<(), PluginError>> {
+        let ctx = ctx_of(accessor);
+        let Ok(value) = serde_json::from_str::<Value>(&value) else {
+            return Ok(Err(PluginError::User(BAD_JSON.into())));
+        };
+        let Some(parts) = ctx.parts.upgrade() else {
+            return Ok(Err(PluginError::User(NO_ANSWER.into())));
+        };
+        let (request_id, answer) = parts.ask_set("setting");
+        (ctx.send)(PluginHostToHub::PluginSettingSet {
+            key: name,
+            plugin: ctx.id.clone(),
+            request_id: request_id.clone(),
+            value,
+        });
+        // What it is set to comes with plugin.settings, as when the person sets it.
+        Ok(match tokio::time::timeout(SET_WAIT, answer).await {
+            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(Some(e))) => Err(PluginError::User(e)),
+            _ => {
+                parts.forget_set(&request_id);
+                Err(PluginError::User(NO_ANSWER.into()))
+            }
+        })
     }
 }
 
@@ -238,50 +257,62 @@ impl daemons::HostCallOptions for PartState {
 
 impl<T: Send + 'static> daemons::HostWithStore<T> for PartData {
     async fn call_with(
-        _accessor: &Accessor<T, Self>,
-        _machine: String,
-        _method: String,
-        _params: String,
-        _options: Resource<CallOptions>,
-    ) -> Result<Result<String, PluginError>> {
-        Ok(Err(PluginError::User(NOT_YET.into())))
-    }
-
-    fn call(
         accessor: &Accessor<T, Self>,
         machine: String,
         method: String,
         params: String,
-    ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
-        let ctx = ctx_of(accessor);
-        async move {
-            let params = match serde_json::from_str::<Value>(&params) {
-                Ok(v) => v,
-                Err(_) => return Ok(Err(PluginError::User(BAD_JSON.into()))),
-            };
-            let Some(parts) = ctx.parts.upgrade() else {
-                return Ok(Err(PluginError::User(NO_ANSWER.into())));
-            };
-            let (request_id, answer) = parts.ask_daemons();
-            (ctx.send)(PluginHostToHub::DaemonsCall {
-                machine,
-                method,
-                params: Some(params),
-                plugin: ctx.id.clone(),
-                request_id: request_id.clone(),
-                summary: None,
-                timeout_ms: None,
-            });
-            Ok(match tokio::time::timeout(DAEMONS_WAIT, answer).await {
-                Ok(Ok(Ok(v))) => Ok(v.unwrap_or(Value::Null).to_string()),
-                Ok(Ok(Err(e))) => Err(PluginError::User(e)),
-                _ => {
-                    parts.forget_daemons(&request_id);
-                    Err(PluginError::User(NO_ANSWER.into()))
-                }
-            })
-        }
+        options: Resource<CallOptions>,
+    ) -> Result<Result<String, PluginError>> {
+        let options = accessor.with(|mut a| a.get().core.table.get(&options).cloned())?;
+        call(ctx_of(accessor), machine, method, params, options).await
     }
+
+    async fn call(
+        accessor: &Accessor<T, Self>,
+        machine: String,
+        method: String,
+        params: String,
+    ) -> Result<Result<String, PluginError>> {
+        call(ctx_of(accessor), machine, method, params, CallOptions::default()).await
+    }
+}
+
+/// daemons.call and daemons.call-with.
+async fn call(
+    ctx: Arc<PartCtx>,
+    machine: String,
+    method: String,
+    params: String,
+    options: CallOptions,
+) -> Result<Result<String, PluginError>> {
+    let Ok(params) = serde_json::from_str::<Value>(&params) else {
+        return Ok(Err(PluginError::User(BAD_JSON.into())));
+    };
+    let Some(parts) = ctx.parts.upgrade() else {
+        return Ok(Err(PluginError::User(NO_ANSWER.into())));
+    };
+    let (request_id, answer) = parts.ask_daemons();
+    (ctx.send)(PluginHostToHub::DaemonsCall {
+        machine,
+        method,
+        params: Some(params),
+        plugin: ctx.id.clone(),
+        request_id: request_id.clone(),
+        summary: options.summary,
+        timeout_ms: options.timeout_ms.map(|ms| i64::from(ms).into()),
+    });
+    // The time the part gives is gasho-hub's to keep, whose answer says more: this is for one that does not come.
+    let wait = options.timeout_ms.map_or(DAEMONS_WAIT, |ms| {
+        (Duration::from_millis(ms.into()) + DAEMONS_GRACE).min(DAEMONS_WAIT)
+    });
+    Ok(match tokio::time::timeout(wait, answer).await {
+        Ok(Ok(Ok(v))) => Ok(v.unwrap_or(Value::Null).to_string()),
+        Ok(Ok(Err(e))) => Err(PluginError::User(e)),
+        _ => {
+            parts.forget_daemons(&request_id);
+            Err(PluginError::User(NO_ANSWER.into()))
+        }
+    })
 }
 
 // ---- shared ----
@@ -310,21 +341,21 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
             let Some(parts) = ctx.parts.upgrade() else {
                 return Ok(Err(PluginError::User(NO_ANSWER.into())));
             };
-            let (request_id, answer) = parts.ask_shared();
+            let (request_id, answer) = parts.ask_set("shared");
             (ctx.send)(PluginHostToHub::PluginSharedSet {
                 key: key.clone(),
                 plugin: ctx.id.clone(),
                 request_id: request_id.clone(),
                 value: value.clone(),
             });
-            Ok(match tokio::time::timeout(SHARED_WAIT, answer).await {
+            Ok(match tokio::time::timeout(SET_WAIT, answer).await {
                 Ok(Ok(None)) => {
                     ctx.shared.lock().unwrap().insert(key, value);
                     Ok(())
                 }
                 Ok(Ok(Some(e))) => Err(PluginError::User(e)),
                 _ => {
-                    parts.forget_shared(&request_id);
+                    parts.forget_set(&request_id);
                     Err(PluginError::User(NO_ANSWER.into()))
                 }
             })

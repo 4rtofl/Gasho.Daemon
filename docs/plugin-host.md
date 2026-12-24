@@ -50,8 +50,8 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 
 | interface | gasho-plugin-host がすること |
 | --- | --- |
-| `hub-host` | id、版（`plugin.start` の `version`）、API（`2.2`）、設定（scope が hub）、data-dir、ログ |
-| `daemons` | `all`・`sessions`・`worktrees` は `daemons` の一覧。`call` は `daemons.call` を gasho-hub に送り、`daemons.result` を待つ（130 秒） |
+| `hub-host` | id、版（`plugin.start` の `version`）、API（`2.2`）、設定（scope が hub）、data-dir、ログ。`set-setting` は `plugin.setting.set` を送り、`plugin.setting.result` を待つ（10 秒）。変わった値は `plugin.settings` で届く |
+| `daemons` | `all`・`sessions`・`worktrees` は `daemons` の一覧。`call` は `daemons.call` を gasho-hub に送り、`daemons.result` を待つ（130 秒）。`call-with` は、操作の記録に残す文（`summary`）と待つ時間（`timeoutMs`）も送り、その時間を 1 秒過ぎても答えが無ければ誤りにする。稼働サーバーのエージェントとセッションの値は、知らないものも来たまま渡す（`session.status` だけは、知らないものを `unknown` にする） |
 | `shared` | `get` は `plugin.start` と `plugin.shared` の値、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
 | `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を送る。`screen-of` の画面への頼みは、まとめて `plugin.view.screen` で送る（gasho-daemon と同じ） |
 | WASI | data-dir の中のファイル、時計、乱数だけ。環境変数・引数・ネットワーク・コマンドは無い |

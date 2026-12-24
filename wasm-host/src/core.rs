@@ -67,7 +67,7 @@ where
 pub type RepoOf = (String, String, Option<(String, String)>, Option<String>);
 
 /// A session, as it stood when it was read.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub id: String,
     pub machine: String,
@@ -81,6 +81,17 @@ pub struct Session {
     pub branch: Option<String>,
     /// path, dir, github (owner, name), branch.
     pub repos: Vec<RepoOf>,
+    // Since plugin API 2.2.
+    pub title: Option<String>,
+    pub started_at: Option<u64>,
+    pub last_activity_at: Option<u64>,
+    pub pending_inputs: u32,
+    /// How many tasks its agent runs in the background.
+    pub background: u32,
+    /// What it waits for before it goes on by itself.
+    pub awaiting: Option<String>,
+    pub previous_ids: Vec<String>,
+    pub model: Option<String>,
 }
 
 /// A worktree, as it stood when it was read.
@@ -242,6 +253,8 @@ pub struct LaunchOptions {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub profile: Option<String>,
+    /// The agent is told that Gasho draws tables and charts in its answers.
+    pub tables: bool,
 }
 
 /// What the person sent in a conversation, or what the agent answered (sessions.message).
@@ -357,30 +370,29 @@ impl types::HostSession for Core {
             })
             .collect())
     }
-    // What plugin API 2.2 adds of a session: no host says it yet (4rtofl/Gasho.Daemon#475).
-    fn title(&mut self, _s: Resource<Session>) -> Result<Option<String>> {
-        Ok(None)
+    fn title(&mut self, s: Resource<Session>) -> Result<Option<String>> {
+        Ok(self.table.get(&s)?.title.clone())
     }
-    fn started_at(&mut self, _s: Resource<Session>) -> Result<Option<u64>> {
-        Ok(None)
+    fn started_at(&mut self, s: Resource<Session>) -> Result<Option<u64>> {
+        Ok(self.table.get(&s)?.started_at)
     }
-    fn last_activity_at(&mut self, _s: Resource<Session>) -> Result<Option<u64>> {
-        Ok(None)
+    fn last_activity_at(&mut self, s: Resource<Session>) -> Result<Option<u64>> {
+        Ok(self.table.get(&s)?.last_activity_at)
     }
-    fn pending_inputs(&mut self, _s: Resource<Session>) -> Result<u32> {
-        Ok(0)
+    fn pending_inputs(&mut self, s: Resource<Session>) -> Result<u32> {
+        Ok(self.table.get(&s)?.pending_inputs)
     }
-    fn background(&mut self, _s: Resource<Session>) -> Result<u32> {
-        Ok(0)
+    fn background(&mut self, s: Resource<Session>) -> Result<u32> {
+        Ok(self.table.get(&s)?.background)
     }
-    fn awaiting(&mut self, _s: Resource<Session>) -> Result<Option<String>> {
-        Ok(None)
+    fn awaiting(&mut self, s: Resource<Session>) -> Result<Option<String>> {
+        Ok(self.table.get(&s)?.awaiting.clone())
     }
-    fn previous_ids(&mut self, _s: Resource<Session>) -> Result<Vec<String>> {
-        Ok(Vec::new())
+    fn previous_ids(&mut self, s: Resource<Session>) -> Result<Vec<String>> {
+        Ok(self.table.get(&s)?.previous_ids.clone())
     }
-    fn model(&mut self, _s: Resource<Session>) -> Result<Option<String>> {
-        Ok(None)
+    fn model(&mut self, s: Resource<Session>) -> Result<Option<String>> {
+        Ok(self.table.get(&s)?.model.clone())
     }
     fn drop(&mut self, s: Resource<Session>) -> Result<()> {
         self.table.delete(s)?;
