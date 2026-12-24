@@ -20760,13 +20760,13 @@ impl ::std::convert::From<&PluginTree> for PluginTree {
         value.clone()
     }
 }
-///A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes and 4 MiB of JSON. With no nodes, there is nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.
+///A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes, 64 deep, and 4 MiB of JSON. With no nodes, there is nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes and 4 MiB of JSON. With no nodes, there is nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.",
+///  "description": "A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes, 64 deep, and 4 MiB of JSON. With no nodes, there is nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.",
 ///  "type": "object",
 ///  "required": [
 ///    "fill",

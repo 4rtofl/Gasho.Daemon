@@ -2198,9 +2198,9 @@ export interface PluginComponentFetch {
 // asks for a view to be drawn again with plugin.view.invalidate, and for its contributions to be read again with
 // plugin.view.refresh. A component that exports ui (plugin API 2.0, 2.1) gives trees of revision 1 (WIT parts,
 // PluginTree), one that exports ui-2 (2.2) trees of revision 2 (WIT parts-2, PluginTree2).
-// Limits (docs/wasm-plugins.md): a tree of at most 10000 nodes and 4 MiB of JSON; an event of 256 KiB; the part's code
-// runs at most 5 s for render and contributions and 60 s for an event's handler, cut there by gasho-daemon, which
-// answers within 10 s (render, contributions) and 61 s (an event), with an error when the part has not.
+// Limits (docs/wasm-plugins.md): a tree of at most 10000 nodes, 64 deep, and 4 MiB of JSON; an event of 256 KiB; the
+// part's code runs at most 5 s for render and contributions and 60 s for an event's handler, cut there by gasho-daemon,
+// which answers within 10 s (render, contributions) and 61 s (an event), with an error when the part has not.
 
 /** The app a view shows in (WIT ui-types.app-info). */
 export interface PluginAppInfo {
@@ -2529,9 +2529,10 @@ export type PluginPart =
 // PluginStack, PluginTable, PluginSessionRef, PluginWorktreeRef, PluginFieldValue, PluginCardMove, PluginDropped.
 
 /**
- * A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes and 4 MiB of JSON. With no nodes, there is nothing
- * to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions`
- * names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.
+ * A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes, 64 deep, and 4 MiB of JSON. With no nodes, there is
+ * nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What
+ * `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a
+ * `menu` or a `popover`.
  */
 export interface PluginTree2 {
   nodes: PluginNode2[];

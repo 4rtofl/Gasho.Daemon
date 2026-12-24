@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::bindings::import::parts_2::*;
-use crate::tree::{in_size, obj, opt, str_of, tag, too_many};
+use crate::tree::{in_size, obj, opt, str_of, tag, too_deep, too_many};
 
 /// The revision of the parts these are.
 pub const REVISION: u32 = 2;
@@ -69,12 +69,14 @@ fn menu_of(part: &Part) -> Option<NodeId> {
 }
 
 /// The tree as JSON, once checked: each part holds only nodes before it, a node is held at most once (the head of the
-/// tree holds some too), what a card or a row opens is a menu or a popover, and it is no larger than MAX_NODES and
-/// MAX_JSON. Why not, for the person, otherwise. A tree with no node says that there is nothing to show.
+/// tree holds some too), what a card or a row opens is a menu or a popover, it is no larger than MAX_NODES and
+/// MAX_JSON, and no deeper than MAX_DEPTH (also under the head). Why not, for the person, otherwise. A tree with no node says that there is nothing to show.
 pub fn check(tree: &Tree) -> Result<Value, String> {
     let n = tree.nodes.len();
     too_many(n)?;
     let mut held = vec![false; n];
+    // How many nodes are inside one another in each, itself among them: those it holds are before it.
+    let mut depth = vec![1; n];
     let mut hold = |c: usize| {
         if std::mem::replace(&mut held[c], true) {
             return Err(format!("画面の木の node {c} が、2 か所に入っています。"));
@@ -95,6 +97,7 @@ pub fn check(tree: &Tree) -> Result<Value, String> {
                 return Err(format!("画面の木の node {i} が、前でない node {c} を指しています。"));
             }
             hold(c)?;
+            depth[i] = too_deep(depth[i].max(depth[c] + 1))?;
         }
         if let Some(m) = menu_of(&node.part)
             && !matches!(tree.nodes[m as usize].part, Part::Menu(_) | Part::Popover(_))

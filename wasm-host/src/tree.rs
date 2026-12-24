@@ -13,6 +13,8 @@ use crate::bindings::ui_1::import::parts::*;
 pub const REVISION: u32 = 1;
 /// The most nodes a tree may have.
 pub const MAX_NODES: usize = 10_000;
+/// The most nodes that may be inside one another: an app draws them with its stack, a node in the one that holds it.
+pub const MAX_DEPTH: usize = 64;
 /// The most a tree may be as JSON, in bytes.
 pub const MAX_JSON: usize = 4 << 20;
 
@@ -26,6 +28,16 @@ pub(crate) fn too_many(nodes: usize) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Why a tree is too deep, where a node has `depth` nodes inside one another, itself among them.
+pub(crate) fn too_deep(depth: usize) -> Result<usize, String> {
+    if depth > MAX_DEPTH {
+        return Err(format!(
+            "画面の木の入れ子が深すぎます（{depth} 段。{MAX_DEPTH} 段まで）。"
+        ));
+    }
+    Ok(depth)
 }
 
 /// The tree's JSON, when it is not too large.
@@ -80,7 +92,7 @@ fn children(part: &Part) -> Vec<NodeId> {
 }
 
 /// The tree as JSON, once checked: each part holds only nodes before it, a node is held at most once, and it is no
-/// larger than MAX_NODES and MAX_JSON. A tree with no nodes only where `empty` may be (contributions where the plugin
+/// larger than MAX_NODES and MAX_JSON, nor deeper than MAX_DEPTH. A tree with no nodes only where `empty` may be (contributions where the plugin
 /// adds nothing). Why not, for the person, otherwise.
 pub fn check(tree: &Tree, empty: bool) -> Result<Value, String> {
     if tree.nodes.is_empty() && !empty {
@@ -88,6 +100,8 @@ pub fn check(tree: &Tree, empty: bool) -> Result<Value, String> {
     }
     too_many(tree.nodes.len())?;
     let mut held = vec![false; tree.nodes.len()];
+    // How many nodes are inside one another in each, itself among them: those it holds are before it.
+    let mut depth = vec![1; tree.nodes.len()];
     for (i, node) in tree.nodes.iter().enumerate() {
         for c in children(&node.part) {
             let c = c as usize;
@@ -98,6 +112,7 @@ pub fn check(tree: &Tree, empty: bool) -> Result<Value, String> {
                 return Err(format!("画面の木の node {c} が、2 か所に入っています。"));
             }
             held[c] = true;
+            depth[i] = too_deep(depth[i].max(depth[c] + 1))?;
         }
     }
     in_size(to_json(tree))
@@ -593,6 +608,20 @@ mod tests {
         assert!(check(&large, false).unwrap_err().contains("大きすぎ"));
         assert_eq!(check(&Tree { nodes: vec![] }, false), Err(EMPTY_TREE.into()));
         assert_eq!(check(&Tree { nodes: vec![] }, true), Ok(json!({"nodes": []})));
+    }
+
+    #[test]
+    fn a_tree_is_64_nodes_deep_at_most() {
+        let deep = |n: u32| Tree {
+            nodes: std::iter::once(text("a"))
+                .chain((1..n).map(|i| column(vec![i - 1])))
+                .collect(),
+        };
+        check(&deep(64), false).unwrap();
+        assert_eq!(
+            check(&deep(65), false).unwrap_err(),
+            "画面の木の入れ子が深すぎます（65 段。64 段まで）。"
+        );
     }
 
     #[test]

@@ -458,6 +458,23 @@ fn a_bad_tree_is_an_error() {
 
 // 3: a tree with no node says that there is nothing to show; it may have a head.
 #[test]
+fn a_tree_is_64_nodes_deep_at_most_under_the_head_too() {
+    let deep = |n: u32| {
+        let mut parts = vec![text("a")];
+        parts.extend((1..n).map(|i| column(vec![i - 1])));
+        nodes(parts)
+    };
+    check(&deep(64)).unwrap();
+    let said = "画面の木の入れ子が深すぎます（65 段。64 段まで）。";
+    assert_eq!(check(&deep(65)).unwrap_err(), said);
+    // What the head holds, beside a root that is not deep.
+    let mut in_the_head = deep(65);
+    in_the_head.nodes.push(node(text("b")));
+    in_the_head.header = Some(head(vec![64]));
+    assert_eq!(check(&in_the_head).unwrap_err(), said);
+}
+
+#[test]
 fn a_tree_with_no_node_is_sent() {
     assert_eq!(check(&nodes(Vec::new())), Ok(json!({"nodes": [], "fill": false})));
     let mut tree = nodes(Vec::new());

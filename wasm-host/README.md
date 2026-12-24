@@ -13,7 +13,7 @@ plugin API 2 のプラグインの部分（WebAssembly の component、WIT は `
 - `sandbox`：WASI の囲い。ファイルは data-dir だけ（host と同じパス）、環境変数・引数なし、ネットワークなし、stdout と stderr は host のログへ
 - `watch`：メモリーは 512 MB まで、コードが続けて動けるのは呼び出しの時間まで（最低 5 秒）。超えると、その part だけが trap する
 - `core`：どの store にもあるもの（WASI、resource の表、限り）と、データだけの resource（`types`・`ui-types`）
-- `tree`・`tree_2`：view の木の確かめ（番号が前を指す、1 つの node が 2 か所に入らない、10000 node・4 MiB まで）と、jco の形の JSON。`tree` は部品の 1 つめの組（2.0・2.1）、`tree_2` は 2 つめの組（2.2）
+- `tree`・`tree_2`：view の木の確かめ（番号が前を指す、1 つの node が 2 か所に入らない、10000 node・4 MiB・入れ子は 64 段まで）と、jco の形の JSON。`tree` は部品の 1 つめの組（2.0・2.1）、`tree_2` は 2 つめの組（2.2）
 - `views`：part の view と contributions。part がどちらの組で描くかを export（`ui-2` か `ui`）で見分け、2 つめの組の view には、変わった context を `update` で渡す
 - `screens`：part が画面に頼むこと。`handle` の答えに入れるものと、答えたあとに送るものと、その限り
 - `streams`：子のプロセスの stdin・stdout・stderr を WASI 0.3 の stream につなぐ
