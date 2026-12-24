@@ -41,7 +41,7 @@ fn column(children: Vec<u32>) -> Node {
     }
 }
 
-struct View {
+pub struct View {
     instance: String,
     id: String,
     slot: String,
