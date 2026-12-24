@@ -2213,6 +2213,123 @@ async fn a_call_from_the_hub_part_has_the_caller_hub() {
     assert_eq!(r["caller"], "hub");
 }
 
+// ---- the commands of the parts when gasho-daemon ends (4rtofl/Gasho.Daemon#469) ----
+
+/// Whether the process `pid` is there.
+fn alive(pid: i32) -> bool {
+    // SAFETY: kill(2) with no signal only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Far less than a command is given after SIGTERM: what is still there after this was left behind.
+async fn gone_at_once(pid: i32) {
+    for _ in 0..20 {
+        if !alive(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{pid} is still there");
+}
+
+impl H {
+    /// A harness whose "probe" may run sh, once it runs.
+    async fn with_sh(bytes: Vec<u8>) -> H {
+        let h = harness(bytes);
+        h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["sh"])]);
+        h.running("probe").await;
+        h
+    }
+
+    /// Runs `script` with sh by `method` ("run" or "spawn"), answered in a task of its own.
+    fn sh(&self, method: &str, script: &str) -> tokio::task::JoinHandle<Result<Option<Value>, Fail>> {
+        self.calling(method, json!({"command": "sh", "args": ["-c", script], "stdin": ""}))
+    }
+
+    /// The pid a script wrote to `name`, in the data-dir, once it is there.
+    async fn pid(&self, name: &str) -> i32 {
+        let file = self.dir.path().join("data/probe").join(name);
+        let read = || std::fs::read_to_string(&file).ok()?.strip_suffix('\n')?.parse().ok();
+        crate::plugin_host::testing::until(|| read().is_some()).await;
+        read().unwrap()
+    }
+}
+
+/// Goes on for a minute, whatever it is told but SIGKILL.
+const STUBBORN: &str = "trap '' TERM; i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done";
+
+// 完了の条件 1: a command that ignores SIGTERM is not there any more once gasho-daemon ends, nor what it started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_ignores_sigterm_does_not_outlive_gasho_daemon() {
+    let Some(bytes) = probe() else { return };
+    let h = H::with_sh(bytes).await;
+    let _spawned = h.sh("spawn", &format!("trap '' TERM; echo $$ > spawned; {STUBBORN}"));
+    let _ran = h.sh(
+        "run",
+        &format!("trap '' TERM; ({STUBBORN}) & echo $! > child; echo $$ > ran; {STUBBORN}"),
+    );
+    let pids = [h.pid("spawned").await, h.pid("ran").await, h.pid("child").await];
+    let started = std::time::Instant::now();
+    h.plugins.stop_all().await;
+    for pid in pids {
+        gone_at_once(pid).await;
+    }
+    // A few seconds, so that an update's new version starts soon.
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+// 完了の条件 2: the command the plugin stopped has ended, and a child of it that ignores SIGTERM has not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_that_ignores_sigterm_does_not_outlive_gasho_daemon_when_its_command_was_stopped() {
+    let Some(bytes) = probe() else { return };
+    let h = H::with_sh(bytes).await;
+    // The child holds none of the command's output open.
+    let script = format!(
+        "(trap '' TERM; echo > ready; {STUBBORN}) </dev/null >/dev/null 2>&1 & \
+         until [ -e ready ]; do sleep 0.05; done; echo $! > child; echo $$ > command; wait"
+    );
+    // Its time is up.
+    let params = json!({"command": "sh", "args": ["-c", script], "timeoutMs": 3000});
+    let r = h.call("probe", "run", params, false).await.unwrap();
+    assert_eq!(r["killed"], true, "{r}");
+    let (command, child) = (h.pid("command").await, h.pid("child").await);
+    crate::plugin_host::testing::until(|| !alive(command)).await;
+    assert!(alive(child));
+    h.plugins.stop_all().await;
+    gone_at_once(child).await;
+}
+
+// 完了の条件 3: with no command running, gasho-daemon ends as soon as the parts have; what a command left on purpose
+// when it ended by itself stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_command_running_gasho_daemon_ends_without_a_wait() {
+    let Some(bytes) = probe() else { return };
+    let h = H::with_sh(bytes).await;
+    let left = h.sh("run", "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > left");
+    left.await.unwrap().unwrap();
+    let left = h.pid("left").await;
+    let started = std::time::Instant::now();
+    h.plugins.stop_all().await;
+    let took = started.elapsed();
+    let stayed = alive(left);
+    // SAFETY: kill(2) of the sleep started above.
+    unsafe { libc::kill(left, libc::SIGKILL) };
+    assert!(stayed);
+    // Less than a command is given after SIGTERM.
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+// Once the parts have been stopped, none that is still at work starts another command.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_command_starts_once_gasho_daemon_ends() {
+    let h = harness(b"no component".to_vec());
+    h.plugins.stop_all().await;
+    let mut c = tokio::process::Command::new("true");
+    c.process_group(0);
+    let e = h.plugins.commands.spawn(&mut c).err().unwrap();
+    assert_eq!(e.to_string(), STOPPED);
+}
+
 // ---- plugin API 2.1 (4rtofl/Gasho.Daemon#462) ----
 
 /// `error` of what the probe's method says.
