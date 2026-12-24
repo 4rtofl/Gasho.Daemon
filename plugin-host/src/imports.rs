@@ -173,6 +173,8 @@ impl<T: Send + 'static> daemons::HostWithStore<T> for PartData {
                 params: Some(params),
                 plugin: ctx.id.clone(),
                 request_id: request_id.clone(),
+                summary: None,
+                timeout_ms: None,
             });
             Ok(match tokio::time::timeout(DAEMONS_WAIT, answer).await {
                 Ok(Ok(Ok(v))) => Ok(v.unwrap_or(Value::Null).to_string()),

@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, PluginTree};
+use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, PluginAnyTree, PluginTree};
 use gasho_wasm_host::core::{Message, Session, Worktree};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -165,9 +165,9 @@ impl PartHost for DaemonParts {
     }
 }
 
-fn tree_of(v: Result<Value, String>) -> (Option<PluginTree>, Option<String>) {
+fn tree_of(v: Result<Value, String>) -> (Option<PluginAnyTree>, Option<String>) {
     match v.and_then(|v| serde_json::from_value::<PluginTree>(v).map_err(|e| e.to_string())) {
-        Ok(t) => (Some(t), None),
+        Ok(t) => (Some(t.into()), None),
         Err(e) => (None, Some(e)),
     }
 }
@@ -291,6 +291,13 @@ impl Daemon {
                     w.hub_result(&request_id, result, error);
                 }
             }
+            // No plugin has images to show yet.
+            H::PluginAssetGet { request_id, .. } => d.hub.send(DaemonToHub::PluginAsset {
+                error: None,
+                media: None,
+                not_found: Some(true),
+                request_id,
+            }),
             other => return Some(other),
         }
         None

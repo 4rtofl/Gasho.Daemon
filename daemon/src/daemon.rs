@@ -1920,6 +1920,7 @@ impl Daemon {
             | H::PluginViewContributions { .. }
             | H::PluginViewEvent { .. }
             | H::PluginViewClose { .. }
+            | H::PluginAssetGet { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.

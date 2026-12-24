@@ -241,7 +241,7 @@ fn tree_message(request_id: String, r: Result<Value, String>) -> PluginHostToHub
             error: None,
             request_id,
             revision: Some(Int(i64::from(gasho_wasm_host::tree::REVISION))),
-            tree: Some(tree),
+            tree: Some(tree.into()),
         },
         Err(e) => PluginHostToHub::PluginViewTree {
             error: Some(e),
@@ -391,6 +391,7 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             result,
         } => parts.daemons_result(&request_id, result, error),
         H::PluginSharedResult { error, request_id } => parts.shared_result(&request_id, error),
-        H::Unrecognized => {}
+        // No part sets a setting yet.
+        H::PluginSettingResult { .. } | H::Unrecognized => {}
     }
 }
