@@ -507,6 +507,64 @@ mod tests {
         );
     }
 
+    // 4rtofl/Gasho.Epic#1682: on macOS, std opens a pipe and only then marks it close-on-exec. What another thread starts
+    // in between has the pipe too, and while it runs, the command's output does not end. gasho-daemon starts all it runs
+    // on the one thread of its runtime, so nothing starts in between.
+    #[test]
+    fn commands_and_long_processes_started_at_once_have_no_pipe_of_one_another_and_each_command_returns_as_it_ends() {
+        if !test_is_alone(
+            module_path!(),
+            "commands_and_long_processes_started_at_once_have_no_pipe_of_one_another_and_each_command_returns_as_it_ends",
+        ) {
+            return;
+        }
+        let rt = crate::runtime().unwrap();
+        // The rounds below see a pipe that got away only now and then: with more threads, they could pass.
+        assert_eq!(
+            rt.handle().runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::CurrentThread,
+            "with more threads, what gasho-daemon starts must be kept from the others' pipes in another way (macOS)"
+        );
+        async fn held() -> Result<String, RunError> {
+            let o = Run {
+                timeout: Duration::from_secs(20),
+                ..Run::default()
+            };
+            run("/bin/sh", &["-c", SAY_HELD], &o).await
+        }
+        rt.block_on(async {
+            // What the one that started the tests left open to them.
+            let before = held().await.unwrap();
+            for _ in 0..10 {
+                let (mut commands, mut long) = (Vec::new(), Vec::new());
+                for i in 0..10 {
+                    if i % 5 == 2 {
+                        // As the terminals and the relays: it runs on while the commands do.
+                        long.push(tokio::spawn(async {
+                            let mut c = Command::new("/bin/sleep");
+                            c.arg("60")
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .kill_on_drop(true);
+                            c.spawn().unwrap()
+                        }));
+                    } else {
+                        commands.push(tokio::spawn(held()));
+                    }
+                }
+                for c in commands {
+                    // One whose output did not end would be killed at the timeout.
+                    assert_eq!(c.await.unwrap().unwrap(), before);
+                }
+                for l in long {
+                    let mut l = l.await.unwrap();
+                    assert!(l.try_wait().unwrap().is_none(), "it runs until the commands returned");
+                    l.kill().await.unwrap();
+                }
+            }
+        });
+    }
+
     #[test]
     fn iso_time_is_as_javascript_writes_it() {
         assert_eq!(iso_time(0), "1970-01-01T00:00:00.000Z");
