@@ -1818,7 +1818,19 @@ export type PluginPermission =
    * Runs the commands gasho-plugin.json `wasm.commands` names (the `process` interface of a daemon part of plugin API
    * 2). Only in `wasm.permissions`, which a Gasho server that knows no plugin API 2 does not read.
    */
-  | "process";
+  | "process"
+  /**
+   * Plugin API 2.1 (4rtofl/Gasho.Epic#1673), only in `wasm.permissions` as "process" is. What gh reads and the images
+   * attached on GitHub, and what gh changes: a plugin of plugin API 2.0 uses gh without them.
+   */
+  | "github.read"
+  | "github.write"
+  /** Reads the files of the git repositories of the working server. */
+  | "files.read"
+  /** Reads what the person and the agent said in a session. */
+  | "session.read"
+  /** Puts a question to a copy of a session. */
+  | "session.ask";
 
 /** A method of a plugin's daemon part, which its web part can call. */
 export interface PluginMethodSpec {

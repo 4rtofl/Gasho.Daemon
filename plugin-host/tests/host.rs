@@ -118,7 +118,7 @@ async fn start() -> Host {
         next: 0,
     };
     let hello = h.take(|m| m["type"] == "hello", Duration::from_secs(10)).await;
-    assert_eq!(hello["api"], "2.0");
+    assert_eq!(hello["api"], "2.1");
     assert!(hello["version"].as_str().is_some_and(|v| !v.is_empty()));
     h
 }

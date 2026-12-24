@@ -1,4 +1,4 @@
-package gasho:plugin@2.0.0;
+package gasho:plugin@2.1.0;
 
 /// This plugin's daemon part, on this working server.
 interface host {
@@ -56,6 +56,21 @@ interface github {
   read: async func(args: list<string>, options: read-options) -> result<output, exec-error>;
   /// Changes GitHub (assign, comment, …). The operations log records each one, with the plugin's id.
   write: async func(args: list<string>, options: write-options) -> result<output, exec-error>;
+
+  /// An image attached to an issue, a pull request or a comment on GitHub.
+  @since(version = 2.1.0)
+  resource attachment {
+    /// "image/png", "image/jpeg", …
+    media-type: func() -> string;
+    /// Its bytes: at most 8 MB.
+    data: func() -> list<u8>;
+  }
+  /// The image at https://github.com/user-attachments/assets/<uuid>: none when anyone may read it there (the app shows it
+  /// by that URL), else as the account of gh reads it (needs the permission "github.read"). gasho-daemon asks for it with
+  /// gh's token, which the plugin never gets, and keeps it for a while. Any other URL fails.
+  @since(version = 2.1.0)
+  read-attachment: async func(url: string) -> result<option<attachment>, exec-error>;
+
 }
 
 /// Commands of the working server (needs the permission "process"; only those gasho-plugin.json `commands` names), run

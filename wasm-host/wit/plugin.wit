@@ -1,4 +1,4 @@
-package gasho:plugin@2.0.0;
+package gasho:plugin@2.1.0;
 
 /// The life of a plugin's part.
 interface lifecycle {
@@ -52,6 +52,8 @@ world daemon-plugin {
   import host;
   import github;
   import process;
+  @since(version = 2.1.0)
+  import files;
   import sessions;
   import worktrees;
   import shared;

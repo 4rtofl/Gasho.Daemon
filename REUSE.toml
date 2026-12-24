@@ -16,6 +16,7 @@ path = [
   "daemon/tests/fixtures/**",
   # The copy of Gasho.Plugins' WIT (wasm-host/README.md): WIT reads every comment before an item as its documentation.
   "wasm-host/wit/*.wit",
+  "wasm-host/probe/wit-2.0/*.wit",
 ]
 SPDX-FileCopyrightText = "2026 4rtofl"
 SPDX-License-Identifier = "MPL-2.0"

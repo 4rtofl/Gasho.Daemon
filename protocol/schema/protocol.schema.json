@@ -7472,7 +7472,12 @@
         "worktree.remove",
         "session.notification",
         "terminal",
-        "process"
+        "process",
+        "github.read",
+        "github.write",
+        "files.read",
+        "session.read",
+        "session.ask"
       ],
       "type": "string"
     },

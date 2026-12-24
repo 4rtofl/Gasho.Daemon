@@ -1,4 +1,4 @@
-package gasho:plugin@2.0.0;
+package gasho:plugin@2.1.0;
 
 /// The sessions of this working server, and what a plugin may do with them.
 interface sessions {
@@ -88,6 +88,46 @@ interface sessions {
   wake: async func(id: string) -> result<_, plugin-error>;
   /// Ends a session Gasho started, and takes it off Gasho (needs "session.remove").
   remove: async func(id: string) -> result<_, plugin-error>;
+
+  /// What the person sent in a conversation, or what the agent answered.
+  @since(version = 2.1.0)
+  resource message {
+    /// Its id in the agent's own record of the conversation (the last one's, when several were joined): the same each time.
+    id: func() -> option<string>;
+    /// "user" or "assistant".
+    role: func() -> string;
+    /// All of its text.
+    text: func() -> string;
+    at: func() -> option<timestamp>;
+  }
+  /// The end of a session's conversation, the oldest message first (needs "session.read"): at most `max-messages` of them,
+  /// 50 at most. Left out: tools and their results, thinking, subagents, commands and their output, and what the agent
+  /// adds to a message by itself. Texts that one side wrote in a row are one message, with an empty line between them.
+  @since(version = 2.1.0)
+  messages: async func(id: string, max-messages: u32) -> result<list<message>, plugin-error>;
+
+  /// Whether a copy of the session can be asked (ask-copy), or why not, for the person.
+  @since(version = 2.1.0)
+  can-ask-copy: func(id: string) -> result<_, string>;
+  @since(version = 2.1.0)
+  resource ask-options {
+    constructor();
+    /// A model of the session's agent in place of the session's own, and an effort level: Claude Code's sessions only.
+    set-model: func(model: string);
+    set-effort: func(effort: string);
+    /// 90 s when not set; from 10 s to 110 s.
+    set-timeout-ms: func(ms: u32);
+  }
+  /// A question put to a copy of a session. Dropped before the answer came, the copy is stopped.
+  @since(version = 2.1.0)
+  resource asked {
+    /// Waits for the answer: the last message of the agent, whole.
+    answer: async func() -> result<string, plugin-error>;
+  }
+  /// Puts one question to a copy (a fork) of a session (needs "session.ask"): its agent runs once, with the session's
+  /// account and connection and without tools, and what it leaves is removed. The session itself does not see it.
+  @since(version = 2.1.0)
+  ask-copy: func(id: string, prompt: string, options: ask-options) -> result<asked, plugin-error>;
 }
 
 /// The worktrees of this working server.
