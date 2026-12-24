@@ -4,7 +4,8 @@
 
 //! The operations a GraphQL document holds, read as the grammar says (the October 2021 edition): enough of it to know
 //! where each definition starts and ends, whatever its comments and strings say. A document this cannot read is refused:
-//! GitHub might read it as something else.
+//! GitHub might read it as something else. So is one with a block string: GitHub ends `"""\""""` sooner than the grammar
+//! says, and what is a string here would be an operation there.
 
 /// What an operation does to what it is asked of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +29,9 @@ enum Token<'a> {
 /// The operations of `document`, in their order; why it cannot be read otherwise. All of them count, whichever
 /// `operationName` asks for. There is at least one.
 pub fn operations(document: &str) -> Result<Vec<Operation>, &'static str> {
+    if document.contains("\"\"\"") {
+        return Err("\"\"\" の文字列は使えません。値は「-f」の変数で渡してください");
+    }
     let tokens = tokens(document)?;
     let mut r = Reader { tokens: &tokens };
     let mut out = Vec::new();
@@ -145,11 +149,7 @@ fn tokens(document: &str) -> Result<Vec<Token<'_>>, &'static str> {
                 }
             }
             b'"' => {
-                i = if b[i..].starts_with(b"\"\"\"") {
-                    end_of_block(b, i + 3)?
-                } else {
-                    end_of_string(b, i + 1)?
-                };
+                i = end_of_string(b, i + 1)?;
                 out.push(Token::Value);
             }
             b'.' if b[i..].starts_with(b"...") => {
@@ -187,25 +187,4 @@ fn end_of_string(b: &[u8], mut i: usize) -> Result<usize, &'static str> {
             Some(_) => i += 1,
         }
     }
-}
-
-/// The end of a `"""` string that starts before `i`: only `\"""` does not end it. Refused where a reader that is not
-/// strict may see another end: `\\"""` and `""""`.
-fn end_of_block(b: &[u8], mut i: usize) -> Result<usize, &'static str> {
-    while i < b.len() {
-        if b[i..].starts_with(b"\\\"\"\"") {
-            if b[i - 1] == b'\\' {
-                return Err("文字列の終わりがはっきりしません");
-            }
-            i += 4;
-        } else if b[i..].starts_with(b"\"\"\"") {
-            if b.get(i + 3) == Some(&b'"') {
-                return Err("文字列の終わりがはっきりしません");
-            }
-            return Ok(i + 3);
-        } else {
-            i += 1;
-        }
-    }
-    Err("文字列が閉じていません")
 }

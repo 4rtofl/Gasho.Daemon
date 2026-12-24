@@ -13,6 +13,8 @@
 //!   github.write takes a text from a file, and only from one in the plugin's data-dir (File, data_files.rs)
 //! - change GitHub in github.read: `gh api` sends a POST as soon as it has a field, and a GraphQL document may hold a
 //!   mutation (graphql.rs)
+//! - reach the rest of GitHub's API: settings, webhooks, keys, tokens (listed, CREDENTIALS)
+//! - change another repository than github.write is told (same_repository)
 //! - open a browser or an editor, or run an alias or an extension.
 
 mod graphql;
@@ -380,6 +382,37 @@ pub fn check(kind: Kind, args: &[String]) -> Result<Vec<File>, String> {
     Ok(files)
 }
 
+/// Whether the repository `args` change (`--repo`, or the path of the REST API) is `repo`, the one github.write is told:
+/// the operations log says that one, and what gasho-daemon kept of it is dropped. `args` are those check allowed. A
+/// GraphQL document names what it changes by an ID: nothing to compare.
+pub fn same_repository(args: &[String], repo: &str) -> Result<(), String> {
+    let (command, rest) = command_of(Kind::Write, args)?;
+    let given = parse(command, args, rest)?;
+    let mut named: Vec<String> = given
+        .flags
+        .iter()
+        .filter(|g| g.flag.takes == Takes::Repo)
+        .map(|g| g.value.to_string())
+        .collect();
+    if let (Operands::Endpoint, [endpoint]) = (command.operands, &given.operands[..])
+        && let Some([_, owner, name, ..]) = parts(endpoint).as_deref()
+    {
+        named.push(format!("{owner}/{name}"));
+    }
+    let key = |r: &str| crate::github::repo_key(Some(r));
+    match named.iter().find(|n| key(n) != key(repo)) {
+        None => Ok(()),
+        Some(n) => Err(refused(
+            command.name,
+            &format!(
+                "options.repo（「{}」）と、引数のリポジトリ（「{}」）が違います。同じにしてください。",
+                shown(repo),
+                shown(n)
+            ),
+        )),
+    }
+}
+
 fn refused(command: &str, why: &str) -> String {
     format!("このプラグインは、gh の「{command}」をこの引数では使えません。{why}")
 }
@@ -604,12 +637,15 @@ fn number(s: &str) -> bool {
 /// OWNER/REPO, or github.com/OWNER/REPO: gh also takes another host before them, and URLs.
 fn repository(s: &str) -> bool {
     let s = s.strip_prefix("github.com/").unwrap_or(s);
-    let part = |p: &str| {
-        !matches!(p, "" | "." | "..")
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    s.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name))
+    s.split_once('/')
+        .is_some_and(|(owner, name)| plain_name(owner) && plain_name(name))
+}
+
+/// The name of an owner or of a repository.
+fn plain_name(s: &str) -> bool {
+    !matches!(s, "" | "." | "..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// gh runs a jq program with its own environment (`env`, `$ENV`), and it is refused wherever a program names it, in a
@@ -645,7 +681,7 @@ fn api(kind: Kind, endpoint: &str, flags: &[Given]) -> Result<Vec<File>, String>
         .collect();
     let graphql = endpoint == "graphql";
     if !graphql {
-        rest_path(endpoint)?;
+        rest_path(kind, endpoint)?;
         if kind == Kind::Read && !fields.is_empty() {
             return Err(
                 "「-f」「-F」を付けると、GitHub を変える要求（POST）になります。検索の条件は、path の「?」のあとに書いてください。"
@@ -699,6 +735,18 @@ fn api(kind: Kind, endpoint: &str, flags: &[Given]) -> Result<Vec<File>, String>
         let Some(query) = query else {
             return Err("graphql には、「-f query=…」が要ります。".into());
         };
+        if let Some(field) = CREDENTIALS.iter().find(|f| query.contains(**f)) {
+            return Err(format!("GraphQL の「{field}」は、認証情報なので使えません。"));
+        }
+        // By the word, before the document is read: GitHub may read it otherwise than graphql.rs, and its keywords have
+        // no other spelling.
+        if kind == Kind::Read && ["mutation", "subscription"].iter().any(|k| query.contains(k)) {
+            return Err(
+                "GraphQL の mutation は GitHub を変えるので、github.write で使います（github.read の query には、\
+                 コメントや文字列の中にも「mutation」「subscription」と書けません）。"
+                    .into(),
+            );
+        }
         let operations = graphql::operations(query).map_err(|why| format!("GraphQL の文書を読めません（{why}）。"))?;
         for o in operations {
             match (o, kind) {
@@ -730,10 +778,14 @@ fn nested(key: &str) -> bool {
     name(first) && rest.split("][").all(|k| k.is_empty() || name(k))
 }
 
-/// A path of the REST API, with its query. gh sends a URL ("://") wherever it says, fills in placeholders, and takes
-/// one "/" at the start away; anything but plain characters is refused, and so are the parts that would make the path
-/// another one ("..", "//").
-fn rest_path(endpoint: &str) -> Result<(), String> {
+/// Fields of GraphQL that hold a login: one that clones a repository, and the codes that recover an account. By their
+/// names, wherever a document has them.
+const CREDENTIALS: &[&str] = &["tempCloneToken", "recoveryCodes"];
+
+/// A path of the REST API, with its query, of those a component may use (listed). gh sends a URL ("://") wherever it
+/// says, fills in placeholders, and takes one "/" at the start away; anything but plain characters is refused, and so
+/// are the parts that would make the path another one ("..", "//"), encoded too.
+fn rest_path(kind: Kind, endpoint: &str) -> Result<(), String> {
     let bad = |why: &str| Err(format!("API の path「{}」は使えません。{why}", shown(endpoint)));
     if endpoint.contains("://") {
         return bad("github.com の API の path だけを、「repos/OWNER/REPO/…」の形で渡してください。");
@@ -745,19 +797,59 @@ fn rest_path(endpoint: &str) -> Result<(), String> {
     if !endpoint.bytes().all(plain) {
         return bad("ほかの文字は、「%」の形（URL エンコード）で書いてください。");
     }
-    let path = endpoint.split('?').next().unwrap_or_default();
-    let mut parts = path.strip_prefix('/').unwrap_or(path).split('/').map(decoded);
-    let first = parts.next().unwrap_or_default();
-    if first.eq_ignore_ascii_case(b"graphql") {
-        return bad("GraphQL は、「graphql」と書いてください。");
-    }
-    if std::iter::once(first)
-        .chain(parts)
-        .any(|p| matches!(&p[..], b"" | b"." | b".."))
-    {
+    let Some(parts) = parts(endpoint) else {
+        return bad("「%」の形が正しくないか、使えない文字があります。");
+    };
+    if parts.iter().any(|p| p.split('/').any(|p| matches!(p, "" | "." | ".."))) {
         return bad("「//」「.」「..」のある path は使えません。");
     }
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    if parts[0].eq_ignore_ascii_case("graphql") {
+        return bad("GraphQL は、「graphql」と書いてください。");
+    }
+    if !listed(kind, &parts) {
+        return bad("使えるのは、Gasho.Daemon の docs/wasm-plugins.md にある path だけです。");
+    }
     Ok(())
+}
+
+/// The paths a component may read or change, with all that is under them. The rest of the API also has what a login can
+/// be made of: `repos/O/R` has a token to clone a private repository, others have webhooks, keys, runners' tokens.
+fn listed(kind: Kind, parts: &[&str]) -> bool {
+    match (kind, parts) {
+        (Kind::Read, ["user" | "rate_limit"] | ["user", "packages", ..]) => true,
+        (Kind::Read, ["orgs" | "users", owner, "packages", ..]) => plain_name(owner),
+        (Kind::Read, ["repos", owner, name, "actions", "runs" | "jobs" | "workflows", ..])
+        | (
+            Kind::Read,
+            [
+                "repos",
+                owner,
+                name,
+                "assignees" | "branches" | "commits" | "compare" | "issues" | "labels" | "milestones" | "pulls",
+                ..,
+            ],
+        )
+        | (Kind::Write, ["repos", owner, name, "issues" | "labels" | "milestones" | "pulls", ..]) => {
+            plain_name(owner) && plain_name(name)
+        }
+        _ => false,
+    }
+}
+
+/// The parts of a path between its "/", each decoded once (`%40o%2Fpkg` is one part: "@o/pkg"), without its query. None
+/// when one is not a text, or would still be another one when decoded again, or read by what takes "\\" for "/".
+fn parts(endpoint: &str) -> Option<Vec<String>> {
+    let path = endpoint.split('?').next().unwrap_or_default();
+    path.strip_prefix('/')
+        .unwrap_or(path)
+        .split('/')
+        .map(|p| {
+            String::from_utf8(decoded(p))
+                .ok()
+                .filter(|p| !p.contains(|c: char| matches!(c, '%' | '\\') || c.is_control()))
+        })
+        .collect()
 }
 
 /// `%41` as "A".

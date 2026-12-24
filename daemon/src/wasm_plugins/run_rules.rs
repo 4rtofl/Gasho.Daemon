@@ -5,7 +5,7 @@
 //! What process.run and process.spawn may be given besides the command's name and its arguments: which program a name
 //! is, which folder it runs in, and which variables it gets (4rtofl/Gasho.Epic#1338).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The variables a component may give a command: how it writes its output, nothing that says what it runs or reads. The
@@ -28,10 +28,19 @@ pub fn find_program(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     if program.is_empty() {
         return None;
     }
-    std::env::split_paths(path?)
-        .filter(|d| d.is_absolute())
+    std::env::split_paths(&absolute_path(path)?)
         .map(|d| d.join(program))
         .find(|f| f.is_file() && crate::install::executable(f))
+}
+
+/// `path` (PATH) with its absolute folders alone, for a command too: what it looks for by a name (`#!/usr/bin/env node`)
+/// is not in the folder it runs in. None when there is none: an empty PATH would be that folder.
+pub fn absolute_path(path: Option<&OsStr>) -> Option<OsString> {
+    let folders: Vec<PathBuf> = std::env::split_paths(path?).filter(|d| d.is_absolute()).collect();
+    if folders.is_empty() {
+        return None;
+    }
+    std::env::join_paths(folders).ok()
 }
 
 /// `cwd` without symbolic links and "..", when it is a folder that is one of `exact`, or one of `roots` or in one: these

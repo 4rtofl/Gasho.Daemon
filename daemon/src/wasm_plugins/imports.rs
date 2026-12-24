@@ -249,6 +249,7 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
                 return Ok(Err(exec_error(READ_ONLY, true)));
             }
             let copied = gh_args::check(gh_args::Kind::Write, &args)
+                .and_then(|files| gh_args::same_repository(&args, &options.repo).map(|()| files))
                 .and_then(|files| data_files::copied(&ctx.data_dir, &args, &files));
             // The copies are there until gh has ended.
             let (args, _copies) = match copied {
@@ -302,7 +303,8 @@ fn command(
         return Err(exec_error(BAD_CWD, true));
     };
     let program = ctx.host.program(command);
-    let Some(program) = run_rules::find_program(&program, std::env::var_os("PATH").as_deref()) else {
+    let path = run_rules::absolute_path(std::env::var_os("PATH").as_deref());
+    let Some(program) = run_rules::find_program(&program, path.as_deref()) else {
         return Err(ExecError {
             not_found: true,
             ..exec_error(format!("gasho-daemon の PATH に {command} がありません。"), false)
@@ -316,6 +318,10 @@ fn command(
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .process_group(0)
         .kill_on_drop(true);
+    match path {
+        Some(p) => c.env("PATH", p),
+        None => c.env_remove("PATH"),
+    };
     Ok(c)
 }
 
