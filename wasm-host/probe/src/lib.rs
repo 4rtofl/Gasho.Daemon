@@ -28,6 +28,8 @@
 //   "waiting-calls": how many wait so.
 // - "log": host.log, and a line on stdout and stderr.
 //
+// Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any.
+//
 // And what plugin API 2.1 added (not with the feature api-2-0, which builds the same part against plugin API 2.0's WIT,
 // wit-2.0/, as the plugins released for it are; the feature api-2-1 builds it against 2.1's, wit-2.1/):
 //
@@ -156,7 +158,11 @@ fn plugin_error(e: PluginError) -> Value {
 impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         host::log(LogLevel::Info, "probe: init");
-        Ok(())
+        let settings: Value = serde_json::from_str(&host::settings()).unwrap_or(Value::Null);
+        match settings.get("initErrorMb").and_then(Value::as_u64) {
+            Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
+            None => Ok(()),
+        }
     }
 
     async fn run() -> Result<(), PluginError> {
