@@ -114,6 +114,14 @@ touch "$n/ready"
         write_program(&self.dir.join("bin").join(agent), &text);
     }
 
+    /// A `codex` with the MCP servers `servers` (what `codex mcp list --json` says), that does `body` when it is asked.
+    fn codex(&self, servers: &str, body: &str) {
+        self.agent(
+            "codex",
+            &format!("if [ \"$1\" = mcp ]; then printf '%s' '{servers}'; exit 0; fi\n{body}"),
+        );
+    }
+
     /// An `agy` that forks a conversation into f1 (with its brain/f1/ in `brain`), and does `prompted` when it is asked.
     fn agy(&self, brain: &str, forking: &str, prompted: &str) {
         let body = format!(
@@ -351,12 +359,38 @@ async fn claude_code_answers_with_the_model_and_the_effort_asked_for_and_a_quest
 }
 
 #[tokio::test]
-async fn codex_forks_the_session_by_its_id_ephemeral_and_in_a_read_only_sandbox() {
+async fn codex_forks_the_session_by_its_id_ephemeral_in_a_read_only_sandbox_and_without_tools() {
     let f = Fixture::new();
-    f.agent("codex", "cat > \"$n/stdin\"; echo 'いま: テストを実行中'");
+    f.codex("[]", "cat > \"$n/stdin\"; echo 'いま: テストを実行中'");
     let d = f.daemon_with_others(None).await;
     assert_eq!(ask(&d, "c1").await.unwrap(), "いま: テストを実行中");
     let ran = f.only("codex", "exec");
+    let off = [
+        "features.shell_tool=false",
+        "features.unified_exec=false",
+        "features.view_image=false",
+        "features.apps=false",
+        "features.browser_use=false",
+        "features.browser_use_external=false",
+        "features.computer_use=false",
+        "features.in_app_browser=false",
+        "features.image_generation=false",
+        "features.multi_agent=false",
+        "features.multi_agent_v2=false",
+        "features.plugins=false",
+        "features.remote_plugin=false",
+        "features.tool_suggest=false",
+        "features.skill_search=false",
+        "features.goals=false",
+        "features.sleep_tool=false",
+        "features.code_mode_host=false",
+        "features.hooks=false",
+        "agents.enabled=false",
+        "tools.experimental_request_user_input.enabled=false",
+        r#"web_search="disabled""#,
+    ]
+    .into_iter()
+    .flat_map(|c| ["-c", c]);
     let mut args = vec![
         "exec",
         "fork",
@@ -369,6 +403,7 @@ async fn codex_forks_the_session_by_its_id_ephemeral_and_in_a_read_only_sandbox(
         "-c",
         r#"approval_policy="never""#,
     ];
+    args.extend(off.clone());
     assert_eq!(ran.args, args);
     assert_eq!(ran.file("stdin"), "");
     assert_eq!(ran.cwd.parent(), Some(f.copies().as_path()));
@@ -376,7 +411,30 @@ async fn codex_forks_the_session_by_its_id_ephemeral_and_in_a_read_only_sandbox(
 
     // On the session's model, once gasho-daemon knows it.
     args.extend(["-c", r#"model="gpt-6.2""#]);
-    assert_eq!(codex::args("いまの様子は？", "c1", Some("gpt-6.2")), args);
+    assert_eq!(codex::args("いまの様子は？", "c1", Some("gpt-6.2"), &[]), args);
+
+    // The person's MCP servers are asked for in the same folder and with the same config.
+    let list = f.only("codex", "mcp");
+    let mut args = vec!["mcp", "list", "--json"];
+    args.extend(off);
+    assert_eq!(list.args, args);
+    assert_eq!(list.cwd, ran.cwd);
+}
+
+#[tokio::test]
+async fn codex_runs_without_the_persons_mcp_servers_or_not_at_all() {
+    let f = Fixture::new();
+    let d = f.daemon_with_others(None).await;
+    f.codex(r#"[{"name":"docs","enabled":true},{"name":"a.b"}]"#, "echo ok");
+    assert_eq!(ask(&d, "c1").await.unwrap(), "ok");
+    let off = r#"mcp_servers={"docs"={enabled=false},"a.b"={enabled=false}}"#;
+    assert_eq!(f.only("codex", "exec").args[54..], ["-c", off]);
+
+    // Which they are is not known.
+    f.codex("not JSON", "echo ok");
+    assert!(matches!(ask(&d, "c1").await, Err(AskCopyError::Log(_))));
+    assert_eq!(f.ran("codex", "exec").len(), 1);
+    f.assert_nothing_left().await;
 }
 
 const CHUNKS: &str = r#"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"親の続き"}}}}'
@@ -823,7 +881,7 @@ async fn codex_says_why_it_gave_no_answer() {
         ("exit 1", "覗けませんでした。"),
         ("exit 0", "Codex が何も答えませんでした。"),
     ] {
-        f.agent("codex", body);
+        f.codex("[]", body);
         assert_eq!(ask(&d, "c1").await, say(told));
         f.assert_nothing_left().await;
     }
