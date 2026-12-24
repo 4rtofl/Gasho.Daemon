@@ -92,8 +92,8 @@ fn children(part: &Part) -> Vec<NodeId> {
 }
 
 /// The tree as JSON, once checked: each part holds only nodes before it, a node is held at most once, and it is no
-/// larger than MAX_NODES and MAX_JSON, nor deeper than MAX_DEPTH. A tree with no nodes only where `empty` may be (contributions where the plugin
-/// adds nothing). Why not, for the person, otherwise.
+/// larger than MAX_NODES and MAX_JSON, nor deeper than MAX_DEPTH. A tree with no nodes only where `empty` may be
+/// (contributions where the plugin adds nothing). Why not, for the person, otherwise.
 pub fn check(tree: &Tree, empty: bool) -> Result<Value, String> {
     if tree.nodes.is_empty() && !empty {
         return Err(EMPTY_TREE.into());

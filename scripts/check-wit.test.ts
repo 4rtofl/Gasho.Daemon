@@ -41,8 +41,8 @@ test("the check fails when wasm-host/wit differs from the WIT it is compared wit
   assert.match(r.stderr, /host\.wit is not the same/);
 });
 
-/** A repository with a branch for each of `branches`, holding its files. */
-function repository(branches: Record<string, Record<string, string>>): string {
+/** A repository with a branch for each of `branches`, holding its files, and the pull requests of GitHub. */
+function repository(branches: Record<string, Record<string, string>>, pulls: Pull[]): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wit-repo-"));
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "pipe" });
@@ -55,6 +55,9 @@ function repository(branches: Record<string, Record<string, string>>): string {
     git("add", "-A");
     git("commit", "--quiet", "-m", branch);
   }
+  for (const p of pulls) git("update-ref", `refs/pull/${p.number}/head`, `refs/heads/${p.head.ref}`);
+  // Merged, and its branch removed, after the pull requests were listed.
+  git("branch", "-D", "feat/2-none");
   return dir;
 }
 
@@ -65,12 +68,15 @@ const pull = (number: number, ref: string, repo: string | null = REPO): Pull => 
 
 // 4rtofl/Gasho.Daemon#474, 8: the same as main's or as that of an open pull request passes; the same as none fails.
 test("the copy is main's wit/, or that of an open pull request", async () => {
-  const url = repository({
-    main: { "wit/host.wit": "main", README: "a" },
-    "feat/1-new": { "wit/host.wit": "new", README: "a" },
-    "feat/2-none": { README: "b" },
-  });
   const pulls = [pull(8, "feat/2-none"), pull(9, "feat/1-new")];
+  const url = repository(
+    {
+      main: { "wit/host.wit": "main", README: "a" },
+      "feat/2-none": { README: "b" },
+      "feat/1-new": { "wit/host.wit": "new", README: "a" },
+    },
+    pulls,
+  );
   const of = async (host: string, open: Pull[]) => {
     const wits = new Wits(url);
     try {

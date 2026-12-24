@@ -70,7 +70,8 @@ fn menu_of(part: &Part) -> Option<NodeId> {
 
 /// The tree as JSON, once checked: each part holds only nodes before it, a node is held at most once (the head of the
 /// tree holds some too), what a card or a row opens is a menu or a popover, it is no larger than MAX_NODES and
-/// MAX_JSON, and no deeper than MAX_DEPTH (also under the head). Why not, for the person, otherwise. A tree with no node says that there is nothing to show.
+/// MAX_JSON, and no deeper than MAX_DEPTH (also under the head). Why not, for the person, otherwise. A tree with no node
+/// says that there is nothing to show.
 pub fn check(tree: &Tree) -> Result<Value, String> {
     let n = tree.nodes.len();
     too_many(n)?;

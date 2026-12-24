@@ -75,7 +75,7 @@ async function openPulls(): Promise<Pull[]> {
   }
 }
 
-/** The wit/ of branches of a repository, each in a folder of its own under `tmp`. */
+/** The wit/ of refs of a repository ("refs/heads/main"), each in a folder of its own under `tmp`. */
 export class Wits {
   readonly tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-plugins-"));
   private readonly git: string;
@@ -87,18 +87,18 @@ export class Wits {
     execFileSync("git", ["init", "--quiet", "--bare", this.git], { stdio: "inherit" });
   }
 
-  /** Gets the branches in one go. */
+  /** Gets the refs in one go. */
   fetch(refs: string[]): void {
-    const specs = refs.map((r) => `+refs/heads/${r}:refs/heads/${r}`);
+    const specs = refs.map((r) => `+${r}:${r}`);
     execFileSync("git", ["-C", this.git, "fetch", "--quiet", "--depth", "1", this.url, ...specs], { stdio: "inherit" });
   }
 
-  /** The wit/ of a branch got before; none when it has none. */
+  /** The wit/ of a ref got before; none when it has none. */
   dir(ref: string): string | undefined {
-    const has = execFileSync("git", ["-C", this.git, "ls-tree", `refs/heads/${ref}`, "wit"], { encoding: "utf8" });
+    const has = execFileSync("git", ["-C", this.git, "ls-tree", ref, "wit"], { encoding: "utf8" });
     if (!has) return undefined;
     const out = fs.mkdtempSync(path.join(this.tmp, "wit-"));
-    const tar = execFileSync("git", ["-C", this.git, "archive", `refs/heads/${ref}`, "wit"], { maxBuffer: 1 << 28 });
+    const tar = execFileSync("git", ["-C", this.git, "archive", ref, "wit"], { maxBuffer: 1 << 28 });
     execFileSync("tar", ["-xf", "-", "-C", out], { input: tar });
     return path.join(out, "wit");
   }
@@ -115,6 +115,9 @@ function fail(than: string, problems: string[]): void {
   process.exitCode = 1;
 }
 
+/** What a pull request has, also once its branch is gone: one merged meanwhile would else fail the whole fetch. */
+const headOf = (p: Pull): string => `refs/pull/${p.number}/head`;
+
 /**
  * Compares `ours` with the wit/ of `main`, and with those of `pulls` when it is another: what it is the same as, or how
  * it differs from main's.
@@ -125,14 +128,14 @@ export async function compare(
   main: string,
   pulls: () => Promise<Pull[]>,
 ): Promise<{ same?: string; problems: string[] }> {
-  wits.fetch([main]);
-  const dir = wits.dir(main);
+  wits.fetch([`refs/heads/${main}`]);
+  const dir = wits.dir(`refs/heads/${main}`);
   const problems = dir ? witDiff(ours, dir) : [`${main} has no wit/`];
   if (!problems.length) return { same: main, problems };
   const open = await pulls();
-  if (open.length) wits.fetch(open.map((p) => p.head.ref));
+  if (open.length) wits.fetch(open.map(headOf));
   for (const p of open) {
-    const theirs = wits.dir(p.head.ref);
+    const theirs = wits.dir(headOf(p));
     if (theirs && !witDiff(ours, theirs).length) return { same: `#${p.number}, ${p.head.ref}`, problems: [] };
   }
   return { problems };
