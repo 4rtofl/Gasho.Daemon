@@ -35,7 +35,7 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
   - 数えるのは、memory を作るときの大きさと、伸ばすときに増える分です。伸ばすのに失敗したとき（memory が自分で決めた最大を超える、OS がメモリーをくれない）は数えません
   - memory の数は 8 つまでです。超える component は始まりません
   - table は、すべて足して 1,048,576 要素まで。超える `table.grow` は失敗し（-1）、超える大きさで始まる component は始まりません
-- 1 回の呼び出しで host に渡せる大きさ（hub part に効くのは、2 つめの 64 MB だけ）：
+- 1 回の呼び出しで host に渡せる大きさ（hub part は [plugin-host.md](plugin-host.md) の「限り」。2 つめの 64 MB は同じ）：
   - `github`・`process`・`sessions`・`worktrees`・`shared`・`hub` の関数の引数は、合わせて 4 MB まで（`process.run` の `stdin` を含む）。超えると、何もせずに「渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。」の誤りを返し、プラグインは動き続けます。`child.write-stdin` の stream とファイルの読み書きは、呼び出し 1 回の大きさではないので、入りません
   - どの import の引数も、どの export の答えも、64 MB まで（wasmtime が host に写す大きさ）。超えると、そのプラグインだけが `failed`（「渡す値か答えが大きすぎます。1 回の呼び出しで 64MB までなので、プラグインを止めました。」）になります
 - gasho-daemon が Gasho サーバーに送るメッセージは、JSON にして 16 MB より 64 KB 少ない大きさまで（Gasho サーバーは、16 MB を超えるメッセージを受けると接続を閉じる）。daemon.js のプラグインと、プラグインでないメッセージにも効きます

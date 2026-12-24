@@ -61,7 +61,6 @@ pub use attachments::Attachments;
 #[cfg(test)]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
 use imports::{PartCtx, PartState};
-use redraws::Redraws;
 
 /// A part that ends this many times within the window is not started again (until it is changed).
 const MAX_CRASHES: usize = 5;
@@ -769,7 +768,7 @@ impl WasmPlugins {
             commands: version.commands.clone(),
             groups: Groups::new(),
             views: Arc::default(),
-            redraws: Redraws::new(entry.id.clone(), self.opts.send.clone()),
+            redraws: redraws::of(entry.id.clone(), self.opts.send.clone()),
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
             attachments: self.opts.attachments.clone(),
