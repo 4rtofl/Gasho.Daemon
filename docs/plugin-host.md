@@ -30,7 +30,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 - `plugin.status` は、いつも全部のプラグインの状態を送ります（`running`・起動中の `stopped`・`failed`）
 - `dataDir` は 0700 で作ります。part が開けるのはその中だけです
 - 同じ `sha256` の `plugin.start` は、版・設定・shared の変わったところを part に渡します（`changed`）。part が起動している途中に届いた `plugin.start`・`plugin.settings`・`plugin.shared` の変わったところは、`init` が答えたあとに渡します
-- 違う `sha256` の `plugin.start` は、新しい版を並べて起動します。新しい版が動くまでは古い版が呼び出しを受け、動いたら新しい版が受けます。古い版は、受けた呼び出しに答え終わるまで（130 秒まで）待ってから止めます
+- 違う `sha256` の `plugin.start` は、新しい版を並べて起動します。新しい版が動くまでは古い版が呼び出しを受け、動いたら新しい版が受けます。古い版は、受けた呼び出しに答え終わるまで（130 秒まで）待ってから止めます。新しい版が動く前に、動いている版の `plugin.start` がもう一度届くと、その版を動かし続け、新しい版は止めます
 - `plugin.stop` で `stop` を呼んで止め、一覧から外します
 - trap した part（限りを超えた、プラグインの不具合）は `failed` と理由を送り、1 秒から 60 秒まで間を空けて起動し直します。10 分間に 5 回止まると、新しい `plugin.start` まで起動しません。ほかの part は動き続けます
 
@@ -42,7 +42,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 | `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree`（`revision` 1）で返す |
 | `plugin.view.contributions` | `contributions` の木を `plugin.view.tree` で返す |
 | `plugin.view.event` | `handle`（`instance` があるとき）か `contribution-event`、画面への操作を `plugin.view.result` の `screen` で返す |
-| `plugin.view.close` | view を捨てる |
+| `plugin.view.close` | view を捨てる（その view の `render` か `handle` が動いている間は、終わってから） |
 | `plugin.settings`・`plugin.shared` | part の設定（scope が hub）と shared の値を変え、`changed` を呼ぶ |
 | `daemons` | 稼働サーバー・セッション・worktree の一覧を全部置き換え、変わった一覧の名前で `changed` を呼ぶ |
 

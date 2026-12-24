@@ -766,6 +766,10 @@ impl PluginRunner {
             return;
         }
         if !same(&slot.starting, &proc) || slot.entry.hash != hash || !slot.entry.run {
+            // Not asked for any more: forgotten, so that it is started when it is asked for again.
+            if same(&slot.starting, &proc) {
+                slot.starting = None;
+            }
             drop(inner);
             tokio::spawn(async move { proc.stop().await });
             return;
@@ -1025,7 +1029,7 @@ async fn prune(base: &Path, keep: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_host::testing::{ON_SESSION_STOP, fake_gh, fixture, have_node, sdk_with};
+    use crate::plugin_host::testing::{ON_SESSION_STOP, fake_gh, fixture, have_node, sdk_with, until};
     use serde_json::json;
 
     #[test]
@@ -1377,6 +1381,45 @@ mod tests {
         p.runner.stop_all().await;
         assert!(stopped.exists());
         assert!(at.elapsed() < Duration::from_secs(5));
+    }
+
+    // 4rtofl/Gasho.Epic#1652: the version that runs is asked for again while a new one starts, and goes on running; the new
+    // one, asked for again after that, starts.
+    #[tokio::test]
+    async fn a_version_taken_back_while_it_started_starts_when_it_is_asked_for_again() {
+        if !have_node() {
+            return;
+        }
+        let mut p = probe(true);
+        p.runner.update(vec![entry(V1)]);
+        p.give(V1, "daemon-sdk-1.32.0.mjs").await;
+        p.status(DaemonPluginStatusState::Running).await;
+
+        // The new version starts once the file "go" is in its data-dir.
+        const START: &str = "\t\tdataDir$1 = ctx.dataDir;\n";
+        let held = format!(
+            "{START}\t\tfs.writeFileSync(path.join(dataDir$1, \"starting\"), \"\");\n\
+             \t\twhile (!fs.existsSync(path.join(dataDir$1, \"go\"))) await new Promise((r) => setTimeout(r, 20));\n"
+        );
+        p.runner.update(vec![entry(V2)]);
+        p.give_code(V2, sdk_with(START, &held)).await;
+        let data_dir = p.dir.path().join("data/probe");
+        until(|| data_dir.join("starting").exists()).await;
+        p.runner.update(vec![entry(V1)]);
+        std::fs::write(data_dir.join("go"), "").unwrap();
+        // It has started, and is stopped: it is not asked for any more.
+        until(|| data_dir.join("stopped").exists()).await;
+        assert_eq!(p.call("echo", None, Some(json!(1))).await.0.unwrap()["params"], 1);
+
+        p.runner.update(vec![entry(V2)]);
+        p.next(|m| match m {
+            DaemonToHub::PluginStatus { plugins, .. } => plugins
+                .into_iter()
+                .find(|s| s.state == DaemonPluginStatusState::Running && s.hash.as_deref() == Some(V2)),
+            _ => None,
+        })
+        .await;
+        p.runner.stop_all().await;
     }
 
     /// A probe whose daemon part runs `on_session_stop` in place of its own onSessionStop.

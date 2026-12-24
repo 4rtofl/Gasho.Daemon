@@ -17,15 +17,18 @@
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
 // - "hub": hub.call(params.method, params.params): "x" and {} where they are not given.
 // - "changed": what lifecycle.changed was told, in order.
+// - "waiting": how many handlers wait (action "wait"); "go": lets them end; "dropped": the instances of the views
+//   dropped, in order.
 // - "log": host.log, and a line on stdout and stderr.
 //
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
-// handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error. session-stopped
-// answers with "probe: <session id>".
+// handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
+// screen.toast once "go" was called. session-stopped answers with "probe: <session id>".
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
@@ -44,8 +47,13 @@ use gasho::plugin::{github, host, hub, process, shared, ui_host};
 
 struct Probe;
 
-// A static, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
+// Statics, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
 static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+/// The handlers that wait (action "wait"), and whether they may end.
+static WAITING: AtomicU32 = AtomicU32::new(0);
+static GO: AtomicBool = AtomicBool::new(false);
+/// The instances of the views dropped, in order.
+static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -232,6 +240,12 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             }
         }
         "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
+        "waiting" => json!(WAITING.load(Ordering::SeqCst)),
+        "go" => {
+            GO.store(true, Ordering::SeqCst);
+            json!({})
+        }
+        "dropped" => json!(DROPPED.lock().unwrap().clone()),
         "log" => {
             host::log(LogLevel::Warn, "probe: host.log");
             println!("probe: stdout");
@@ -303,6 +317,12 @@ struct View {
     clicks: RefCell<u32>,
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        DROPPED.lock().unwrap().push(self.instance.clone());
+    }
+}
+
 impl ui::GuestView for View {
     fn new(instance: String, context: ViewContext) -> Self {
         View {
@@ -338,6 +358,15 @@ impl ui::GuestView for View {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "open" => screen.open_url("https://example.com/probe"),
             "fail" => return Err(user("probe: handle failed")),
+            "wait" => {
+                WAITING.fetch_add(1, Ordering::SeqCst);
+                while !GO.load(Ordering::SeqCst) {
+                    wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+                }
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+                // The view is still there, even when it was closed meanwhile.
+                screen.toast(&format!("waited: {}", self.instance));
+            }
             _ => {}
         }
         Ok(())
