@@ -103,6 +103,11 @@ impl Views {
         self.all.lock().unwrap().contains_key(instance)
     }
 
+    /// The views there are now.
+    pub fn instances(&self) -> Vec<String> {
+        self.all.lock().unwrap().keys().cloned().collect()
+    }
+
     fn of(&self, instance: &str) -> Arc<View> {
         self.all.lock().unwrap().entry(instance.into()).or_default().clone()
     }

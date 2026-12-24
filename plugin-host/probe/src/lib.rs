@@ -8,13 +8,16 @@
 // - "echo": its params, the caller, the kind, the machine and the session of the call.
 // - "info": hub-host.id, version, api, settings, data-dir.
 // - "daemons": daemons.all (each machine, online, plugin-version), daemons.sessions and daemons.worktrees.
-// - "daemons-call": daemons.call(params.machine, params.method, params.params).
+// - "daemons-call": daemons.call(params.machine, params.method, params.params); params.raw, when given, is the JSON given
+//   as it is.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
 // - "spin": a loop that never ends; "panic": a panic (the part traps).
 // - "sleep": waits params.ms (in the host: its code does not run meanwhile), then answers.
-// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
+// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh; "redraw": params.times times, refresh
+//   and the invalidate of each of params.instances.
+// - "big": a string of params.mb MB.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
 // - "changed": what lifecycle.changed was told, in order; "inits": how many times init ran in this instance (1);
 //   "runs": how many times run began in it (1, once the host has called it).
@@ -22,6 +25,8 @@
 //   dropped, in order.
 // - "log": hub-host.log, and a line on stdout and stderr.
 // - "fail": a user error.
+//
+// Its init fails with a user error of settings.initErrorMb MB, when that is set.
 //
 // Its views draw by their id: "ok" a few nodes (with the instance, the slot and the clicks), "ahead" a part that names
 // a node after it. Their handle answers "toast" with screen.toast, "fail" with a user error, and "wait" with screen.toast
@@ -92,7 +97,11 @@ impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         INITS.fetch_add(1, Ordering::SeqCst);
         hub_host::log(LogLevel::Info, "probe: init");
-        Ok(())
+        let settings: Value = serde_json::from_str(&hub_host::settings()).unwrap_or(Value::Null);
+        match settings.get("initErrorMb").and_then(Value::as_u64) {
+            Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
+            None => Ok(()),
+        }
     }
 
     async fn run() -> Result<(), PluginError> {
@@ -143,7 +152,10 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             "worktrees": daemons::worktrees().iter().map(worktree_json).collect::<Vec<_>>(),
         }),
         "daemons-call" => {
-            let params = p.get("params").cloned().unwrap_or(Value::Null).to_string();
+            let params = match p.get("raw").and_then(Value::as_str) {
+                Some(raw) => raw.to_string(),
+                None => p.get("params").cloned().unwrap_or(Value::Null).to_string(),
+            };
             match daemons::call(s(&p, "machine"), s(&p, "method"), params).await {
                 Ok(v) => json!({"result": serde_json::from_str::<Value>(&v).unwrap_or(Value::Null)}),
                 Err(e) => plugin_error(e),
@@ -189,6 +201,19 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         "refresh" => {
             ui_host::refresh();
             json!({})
+        }
+        "redraw" => {
+            for _ in 0..p.get("times").and_then(Value::as_u64).unwrap_or(1) {
+                ui_host::refresh();
+                for i in p.get("instances").and_then(Value::as_array).into_iter().flatten() {
+                    ui_host::invalidate(i.as_str().unwrap_or_default());
+                }
+            }
+            json!({})
+        }
+        "big" => {
+            let mb = p.get("mb").and_then(Value::as_u64).unwrap_or(1) as usize;
+            Value::String("x".repeat(mb << 20))
         }
         "shared-set" => {
             match shared::set(s(&p, "key"), p.get("value").cloned().unwrap_or(Value::Null).to_string()).await {

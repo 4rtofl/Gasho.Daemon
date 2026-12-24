@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use gasho_wasm_host::redraws::GATHER;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -18,6 +19,17 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, pipe};
 
 /// What gasho-wasm-host says of code that ran too long (watch.rs).
 const TIMED_OUT: &str = gasho_wasm_host::watch::TIMED_OUT;
+
+/// The longest line gasho-hub reads from gasho-plugin-host, which it ends at a longer one (MaxLine of its
+/// go/internal/pluginhost).
+const HUB_MAX_LINE: usize = 8 << 20;
+
+/// What gasho-plugin-host says of an answer too large to send (send.rs).
+const ANSWER_TOO_LARGE: &str = "答えが大きすぎます（JSON にして 8MB まで）。";
+
+/// What gasho-plugin-host says of what a part gives an import, when it is too large (imports.rs).
+const GIVEN_TOO_MUCH: &str = "渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。";
+const SHARED_TOO_LARGE: &str = "値が大きすぎます（64KB まで）。";
 
 /// What gasho-plugin-host says of a view that is not there (parts.rs).
 const NO_VIEW: &str = "この view はありません。開き直してください。";
@@ -148,6 +160,7 @@ impl Host {
                 Ok(r) => panic!("gasho-plugin-host closed the socket: {r:?}"),
                 Err(_) => panic!("no such message within {wait:?}; kept: {:?}", self.kept),
             };
+            assert!(line.len() < HUB_MAX_LINE, "gasho-hub ends it at a line this long");
             let m: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
             if m["type"] == "plugin.status" {
                 self.status = m["plugins"].as_array().cloned().unwrap_or_default();
@@ -351,6 +364,14 @@ impl Host {
         }))
         .await;
         id
+    }
+
+    /// What was sent of the type `kind` and not taken, up to now: read as the answer to a call that comes after it.
+    async fn sent(&mut self, kind: &str) -> Vec<Value> {
+        self.call("probe", "inits", json!({})).await.unwrap();
+        let (sent, kept) = self.kept.drain(..).partition(|m| m["type"] == kind);
+        self.kept = kept;
+        sent
     }
 
     /// The answer to plugin.view.render or plugin.view.event.
@@ -1241,4 +1262,122 @@ fn check_runs_a_hub_part_once() {
     assert_eq!(r["echo"]["params"], json!({"check": true}));
     assert_eq!(r["tree"]["nodes"].as_array().map(Vec::len), Some(4));
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+// 4rtofl/Gasho.Daemon#464, 1: gasho-hub ends gasho-plugin-host, and every part with it, at a line of more than 8 MiB
+// (Host::take fails at one).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_too_large_for_gasho_hub_is_an_error_and_the_other_parts_go_on() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    h.start_plugin("other", "1.0.0", &bytes, json!({})).await;
+    h.state("other", "running").await;
+
+    let r = h.call("probe", "big", json!({"mb": 9})).await;
+    assert_eq!(r, Err(ANSWER_TOO_LARGE.into()));
+    let echo = h.call("other", "echo", json!({"n": 1})).await.unwrap();
+    assert_eq!(echo["params"], json!({"n": 1}));
+    // The part that answered it goes on too, and what fits goes whole.
+    let r = h.call("probe", "big", json!({"mb": 7})).await.unwrap();
+    assert_eq!(r.as_str().unwrap().len(), 7 << 20);
+}
+
+// plugin.status is of every plugin: a long error of one is not to keep the others' state from gasho-hub.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_error_of_a_part_that_does_not_start_is_cut_in_plugin_status() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    h.start_plugin("bad", "1.0.0", &bytes, json!({"initErrorMb": 9})).await;
+    let st = h.state("bad", "failed").await;
+    assert_eq!(st["error"].as_str().unwrap(), "x".repeat(2000));
+    assert_eq!(h.state_of("probe").unwrap()["state"], "running");
+}
+
+// 4rtofl/Gasho.Daemon#464, 2
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_value_of_more_than_64_kb_is_an_error_and_is_not_sent() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    // As JSON, with its quotes: 64 KB and a byte.
+    let over = json!({"key": "k", "value": "x".repeat((64 << 10) - 1)});
+    let r = h.call("probe", "shared-set", over).await.unwrap();
+    assert_eq!(r, json!({"user": SHARED_TOO_LARGE}));
+    assert!(h.sent("plugin.shared.set").await.is_empty());
+
+    let most = json!({"key": "k", "value": "x".repeat((64 << 10) - 2)});
+    let id = h.ask("probe", "shared-set", most, 15_000, json!({})).await;
+    let set = h
+        .take(|m| m["type"] == "plugin.shared.set", Duration::from_secs(5))
+        .await;
+    h.send(json!({"type": "plugin.shared.result", "requestId": set["requestId"]}))
+        .await;
+    assert_eq!(h.answer(&id, Duration::from_secs(10)).await.unwrap(), json!({}));
+}
+
+// 4rtofl/Gasho.Daemon#464, 3
+#[tokio::test(flavor = "multi_thread")]
+async fn too_much_given_to_daemons_call_is_an_error_and_is_not_sent() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    // Numbers that are longer once read and written again: 3 MB as the part gives them, more than 8 MiB as sent.
+    let grows = format!("[1e15{}]", ",1e15".repeat(600_000));
+    for p in [
+        json!({"machine": "m1", "method": "m", "params": "x".repeat(5 << 20)}),
+        json!({"machine": "m1", "method": "x".repeat(5 << 20), "params": null}),
+        json!({"machine": "m1", "method": "m", "raw": grows}),
+    ] {
+        let r = h.call("probe", "daemons-call", p).await.unwrap();
+        assert_eq!(r, json!({"user": GIVEN_TOO_MUCH}));
+    }
+    assert!(h.sent("daemons.call").await.is_empty());
+
+    // What gasho-hub itself refuses, in its own words, still goes to it.
+    let p = json!({"machine": "m1", "method": "m", "params": "x".repeat(1 << 20)});
+    let id = h.ask("probe", "daemons-call", p, 15_000, json!({})).await;
+    let call = h.take(|m| m["type"] == "daemons.call", Duration::from_secs(10)).await;
+    h.send(json!({"type": "daemons.result", "requestId": call["requestId"], "result": 1}))
+        .await;
+    assert_eq!(
+        h.answer(&id, Duration::from_secs(10)).await.unwrap(),
+        json!({"result": 1})
+    );
+}
+
+// 4rtofl/Gasho.Daemon#464, 4 (what is told and when, to the message: gasho-wasm-host's redraws.rs).
+#[tokio::test(flavor = "multi_thread")]
+async fn views_invalidated_again_and_again_are_told_of_once_each_at_a_time() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    assert!(h.draw("i1", &page("ok", 2)).await["tree"].is_object());
+    assert!(h.draw("i2", &page("ok", 2)).await["tree"].is_object());
+    let began = Instant::now();
+    let p = json!({"instances": ["i1", "i2", "none"], "times": 5000});
+    h.call("probe", "redraw", p).await.unwrap();
+    tokio::time::sleep(GATHER * 10).await;
+    let told = h.sent("plugin.view.invalidate").await;
+    let refreshed = h.sent("plugin.view.refresh").await.len();
+    let most = 1 + (began.elapsed().as_millis() / GATHER.as_millis()) as usize;
+    let of = |i: &str| told.iter().filter(|m| m["instance"] == i).count();
+    for n in [of("i1"), of("i2"), refreshed] {
+        assert!((1..=most).contains(&n), "{n} of at most {most}");
+    }
+    assert_eq!(of("i1") + of("i2"), told.len(), "only of the views it has");
+
+    // One that was closed is not told of, and one more asked later is.
+    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "i1"}))
+        .await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.call("probe", "dropped", json!({})).await.unwrap() != json!(["i1"]) {
+        assert!(Instant::now() < until, "the view was not dropped");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.call("probe", "redraw", json!({"instances": ["i1", "i2"], "times": 1}))
+        .await
+        .unwrap();
+    tokio::time::sleep(GATHER * 10).await;
+    let told = h.sent("plugin.view.invalidate").await;
+    assert_eq!(
+        told,
+        [json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "i2"})]
+    );
 }

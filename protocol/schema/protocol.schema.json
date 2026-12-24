@@ -399,7 +399,7 @@
           "type": "string"
         },
         "prompt": {
-          "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).",
+          "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title}, or for a session that stopped {session} (its id), {cwd} and {title}, are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).",
           "type": "string"
         },
         "trigger": {
@@ -448,7 +448,7 @@
       "properties": {
         "at": {
           "$ref": "#/definitions/Int",
-          "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request."
+          "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request, a session's question or the end of its turn."
         },
         "author": {
           "description": "Who reviewed or commented; for a review requested, who opened the pull request.",
@@ -456,6 +456,9 @@
         },
         "branch": {
           "description": "The pull request's branch.",
+          "type": "string"
+        },
+        "cwd": {
           "type": "string"
         },
         "kind": {
@@ -472,11 +475,16 @@
           "description": "Of whom a review was requested (reviewRequest).",
           "type": "string"
         },
+        "sessionId": {
+          "description": "The session that stopped, and the folder it was started in (session).",
+          "type": "string"
+        },
         "state": {
-          "description": "A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion).",
+          "description": "A review's verdict (AutomationReviewState), how the checks ended (AutomationChecksConclusion), or how the session stopped (AutomationSessionState).",
           "type": "string"
         },
         "title": {
+          "description": "The pull request's (or the issue's); the name of the session that stopped (session).",
           "type": "string"
         },
         "url": {
@@ -498,6 +506,7 @@
         "comment",
         "schedule",
         "reviewRequest",
+        "session",
         "manual"
       ],
       "type": "string"
@@ -535,7 +544,7 @@
           "type": "object"
         }
       ],
-      "description": "Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos); or the folder `path`."
+      "description": "Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos), or, for a session that stopped, the folder of that session; or the folder `path`."
     },
     "AutomationReviewState": {
       "enum": [
@@ -598,8 +607,16 @@
       ],
       "type": "object"
     },
+    "AutomationSessionState": {
+      "description": "How a session stopped. question: it asks a question that can be answered from Gasho, and waits for the answer. ended: its turn ended, without a word that it goes on later by itself (SessionInfo.awaiting).",
+      "enum": [
+        "question",
+        "ended"
+      ],
+      "type": "string"
+    },
     "AutomationSkip": {
-      "description": "Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of sessions started was reached, or the launch failed (`error`).",
+      "description": "Why an automation did not start a session: no worktree has the pull request's branch checked out or the folder of the session that stopped is gone, the day's limit of sessions started was reached, or the launch failed (`error`).",
       "enum": [
         "noWorktree",
         "dailyLimit",
@@ -726,9 +743,32 @@
             "at"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "in": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/definitions/AutomationSessionState"
+            },
+            "type": {
+              "const": "session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "in"
+          ],
+          "type": "object"
         }
       ],
-      "description": "What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub (\"owner/name\"). `author`: by this login only. `body`: whose text has this in it, as written."
+      "description": "What starts an automation's session: an event on GitHub, a time, or a session that stopped (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub (\"owner/name\"). `author`: by this login only. `body`: whose text has this in it, as written."
     },
     "BackgroundTask": {
       "additionalProperties": false,

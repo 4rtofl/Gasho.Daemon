@@ -271,3 +271,65 @@ async fn edit_defines_a_draft_with_all_of_its_definition_at_once() {
         assert!(d.asked.borrow().iter().all(|r| r["op"] == "automation.list"), "{a}");
     }
 }
+
+#[tokio::test]
+async fn add_and_edit_make_an_automation_of_the_sessions_that_stop_in_a_folder() {
+    let d = daemon(json!({ "ok": true, "automations": [] }));
+    let a = args("add --name answer --on session --state ended --body ❓ --in epic --worktree --prompt {session}");
+    automation_command(&a, &io(&d)).await.unwrap();
+    assert_eq!(
+        asked(&d, "automation.add")["automation"],
+        json!({ "name": "answer", "folder": { "type": "worktree" }, "prompt": "{session}",
+            "trigger": { "type": "session", "in": "/here/epic", "state": "ended", "body": "❓" } })
+    );
+
+    // Changed: the folder stays; made from one of GitHub's events, it has no repository.
+    let answer = json!({ "id": "a3", "name": "answer", "folder": { "type": "worktree" }, "prompt": "p",
+        "trigger": { "type": "session", "in": "/w", "state": "ended", "body": "❓" } });
+    let d = daemon(json!({ "ok": true, "automations": [answer, triage()] }));
+    automation_command(&[s("edit"), s("answer"), s("--state"), s("")], &io(&d))
+        .await
+        .unwrap();
+    assert_eq!(
+        asked(&d, "automation.update")["automation"]["trigger"],
+        json!({ "type": "session", "in": "/w", "body": "❓" })
+    );
+    let d = daemon(json!({ "ok": true, "automations": [triage()] }));
+    automation_command(&args("edit triage --on session --in w"), &io(&d))
+        .await
+        .unwrap();
+    assert_eq!(
+        asked(&d, "automation.update")["automation"]["trigger"],
+        json!({ "type": "session", "in": "/here/w" })
+    );
+}
+
+#[tokio::test]
+async fn an_automation_of_the_sessions_that_stop_is_not_made_without_their_folder() {
+    for (wrong, why) in [
+        ("add --name t --on session --worktree --prompt p", "--in"),
+        ("add --name t --on session --state question --cwd w --prompt p", "--in"),
+        (
+            "add --name t --on session --in w --repo o/r --worktree --prompt p",
+            "--repo",
+        ),
+        (
+            "add --name t --on session --in w --author me --worktree --prompt p",
+            "--author",
+        ),
+        ("add --name t --on review --in w --worktree --prompt p", "--in"),
+    ] {
+        let d = daemon(json!({ "ok": true, "automations": [] }));
+        let e = automation_command(&args(wrong), &io(&d)).await.unwrap_err();
+        assert!(e.contains(why), "{wrong}: {e}");
+        assert!(d.asked.borrow().is_empty(), "{wrong}");
+    }
+    // Taken away, it is as if not given.
+    let d = daemon(json!({ "ok": true, "automations": [
+        { "id": "a3", "name": "answer", "folder": { "type": "worktree" }, "prompt": "p", "trigger": { "type": "session", "in": "/w" } }
+    ] }));
+    let e = automation_command(&[s("edit"), s("answer"), s("--in"), s("")], &io(&d))
+        .await
+        .unwrap_err();
+    assert!(e.contains("--in"), "{e}");
+}

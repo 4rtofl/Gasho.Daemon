@@ -12,12 +12,15 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
-use gasho_wasm_host::core::{Message, Session, Worktree};
+use gasho_wasm_host::bindings::import::types::PluginError;
+use gasho_wasm_host::core::{AskOptions, Message, Session, Worktree};
 use gasho_wasm_host::views::Drawn;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::Daemon;
+use super::ask_copy::{AskCopyError, AskCopyOptions};
 use crate::hub_client::Hub;
 use crate::wasm_plugins::{self, PartHost};
 
@@ -163,6 +166,35 @@ impl PartHost for DaemonParts {
     fn messages(&self, id: &str, max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
         let (d, id) = (self.daemon(), id.to_string());
         Box::pin(async move { d.ok_or(NO_ANSWER)?.said_in(&id, max).await })
+    }
+
+    fn can_ask_copy(&self, id: &str) -> Result<(), String> {
+        self.daemon().ok_or(NO_ANSWER)?.can_ask_copy(id)
+    }
+
+    fn ask_copy(
+        &self,
+        id: &str,
+        prompt: String,
+        options: AskOptions,
+        stop: watch::Receiver<bool>,
+    ) -> BoxFuture<'static, Result<String, PluginError>> {
+        let (d, id) = (self.daemon(), id.to_string());
+        let mut how = AskCopyOptions {
+            model: options.model,
+            effort: options.effort,
+            ..Default::default()
+        };
+        if let Some(ms) = options.timeout_ms {
+            how.timeout = Duration::from_millis(ms.into());
+        }
+        Box::pin(async move {
+            let d = d.ok_or_else(|| PluginError::User(NO_ANSWER.into()))?;
+            d.ask_copy(&id, prompt, how, stop).await.map_err(|e| match e {
+                AskCopyError::Say(e) => PluginError::User(e),
+                AskCopyError::Log(e) => PluginError::Internal(e),
+            })
+        })
     }
 }
 

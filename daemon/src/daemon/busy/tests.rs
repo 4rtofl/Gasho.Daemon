@@ -2459,6 +2459,107 @@ fn a_question_held_through_the_hook_is_shown_from_it_and_answered_with_the_answe
     });
 }
 
+/// `gasho-daemon session answer` on the control socket, with these fields.
+async fn session_answer(d: &Arc<Daemon>, more: Value) -> Value {
+    let mut req = json!({ "op": "session.answer", "sessionId": SID });
+    for (k, v) in more.as_object().unwrap() {
+        req[k] = v.clone();
+    }
+    d.on_control(crate::control::parse_request(&req).unwrap()).await
+}
+
+#[test]
+fn session_answer_reads_claudes_question_and_answers_each_by_an_options_name_or_in_words() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        d.busy.asked.lock().unwrap().clear();
+        let questions = json!([
+            { "question": "どの案？", "header": "案", "options": [{ "label": "A 案", "description": "速い" }, { "label": "B 案" }] },
+            { "question": "いつ出す？", "header": "時期", "options": [{ "label": "今日" }, { "label": "明日" }] },
+        ]);
+        let hold = d
+            .hold_hook(&hook(
+                "PermissionRequest",
+                json!({ "tool_name": "AskUserQuestion", "tool_input": { "questions": questions } }),
+            ))
+            .unwrap();
+        let read = session_answer(&d, json!({})).await;
+        assert_eq!((&read["ok"], &read["questions"]), (&json!(true), &questions), "{read}");
+        let id = read["id"].as_str().unwrap().to_string();
+
+        // Not all of them answered, or another question asked meanwhile: nothing is answered.
+        for wrong in [
+            json!({ "answers": ["A 案"] }),
+            json!({ "answers": ["A 案", ""] }),
+            json!({ "id": "another", "answers": ["A 案", "今日"] }),
+        ] {
+            let r = session_answer(&d, wrong.clone()).await;
+            assert_eq!(r["ok"], false, "{wrong}");
+        }
+        assert_eq!(requests(&d).unwrap()[0].id, id);
+
+        let r = session_answer(&d, json!({ "id": id, "answers": ["B 案", "来週の月曜"] })).await;
+        assert_eq!((&r["ok"], &r["id"]), (&json!(true), &json!(id)), "{r}");
+        let body = hold.reply.await.unwrap().unwrap();
+        let decision = &body["hookSpecificOutput"]["decision"];
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(
+            decision["updatedInput"]["answers"],
+            json!({ "どの案？": "B 案", "いつ出す？": "来週の月曜" })
+        );
+        // Answered: it asks nothing now.
+        let r = session_answer(&d, json!({ "answers": ["A 案", "今日"] })).await;
+        assert_eq!(r["ok"], false, "{r}");
+    });
+}
+
+#[test]
+fn session_answer_answers_a_question_that_only_the_transcript_has_as_the_next_message() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        let read = session_answer(&d, json!({})).await;
+        assert_eq!(read["id"], "question:toolu_1", "{read}");
+        let r = session_answer(&d, json!({ "answers": ["PR #8 を先に待つ"] })).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(c.0.lock().unwrap().keys[0], "Esc");
+    });
+}
+
+#[test]
+fn session_answer_answers_neither_a_permission_nor_a_plan() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 0);
+        for more in [json!({}), json!({ "answers": ["Yes"] })] {
+            let r = session_answer(&d, more).await;
+            assert_eq!(r["ok"], false, "{r}");
+        }
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        let mut holds = Vec::new();
+        for (tool, input) in [
+            ("Bash", json!({ "command": "rm -rf x" })),
+            ("ExitPlanMode", json!({ "plan": "# 計画" })),
+        ] {
+            let mut hold = d
+                .hold_hook(&hook(
+                    "PermissionRequest",
+                    json!({ "tool_name": tool, "tool_input": input }),
+                ))
+                .unwrap();
+            let r = session_answer(&d, json!({ "answers": ["Yes"] })).await;
+            assert_eq!(r["ok"], false, "{tool}: {r}");
+            assert!(hold.reply.try_recv().is_err(), "{tool}");
+            holds.push(hold);
+        }
+        assert_eq!(requests(&d).unwrap().len(), 2);
+        // One Gasho did not start.
+        d.managed().remove(SID);
+        assert_eq!(session_answer(&d, json!({})).await["ok"], false);
+    });
+}
+
 // ---- a permission dialog without a hook (permission-dialog.test.ts) ----
 
 /// Claude Code 2.1.326's permission dialog for a command, while Claude has made two at once.

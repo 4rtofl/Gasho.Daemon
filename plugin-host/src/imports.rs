@@ -14,6 +14,7 @@ use gasho_protocol::PluginHostToHub;
 use gasho_wasm_host::bindings::hub::import::{daemons, hub_host};
 use gasho_wasm_host::bindings::import::{shared, types, ui_host};
 use gasho_wasm_host::core::{Agent, AgentModel, CallOptions, Core, Session, WorkingServer, Worktree};
+use gasho_wasm_host::redraws::{Redraw, Redraws};
 use gasho_wasm_host::screens::{Later, Screen};
 use gasho_wasm_host::views::Views;
 use gasho_wasm_host::wasmtime::component::{Accessor, HasData, Linker, Resource};
@@ -28,6 +29,13 @@ use crate::world::World;
 const BAD_JSON: &str = "値が JSON ではありません。";
 /// What plugin API 2.2 has and gasho-plugin-host does not do yet (4rtofl/Gasho.Daemon#475).
 const NOT_YET: &str = "この gasho-plugin-host では、この操作はまだできません。";
+/// What a part may give an import in one call (its arguments together), in bytes, as given and as sent to gasho-hub
+/// (JSON): as much as gasho-daemon takes from the daemon parts. A shared value has less.
+const GIVEN_LIMIT: usize = 4 << 20;
+const GIVEN_TOO_MUCH: &str = "渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。";
+/// A shared value, as JSON, in bytes: the Gasho server's limit (maxSharedBytes), and its words.
+const SHARED_LIMIT: usize = 64 << 10;
+const SHARED_TOO_LARGE: &str = "値が大きすぎます（64KB まで）。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 /// How long a call of a daemon part (daemons.call) is waited for: longer than the longest method (120 s).
 const DAEMONS_WAIT: Duration = Duration::from_secs(130);
@@ -40,9 +48,11 @@ pub struct PartCtx {
     pub version: Mutex<String>,
     pub settings: Mutex<Map<String, Value>>,
     pub shared: Mutex<Map<String, Value>>,
+    pub redraws: Arc<Redraws>,
     pub data_dir: PathBuf,
     /// Those of gasho-plugin.json (they may change with the same component).
     pub permissions: Mutex<Arc<[String]>>,
+    /// The views it has now.
     pub views: Arc<Views>,
     /// What is asked of the views' screens once their handlers have answered.
     pub screens: Arc<Later>,
@@ -85,6 +95,27 @@ pub fn linker(engine: &wasmtime::Engine) -> Result<Linker<PartState>> {
 
 fn ctx_of<T>(accessor: &Accessor<T, PartData>) -> Arc<PartCtx> {
     accessor.with(|mut a| a.get().ctx.clone())
+}
+
+/// Whether an import was given more than GIVEN_LIMIT.
+fn too_much(given: &[&str]) -> bool {
+    given.iter().map(|v| v.len()).sum::<usize>() > GIVEN_LIMIT
+}
+
+/// How large it is as JSON, in bytes: once read, a value may be written longer than it was given (1e15).
+fn json_len(v: &impl serde::Serialize) -> usize {
+    serde_json::to_string(v).map_or(usize::MAX, |s| s.len())
+}
+
+/// The redraws the plugin `plugin` asks for, told to gasho-hub.
+pub fn redraws(plugin: String, send: Arc<dyn Fn(PluginHostToHub) + Send + Sync>) -> Arc<Redraws> {
+    Redraws::new(move |r| {
+        let plugin = plugin.clone();
+        send(match r {
+            Redraw::Contributions => PluginHostToHub::PluginViewRefresh { plugin },
+            Redraw::View(instance) => PluginHostToHub::PluginViewInvalidate { instance, plugin },
+        });
+    })
 }
 
 // ---- hub-host ----
@@ -255,10 +286,16 @@ impl<T: Send + 'static> daemons::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
         let ctx = ctx_of(accessor);
         async move {
+            if too_much(&[&machine, &method, &params]) {
+                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+            }
             let params = match serde_json::from_str::<Value>(&params) {
                 Ok(v) => v,
                 Err(_) => return Ok(Err(PluginError::User(BAD_JSON.into()))),
             };
+            if json_len(&(&machine, &method, &params)) > GIVEN_LIMIT {
+                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+            }
             let Some(parts) = ctx.parts.upgrade() else {
                 return Ok(Err(PluginError::User(NO_ANSWER.into())));
             };
@@ -304,9 +341,18 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<(), PluginError>>> + Send {
         let ctx = ctx_of(accessor);
         async move {
+            if too_much(&[&key, &value]) {
+                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+            }
             let Ok(value) = serde_json::from_str::<Value>(&value) else {
                 return Ok(Err(PluginError::User(BAD_JSON.into())));
             };
+            if json_len(&value) > SHARED_LIMIT {
+                return Ok(Err(PluginError::User(SHARED_TOO_LARGE.into())));
+            }
+            if json_len(&key) > GIVEN_LIMIT {
+                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+            }
             let Some(parts) = ctx.parts.upgrade() else {
                 return Ok(Err(PluginError::User(NO_ANSWER.into())));
             };
@@ -336,17 +382,15 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
 
 impl ui_host::Host for PartState {
     fn invalidate(&mut self, instance: String) -> Result<()> {
-        (self.ctx.send)(PluginHostToHub::PluginViewInvalidate {
-            instance,
-            plugin: self.ctx.id.clone(),
-        });
+        // Only a view it has: a name of its own making is of no page.
+        if self.ctx.views.has(&instance) {
+            self.ctx.redraws.view(instance);
+        }
         Ok(())
     }
 
     fn refresh(&mut self) -> Result<()> {
-        (self.ctx.send)(PluginHostToHub::PluginViewRefresh {
-            plugin: self.ctx.id.clone(),
-        });
+        self.ctx.redraws.contributions();
         Ok(())
     }
 
