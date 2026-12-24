@@ -918,7 +918,7 @@ impl Daemon {
         self.read_after_hook(&ev.event, &ev.session_id);
         if ev.event == "UserPromptSubmit" {
             self.turn_started(&ev.session_id);
-            self.forget_stop(&ev.session_id);
+            self.forget_stopped_turn(&ev.session_id);
         }
         if ev.event == "Stop" {
             self.title_turn(&ev.session_id, payload);
