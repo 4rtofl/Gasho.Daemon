@@ -50,7 +50,7 @@ use gasho_wasm_host::watch::{
     COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
 };
 use indexmap::IndexMap;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 
 use crate::github::GitHubProxy;
@@ -293,6 +293,9 @@ struct Part {
     version: Version,
     tx: mpsc::UnboundedSender<Req>,
     ctx: Arc<PartCtx>,
+    /// The settings and the shared values of the entry it was last told of. Not those of `ctx`: what the part sets itself
+    /// is there before the Gasho server gives it to every part, and it is told of that too.
+    told: Mutex<(Map<String, Value>, Map<String, Value>)>,
     /// Why it ended, once it has.
     ended: tokio::sync::watch::Receiver<Option<String>>,
 }
@@ -551,8 +554,11 @@ impl WasmPlugins {
                     slot.crashes.clear();
                     slot.backoff = BACKOFF;
                 }
-                if let Some(p) = slot.part.as_ref().filter(|_| slot.runs_wanted()) {
-                    Self::tell(p, &was, &slot.entry);
+                // Also when another version is wanted: until that one runs, this one goes on answering.
+                if let Some(p) = &slot.part {
+                    Self::tell(p, &slot.entry);
+                }
+                if slot.runs_wanted() {
                     // Another version was asked for meanwhile, and is not any more.
                     slot.give_up_start();
                     continue;
@@ -577,22 +583,24 @@ impl WasmPlugins {
         (self.opts.changed)();
     }
 
-    /// Tells a part what changed in its entry: its settings, its shared values.
-    fn tell(p: &Part, was: &DaemonPluginEntry, now: &DaemonPluginEntry) {
-        if was.settings != now.settings {
+    /// Tells a part what changed in its entry since it was last told: its settings, its shared values.
+    fn tell(p: &Part, now: &DaemonPluginEntry) {
+        let mut told = p.told.lock().unwrap();
+        let (settings, shared) = std::mem::replace(&mut *told, (now.settings.clone(), now.shared.clone()));
+        if settings != now.settings {
             *p.ctx.settings.lock().unwrap() = now.settings.clone();
             let _ = p.tx.send(Req::Changed {
                 what: "settings".into(),
                 key: None,
             });
         }
-        if was.shared != now.shared {
+        if shared != now.shared {
             let mut keys: Vec<&String> = now
                 .shared
                 .keys()
-                .filter(|k| was.shared.get(*k) != now.shared.get(*k))
+                .filter(|k| shared.get(*k) != now.shared.get(*k))
                 .collect();
-            keys.extend(was.shared.keys().filter(|k| !now.shared.contains_key(*k)));
+            keys.extend(shared.keys().filter(|k| !now.shared.contains_key(*k)));
             *p.ctx.shared.lock().unwrap() = now.shared.clone();
             for k in keys {
                 let _ = p.tx.send(Req::Changed {
@@ -675,7 +683,7 @@ impl WasmPlugins {
             slot.starting = None;
             // What `update` changed while it was starting is only in the slot: told in the same lock, so that none is
             // missed.
-            Self::tell(&part, &entry, &slot.entry);
+            Self::tell(&part, &slot.entry);
             for w in slot.waiting.drain(..) {
                 w.give(&part);
             }
@@ -829,6 +837,7 @@ impl WasmPlugins {
             version: version.clone(),
             tx,
             ctx,
+            told: Mutex::new((entry.settings.clone(), entry.shared.clone())),
             ended,
         };
         Ok((
