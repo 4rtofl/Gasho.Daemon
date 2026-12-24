@@ -1344,7 +1344,7 @@ async fn a_message_the_conversation_has_cut_is_read_again_whole() {
     let entries = t.sessions.page(THREAD, None, 10).await.0;
     let cut: Vec<String> = entries
         .iter()
-        .filter(|e| matches!(&e.blocks[0], TranscriptBlock::Text { text } if crate::codex_map::was_cut(text)))
+        .filter(|e| matches!(&e.blocks[0], gasho_protocol::TranscriptBlock::Text { text } if crate::codex_map::was_cut(text)))
         .map(|e| e.uuid.clone())
         .collect();
     assert_eq!(cut, ["u1", "m1"]);
