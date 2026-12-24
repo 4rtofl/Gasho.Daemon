@@ -1142,6 +1142,40 @@ async fn an_answer_too_large_for_the_gasho_server_is_an_error() {
     assert_eq!(h.state("probe").0, DaemonPluginStatusState::Running);
 }
 
+// 4rtofl/Gasho.Daemon#487, 1: a part whose init fails with an error larger than a message may be does not keep the state
+// of the other plugins from the Gasho server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_error_of_init_leaves_plugin_status_with_every_plugin() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (runner, mut out) = runner(&h);
+    let mut bad = entry("bad", &h.sha, &[], &[]);
+    bad.settings.insert("initErrorMb".into(), json!(17));
+    runner.update(vec![entry("probe", &h.sha, &[], &[]), bad]);
+    h.running("probe").await;
+    // It is started again and again: looked at until it has failed.
+    let (failed, runs) = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            runner.status(true);
+            while let Ok(text) = out.try_recv() {
+                let m: Value = serde_json::from_str(&text).unwrap();
+                let of = |id: &str| m["plugins"].as_array()?.iter().find(|p| p["id"] == id).cloned();
+                if m["type"] == "plugin.status"
+                    && let (Some(bad), Some(probe)) = (of("bad"), of("probe"))
+                    && bad["state"] == "failed"
+                {
+                    return (bad, probe);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("no plugin.status says that it failed");
+    assert_eq!(failed["error"].as_str().unwrap(), "x".repeat(2000));
+    assert_eq!(runs["state"], "running");
+}
+
 // 4rtofl/Gasho.Daemon#456, 3
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_value_of_more_than_64_kb_is_an_error_and_is_not_sent() {

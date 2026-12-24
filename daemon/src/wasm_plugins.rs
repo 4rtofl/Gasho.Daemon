@@ -38,6 +38,7 @@ use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, CallContext, Core, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
+use gasho_wasm_host::errors::cut;
 use gasho_wasm_host::groups::Groups;
 use gasho_wasm_host::tree;
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, ResourceAny, TypedFunc};
@@ -805,6 +806,7 @@ impl WasmPlugins {
     }
 
     fn fail(&self, id: &str, serial: u64, start: u64, error: &str, retry: bool) {
+        let error = cut(error);
         {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -827,6 +829,7 @@ impl WasmPlugins {
 
     /// The part ended: failed with why, and started again later, unless it was stopped.
     fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: String) {
+        let why = cut(&why);
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -852,7 +855,7 @@ impl WasmPlugins {
                 slot.failed = Some((Some(part.version.clone()), format!("{why} {TOO_MANY_CRASHES}"), false));
                 false
             } else {
-                slot.failed = Some((Some(part.version.clone()), why, true));
+                slot.failed = Some((Some(part.version.clone()), why.into(), true));
                 true
             }
         };
