@@ -17,6 +17,7 @@
 //! - `views`: a part's views and contributions, of either revision.
 //! - `screens`: what a part asks of a screen, and how much it may.
 //! - `streams`: the streams of the commands a part talks with.
+//! - `errors`: how much of a plugin's error the hosts keep.
 //! - `groups`: which call an import comes from (whether it may write).
 //! - `bindings`: world gasho:plugin/daemon-plugin, gasho:plugin/hub-plugin (`bindings::hub`), and the views of the parts
 //!   built for plugin API 2.0 and 2.1 (`bindings::ui_1`).
@@ -24,6 +25,7 @@ pub mod bindings;
 pub mod cache;
 pub mod core;
 pub mod engine;
+pub mod errors;
 pub mod groups;
 pub mod redraws;
 pub mod sandbox;
