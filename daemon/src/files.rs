@@ -854,12 +854,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_image_an_archive_and_a_program_are_binary_in_any_encoding() {
-        let files: [(&str, &[u8]); 5] = [
+        let files: [(&str, &[u8]); 6] = [
             ("png", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01"),
             ("zip", b"PK\x03\x04\x14\0\0\0\x08\0\x93\xfa\x96\x7b"),
             ("elf", b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0"),
             ("mach-o", b"\xcf\xfa\xed\xfe\x07\0\0\x01\x03\0\0\0"),
             ("exe", b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff\0\0"),
+            // In neither UTF-16 has it a U+0000.
+            ("gz", b"\x1f\x8b\x08\0\xb5\x5d\x8d\x66\0\x03\xd8\xd8\x41\x41"),
         ];
         let tmp = folder(&files);
         for (name, _) in files {
@@ -877,6 +879,59 @@ mod tests {
             (f.text, f.encoding, f.image.unwrap().data.as_str()),
             (None, None, "iVBORw==")
         );
+    }
+
+    #[tokio::test]
+    async fn a_text_with_control_characters_is_read_in_the_encoding_picked_for_it() {
+        // The BEL and the BS of a log, which a UTF-8 text may hold too.
+        let log = "\u{7}警告\u{8}\r\n";
+        for encoding in ["Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE"] {
+            let tmp = folder(&[("a.log", &encoded(log, encoding))]);
+            let f = read_file_at(tmp.path(), "a.log", Some(encoding)).await.unwrap();
+            assert_eq!(
+                f.text.as_deref().map(|text| text.trim_start_matches('\u{feff}')),
+                Some(log),
+                "{encoding}"
+            );
+            // Only a byte order mark tells such a text from a binary file.
+            let f = read_file_at(tmp.path(), "a.log", Some("auto")).await.unwrap();
+            assert_eq!(
+                f.text.is_some(),
+                encoding.starts_with("UTF-16"),
+                "{encoding}, not picked"
+            );
+        }
+        // A binary file without a NUL has them among bytes that are not in the encoding.
+        let tmp = folder(&[("a.gpg", b"\x85\x02\x0c\x03\xff\x91\x07")]);
+        for encoding in ["UTF-8", "Shift_JIS", "EUC-JP"] {
+            let f = read_file_at(tmp.path(), "a.gpg", Some(encoding)).await.unwrap();
+            assert_eq!((f.binary, f.text), (Some(true), None), "{encoding}");
+        }
+    }
+
+    // gasho-daemon runs on one thread: nothing else goes on until a poll returns.
+    #[tokio::test]
+    async fn a_large_text_whose_encoding_is_told_does_not_hold_the_rest_up() {
+        use std::time::{Duration, Instant};
+
+        let large = encoded(&ENCODED.repeat(40_000), "Shift_JIS");
+        let tmp = folder(&[("large.csv", &large)]);
+        let start = Instant::now();
+        assert!(decode(&large, None).is_some());
+        let told_in = start.elapsed();
+
+        let mut longest = Duration::ZERO;
+        let mut read = std::pin::pin!(read_file_at(tmp.path(), "large.csv", Some("auto")));
+        let f = std::future::poll_fn(|cx| {
+            let start = Instant::now();
+            let polled = read.as_mut().poll(cx);
+            longest = longest.max(start.elapsed());
+            polled
+        })
+        .await
+        .unwrap();
+        assert_eq!(f.encoding.as_deref(), Some("Shift_JIS"));
+        assert!(longest < told_in / 2, "held up for {longest:?}, told in {told_in:?}");
     }
 
     #[tokio::test]
