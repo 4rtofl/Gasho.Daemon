@@ -265,6 +265,7 @@ fn make(
     claude: &str,
     term: &Arc<FakeTerm>,
     end_wait: Duration,
+    mcp_program: Option<PathBuf>,
 ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
@@ -299,6 +300,7 @@ fn make(
     let mut launched = Launched::new(term.clone(), dir.join("managed.json"), "/x/host".into(), None);
     launched.enter_wait = Duration::from_millis(400);
     launched.end_wait = end_wait;
+    launched.mcp_program = mcp_program;
     let (hub, sent) = crate::hub_client::connected();
     let d = Daemon::new(cfg, launched, hub);
     {
@@ -325,7 +327,7 @@ impl Setup {
 
     /// A restart that gives a Claude Code being ended `end_wait` to end.
     fn make_waiting(&self, end_wait: Duration) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        make(&self.dir, &self.claude_dir, &self.claude, &self.term, end_wait)
+        make(&self.dir, &self.claude_dir, &self.claude, &self.term, end_wait, None)
     }
 
     /// The session as the last list of sessions sent shows it.
@@ -378,7 +380,7 @@ async fn setup() -> Setup {
     std::fs::create_dir_all(dir.join("accounts/claude").join(ACCOUNT)).unwrap();
     let saved = json!({ "claude": { "default": "home", "accounts": [ACCOUNT] } });
     std::fs::write(dir.join("accounts.json"), saved.to_string()).unwrap();
-    let (d, sent) = make(&dir, &claude_dir, &claude, &term, END_WAIT);
+    let (d, sent) = make(&dir, &claude_dir, &claude, &term, END_WAIT, None);
     let s = Setup {
         _tmp: tmp,
         dir,
@@ -910,6 +912,49 @@ fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where
         assert!(r.ok, "{r:?}");
         assert!(s.term.t().started[1].args.contains(&"--chrome".to_string()));
         assert!(s.term.t().started[1].args[0] == "--remote-control=確かめる");
+    });
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[test]
+fn a_session_with_the_orchestration_tools_has_them_again_when_it_comes_back_and_in_its_fork() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().orchestration = true;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+        let (d, _sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+        d.load_managed().await;
+        d.refresh_wait().await;
+        // Whether the start `i` had them, and was given a key that names `id`.
+        let has = async |i: usize, id: &str| {
+            let args = s.term.t().started[i].args.clone();
+            let config = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--mcp-config="))
+                .unwrap()
+                .to_string();
+            assert!(config.contains(r#""visuals,steps,orchestration""#), "{config}");
+            assert!(args.iter().any(|a| a.ends_with(crate::orchestration::RULE_TEXT)));
+            let config: Value = serde_json::from_str(&config).unwrap();
+            let key = config["mcpServers"]["gasho"]["env"]["GASHO_SCREEN_KEY"].clone();
+            let call =
+                json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+            assert_eq!(d.on_control(call).await["result"]["isError"], false);
+            assert!(d.managed().get(id).unwrap().orchestration);
+        };
+
+        assert!(input(&d, SID, "続き").await.ok);
+        waking(&d).await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "続き")).await;
+        has(0, SID).await;
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        has(1, FORK).await;
     });
 }
 

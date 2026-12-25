@@ -20,6 +20,7 @@ use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::until;
 use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch};
 use crate::codex_sessions::Folder;
+use crate::mcp::StartOptions;
 use crate::session_args::Tools;
 
 /// Each process started: (its folder, the account it runs with, the rule given to it).
@@ -182,8 +183,7 @@ impl Setup {
                 None,
                 None,
                 chat,
-                false,
-                false,
+                &StartOptions::default(),
                 account.map(String::from),
             )
             .await
@@ -372,8 +372,7 @@ async fn a_session_started_with_the_default_model_and_effort_has_them_in_session
             Some(&defaults),
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             None,
         )
         .await
@@ -396,7 +395,17 @@ async fn a_session_started_with_the_default_model_and_effort_has_them_in_session
     };
     let (_, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, Some(&other), None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            Some(&other),
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert!(warning.unwrap().contains("gpt-0"));
@@ -421,8 +430,7 @@ async fn without_session_options_the_defaults_are_set_once_the_session_has_opene
             Some(&defaults),
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             None,
         )
         .await
@@ -511,6 +519,29 @@ async fn allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options(
             &json!({ "outcome": { "outcome": "selected", "optionId": option } })
         );
     }
+}
+
+// 4rtofl/Gasho.Daemon#500: as over the app-server, where Gasho's MCP server is given as approved.
+#[tokio::test]
+async fn a_call_of_gashos_mcp_server_is_allowed_once_without_a_card_and_another_servers_is_asked_for() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.send(&id, "権限が要る gasho の道具").await;
+    until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_once")).await;
+    s.idle(&id).await;
+    assert!(s.info(&id).permission_requests.is_none());
+    assert!(!s.events().iter().any(|(e, _)| e == "Notification"));
+
+    // The arguments of a call name no server.
+    s.send(&id, "権限が要るほかの道具").await;
+    let permission = s.waiting(&id).await;
+    let asked = s.info(&id).permission_requests.unwrap()[0].clone();
+    assert_eq!(asked.tool_name, "mcp__other__orchestration_delegate");
+    assert_eq!(
+        s.sessions.answer(&id, &permission, PermissionDecision::Deny, None),
+        None
+    );
+    s.idle(&id).await;
 }
 
 #[tokio::test]

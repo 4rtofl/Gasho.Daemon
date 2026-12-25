@@ -5,7 +5,7 @@
 // A session of Antigravity as the Gasho server and the control socket use it, against the stand-in for `agy acp`
 // (acp_rpc/tests.rs): never the real agy. Finding agy is tried with a stand-in `agy` script.
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,6 +57,8 @@ struct Fixture {
     bin: String,
     /// The daemon's qwen_bin: none by default (with_qwen makes one).
     qwen: String,
+    /// The program of Gasho's MCP server: none by default.
+    mcp_program: Option<PathBuf>,
     folder: String,
 }
 
@@ -74,6 +76,7 @@ impl Fixture {
             agy,
             bin,
             qwen: "/nonexistent/gasho-test-qwen".into(),
+            mcp_program: None,
             folder,
         }
     }
@@ -127,12 +130,13 @@ impl Fixture {
         };
         // Gasho's hook is in agy's hooks file already, as after the first launch (see a_launch_puts_gashos_hook_…).
         crate::agy_hooks::install(&cfg.agy_hooks_file, &super::agy_hook_program(), false).unwrap();
-        let launched = Launched::new(
+        let mut launched = Launched::new(
             Arc::new(NoTerminals),
             dir.join("managed.json"),
             "/x/gasho-terminal-host".into(),
             Some(dir.join("claude-plugin")),
         );
+        launched.mcp_program.clone_from(&self.mcp_program);
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(cfg, launched, hub);
         {
@@ -311,6 +315,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             profile: None,
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -847,6 +852,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             profile: None,
             account: account.map(String::from),
             tables: None,
+            orchestration: None,
         },
     )
     .await
@@ -969,4 +975,59 @@ async fn a_session_of_antigravity_is_not_switched_to_another_account() {
         r["error"].as_str().unwrap().contains("Claude Code のセッションだけ"),
         "{r}"
     );
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_session_of_antigravity_started_with_orchestration_is_told_its_models_while_it_is_logged_in_here() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let mut seen = Vec::new();
+    let mut launch = json!({ "type": "session.launch", "requestId": "off", "cwd": f.folder, "agent": "antigravity" });
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        serde_json::from_value(launch.clone()).unwrap(),
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    launch["requestId"] = json!("on");
+    launch["orchestration"] = json!(true);
+    let r = ask(&d, &mut sent, &mut seen, serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let new = f.agy.received("session/new");
+    let of = |i: usize| new[i]["params"]["mcpServers"][0].clone();
+    let rule = |i: usize| {
+        new[i]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(of(0)["args"], json!(["mcp", "--tools", "visuals,steps"]));
+    assert_eq!(of(0)["env"], json!([]));
+    assert_eq!(of(1)["args"], json!(["mcp", "--tools", "visuals,steps,orchestration"]));
+    assert_eq!(rule(1), format!("{}{}", rule(0), crate::orchestration::RULE_TEXT));
+
+    let key = of(1)["env"][0]["value"].clone();
+    let models = async || -> Vec<Value> {
+        let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+        let r = d.on_control(call).await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let text: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        text["models"].as_array().unwrap().clone()
+    };
+    let listed = models().await;
+    assert!(listed.iter().all(|m| m["agent"] == "antigravity"), "{listed:?}");
+    let ids: Vec<&str> = listed.iter().map(|m| m["model"].as_str().unwrap()).collect();
+    assert_eq!(ids, crate::acp_rpc::tests::MODELS.map(|(id, _)| id));
+    assert!(listed[0]["note"].as_str().is_some(), "{}", listed[0]);
+    // Logged out, or gone: none of it is offered.
+    for status in [AgentStatus::LoginRequired, AgentStatus::Unknown] {
+        d.state.lock().unwrap().antigravity.as_mut().unwrap().status = status;
+        assert!(models().await.is_empty());
+    }
+    d.state.lock().unwrap().antigravity = None;
+    assert!(models().await.is_empty());
 }

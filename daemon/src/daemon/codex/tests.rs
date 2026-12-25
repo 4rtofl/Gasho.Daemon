@@ -21,6 +21,7 @@ use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::config::DaemonConfig;
 use crate::daemon::Daemon;
 use crate::launch::Launched;
+use crate::mcp::StartOptions;
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
@@ -58,6 +59,8 @@ struct Fixture {
     folder: PathBuf,
     /// The daemon's codex_acp_bin: none by default (with_codex_acp makes one).
     codex_acp: String,
+    /// The program of Gasho's MCP server: none by default.
+    mcp_program: Option<PathBuf>,
 }
 
 impl Fixture {
@@ -80,6 +83,7 @@ impl Fixture {
             server,
             folder,
             codex_acp: "/nonexistent/gasho-test-codex-acp".into(),
+            mcp_program: None,
         }
     }
 
@@ -115,12 +119,13 @@ impl Fixture {
             hibernate_after_ms: None,
             mock_home: None,
         };
-        let launched = Launched::new(
+        let mut launched = Launched::new(
             Arc::new(NoTerminals),
             dir.join("managed.json"),
             "/x/gasho-terminal-host".into(),
             Some(dir.join("claude-plugin")),
         );
+        launched.mcp_program.clone_from(&self.mcp_program);
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(cfg, launched, hub);
         d.state.lock().unwrap().refreshed = true;
@@ -185,6 +190,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             profile: None,
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -434,6 +440,7 @@ async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as
             profile: None,
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -583,6 +590,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         profile: None,
         account: None,
         tables: None,
+        orchestration: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
     // Before the models are read, Codex's sessions switch nothing.
@@ -797,6 +805,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             profile: None,
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -866,6 +875,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             profile: None,
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -1143,8 +1153,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
             None,
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             None,
         )
         .await;
@@ -1254,6 +1263,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             profile: None,
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -1464,6 +1474,7 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -1535,6 +1546,7 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
         profile: None,
         account: account.map(String::from),
         tables: None,
+        orchestration: None,
     };
 
     // Also before the Gasho server tells any Beta feature (Stable).
@@ -1675,6 +1687,7 @@ fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
         profile: None,
         account: account.map(String::from),
         tables: None,
+        orchestration: None,
     }
 }
 
@@ -2404,6 +2417,7 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -2456,4 +2470,40 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
     assert_eq!(configs.len(), 2, "{configs:?}");
     assert!(configs[0].is_some(), "the chat: {configs:?}");
     assert!(configs[1].is_none(), "not a chat: {configs:?}");
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_lists_with_their_effort_levels() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    f.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol",
+            "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }],
+            "defaultReasoningEffort": "low" }], "nextCursor": null }),
+        )
+    });
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let launch = json!({ "type": "session.launch", "requestId": "on", "cwd": f.folder, "agent": "codex", "orchestration": true });
+    let r = ask(&d, &mut sent, &mut seen, serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let start = f.server.called("thread/start")[0].clone();
+    let server = &start["config"]["mcp_servers.gasho"];
+    assert_eq!(server["args"], json!(["mcp", "--tools", "visuals,steps,orchestration"]));
+    let rule = start["developerInstructions"].as_str().unwrap();
+    assert!(rule.ends_with(crate::orchestration::RULE_TEXT), "{rule}");
+    until("the models", 5000, || d.codex.models().is_some()).await;
+
+    let call = json!({ "op": "orchestration.call", "key": server["env"]["GASHO_SCREEN_KEY"], "tool": "orchestration_roster", "arguments": {} });
+    let r = d.on_control(call).await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let roster: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let models = roster["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1, "{models:?}");
+    assert_eq!(
+        (&models[0]["agent"], &models[0]["model"], &models[0]["efforts"]),
+        (&json!("codex"), &json!("gpt-6.2-sol"), &json!(["low", "high"]))
+    );
 }

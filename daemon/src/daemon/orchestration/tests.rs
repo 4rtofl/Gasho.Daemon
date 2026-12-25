@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+use std::sync::Arc;
+
+use gasho_protocol::{AgentKind, AgentStatus, Int, ModelOption, SessionModel};
+use serde_json::{Value, json};
+
+use super::super::Daemon;
+use super::super::trial::tests::make;
+use super::{Offer, candidates, roster};
+use crate::accounts::{ApiConn, HOME};
+use crate::machine::{ClaudeInfo, Models};
+use crate::managed::ManagedSession;
+use crate::orchestration::profiles::role;
+
+const SID: &str = "s-1";
+
+fn offer(agent: AgentKind, model: &str, efforts: &[&str]) -> Offer {
+    Offer {
+        agent,
+        model: model.into(),
+        name: format!("The {model}"),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        account: None,
+    }
+}
+
+/// An API connection of Claude Code's that runs `model`.
+fn api(model: &str) -> Offer {
+    Offer {
+        account: Some("api-1".into()),
+        ..offer(AgentKind::Claude, model, &[])
+    }
+}
+
+#[test]
+fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
+    let offered = [
+        offer(AgentKind::Antigravity, "gemini-4-carbon", &["low", "high"]),
+        offer(AgentKind::Claude, "opus", &["high"]),
+        // Its model has the name of a candidate, but it is another's API.
+        api("fable"),
+    ];
+    let models = |r: &str| -> Vec<String> {
+        candidates(role(r).unwrap(), &offered)
+            .into_iter()
+            .map(|o| o.model.clone())
+            .collect()
+    };
+    assert_eq!(models("設計・調査"), ["gemini-4-carbon", "opus"]);
+    assert_eq!(models("実装"), ["opus", "gemini-4-carbon"]);
+    assert!(models("軽量作業").is_empty());
+}
+
+#[test]
+fn the_roster_has_the_offered_models_with_what_they_are_good_at_their_effort_levels_and_roles() {
+    let offered = [
+        offer(AgentKind::Claude, "haiku", &[]),
+        offer(AgentKind::Codex, "gpt-6.2-sol", &["low", "high"]),
+        offer(AgentKind::Qwen, "qwen4-coder", &["low"]),
+        api("haiku"),
+    ];
+    let r = roster(&offered);
+    let models = r["models"].as_array().unwrap();
+    assert_eq!(models.len(), 4);
+    assert_eq!(
+        (&models[0]["agent"], &models[0]["model"], &models[0]["name"]),
+        (&json!("claude"), &json!("haiku"), &json!("The haiku"))
+    );
+    assert_eq!(models[0]["efforts"], json!([]));
+    assert_eq!(models[0]["roles"], json!(["軽量作業"]));
+    assert!(models[0]["note"].as_str().unwrap().contains("安い"));
+    assert_eq!(models[1]["efforts"], json!(["low", "high"]));
+    assert_eq!(
+        models[1]["roles"],
+        json!(["設計・調査", "実装", "レビュー・検証", "軽量作業"])
+    );
+    // A model Gasho knows nothing of: listed, with no guess about it.
+    assert_eq!(
+        models[2],
+        json!({ "agent": "qwen", "model": "qwen4-coder", "name": "The qwen4-coder", "efforts": ["low"], "roles": [] })
+    );
+    // An API connection is named by its account; the model behind it is not taken for the maker's.
+    assert_eq!(models[3]["account"], "api-1");
+    assert!(models[3].get("note").is_none());
+    assert_eq!(models[3]["roles"], json!([]));
+
+    let light = r["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["role"] == "軽量作業")
+        .unwrap();
+    assert_eq!(
+        light["candidates"],
+        json!([{ "agent": "claude", "model": "haiku" }, { "agent": "codex", "model": "gpt-6.2-sol" }])
+    );
+    // With nothing to use for a role, it says so with an empty list.
+    let ui = r["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["role"] == "UI・フロントエンド")
+        .unwrap();
+    assert_eq!(ui["candidates"], json!([]));
+}
+
+/// The answer to a call of `tool` with the key "k": its text, and whether it is an error.
+async fn call(d: &Arc<Daemon>, tool: &str) -> (String, bool) {
+    let req = json!({ "op": "orchestration.call", "key": "k", "tool": tool, "arguments": {} });
+    let r = d.on_control(crate::control::parse_request(&req).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    (
+        r["result"]["content"][0]["text"].as_str().unwrap().to_string(),
+        r["result"]["isError"] == json!(true),
+    )
+}
+
+/// The models the roster gives: (the agent, the model).
+async fn rostered(d: &Arc<Daemon>) -> Vec<(String, String)> {
+    let (text, failed) = call(d, "orchestration_roster").await;
+    assert!(!failed, "{text}");
+    let r: Value = serde_json::from_str(&text).unwrap();
+    let s = |v: &Value| v.as_str().unwrap().to_string();
+    r["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (s(&m["agent"]), s(&m["model"])))
+        .collect()
+}
+
+/// The session SID of Claude Code with the key "k", started with the orchestration tools or not.
+fn session(d: &Arc<Daemon>, orchestration: bool) {
+    let mut m = ManagedSession::new(SID, "t-1", 1, "/work", "作業");
+    m.orchestration = orchestration;
+    d.managed().add(m);
+    d.bind_screen_key("k", SID);
+}
+
+fn claude(status: AgentStatus, plan: &str) -> Option<ClaudeInfo> {
+    Some(ClaudeInfo {
+        status,
+        subscription_type: Some(plan.into()),
+        version: Some("2.1.358".into()),
+    })
+}
+
+#[tokio::test]
+async fn only_a_session_started_with_the_orchestration_tools_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    // A key that names no session.
+    assert!(call(&d, "orchestration_roster").await.1);
+    // The key of a session without them, which it has for the screen tools: its agent can read it and call the socket.
+    session(&d, false);
+    let (text, failed) = call(&d, "orchestration_roster").await;
+    assert!(
+        failed && text.contains("オーケストレーションを使う設定で始まっていません"),
+        "{text}"
+    );
+    d.managed().get_mut(SID).unwrap().orchestration = true;
+    assert!(!call(&d, "orchestration_roster").await.1);
+}
+
+#[tokio::test]
+async fn the_models_of_claude_code_are_offered_while_it_is_logged_in_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    // Nothing found yet.
+    assert!(rostered(&d).await.is_empty());
+
+    // Its account's list not read yet: the /model picker's names, without Fable on the plan that has not it.
+    {
+        let mut s = d.state.lock().unwrap();
+        s.can_launch = true;
+        s.claude = claude(AgentStatus::Available, "pro");
+        let option = |id: &str| ModelOption {
+            id: SessionModel(id.into()),
+            name: id.into(),
+        };
+        s.models = Some(Models {
+            at: Int(1),
+            options: vec![option("fable"), option("opus")],
+        });
+    }
+    let of = |models: &[&str]| -> Vec<(String, String)> {
+        models.iter().map(|m| ("claude".to_string(), m.to_string())).collect()
+    };
+    assert_eq!(rostered(&d).await, of(&["opus"]));
+
+    // Read: its account's models, but the one that stands for another of them.
+    let catalog = crate::model_catalog::tests::catalog_2_1_353();
+    let own: Vec<&str> = catalog
+        .iter()
+        .map(|m| m.value.as_str())
+        .filter(|m| *m != "default")
+        .collect();
+    d.accounts.set_catalog_for_tests(HOME, Some(catalog.clone()));
+    assert_eq!(rostered(&d).await, of(&own));
+
+    // An API connection runs with a key of its own: also while Claude Code is logged out.
+    let conn = ApiConn::checked("Local", "https://api.example.com/anthropic", "qwen", None).unwrap();
+    d.accounts.add_api(conn, "sk-gasho-test-key-not-real").await.unwrap();
+    d.state.lock().unwrap().claude = claude(AgentStatus::LoginRequired, "pro");
+    assert_eq!(rostered(&d).await, of(&["qwen"]));
+    // Not installed: nothing of it.
+    d.state.lock().unwrap().claude = None;
+    assert!(rostered(&d).await.is_empty());
+}

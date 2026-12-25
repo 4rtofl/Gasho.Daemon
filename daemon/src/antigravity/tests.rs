@@ -24,6 +24,7 @@ use crate::acp_relay::tests::fake_launch;
 use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
+use crate::mcp::StartOptions;
 use crate::session_args::Tools;
 
 struct Setup {
@@ -131,13 +132,17 @@ impl Setup {
 
     /// The sessions as gasho-daemon makes them when it starts (again).
     fn make(&self) -> Arc<AgySessions> {
+        AgySessions::new(self.options())
+    }
+
+    fn options(&self) -> AgyOptions {
         let agy = self.agy.clone();
         let (events, appended, logged_out) = (self.events.clone(), self.appended.clone(), self.logged_out.clone());
         let commands = self.commands.clone();
         let (turns, ended) = (self.turns.clone(), self.ended.clone());
         let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
         let missing = self.missing.clone();
-        AgySessions::new(AgyOptions {
+        AgyOptions {
             flavor: self.flavor,
             file: self.file.clone(),
             version: "1.23.0".into(),
@@ -148,6 +153,9 @@ impl Setup {
                 }
                 if tools.steps {
                     rule.push_str("＋工程");
+                }
+                if tools.orchestration {
+                    rule.push_str("＋委譲");
                 }
                 rule
             }),
@@ -208,7 +216,7 @@ impl Setup {
                     })
                 }),
             }),
-        })
+        }
     }
 
     async fn launch(&self) -> String {
@@ -1553,8 +1561,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
             Some(&defaults),
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             None,
         )
         .await
@@ -1634,8 +1641,7 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
                     Some(&defaults),
                     None,
                     false,
-                    false,
-                    false,
+                    &StartOptions::default(),
                     None,
                 )
                 .await
@@ -1678,7 +1684,17 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     let s = Setup::new();
     let (id, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, None, true, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            true,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
@@ -1827,7 +1843,17 @@ async fn a_conversation_has_set_steps_and_is_given_the_tools_of_one_started_now_
     );
     let (chat, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, None, true, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            true,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));
@@ -1866,15 +1892,18 @@ fn agy_is_answered_allow_once_for_a_call_of_gashos_mcp_server() {
         .cloned()
         .unwrap()
     };
-    assert_eq!(gasho_tool_allowed(&ask("gasho")).as_deref(), Some("o-allow"));
-    assert_eq!(gasho_tool_allowed(&ask("other")), None);
+    assert_eq!(
+        gasho_tool_allowed("ServerName", &ask("gasho")).as_deref(),
+        Some("o-allow")
+    );
+    assert_eq!(gasho_tool_allowed("ServerName", &ask("other")), None);
     let mut command = ask("gasho");
     command["toolCall"]["rawInput"] = json!({ "CommandLine": "rm -rf /" });
-    assert_eq!(gasho_tool_allowed(&command), None);
+    assert_eq!(gasho_tool_allowed("ServerName", &command), None);
     // The server's name is read from ServerName only.
     let mut other = ask("gasho");
     other["toolCall"]["rawInput"] = json!({ "server": "gasho", "tool": "screen_click" });
-    assert_eq!(gasho_tool_allowed(&other), None);
+    assert_eq!(gasho_tool_allowed("ServerName", &other), None);
 }
 
 /// What the agent was answered to its request `id` (FakeAgy::ask), once it was.
@@ -2035,7 +2064,17 @@ async fn a_session_starts_in_auto_and_is_put_in_it_again_after_session_resume_an
     // Never used: it comes back with session/load.
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -2062,7 +2101,17 @@ async fn without_auto_a_session_starts_in_the_default_mode_and_says_so_at_its_st
     s.agy.world.lock().unwrap().without_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2091,7 +2140,17 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
     s.agy.world.lock().unwrap().refuse_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     let warning = warning.expect("a warning");
@@ -2112,7 +2171,17 @@ async fn when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_def
     s.agy.world.lock().unwrap().ignore_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2353,4 +2422,62 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     until(|| s.running_relays().len() == 1).await;
     assert!(!s.running_relays().contains(&orphan));
     assert!(s.info(&id).hibernation.is_none());
+}
+
+// ---- the orchestration tools (orchestration.rs) ----
+
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_conversation_has_the_orchestration_tools_when_its_start_asks_and_again_when_opened_again() {
+    let mut s = Setup::new();
+    let keys = Arc::new(crate::session_args::tests::OneKey::default());
+    let keyed = |s: &Setup| {
+        let mut o = s.options();
+        o.screen_keys = Some(keys.clone());
+        AgySessions::new(o)
+    };
+    s.sessions = keyed(&s);
+    let off = s.launch().await;
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (on, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon",
+        "args": ["mcp", "--tools", "orchestration"],
+        "env": [{ "name": "GASHO_SCREEN_KEY", "value": "the-key" }, { "name": "GASHO_SCREEN_SOCKET", "value": "/state/control.sock" }] }]);
+    let new = s.agy.received("session/new");
+    let rule = |i: usize| new[i]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].clone();
+    assert_eq!(
+        (&new[0]["params"]["mcpServers"], rule(0)),
+        (&json!([]), json!("worktree のルール"))
+    );
+    assert_eq!(
+        (&new[1]["params"]["mcpServers"], rule(1)),
+        (&server, json!("worktree のルール＋委譲"))
+    );
+    assert!(s.sessions.orchestrates(&on) && !s.sessions.orchestrates(&off));
+    assert_eq!(keys.bound(), [on.as_str()]);
+
+    // gasho-daemon starts again: the record keeps it, and the conversation is opened again with them.
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.sessions = keyed(&s);
+    s.sessions.load().await;
+    assert!(s.sessions.orchestrates(&on) && !s.sessions.orchestrates(&off));
+    for id in [&on, &off] {
+        s.sessions.wake(id);
+        until(|| s.info(id).hibernation.is_none()).await;
+    }
+    let opened: Vec<Value> = ["session/load", "session/resume"]
+        .iter()
+        .flat_map(|m| s.agy.received(m))
+        .collect();
+    let of = |id: &str| opened.iter().find(|m| m["params"]["sessionId"] == id).unwrap()["params"]["mcpServers"].clone();
+    assert_eq!(of(&on), server);
+    assert_eq!(of(&off), json!([]));
 }

@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 
 use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
+use crate::mcp::StartOptions;
 use crate::session_args::Tools;
 use crate::util::now_ms;
 
@@ -93,6 +94,10 @@ impl Setup {
     }
 
     fn make(&self) -> Arc<CodexSessions> {
+        CodexSessions::new(self.options())
+    }
+
+    fn options(&self) -> CodexOptions {
         let mut o = options(&self.file, &self.server.socket, &self.folder);
         let events = self.events.clone();
         o.event = Arc::new(move |e| events.lock().unwrap().push(e));
@@ -115,7 +120,7 @@ impl Setup {
             steps: steps.load(Ordering::SeqCst),
             ..Tools::default()
         });
-        CodexSessions::new(o)
+        o
     }
 
     fn info_of(s: &CodexSessions) -> SessionInfo {
@@ -148,7 +153,17 @@ impl Setup {
     async fn launch(&self) {
         assert_eq!(
             self.sessions
-                .launch("/work", None, None, None, None, None, false, false, false, None)
+                .launch(
+                    "/work",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    &StartOptions::default(),
+                    None
+                )
                 .await
                 .map(|l| l.thread_id)
                 .as_deref(),
@@ -170,6 +185,9 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
             }
             if tools.steps {
                 rule.push_str("+STEPS");
+            }
+            if tools.orchestration {
+                rule.push_str("+ORCHESTRATION");
             }
             rule
         }),
@@ -226,7 +244,17 @@ async fn a_session_starts_with_its_folder_and_the_rule_and_shows_as_a_session_of
     let t = Setup::new();
     assert_eq!(
         t.sessions
-            .launch("/work", Some("調査"), None, None, None, None, false, false, false, None)
+            .launch(
+                "/work",
+                Some("調査"),
+                None,
+                None,
+                None,
+                None,
+                false,
+                &StartOptions::default(),
+                None
+            )
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -311,8 +339,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None,
                 None,
                 false,
-                false,
-                false,
+                &StartOptions::default(),
                 None
             )
             .await
@@ -337,8 +364,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None,
                 None,
                 false,
-                false,
-                false,
+                &StartOptions::default(),
                 None
             )
             .await
@@ -359,8 +385,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None,
                 None,
                 false,
-                false,
-                false,
+                &StartOptions::default(),
                 None
             )
             .await
@@ -380,8 +405,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None,
                 None,
                 false,
-                false,
-                false,
+                &StartOptions::default(),
                 None
             )
             .await
@@ -398,8 +422,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None,
                 None,
                 false,
-                false,
-                false,
+                &StartOptions::default(),
                 None
             )
             .await
@@ -424,7 +447,17 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     t.server.handle("config/read", |_, _| Err("method not found".into()));
     assert!(
         t.sessions
-            .launch("/work", None, Some("low"), None, None, None, false, false, false, None)
+            .launch(
+                "/work",
+                None,
+                Some("low"),
+                None,
+                None,
+                None,
+                false,
+                &StartOptions::default(),
+                None
+            )
             .await
             .map(|l| l.thread_id)
             .is_err()
@@ -434,7 +467,17 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     t.server.handle("model/list", |_, _| Err("method not found".into()));
     assert!(
         t.sessions
-            .launch("/work", None, Some("low"), None, None, None, false, false, false, None)
+            .launch(
+                "/work",
+                None,
+                Some("low"),
+                None,
+                None,
+                None,
+                false,
+                &StartOptions::default(),
+                None
+            )
             .await
             .map(|l| l.thread_id)
             .is_err()
@@ -451,7 +494,17 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     let before = t.server.called("model/list").len();
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("low"), None, None, None, false, false, false, None)
+            .launch(
+                "/work",
+                None,
+                Some("low"),
+                None,
+                None,
+                None,
+                false,
+                &StartOptions::default(),
+                None
+            )
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -484,8 +537,7 @@ async fn the_defaults_go_as_they_are_when_codex_cannot_say_what_it_offers() {
             Some(&defaults),
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             None,
         )
         .await
@@ -1113,7 +1165,17 @@ async fn the_mock_of_codexs_commands_in_the_background_are_listed_until_they_end
     tokio::spawn(serve_on(listener, Server::new(store_of(dir.path()))));
     let sessions = CodexSessions::new(options(&dir.path().join("t.json"), &socket, &Default::default()));
     let thread = sessions
-        .launch("/work", None, None, None, None, None, false, false, false, None)
+        .launch(
+            "/work",
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap()
         .thread_id;
@@ -1649,8 +1711,7 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
                 None,
                 None,
                 false,
-                false,
-                false,
+                &StartOptions::default(),
                 None
             )
             .await
@@ -1707,8 +1768,7 @@ async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
                 None,
                 Some(parent.clone()),
                 false,
-                false,
-                false,
+                &StartOptions::default(),
                 None
             )
             .await
@@ -2712,7 +2772,17 @@ async fn with_a_session_of_codex_connected_the_history_waits_a_little_for_its_th
     let (sessions, _, stopped) = sessions_starting(&t, Ok(true));
     assert_eq!(
         sessions
-            .launch("/work", None, None, None, None, None, false, false, false, None)
+            .launch(
+                "/work",
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                &StartOptions::default(),
+                None
+            )
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -2955,7 +3025,17 @@ async fn each_account_has_an_app_server_of_its_own_whose_limits_its_sessions_sho
     let (sessions, _) = sessions_of_two(&t, &work);
 
     let home = sessions
-        .launch("/work", None, None, None, None, None, false, false, false, None)
+        .launch(
+            "/work",
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await;
     assert_eq!(home.map(|l| l.thread_id).as_deref(), Ok(THREAD));
     let other = sessions
@@ -2967,8 +3047,7 @@ async fn each_account_has_an_app_server_of_its_own_whose_limits_its_sessions_sho
             None,
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             Some(WORK.into()),
         )
         .await;
@@ -3018,7 +3097,17 @@ async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_on
     let work = work_server(&t, 70);
     let (sessions, stopped) = sessions_of_two(&t, &work);
     sessions
-        .launch("/work", None, None, None, None, None, false, false, false, None)
+        .launch(
+            "/work",
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     sessions
@@ -3030,8 +3119,7 @@ async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_on
             None,
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             Some(WORK.into()),
         )
         .await
@@ -3059,8 +3147,7 @@ async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_on
             None,
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             Some(WORK.into()),
         )
         .await
@@ -3085,8 +3172,7 @@ async fn the_sessions_of_an_account_logged_out_go_on_in_the_default_s_app_server
             None,
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             Some(WORK.into()),
         )
         .await
@@ -3120,7 +3206,17 @@ fn resumed(server: &FakeAppServer) -> Vec<Value> {
 async fn launch_in_both(sessions: &Arc<CodexSessions>) {
     for (account, id) in [(None, THREAD), (Some(WORK.to_string()), "thread-w")] {
         let launched = sessions
-            .launch("/work", None, None, None, None, None, false, false, false, account)
+            .launch(
+                "/work",
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                &StartOptions::default(),
+                account,
+            )
             .await;
         assert_eq!(launched.map(|l| l.thread_id).as_deref(), Ok(id));
     }
@@ -3224,7 +3320,17 @@ async fn a_chat_starts_read_only_never_asking_with_live_web_search_without_the_r
     let t = Setup::new();
     assert_eq!(
         t.sessions
-            .launch("/chat", None, None, None, None, None, true, false, false, None)
+            .launch(
+                "/chat",
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &StartOptions::default(),
+                None
+            )
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -3253,7 +3359,17 @@ async fn a_chat_runs_no_command_for_the_shell_its_text_goes_to_the_model() {
     let t = Setup::new();
     assert!(
         t.sessions
-            .launch("/chat", None, None, None, None, None, true, false, false, None)
+            .launch(
+                "/chat",
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &StartOptions::default(),
+                None
+            )
             .await
             .is_ok()
     );
@@ -3267,7 +3383,17 @@ async fn a_chat_comes_back_after_hibernation_and_a_restart_with_its_settings_and
     let t = Setup::new();
     assert!(
         t.sessions
-            .launch("/chat", None, None, None, None, None, true, false, false, None)
+            .launch(
+                "/chat",
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &StartOptions::default(),
+                None
+            )
             .await
             .is_ok()
     );
@@ -3300,7 +3426,17 @@ async fn a_fork_of_a_chat_is_a_chat() {
     let t = Setup::new();
     assert!(
         t.sessions
-            .launch("/chat", None, None, None, None, None, true, false, false, None)
+            .launch(
+                "/chat",
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &StartOptions::default(),
+                None
+            )
             .await
             .is_ok()
     );
@@ -3421,7 +3557,17 @@ async fn a_chat_has_gashos_mcp_server_with_the_figures_tools_and_their_paragraph
     });
     assert!(
         t.sessions
-            .launch("/chat", None, None, None, None, None, true, false, false, None)
+            .launch(
+                "/chat",
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &StartOptions::default(),
+                None
+            )
             .await
             .is_ok()
     );
@@ -3490,11 +3636,82 @@ async fn a_chat_has_set_steps_and_its_paragraph_alone() {
     });
     assert!(
         t.sessions
-            .launch("/chat", None, None, None, None, None, true, false, false, None)
+            .launch(
+                "/chat",
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &StartOptions::default(),
+                None
+            )
             .await
             .is_ok()
     );
     let mut expected = with_gasho_tools(with_chat(json!({ "cwd": "/chat" })), "steps");
     expected["developerInstructions"] = json!(format!("日本語で答える。\n\n{}", crate::steps::RULE_TEXT));
     assert_eq!(t.server.called("thread/start")[0], expected);
+}
+
+// ---- the orchestration tools (orchestration.rs) ----
+
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when_loaded_again_and_in_its_forks() {
+    // Not asked for: as before.
+    let off = Setup::new();
+    off.launch().await;
+    assert_eq!(
+        off.server.called("thread/start")[0],
+        json!({ "cwd": "/work", "developerInstructions": "RULE" })
+    );
+    assert!(kept(&off)[0].get("orchestration").is_none());
+    assert!(!off.sessions.orchestrates(THREAD));
+
+    let mut t = Setup::new();
+    let keys = Arc::new(crate::session_args::tests::OneKey::default());
+    let keyed = |t: &Setup| {
+        let mut o = t.options();
+        o.screen_keys = Some(keys.clone());
+        CodexSessions::new(o)
+    };
+    t.sessions = keyed(&t);
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    t.sessions
+        .launch("/work", None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    let server = json!({
+        "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "orchestration"],
+        "env": { "GASHO_SCREEN_KEY": "the-key", "GASHO_SCREEN_SOCKET": "/state/control.sock" },
+        "default_tools_approval_mode": "approve", "tool_timeout_sec": crate::senju::tools::TOOL_TIMEOUT.as_secs(),
+    });
+    let start = t.server.called("thread/start")[0].clone();
+    assert_eq!(start["developerInstructions"], "RULE+ORCHESTRATION");
+    assert_eq!(start["config"]["mcp_servers.gasho"], server);
+    assert_eq!(kept(&t)[0]["orchestration"], true);
+    assert!(t.sessions.orchestrates(THREAD));
+    assert_eq!(keys.bound(), [THREAD]);
+
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = keyed(&t);
+    again.load().await;
+    assert!(again.orchestrates(THREAD));
+    again.input(THREAD, said("続き")).await;
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    assert_eq!(
+        t.server.called("thread/resume")[0]["config"]["mcp_servers.gasho"],
+        server
+    );
+    assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
+    assert_eq!(t.server.called("thread/fork")[0]["config"]["mcp_servers.gasho"], server);
+    assert!(again.orchestrates("fork-1"));
 }

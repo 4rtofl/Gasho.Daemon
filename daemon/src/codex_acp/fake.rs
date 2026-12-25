@@ -958,12 +958,18 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         } else {
             vec![once, for_session, decline, cancel]
         };
+        // "gasho の道具", "ほかの道具": a tool of an MCP server, named as its call is (codex-acp's rawInput of one).
+        let raw = if text.contains("道具") {
+            let server = if text.contains("gasho") { "gasho" } else { "other" };
+            json!({ "server": server, "tool": "orchestration_delegate", "arguments": { "server": "gasho" } })
+        } else {
+            json!({ "command": command, "cwd": "/w" })
+        };
         let answer = conn
             .ask(
                 "session/request_permission",
                 json!({ "sessionId": session, "toolCall": { "toolCallId": call_id, "title": "touch x.txt", "kind": "execute",
-                    "rawInput": { "command": command, "cwd": "/w" } },
-                    "options": options }),
+                    "rawInput": raw }, "options": options }),
             )
             .await;
         let picked = str_of(&answer, &["outcome", "optionId"]).unwrap_or("").to_string();

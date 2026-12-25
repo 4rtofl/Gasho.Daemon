@@ -494,7 +494,7 @@ impl GashoMcp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NONE: Tools = Tools {
@@ -823,6 +823,81 @@ mod tests {
         );
         let args = agent_worktree_args(plugin, Some(&steps));
         assert_eq!(args[3], system_prompt(STEPS));
+    }
+
+    /// Keys that make "the-key" at every start, and keep the sessions it was bound to.
+    #[derive(Default)]
+    pub(crate) struct OneKey(std::sync::Mutex<Vec<String>>);
+
+    impl OneKey {
+        pub(crate) fn bound(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl ScreenKeys for OneKey {
+        fn make(&self, session: Option<&str>) -> Option<ScreenEnv> {
+            if let Some(s) = session {
+                self.bind("the-key", s);
+            }
+            Some(ScreenEnv {
+                key: "the-key".into(),
+                socket: "/state/control.sock".into(),
+            })
+        }
+        fn bind(&self, _: &str, session: &str) {
+            self.0.lock().unwrap().push(session.into());
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#500: the orchestration tools go to gasho-daemon with the key of the start, as the screen tools
+    // do, and no agent asks for their calls. Without a key they are left out, with their paragraph.
+    #[test]
+    fn the_orchestration_tools_are_not_asked_for_by_any_agent_and_their_server_gets_the_key() {
+        let on = Tools {
+            orchestration: true,
+            ..Tools::ALL
+        };
+        let base = GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: Tools::default(),
+            screen: None,
+        };
+        let keys = OneKey::default();
+        let mcp = base.for_start(on, Some(&keys), Some("s-1")).unwrap();
+        assert_eq!(mcp.tools, on);
+        assert_eq!(mcp.key(), Some("the-key"));
+        assert_eq!(keys.bound(), ["s-1"]);
+        let claude = mcp.claude_args();
+        assert!(
+            claude[0].contains(r#""args":["mcp","--tools","visuals,steps,orchestration"]"#),
+            "{}",
+            claude[0]
+        );
+        assert!(claude[0].contains(r#""GASHO_SCREEN_KEY":"the-key""#), "{}", claude[0]);
+        for t in crate::orchestration::NAMES {
+            assert!(claude[1].contains(&format!("mcp__gasho__{t}")), "{t}: {}", claude[1]);
+        }
+        let mut params = json!({});
+        mcp.add_to_codex(&mut params);
+        let server = &params["config"]["mcp_servers.gasho"];
+        assert_eq!(server["default_tools_approval_mode"], json!("approve"));
+        assert!(server["tool_timeout_sec"].as_u64().unwrap() > crate::orchestration::MAX_WAIT_SECONDS);
+        assert_eq!(
+            mcp.acp()["env"][0],
+            json!({ "name": "GASHO_SCREEN_KEY", "value": "the-key" })
+        );
+        for rule in [
+            system_prompt(on),
+            codex_instructions(None, on),
+            antigravity_instructions(None, on),
+        ] {
+            assert!(rule.ends_with(crate::orchestration::RULE_TEXT));
+        }
+
+        let without = base.for_start(on, None, None).unwrap();
+        assert_eq!(without.tools, Tools::ALL);
+        assert!(without.key().is_none());
     }
 
     // The screen tools of the Senjus: none of the three agents asks for their calls, as gasho-daemon asks

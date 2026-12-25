@@ -192,6 +192,11 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "tables": "yes" })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
+    // The orchestration tools are given from the person's screen alone (4rtofl/Gasho.Daemon#500).
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "orchestration": true })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
     assert_eq!(
         parse_request(&json!({ "op": "session.list", "x": 1 })),
         Ok(json!({ "op": "session.list" }))
