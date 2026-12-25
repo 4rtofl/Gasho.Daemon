@@ -4532,3 +4532,232 @@ fn a_session_started_by_gasho_shows_its_account_s_cvp_setting() {
         assert_eq!(view(), None);
     });
 }
+
+// ---- where the sessions of an account besides "home" keep their memory (accounts/memory.rs, 4rtofl/Gasho.Epic#1744) ----
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A repository with one commit at `name` in the test's folder.
+fn repository(f: &Fixture, name: &str) -> PathBuf {
+    let repo = f.dir.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    repo
+}
+
+/// A repository with a submodule in libs/Sub.x: the submodule's folder.
+fn submodule(f: &Fixture) -> PathBuf {
+    let source = repository(f, "source");
+    let repo = repository(f, "Foo.Bar");
+    let from = source.to_string_lossy().into_owned();
+    git(&repo, &["submodule", "--quiet", "add", &from, "libs/Sub.x"]);
+    repo.join("libs/Sub.x")
+}
+
+/// The memory folder of "home" that Claude Code names after `of`.
+fn memory_of(f: &Fixture, of: &Path) -> String {
+    let name: String = of
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = f.claude_dir.join("projects").join(name).join("memory");
+    dir.to_string_lossy().into_owned()
+}
+
+/// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
+async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<String> {
+    saved_account(f);
+    let folder = folder.to_string_lossy().into_owned();
+    let mut fake = FakeStart::new(f);
+    fake.folder = folder.clone();
+    let fake = Arc::new(fake);
+    let (d, _) = f.daemon(fake.clone());
+    let r = d
+        .launch_with_profile(
+            &folder,
+            Some("memory"),
+            true,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some(account),
+            false,
+            false,
+            None,
+        )
+        .await;
+    assert!(r.ok, "{:?}", r.error);
+    let args = fake.started.lock().unwrap()[0].args.clone();
+    let given = settings_of(&args).get("autoMemoryDirectory").cloned();
+    given.map(|v| v.as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_session_of_another_account_in_a_repository_keeps_its_memory_in_homes_folder_named_after_the_repository() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        let given = memory_given(&f, &repo, ACCOUNT).await.unwrap();
+        assert_eq!(given, memory_of(&f, &repo));
+        assert!(given.ends_with("-Foo-Bar/memory"), "{given}");
+        // Not through the account's own folder, whose projects/ is a link.
+        assert!(!given.contains(ACCOUNT), "{given}");
+
+        // A folder in it, and a link to it, are the same project.
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        std::fs::create_dir_all(repo.join("a/b")).unwrap();
+        assert_eq!(
+            memory_given(&f, &repo.join("a/b"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        std::os::unix::fs::symlink(&repo, f.dir.join("link")).unwrap();
+        assert_eq!(
+            memory_given(&f, &f.dir.join("link"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+    });
+}
+
+#[test]
+fn a_session_of_home_is_not_told_where_its_memory_is() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        assert_eq!(memory_given(&f, &repo, "home").await, None);
+    });
+}
+
+#[test]
+fn in_a_worktree_the_memory_is_named_after_the_repository_it_was_made_from() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        git(&repo, &["worktree", "add", "-q", "../trees/w1"]);
+        assert_eq!(
+            memory_given(&f, &f.dir.join("trees/w1"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+        // One of a bare repository: after the bare repository's folder.
+        let f = fixture();
+        repository(&f, "source");
+        git(&f.dir, &["clone", "-q", "--bare", "source", "bare.git"]);
+        git(&f.dir.join("bare.git"), &["worktree", "add", "-q", "../w1"]);
+        assert_eq!(
+            memory_given(&f, &f.dir.join("w1"), ACCOUNT).await,
+            Some(memory_of(&f, &f.dir.join("bare.git")))
+        );
+    });
+}
+
+#[test]
+fn in_a_submodule_the_memory_is_named_after_its_folder_and_in_a_worktree_of_one_after_its_git_folder() {
+    rt().block_on(async {
+        let f = fixture();
+        let sub = submodule(&f);
+        assert_eq!(memory_given(&f, &sub, ACCOUNT).await, Some(memory_of(&f, &sub)));
+
+        let f = fixture();
+        let sub = submodule(&f);
+        let tree = f.dir.join("trees/s1");
+        git(&sub, &["worktree", "add", "-q", &tree.to_string_lossy()]);
+        assert_eq!(
+            memory_given(&f, &tree, ACCOUNT).await,
+            Some(memory_of(&f, &f.dir.join("Foo.Bar/.git/modules/libs/Sub.x")))
+        );
+    });
+}
+
+#[test]
+fn in_a_folder_outside_git_the_memory_is_named_after_the_folder() {
+    rt().block_on(async {
+        let f = fixture();
+        let plain = f.dir.join("日本語 plain/é_x");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(memory_given(&f, &plain, ACCOUNT).await, Some(memory_of(&f, &plain)));
+    });
+}
+
+#[test]
+fn a_memory_folder_the_person_set_is_left_as_it_is() {
+    rt().block_on(async {
+        let set = r#"{"autoMemoryDirectory":"~/notes"}"#;
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::write(f.claude_dir.join("settings.json"), set).unwrap();
+        assert_eq!(memory_given(&f, &repo, ACCOUNT).await, None);
+
+        for file in ["settings.json", "settings.local.json"] {
+            let f = fixture();
+            let repo = repository(&f, "repo");
+            std::fs::create_dir(repo.join(".claude")).unwrap();
+            std::fs::write(repo.join(".claude").join(file), set).unwrap();
+            assert_eq!(memory_given(&f, &repo, ACCOUNT).await, None, "{file}");
+        }
+
+        // Settings that say nothing of it change nothing.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::write(f.claude_dir.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        assert_eq!(memory_given(&f, &repo, ACCOUNT).await, Some(memory_of(&f, &repo)));
+    });
+}
+
+#[test]
+fn where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given() {
+    rt().block_on(async {
+        // A name of 200 characters is whole; a longer one is cut, with a hash after it.
+        for (length, whole) in [(200, true), (201, false)] {
+            let f = fixture();
+            let mut long = f.dir.clone();
+            while length - long.as_os_str().len() > 101 {
+                long.push("x".repeat(99));
+            }
+            long.push("y".repeat(length - long.as_os_str().len() - 1));
+            assert_eq!(long.as_os_str().len(), length);
+            std::fs::create_dir_all(&long).unwrap();
+            let want = whole.then(|| memory_of(&f, &long));
+            assert_eq!(memory_given(&f, &long, ACCOUNT).await, want, "{length}");
+        }
+        // A worktree moved by hand: its repository does not know it there.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        git(&repo, &["worktree", "add", "-q", "../w1"]);
+        std::fs::rename(f.dir.join("w1"), f.dir.join("moved")).unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("moved"), ACCOUNT).await, None);
+        // A `.git` that git did not write.
+        let f = fixture();
+        std::fs::create_dir(f.dir.join("odd")).unwrap();
+        std::fs::write(f.dir.join("odd/.git"), "odd\n").unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("odd"), ACCOUNT).await, None);
+        // A `.git` that is a link.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::create_dir(f.dir.join("linked")).unwrap();
+        std::os::unix::fs::symlink(repo.join(".git"), f.dir.join("linked/.git")).unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("linked"), ACCOUNT).await, None);
+    });
+}
