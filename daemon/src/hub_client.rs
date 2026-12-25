@@ -277,7 +277,7 @@ pub async fn opens(server: &str) -> bool {
 
 /// A message of the Gasho server's. One that is no JSON, or not one of the protocol's, is left alone (None); but
 /// orchestration.settings that cannot be read stand for none, not to go on by those sent before.
-fn read(text: &str) -> Option<HubToDaemon> {
+fn message_of(text: &str) -> Option<HubToDaemon> {
     let e = match serde_json::from_str(text) {
         Ok(m) => return Some(m),
         Err(e) => e,
@@ -336,7 +336,7 @@ pub fn connect(
                                     gone_at = Instant::now() + SILENT_FOR;
                                     match frame {
                                         Some(Ok(Message::Text(text))) => {
-                                            let Some(msg) = read(&text) else { continue };
+                                            let Some(msg) = message_of(&text) else { continue };
                                             if matches!(msg, HubToDaemon::Welcome) {
                                                 // Anything still in the channel belongs to the connection before.
                                                 while out_rx.try_recv().is_ok() {}
@@ -455,7 +455,7 @@ mod tests {
     // 4rtofl/Gasho.Daemon#507
     #[test]
     fn settings_of_the_orchestration_that_cannot_be_read_stand_for_none_and_any_other_message_is_left_alone() {
-        let of = |settings: &str| read(&format!(r#"{{"type":"orchestration.settings","settings":{settings}}}"#));
+        let of = |settings: &str| message_of(&format!(r#"{{"type":"orchestration.settings","settings":{settings}}}"#));
         let none = of("{}");
         assert!(matches!(none, Some(HubToDaemon::OrchestrationSettings { .. })));
         let some = of(r#"{"roles":[{"name":"実装","effort":"high"}]}"#);
@@ -469,7 +469,7 @@ mod tests {
             assert_eq!(of(wrong), none, "{wrong}");
         }
         for other in ["", "{", r#"{"type":"agent.defaults","defaults":1}"#] {
-            assert_eq!(read(other), None, "{other}");
+            assert_eq!(message_of(other), None, "{other}");
         }
     }
 
