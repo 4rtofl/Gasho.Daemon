@@ -1077,6 +1077,16 @@ fn stopped_at_opus() -> Value {
             "error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorParams": { "rate_limit_info": limit } })
 }
 
+/// A hook of the session SID, or of the subagent `agent` of it, that names a permission mode.
+fn hook_in(s: &Setup, mode: &str, agent: Option<&str>) {
+    let mut hook = json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID, "cwd": s.folder, "prompt": "直して",
+                           "permission_mode": mode });
+    if let Some(agent) = agent {
+        hook["agent_id"] = agent.into();
+    }
+    s.d.on_hook(&hook);
+}
+
 /// Under the prompt box of a Claude Code that waits for its usage limit to be reset
 /// (code.claude.com/docs/en/interactive-mode), without its mode.
 const AT_LIMIT: &str =
@@ -1087,40 +1097,48 @@ const AT_LIMIT: &str =
 fn a_subtask_goes_on_in_the_mode_its_giver_noted_last_when_the_screen_of_that_tells_of_a_limit_instead() {
     const NEXT: &str = "44444444-2222-3333-4444-777777777777";
     rt().block_on(async {
-        let s = setup().await;
-        let git = |args: &[&str]| {
-            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-            let ok = Command::new("git").args(who).args(args).current_dir(&s.folder).status();
-            assert!(ok.unwrap().success(), "{args:?}");
-        };
-        git(&["init", "--quiet", "--initial-branch=main"]);
-        git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
-        s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
-            status: gasho_protocol::AgentStatus::Available,
-            subscription_type: Some("max".into()),
-            version: Some("2.1.358".into()),
-        });
-        let catalog = crate::model_catalog::tests::catalog_2_1_353();
-        s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
-        s.d.managed().get_mut(SID).unwrap().orchestration = true;
-        s.d.bind_screen_key("k", SID);
-        *s.term.listed_as.lock().unwrap() = FORK.into();
-        write_transcript(&s, FORK, &[stopped_at_opus()]);
-        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
-            { "prompt": "直す", "isolation": "worktree", "role": "実装" },
-        ] } });
-        let r = s.d.on_control(call).await;
-        assert_eq!(s.term.t().started.len(), 1, "{r}");
+        // What it noted is auto mode; its hooks may tell of a narrower one.
+        for (told, mode) in [(None, "auto"), (Some("auto"), "auto"), (Some("default"), "manual")] {
+            let s = setup().await;
+            let git = |args: &[&str]| {
+                let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+                let ok = Command::new("git").args(who).args(args).current_dir(&s.folder).status();
+                assert!(ok.unwrap().success(), "{args:?}");
+            };
+            git(&["init", "--quiet", "--initial-branch=main"]);
+            git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            write_transcript(&s, FORK, &[stopped_at_opus()]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "直す", "isolation": "worktree", "role": "実装" },
+            ] } });
+            let r = s.d.on_control(call).await;
+            assert_eq!(s.term.t().started.len(), 1, "{r}");
 
-        write_transcript(&s, SID, &[json!({ "type": "permission-mode", "permissionMode": "auto", "sessionId": SID })]);
-        s.term.t().footer_started = Some(AT_LIMIT.into());
-        *s.term.listed_as.lock().unwrap() = NEXT.into();
-        s.d.subtask_stopped(FORK);
-        until("the next model", || s.term.t().started.len() == 2).await;
-        let args = s.term.t().started[1].args.clone();
-        let after = |flag: &str| args.iter().position(|a| a == flag).map(|at| args[at + 1].as_str());
-        assert_eq!(after("--permission-mode"), Some("auto"), "{args:?}");
-        assert_eq!(after("--model"), Some("sonnet"), "{args:?}");
+            write_transcript(&s, SID, &[json!({ "type": "permission-mode", "permissionMode": "auto", "sessionId": SID })]);
+            if let Some(mode) = told {
+                hook_in(&s, mode, None);
+            }
+            // A subagent has a mode of its own.
+            hook_in(&s, "plan", Some("a1"));
+            s.term.t().footer_started = Some(AT_LIMIT.into());
+            *s.term.listed_as.lock().unwrap() = NEXT.into();
+            s.d.subtask_stopped(FORK);
+            until("the next model", || s.term.t().started.len() == 2).await;
+            let args = s.term.t().started[1].args.clone();
+            let after = |flag: &str| args.iter().position(|a| a == flag).map(|at| args[at + 1].as_str());
+            assert_eq!(after("--permission-mode"), Some(mode), "{told:?}: {args:?}");
+            assert_eq!(after("--model"), Some("sonnet"), "{args:?}");
+        }
     });
 }
 
