@@ -303,9 +303,9 @@ fn the_code_of_daemon_js_kept_before_is_removed_and_nothing_else_is() {
         // Of the form of a version, below a folder that is no plugin's.
         "_images/0123456789abcdef/a.png".into(),
         "Upper/0123456789abcdef/daemon.mjs".into(),
-        // Not of the form of a version.
+        // Not of the form of a version (none is another's name in capitals: macOS takes the two as one).
         "kanban/0123/daemon.mjs".into(),
-        "kanban/0123456789ABCDEF/daemon.mjs".into(),
+        "kanban/FEDCBA9876543210/daemon.mjs".into(),
         "kanban/notes.txt".into(),
         // A file of that name.
         "word-meaning/0123456789abcdef".into(),
