@@ -69,6 +69,8 @@ pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
 /// removed.
 const CLAUDE_END_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_INPUT: usize = 20_000;
+/// Why an input longer than MAX_INPUT is refused.
+pub(crate) const TOO_LONG: &str = "入力が長すぎます。20,000 文字までにしてください。";
 /// How long the prompt box may take to let go of a text after Enter (see type_input).
 pub const ENTER_WAIT: Duration = Duration::from_secs(8);
 /// When it did not, how long to wait before looking at the box again.
@@ -96,21 +98,17 @@ const DIALOG_OPEN: &str = "dialog open";
 const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
 /// Said with an input typed after Claude Code's question about resuming the conversation was answered (see flush_in).
-const RESUMED_FOR_INPUT: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が会話を再開するか尋ねました。会話はそのまま再開しています。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
+const RESUMED_FOR_INPUT: &str = "次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。";
 
 /// Said when Claude Code's question about resuming the conversation keeps an input waiting, and gasho-daemon could not
 /// answer it.
-fn resume_unanswered(terminal: &str) -> String {
-    format!(
-        "Claude Code が端末で会話を再開するか尋ねていて、Gasho からは答えられませんでした。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んで Enter を押してください（Ctrl+] で抜けます）。入力は待たせてあり、答えたあとに送ります。"
-    )
-}
+const RESUME_UNANSWERED: &str = "会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。";
 
 /// What a session waits for while Claude Code's question about resuming the conversation holds back its waiting input,
 /// in a form gasho-daemon cannot answer (see launched_view).
 fn resume_waiting_for(terminal: &str) -> String {
     format!(
-        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
+        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} でターミナルにつなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
     )
 }
 
@@ -1600,7 +1598,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
         // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
@@ -1609,7 +1607,7 @@ impl Daemon {
         let shell = (!message_only)
             .then(|| shell_input_problem(body, files.len()))
             .flatten();
-        if let Some(refused) = refused_command(body).or(shell) {
+        if let Some(refused) = refused_command(body).or(shell.map(String::from)) {
             return error(refused);
         }
         // A hibernated chat starts again with Read, as a chat started now does.
@@ -1955,7 +1953,7 @@ impl Daemon {
                     let waiting = self.managed().waiting(&id).first().and_then(|i| i.id.clone());
                     return Ok(Some(InputOutcome {
                         id: waiting,
-                        warnings: vec![resume_unanswered(terminal)],
+                        warnings: vec![RESUME_UNANSWERED.into()],
                         ..InputOutcome::default()
                     }));
                 }
@@ -2225,14 +2223,13 @@ impl Daemon {
                             Some(true) => {
                                 log!("{name}: closed the panel that {command} opened");
                                 self.l().command_typed.lock().unwrap().remove(terminal);
-                                out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面は、Gasho では操作できないので閉じました。"
-                                ));
+                                out.warnings
+                                    .push(format!("{command} の画面は Gasho から操作できないので、閉じました。"));
                             }
                             Some(false) => {
                                 log!("{name}: could not close the panel that {command} opened");
                                 out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面を閉じられませんでした。working server で gasho-daemon attach を使い、端末で閉じてください。"
+                                    "{command} の画面を閉じられませんでした。ターミナルで閉じてください。"
                                 ));
                             }
                             None => {}
