@@ -1,0 +1,59 @@
+{
+  "id": "orchestrate-stop",
+  "name": "司令塔が利用枠の上限",
+  "description": "サブタスクを 1 つ任せたあと、自分が利用枠の上限で止まり、引き継ぎの確認を出す（オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 197,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。サブタスクを 1 つ任せて、利用枠の上限に達するまで進めます。"
+    },
+    {
+      "tool": "set_steps",
+      "input": {
+        "steps": [
+          {
+            "title": "README を読む",
+            "status": "in_progress"
+          },
+          {
+            "title": "直す所を決める",
+            "status": "pending"
+          },
+          {
+            "title": "直して確かめる",
+            "status": "pending"
+          }
+        ]
+      }
+    },
+    {
+      "orchestration": "orchestration_roster"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "README を読む",
+            "prompt": "README を読んで、要点を返してください。",
+            "isolation": "read"
+          }
+        ]
+      }
+    },
+    {
+      "text": "1 つ任せました。\n\n{subtasks}"
+    },
+    {
+      "limit": "reached"
+    },
+    {
+      "text": "ほかのモデルが上限で止まってから 5 分たっていないので、止まらずに進みました。5 分おいてから、もう一度選んでください（モック）。"
+    }
+  ]
+}
