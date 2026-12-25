@@ -277,6 +277,13 @@ mod tests {
     // (4rtofl/Gasho.Daemon#257).
     #[test]
     fn a_mock_started_with_a_clean_environment_has_the_sample_folder_of_the_start() {
+        // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+        if !crate::util::test_is_alone(
+            module_path!(),
+            "a_mock_started_with_a_clean_environment_has_the_sample_folder_of_the_start",
+        ) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config(dir.path());
         // In place of this program: says what the mock would read.
@@ -286,21 +293,12 @@ mod tests {
             &format!("#!/bin/sh\nprintf '%s\\n' \"${HOME_ENV}\" \"${FOLDER_ENV}\" \"$*\"\n"),
         );
         let home = prepare(&mut cfg, &program, "/w/見本 's").unwrap();
-        let out = loop {
-            let out = std::process::Command::new(&cfg.claude_bin)
-                .arg("-p")
-                .env_clear()
-                .envs(crate::managed::clean_env(&[("PATH".into(), "/usr/bin:/bin".into())]))
-                .output();
-            match out {
-                // prepare writes the command in this process, not as crate::util::write_program does: a child that
-                // another test starts may have it open to write, until its exec.
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                out => break out.unwrap(),
-            }
-        };
+        let out = std::process::Command::new(&cfg.claude_bin)
+            .arg("-p")
+            .env_clear()
+            .envs(crate::managed::clean_env(&[("PATH".into(), "/usr/bin:/bin".into())]))
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),

@@ -194,8 +194,7 @@ async fn what_is_read_of_a_session_before_the_first_refresh_is_answered_after_it
     std::fs::write(&agents, json!([{"sessionId": "s1", "cwd": dir}]).to_string()).unwrap();
     // `claude agents` takes a while, as on a busy machine.
     let claude = dir.join("claude-bin");
-    std::fs::write(&claude, format!("#!/bin/sh\nsleep 0.5\ncat '{}'\n", agents.display())).unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::util::write_program(&claude, &format!("#!/bin/sh\nsleep 0.5\ncat '{}'\n", agents.display()));
     let (d, mut sent) = daemon_listing(dir, &claude.to_string_lossy());
     d.start_refreshing();
     d.refresh_now.notify_one();
@@ -953,15 +952,13 @@ async fn titled_by_haiku(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>,
     let claude = dir.join("claude-bin");
     let answer = json!({"type": "result", "is_error": false, "result": r#"{"title": "a", "state": "done"}"#});
     std::fs::write(dir.join("answer"), format!("{answer}\n")).unwrap();
-    std::fs::write(
+    crate::util::write_program(
         &claude,
-        format!(
+        &format!(
             "#!/bin/sh\ncat > '{0}/asked'\nwhile [ -e '{0}/hold' ]; do sleep 0.02; done\ncat '{0}/answer'\n",
             dir.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     let (d, sent, _) = following_s1_with(dir, &claude.to_string_lossy()).await;
     let turn = d.turns_now("s1").await.unwrap().last().cloned().unwrap();
     (d, sent, turn)

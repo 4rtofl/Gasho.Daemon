@@ -292,3 +292,29 @@ fn a_code_without_a_server_and_an_empty_one_register_nothing() {
     assert_eq!(*m.asked.lock().unwrap(), Vec::<Value>::new());
     assert!(!m.at("home/.config").exists() && !m.at("home/.local").exists());
 }
+
+/// gasho-hub, on 7742, answers POST /api/pair. gasho-web, on 7740, answers it with 404 (4rtofl/Gasho.Daemon#495).
+#[test]
+fn install_without_a_code_and_doctor_tell_to_register_with_gasho_hub() {
+    let m = Machine::new();
+    let out = m.install_sh(&[], None);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        said.contains("gasho-daemon register --server http://<Gasho server>:7742 --code <code>\n"),
+        "{said}"
+    );
+
+    let installed = m.at("home/.local/bin/gasho-daemon");
+    let out = m
+        .command(installed.to_str().unwrap(), None)
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("gasho-daemon register --server http://<Gasho サーバー>:7742 --code <コード>\n"),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
