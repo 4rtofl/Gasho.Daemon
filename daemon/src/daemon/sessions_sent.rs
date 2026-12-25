@@ -383,7 +383,7 @@ mod tests {
     async fn hub_call_goes_to_the_gasho_server_only_while_it_says_it_relays_it() {
         let dir = tempfile::tempdir().unwrap();
         let (d, _sent) = make(dir.path());
-        let w = d.plugins.component_host().unwrap().clone();
+        let w = d.plugins.component_host().clone();
         let relays = || match w.ask_hub() {
             Some((id, _)) => {
                 w.forget_hub(&id);

@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use super::*;
-use crate::plugin_host::testing::fake_gh;
+use crate::wasm_plugins::testing::fake_gh;
 
 const PRIVATE: &str = "https://github.com/user-attachments/assets/6ccdf6c6-91fd-4d53-86ba-ef9e6236b80e";
 const PUBLIC: &str = "https://github.com/user-attachments/assets/1b2c3d4e-0000-4000-8000-00000000abcd";

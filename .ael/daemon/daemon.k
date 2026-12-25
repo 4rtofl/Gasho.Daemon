@@ -233,7 +233,7 @@ impl.Bind(ref.component("distribution")) {
 
 ael.Component("plugins_automations") {
     title = "プラグインと自動処理"
-    statement = "プラグインの daemon の部分のプロセスを動かし、GitHub の出来事と時刻をきっかけに自動処理のセッションを起動する。"
+    statement = "プラグインの daemon の部分（component）を動かし、GitHub の出来事と時刻をきっかけに自動処理のセッションを起動する。"
     parent = ref.component("daemon")
     satisfies = [ref.requirement("host_plugins_and_automations")]
     uses = [
@@ -251,8 +251,9 @@ ael.Component("plugins_automations") {
 impl.Bind(ref.component("plugins_automations")) {
     owns = [
         impl.glob("daemon/src/plugins.rs")
-        impl.glob("daemon/src/plugin_host.rs")
-        impl.glob("daemon/src/plugin_runs.rs")
+        impl.glob("daemon/src/plugins/**")
+        impl.glob("daemon/src/agent_runs.rs")
+        impl.glob("daemon/src/agent_runs/**")
         impl.glob("daemon/src/automations.rs")
         impl.glob("daemon/src/automations/**")
         impl.glob("daemon/src/github.rs")

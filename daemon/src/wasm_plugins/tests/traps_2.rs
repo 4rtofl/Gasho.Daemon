@@ -11,7 +11,7 @@ const TRAPPED: &str =
 
 /// Waits until the plugin `id` failed, and gives why.
 async fn failed(h: &H, id: &str) -> Option<String> {
-    crate::plugin_host::testing::until(|| h.state(id).0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state(id).0 == DaemonPluginStatusState::Failed).await;
     h.state(id).1
 }
 

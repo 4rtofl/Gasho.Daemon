@@ -1,1 +1,0 @@
-{ "name": "gasho-plugin-probe", "private": true, "type": "module", "scripts": { "build": "gasho-plugin build" } }

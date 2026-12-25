@@ -14,7 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
 use super::STOPPED;
-use crate::plugin_runs::{group_alive, signal_group};
+use crate::agent_runs::{group_alive, signal_group};
 
 const KILL_AFTER: Duration = Duration::from_secs(5);
 /// What a command stopped by `end_all` has after SIGTERM, at least.

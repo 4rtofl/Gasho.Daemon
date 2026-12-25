@@ -65,7 +65,7 @@ async fn a_session_says_what_the_screens_are_told_of_it() {
     });
     let r = h.call("probe", "session", json!({"id": "s1"}), false).await.unwrap();
     assert_eq!(r, want);
-    // So does the session of a call, which gasho-daemon knows less of (SessionWire).
+    // So does the session of a call, which gasho-daemon knows less of (Daemon::plugin_session).
     let of_call = Session {
         id: "s1".into(),
         machine: "m1".into(),

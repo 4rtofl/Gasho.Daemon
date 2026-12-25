@@ -2,13 +2,12 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The processes a plugin's daemon part runs with ctx.session.run (plugin API 1.31, 4rtofl/Gasho.Daemon#311): the agent
-// of a session (claude, codex or agy), started by gasho-daemon with the environment of the session's account and
-// connection (accounts.rs), which the daemon part never sees. The daemon part asks with "run" and talks to the process
-// over its socket: what it writes comes as run.output, its stdin as run.input, and run.exit tells its end. Each runs in
-// a process group of its own, which "run.stop", its time, and the end of the daemon part's process stop as a whole:
-// SIGTERM, then SIGKILL after STOP. What is left of the group once the agent has ended is stopped the same way, so
-// that nothing it started stays behind.
+// The agents' processes (claude, codex or agy) that gasho-daemon runs beside the sessions, as the copies of a session
+// that are asked (daemon/ask_copy.rs): each with the environment of the session's account and connection
+// (accounts.rs), and nothing else of gasho-daemon's. What one writes comes as Told::Output, and Told::Exit tells its end.
+// Each runs in a process group of its own, which `stop`, its time and `stop_all` stop as a whole: SIGTERM, then SIGKILL
+// after STOP. What is left of the group once the agent has ended is stopped the same way, so that nothing it started
+// stays behind.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, FutureExt as _};
-use gasho_protocol::{Int, ToHost, ToHostStream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -27,13 +25,13 @@ use crate::log;
 pub const STOP: Duration = Duration::from_secs(5);
 /// How often a group that was asked to end is looked at.
 const POLL: Duration = Duration::from_millis(20);
-/// How long a process runs when the daemon part gives no time.
+/// How long a process runs when no time is given.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-/// Processes a daemon part runs at once.
+/// Processes one Runs runs at once.
 pub const MAX_RUNS: usize = 16;
-/// What is read of an output at a time, at most: one run.output.
+/// What is read of an output at a time, at most: one Told::Output.
 const CHUNK: usize = 64 * 1024;
 
 pub const TOO_MANY: &str = "同時に動かせるエージェントの数（16）を超えました。";
@@ -42,7 +40,7 @@ const SAME_ID: &str = "同じ番号のエージェントが動いています。
 const BAD_CWD: &str = "エージェントを動かすフォルダーは、working server にある絶対パスのフォルダーにしてください。";
 
 /// How to run a session's agent: its program, and what it runs with in place of gasho-daemon's environment (the
-/// session's account's and connection's). Never sent to the daemon part, nor logged.
+/// session's account's and connection's). Never logged.
 #[derive(Clone)]
 pub struct RunSpec {
     pub program: String,
@@ -52,7 +50,7 @@ pub struct RunSpec {
 /// The way to run the agent of a session (by its id), or why it cannot run, for the person.
 pub type RunOf = Arc<dyn Fn(String) -> BoxFuture<'static, Result<RunSpec, String>> + Send + Sync>;
 
-/// A "run" of the daemon part.
+/// What to run.
 #[derive(Debug)]
 pub struct RunAsk {
     pub id: i64,
@@ -76,18 +74,39 @@ struct Running {
 #[derive(Default)]
 struct State {
     running: HashMap<i64, Running>,
-    /// The daemon part's process ended: nothing more starts.
+    /// stop_all was asked for: nothing more starts.
     closed: bool,
 }
 
-/// Sends a message to the daemon part's process.
-pub type SendFn = Arc<dyn Fn(ToHost) + Send + Sync>;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
 
-/// The runs of one process of a daemon part.
+/// What a run tells: its output, and its end last.
+#[derive(Debug)]
+pub enum Told {
+    Output {
+        id: i64,
+        stream: Stream,
+        data: String,
+    },
+    /// Its exit code (none when a signal ended it), or why it did not start, for the person.
+    Exit {
+        id: i64,
+        code: Option<i32>,
+        error: Option<String>,
+    },
+}
+
+pub type SendFn = Arc<dyn Fn(Told) + Send + Sync>;
+
+/// The runs of one owner, which `name` tells the log of.
 pub struct Runs {
-    plugin: String,
+    name: String,
     of: RunOf,
-    /// Where a run without a `cwd` runs: the plugin's own data folder.
+    /// Where a run without a `cwd` runs.
     data_dir: PathBuf,
     send: SendFn,
     state: Mutex<State>,
@@ -96,9 +115,9 @@ pub struct Runs {
 }
 
 impl Runs {
-    pub fn new(plugin: &str, of: RunOf, data_dir: PathBuf, send: SendFn) -> Arc<Runs> {
+    pub fn new(name: &str, of: RunOf, data_dir: PathBuf, send: SendFn) -> Arc<Runs> {
         Arc::new(Runs {
-            plugin: plugin.into(),
+            name: name.into(),
             of,
             data_dir,
             send,
@@ -108,14 +127,10 @@ impl Runs {
     }
 
     fn exit(&self, id: i64, code: Option<i32>, error: Option<String>) {
-        (self.send)(ToHost::RunExit {
-            code: code.map(|c| Int(i64::from(c))),
-            error,
-            id: Int(id),
-        });
+        (self.send)(Told::Exit { id, code, error });
     }
 
-    /// Starts what `ask` asks for; its end is told with run.exit, also when it does not start.
+    /// Starts what `ask` asks for; its end is told with Told::Exit, also when it does not start.
     pub fn start(self: &Arc<Self>, ask: RunAsk) {
         let id = ask.id;
         let (input_tx, input) = mpsc::unbounded_channel();
@@ -173,8 +188,7 @@ impl Runs {
         }
     }
 
-    /// Stops every run, and waits until they have ended: the daemon part's process ended, or is being stopped. None
-    /// starts after.
+    /// Stops every run, and waits until they have ended. None starts after.
     pub async fn stop_all(&self) {
         {
             let mut s = self.state.lock().unwrap();
@@ -229,8 +243,8 @@ impl Runs {
             return Err(not_started(&spec.program, &std::io::Error::other("no pid")));
         };
         log!(
-            "plugin {}: runs {} for session {} ({})",
-            self.plugin,
+            "{}: runs {} for session {} ({})",
+            self.name,
             display_name(&spec.program),
             ask.session_id,
             pid
@@ -251,8 +265,8 @@ impl Runs {
             let _ = stdin.shutdown().await;
         });
         let readers = [
-            self.read(ask.id, ToHostStream::Stdout, child.stdout.take()),
-            self.read(ask.id, ToHostStream::Stderr, child.stderr.take()),
+            self.read(ask.id, Stream::Stdout, child.stdout.take()),
+            self.read(ask.id, Stream::Stderr, child.stderr.take()),
         ];
         let timeout = ask
             .timeout_ms
@@ -287,14 +301,11 @@ impl Runs {
         if tokio::time::timeout(STOP, gone).await.is_err() {
             signal_group(pid, libc::SIGKILL);
             if tokio::time::timeout(STOP, read_all.clone()).await.is_err() {
-                log!(
-                    "plugin {}: the output of {pid} is still open; not read any longer",
-                    self.plugin
-                );
+                log!("{}: the output of {pid} is still open; not read any longer", self.name);
                 for reader in &stop_reading {
                     reader.abort();
                 }
-                // Waited for, as an aborted task may still be sending what it has read: no run.output after run.exit.
+                // Waited for, as an aborted task may still be sending what it has read: no Told::Output after Told::Exit.
                 read_all.await;
             }
         }
@@ -302,12 +313,7 @@ impl Runs {
     }
 
     /// Passes on what `stream` writes, as text, until it closes.
-    fn read<R: AsyncRead + Unpin + Send + 'static>(
-        &self,
-        id: i64,
-        stream: ToHostStream,
-        from: Option<R>,
-    ) -> JoinHandle<()> {
+    fn read<R: AsyncRead + Unpin + Send + 'static>(&self, id: i64, stream: Stream, from: Option<R>) -> JoinHandle<()> {
         let send = self.send.clone();
         tokio::spawn(async move {
             let Some(mut from) = from else { return };
@@ -315,11 +321,7 @@ impl Runs {
             let mut buf = vec![0u8; CHUNK];
             let pass = |data: String| {
                 if !data.is_empty() {
-                    send(ToHost::RunOutput {
-                        data,
-                        id: Int(id),
-                        stream,
-                    });
+                    send(Told::Output { id, stream, data });
                 }
             };
             loop {
@@ -342,7 +344,7 @@ fn not_started(program: &str, e: &std::io::Error) -> String {
     }
 }
 
-/// Why a program that is not there did not start, as run.exit's error says it.
+/// Why a program that is not there did not start, as Told::Exit's error says it.
 pub fn not_found(program: &str) -> String {
     let name = display_name(program);
     format!("{name} が見つかりません（gasho-daemon の PATH か GASHO_*_BIN）。")

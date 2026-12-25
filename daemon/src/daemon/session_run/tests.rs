@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use gasho_protocol::{AgentStatus, SessionRunWire};
+use gasho_protocol::AgentStatus;
 
 use super::*;
 use crate::daemon::new_session_for_tests;
@@ -34,20 +34,17 @@ fn value<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
     env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
-fn not_ok(reason: &str) -> Option<SessionRunWire> {
-    Some(SessionRunWire {
-        ok: false,
-        reason: Some(reason.into()),
-    })
+/// How the agent of the session s1 is run, or why it is not.
+fn spec_of(d: &Daemon) -> Result<RunSpec, String> {
+    let (agent, account) = d.session_runnable("s1")?;
+    Ok(d.run_spec(agent, &account))
 }
 
 #[tokio::test]
 async fn a_session_of_home_runs_claude_code_with_gasho_daemons_environment_cleaned() {
     let dir = tempfile::tempdir().unwrap();
     let d = with_session(dir.path(), None);
-    let ok = Some(SessionRunWire { ok: true, reason: None });
-    assert_eq!(d.plugin_session("s1").await.unwrap().run, ok);
-    let spec = d.plugin_run("s1").unwrap();
+    let spec = spec_of(&d).unwrap();
     assert_eq!(spec.program, "claude");
     assert_eq!(value(&spec.env, "NO_COLOR"), Some("1"));
     // Home's: no folder of an account of its own, and no login gasho-daemon itself may have.
@@ -60,8 +57,7 @@ async fn a_session_of_home_runs_claude_code_with_gasho_daemons_environment_clean
         assert_eq!(value(&spec.env, k), None, "{k}");
     }
 
-    assert_eq!(d.plugin_run("gone").err().as_deref(), Some(NO_SESSION));
-    assert_eq!(d.plugin_run_wire("gone"), not_ok(NO_SESSION));
+    assert_eq!(d.session_runnable("gone").err().as_deref(), Some(NO_SESSION));
 }
 
 #[tokio::test]
@@ -72,13 +68,13 @@ async fn a_session_of_an_api_connection_runs_with_its_url_and_key_only() {
     let id = d.accounts.add_api(conn, KEY).await.unwrap();
     drop(d);
     let d = with_session(dir.path(), Some(&id));
-    let spec = d.plugin_run("s1").unwrap();
+    let spec = spec_of(&d).unwrap();
     assert_eq!(value(&spec.env, "ANTHROPIC_BASE_URL"), Some("https://api.example.com"));
     assert_eq!(value(&spec.env, "ANTHROPIC_AUTH_TOKEN"), Some(KEY));
     let folder = value(&spec.env, "CLAUDE_CONFIG_DIR").unwrap();
     assert!(folder.ends_with(&id), "{folder}");
-    // What the daemon part is told holds neither.
-    let told = serde_json::to_string(&d.plugin_session("s1").await.unwrap()).unwrap();
+    // What a plugin is told of the session holds neither.
+    let told = format!("{:?}", d.plugin_session("s1").await.unwrap());
     assert!(
         !told.contains(KEY) && !told.contains(folder) && !told.contains("example.com"),
         "{told}"
@@ -86,9 +82,8 @@ async fn a_session_of_an_api_connection_runs_with_its_url_and_key_only() {
 
     // Without its key, it does not run with another login.
     std::fs::remove_file(dir.path().join("accounts/api-keys").join(&id)).unwrap();
-    let reason = d.plugin_run("s1").err().unwrap();
+    let reason = spec_of(&d).err().unwrap();
     assert!(reason.contains("API 接続のキー"), "{reason}");
-    assert_eq!(d.plugin_run_wire("s1"), not_ok(&reason));
 }
 
 #[tokio::test]
@@ -101,13 +96,12 @@ async fn a_session_of_an_account_logged_out_says_why_it_does_not_run() {
     )
     .unwrap();
     let d = with_session(dir.path(), Some(ID));
-    let spec = d.plugin_run("s1").unwrap();
+    let spec = spec_of(&d).unwrap();
     assert!(value(&spec.env, "CLAUDE_CONFIG_DIR").unwrap().ends_with(ID));
 
     d.accounts
         .set_status_for_tests(Agent::Claude, ID, AgentStatus::LoginRequired);
-    let reason = d.plugin_run("s1").err().unwrap();
+    let reason = spec_of(&d).err().unwrap();
     assert!(reason.contains("Claude Code にログインしていません"), "{reason}");
     assert!(!reason.contains(ID), "{reason}");
-    assert_eq!(d.plugin_session("s1").await.unwrap().run, not_ok(&reason));
 }

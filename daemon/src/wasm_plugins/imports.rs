@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use gasho_protocol::{CommandResult, DaemonToHub, MachineWire};
+use gasho_protocol::{CommandResult, DaemonToHub};
 use gasho_wasm_host::bindings::import::{
     files, github, host, hub, process, sessions, shared, types, ui_host, worktrees,
 };
@@ -100,7 +100,7 @@ pub struct PartCtx {
     pub version: String,
     /// The plugin API it was built for (wasm.api).
     pub api: String,
-    pub machine: MachineWire,
+    pub machine: super::Machine,
     /// The name the Gasho server said its working server goes by (machine.name), once it did: before, the machine's.
     pub machine_name: Arc<Mutex<Option<String>>>,
     pub settings: Mutex<Map<String, Value>>,

@@ -469,11 +469,11 @@ pub struct DaemonConfig {
     pub state_dir: PathBuf,
     /// The daemon parts' own files, one folder per plugin: a Claude Code running there is no session.
     pub plugin_data_dir: PathBuf,
-    /// The code of the plugins' daemon parts, as the Gasho server handed it over.
+    /// The components of the plugins' daemon parts, as the Gasho server handed them over, and the images they show.
     pub plugin_cache_dir: PathBuf,
     /// False when GASHO_PLUGINS=none: no plugin's daemon part runs on this working server.
     pub run_plugins: bool,
-    /// The GitHub CLI the daemon parts' ctx.github runs: GASHO_GH_BIN, or `gh` on PATH.
+    /// The GitHub CLI run for the daemon parts (github.read, github.write): GASHO_GH_BIN, or `gh` on PATH.
     pub gh_bin: String,
     /// Files sent with inputs, one folder per session; Claude reads them from here.
     pub attachments_dir: PathBuf,

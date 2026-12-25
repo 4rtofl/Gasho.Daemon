@@ -534,9 +534,9 @@ async fn a_copy_runs_with_the_api_connection_of_its_session() {
     assert!(ran.env("CLAUDE_CONFIG_DIR").unwrap().ends_with(&id));
     f.assert_nothing_left().await;
 
-    // Without its key: why, as ctx.session.run says it, and nothing runs.
+    // Without its key: why, and nothing runs.
     std::fs::remove_file(f.dir.join("accounts/api-keys").join(&id)).unwrap();
-    let why = d.plugin_run("s1").err().unwrap();
+    let why = d.session_runnable("s1").err().unwrap();
     assert_eq!(d.can_ask_copy("s1"), Err(why.clone()));
     assert_eq!(ask(&d, "s1").await, say(&why));
     assert!(d.can_ask_copy("gone").is_err());
@@ -1003,4 +1003,34 @@ touch "$n/hangs"
     }
     assert_eq!(asked.await.unwrap(), say("覗くのを止めました。"));
     f.assert_nothing_left().await;
+}
+
+// 4rtofl/Gasho.Daemon#489, 6: an agent a component runs with `process` runs in the plugin's data folder (imports.rs), and
+// is no session of Gasho's. One that Gasho started there is.
+#[tokio::test]
+async fn a_claude_code_that_a_plugin_runs_in_its_folder_is_no_session() {
+    let f = Fixture::new();
+    let rows = f.dir.join("rows.json");
+    f.agent("claude", &format!("cat '{}'", rows.display()));
+    let d = f.daemon();
+    let folder = f.dir.join("plugin-data/github-review");
+    std::fs::create_dir_all(folder.join("work")).unwrap();
+    let at = |p: &Path| p.to_string_lossy().into_owned();
+    let listed_by_claude = json!([
+        { "sessionId": "s1", "cwd": "/work/app" },
+        { "sessionId": "plugins", "cwd": at(&folder) },
+        { "sessionId": "plugins-below", "cwd": at(&folder.join("work")) },
+        { "sessionId": "started-by-gasho", "cwd": at(&folder) },
+    ]);
+    std::fs::write(&rows, listed_by_claude.to_string()).unwrap();
+    d.managed().add(ManagedSession::new(
+        "started-by-gasho",
+        "t",
+        1,
+        &at(&folder),
+        "started-by-gasho",
+    ));
+    d.refresh().await;
+    let sessions: Vec<String> = d.plugin_sessions().into_iter().map(|s| s.session_id).collect();
+    assert_eq!(sessions, ["s1", "started-by-gasho"]);
 }

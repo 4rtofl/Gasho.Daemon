@@ -6,16 +6,16 @@ use super::*;
 
 /// What a run told, once it ended.
 #[derive(Debug, Default)]
-struct Told {
+struct Ran {
     stdout: String,
     stderr: String,
-    code: Option<i64>,
+    code: Option<i32>,
     error: Option<String>,
 }
 
 /// Runs whose agent is /bin/sh, run with the environment `SECRET=from-the-account` (and PATH), unless the session is
 /// "logged-out": what they send comes out of the receiver.
-fn runs(data_dir: &Path) -> (Arc<Runs>, mpsc::UnboundedReceiver<ToHost>) {
+fn runs(data_dir: &Path) -> (Arc<Runs>, mpsc::UnboundedReceiver<Told>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let of: RunOf = Arc::new(|session: String| {
         Box::pin(async move {
@@ -48,18 +48,18 @@ fn ask(id: i64, script: &str) -> RunAsk {
     }
 }
 
-/// What the run `id` told until its run.exit (within 20 s).
-async fn told(rx: &mut mpsc::UnboundedReceiver<ToHost>, id: i64) -> Told {
-    let mut t = Told::default();
+/// What the run `id` told until its Told::Exit (within 20 s).
+async fn told(rx: &mut mpsc::UnboundedReceiver<Told>, id: i64) -> Ran {
+    let mut t = Ran::default();
     let within = tokio::time::timeout(Duration::from_secs(20), async {
         while let Some(m) = rx.recv().await {
             match m {
-                ToHost::RunOutput { data, id: i, stream } if i.0 == id => match stream {
-                    ToHostStream::Stdout => t.stdout.push_str(&data),
-                    _ => t.stderr.push_str(&data),
+                Told::Output { data, id: i, stream } if i == id => match stream {
+                    Stream::Stdout => t.stdout.push_str(&data),
+                    Stream::Stderr => t.stderr.push_str(&data),
                 },
-                ToHost::RunExit { code, error, id: i } if i.0 == id => {
-                    t.code = code.map(|c| c.0);
+                Told::Exit { code, error, id: i } if i == id => {
+                    t.code = code;
                     t.error = error;
                     return;
                 }
@@ -67,7 +67,7 @@ async fn told(rx: &mut mpsc::UnboundedReceiver<ToHost>, id: i64) -> Told {
             }
         }
     });
-    within.await.expect("no run.exit within 20 s");
+    within.await.expect("no Told::Exit within 20 s");
     t
 }
 
@@ -88,7 +88,7 @@ async fn gone(pid: i32) {
 }
 
 #[tokio::test]
-async fn runs_the_agent_with_the_accounts_environment_in_the_plugins_folder_and_tells_its_output_and_end() {
+async fn runs_the_agent_with_the_accounts_environment_in_the_folder_and_tells_its_output_and_end() {
     let dir = tempfile::tempdir().unwrap();
     let (runs, mut rx) = runs(dir.path());
     runs.start(ask(1, "echo \"$SECRET $PWD\"; echo なにか >&2; exit 3"));
@@ -204,7 +204,7 @@ async fn nothing_comes_after_its_end_from_what_left_its_group() {
     assert_eq!((t.code, t.error), (Some(0), None));
     assert!(t.stdout.starts_with("still\n"), "{}", t.stdout);
     let late = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
-    assert!(late.is_err(), "after run.exit: {late:?}");
+    assert!(late.is_err(), "after Told::Exit: {late:?}");
     // Its output is closed: the next it writes ends it.
     let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
     gone(pid.parse().unwrap()).await;
@@ -258,7 +258,7 @@ async fn what_does_not_start_tells_why() {
     assert_eq!(told(&mut rx, 99).await.error.as_deref(), Some(TOO_MANY));
     assert_eq!(runs.running(), MAX_RUNS);
 
-    // Once the daemon part has ended: every run is stopped, and none starts.
+    // stop_all: every run is stopped, and none starts.
     runs.stop_all().await;
     assert_eq!(runs.running(), 0);
     runs.start(ask(3, "echo no"));

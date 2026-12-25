@@ -41,10 +41,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gasho_protocol::{
-    AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
-    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionRepo, SessionStatus,
-    SessionWire, SessionWireReposItem, SessionWorktree,
+    AgentInfo, AgentKind, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
+    InputFeature, Int, MachineAgents, RegisteredRepo, SessionInfo, SessionRepo, SessionStatus, SessionWorktree,
 };
+use gasho_wasm_host::core::Session;
 use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -636,6 +636,8 @@ impl Daemon {
         }
         // After the hooks: no other gasho-daemon runs with this state folder.
         spawn(&d, |d| async move { d.sweep_copies().await });
+        let cache = d.cfg.plugin_cache_dir.clone();
+        tokio::task::spawn_blocking(move || crate::plugins::remove_old_code(&cache));
         d.start_control().await;
         d.start_refreshing();
         let watcher = d.watch_sessions();
@@ -794,14 +796,14 @@ impl Daemon {
     /// The session a plugin's call names, as this daemon tracks it: its folder, and the repositories found inside it.
     /// A plugin never gets a folder the browser named, only these. `managed`: Gasho started it (managed.json), and
     /// keeps the name it was given.
-    pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
+    pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<Session> {
         if self.codex.has(session_id) {
             return self.codex_plugin_session(session_id).await;
         }
         if self.acp_has(session_id) {
             return self.antigravity_plugin_session(session_id).await;
         }
-        let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
+        let mut info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
         let managed = self
             .launched
             .managed
@@ -809,27 +811,38 @@ impl Daemon {
             .unwrap()
             .get(session_id)
             .map(|m| m.name.clone());
+        let is_managed = managed.is_some();
+        // As daemon.ts: the name Gasho gave it, else the list's.
+        info.name = managed.or(info.name);
+        Some(self.session_for_plugins(AgentKind::Claude, info, is_managed).await)
+    }
+
+    /// A session of `agent` as a plugin's call gets it (see plugin_session): what the screens are told of it besides is
+    /// added where a component is given it (WasmPlugins::whole).
+    async fn session_for_plugins(&self, agent: AgentKind, info: SessionInfo, managed: bool) -> Session {
         let (_, repos, _) = self.folder_details(&info.cwd).await;
-        Some(SessionWire {
-            agent: Some(gasho_protocol::AgentKind::Claude),
-            cwd: info.cwd,
-            git_branch: info.git_branch,
-            github: info.github,
-            managed: managed.is_some(),
-            // As daemon.ts: the name Gasho gave it, else the list's; an empty one is none.
-            name: managed.or(info.name).filter(|n| !n.is_empty()),
+        let named = |g: GitHubRepo| (g.owner, g.name);
+        Session {
+            id: info.session_id,
+            machine: self.cfg.machine_id.clone(),
+            agent: agent.to_string(),
+            // An empty one is none.
+            name: info.name.filter(|n| !n.is_empty()),
+            managed,
+            status: "unknown".into(),
+            github: info.github.map(named),
+            branch: info.git_branch,
             repos: repos
                 .unwrap_or_default()
                 .into_iter()
-                .map(|r| SessionWireReposItem {
-                    branch: r.branch,
-                    github: r.github,
-                    path: r.path,
+                .map(|r| {
+                    let dir = format!("{}/{}", info.cwd, r.path);
+                    (r.path, dir, r.github.map(named), r.branch)
                 })
                 .collect(),
-            run: self.plugin_run_wire(session_id),
-            session_id: session_id.into(),
-        })
+            cwd: info.cwd,
+            ..Default::default()
+        }
     }
 
     /// Watches Claude Code's sessions folder: a session that starts, ends or changes its state writes there. Only a
@@ -887,13 +900,11 @@ impl Daemon {
         spawn(self, |d| async move { d.emit_memory().await });
         // Also tells the Gasho server that this gasho-daemon runs plugins.
         self.plugins.status(true);
-        self.plugins.connected();
         // Said again by this connection's Gasho server, if it relays them (hub.features).
-        if let Some(w) = self.plugins.component_host() {
-            w.relays_hub_calls(false);
-            let hub = self.hub.clone();
-            w.connected(move || hub.connected_for().is_some_and(|t| t >= VIEW_WAIT));
-        }
+        let w = self.plugins.component_host();
+        w.relays_hub_calls(false);
+        let hub = self.hub.clone();
+        w.connected(move || hub.connected_for().is_some_and(|t| t >= VIEW_WAIT));
     }
 
     /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder
@@ -1835,12 +1846,6 @@ impl Daemon {
                 return;
             }
             H::Plugins { plugins } => return self.plugins.update(plugins),
-            H::PluginCode {
-                code,
-                error,
-                hash,
-                plugin,
-            } => return self.plugins.on_code(plugin, hash, code, error),
             H::PluginRequest {
                 method,
                 params,
@@ -1881,9 +1886,8 @@ impl Daemon {
                     .iter()
                     .filter_map(|f| serde_json::to_value(f).ok()?.as_str().map(str::to_string))
                     .collect();
-                if let Some(w) = self.plugins.component_host() {
-                    w.relays_hub_calls(features.iter().any(|f| f == "plugin.hub"));
-                }
+                let relays = features.iter().any(|f| f == "plugin.hub");
+                self.plugins.component_host().relays_hub_calls(relays);
                 return self.state.lock().unwrap().sent.features(&features);
             }
             H::SessionsGet => {
@@ -1984,10 +1988,10 @@ fn plugin_parts(
     // The components of plugin API 2: they tell what runs through the runner, made after them.
     let runner: Arc<std::sync::OnceLock<std::sync::Weak<PluginRunner>>> = Arc::new(std::sync::OnceLock::new());
     let wasm = crate::wasm_plugins::WasmPlugins::new(crate::wasm_plugins::WasmOptions {
-        // Not a plugin's id (which starts with a letter): daemon.js's versions are kept beside it.
+        // Not a plugin's id (which starts with a letter): plugins::remove_old_code leaves it.
         cache_dir: cfg.plugin_cache_dir.join("_components"),
         data_dir: cfg.plugin_data_dir.clone(),
-        machine: MachineWire {
+        machine: crate::wasm_plugins::Machine {
             id: cfg.machine_id.clone(),
             name: crate::hostname(),
         },
@@ -2015,46 +2019,16 @@ fn plugin_parts(
         },
     });
     let plugins = PluginRunner::new(PluginOptions {
-        cache_dir: cfg.plugin_cache_dir.clone(),
-        data_dir: cfg.plugin_data_dir.clone(),
-        machine: MachineWire {
-            id: cfg.machine_id.clone(),
-            name: crate::hostname(),
-        },
         send: {
             let hub = hub.clone();
             Arc::new(move |m| hub.send(m))
         },
-        session: {
-            let daemon = daemon.clone();
-            Arc::new(move |id| {
-                let d = daemon();
-                Box::pin(async move { d?.plugin_session(&id).await })
-            })
-        },
-        run: {
-            let daemon = daemon.clone();
-            Arc::new(move |id| {
-                let d = daemon();
-                Box::pin(async move {
-                    match d {
-                        Some(d) => d.plugin_run(&id),
-                        None => Err(crate::plugin_runs::STOPPED.into()),
-                    }
-                })
-            })
-        },
-        folders: {
-            let daemon = daemon.clone();
-            Arc::new(move || {
-                daemon()
-                    .map(|d| d.state.lock().unwrap().folders.clone())
-                    .unwrap_or_default()
-            })
-        },
-        github: github.clone(),
+        session: Arc::new(move |id| {
+            let d = daemon();
+            Box::pin(async move { d?.plugin_session(&id).await })
+        }),
         enabled: cfg.run_plugins,
-        wasm: Some(wasm),
+        wasm,
     });
     let _ = runner.set(Arc::downgrade(&plugins));
     let hook_relay = HookRelay::new(

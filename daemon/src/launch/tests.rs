@@ -3701,7 +3701,7 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         let mine = d.plugin_session("mine").await.unwrap();
         assert!(mine.managed);
         assert_eq!(mine.name.as_deref(), Some("given"));
-        assert_eq!(mine.git_branch.as_deref(), Some("main"));
+        assert_eq!(mine.branch.as_deref(), Some("main"));
         let outside = d.plugin_session("outside").await.unwrap();
         assert!(!outside.managed);
         assert_eq!(outside.name.as_deref(), Some("outside-name"));

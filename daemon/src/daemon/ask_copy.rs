@@ -4,8 +4,8 @@
 
 // A question asked once of a copy (a fork) of a session, while the session works on (4rtofl/Gasho.Daemon#461): the
 // session's agent, with its account and connection as session_run.rs decides them, forks the conversation, answers
-// without tools (ask_copy/claude.rs, codex.rs, agy.rs), and leaves nothing. It is what the plugin kaimami did in its
-// daemon.js, for the plugins that run as WebAssembly components and cannot reach ~/.claude or ~/.gemini.
+// without tools (ask_copy/claude.rs, codex.rs, agy.rs), and leaves nothing. It is for the plugins,
+// which run as WebAssembly components and cannot reach ~/.claude or ~/.gemini.
 //
 // Each copy runs in a folder of its own, <the plugins' data folder>/_copies/<a UUID>/, where a Claude Code is no session
 // of Gasho's (Daemon::runs_for_plugin). What it makes outside that folder is written down there first (copy.json), so
@@ -22,11 +22,11 @@ use tokio::time::Instant;
 
 use super::Daemon;
 use crate::accounts::{Agent, HOME};
+use crate::agent_runs::{RunSpec, STOP};
 use crate::claude_tmp::is_session_id;
 use crate::history::project_dir_name;
 use crate::log;
 use crate::managed::random_uuid;
-use crate::plugin_runs::{RunSpec, STOP};
 use crate::util::is_inside;
 
 mod agy;

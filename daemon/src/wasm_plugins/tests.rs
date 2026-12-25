@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gasho_protocol::{
-    CommandResult, DaemonPluginEntry, DaemonPluginStatusState, DaemonPluginWasm, DaemonToHub, MachineWire,
-    PluginComponent, PluginPartKind,
+    CommandResult, DaemonPluginEntry, DaemonPluginStatusState, DaemonPluginWasm, DaemonToHub, PluginComponent,
+    PluginPartKind,
 };
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, Session, ViewContext};
@@ -24,7 +24,7 @@ use tokio::sync::{Semaphore, mpsc};
 use super::imports::GIVEN_TOO_MUCH;
 use super::redraws::GATHER;
 use super::*;
-use crate::plugin_host::testing::fake_gh;
+use crate::wasm_plugins::testing::fake_gh;
 
 mod asked_2;
 mod github_2;
@@ -248,7 +248,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
     let plugins = WasmPlugins::new(WasmOptions {
         cache_dir: dir.path().join("cache"),
         data_dir: dir.path().join("data"),
-        machine: MachineWire {
+        machine: Machine {
             id: "m1".into(),
             name: "test".into(),
         },
@@ -400,7 +400,7 @@ impl H {
         let id = was.id.clone();
         self.plugins.update(vec![was]);
         // Its component is asked for once the entry it starts with has been taken.
-        crate::plugin_host::testing::until(|| self.fetched.load(Ordering::SeqCst) == 1).await;
+        crate::wasm_plugins::testing::until(|| self.fetched.load(Ordering::SeqCst) == 1).await;
         self.plugins.update(vec![now]);
         self.gate.add_permits(1);
         self.running(&id).await;
@@ -509,7 +509,7 @@ async fn a_component_whose_sha256_does_not_match_is_not_run() {
     let h = harness(b"not the component".to_vec());
     let other = cache::sha256_hex(b"another");
     h.plugins.update(vec![entry("probe", &other, &[], &[])]);
-    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
     assert_eq!(h.state("probe").1.as_deref(), Some(cache::SHA256_MISMATCH));
     assert!(
         !ComponentCache::new(h.dir.path().join("cache"))
@@ -1014,7 +1014,7 @@ async fn code_that_never_ends_is_stopped_with_an_error_and_the_daemon_goes_on() 
         .unwrap_err();
     assert_eq!(r.error, TIMED_OUT);
     // Stopped by the epoch once its call's time (at least 5 s) has passed, then started again.
-    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
     assert_eq!(h.state("probe").1.as_deref(), Some(TIMED_OUT));
     h.running("probe").await;
     assert_eq!(
@@ -1034,7 +1034,7 @@ async fn memory_past_512_mb_fails_only_that_plugin() {
     h.running("other").await;
     let e = h.call("probe", "alloc", json!({"mb": 600}), false).await.unwrap_err();
     assert_eq!(e.error, MEMORY_EXCEEDED);
-    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
     assert_eq!(h.state("probe").1.as_deref(), Some(MEMORY_EXCEEDED));
     assert_eq!(h.state("other").0, DaemonPluginStatusState::Running);
     assert_eq!(
@@ -1159,7 +1159,7 @@ async fn the_same_component_is_got_and_compiled_once() {
     let mut off = entry("cached", &h.sha, &[], &[]);
     off.run = false;
     h.plugins.update(vec![off]);
-    crate::plugin_host::testing::until(|| h.state("cached").0 == DaemonPluginStatusState::Off).await;
+    crate::wasm_plugins::testing::until(|| h.state("cached").0 == DaemonPluginStatusState::Off).await;
     crate::util::LOGGED.lock().unwrap().clear();
     h.plugins.update(vec![entry("cached", &h.sha, &[], &[])]);
     h.running("cached").await;
@@ -1236,23 +1236,31 @@ async fn views_invalidated_again_and_again_are_told_of_once_each_at_a_time() {
     assert!(h.redraws().await.is_empty());
 }
 
+/// A plugin that has daemon.js alone.
+fn daemon_js(id: &str) -> DaemonPluginEntry {
+    DaemonPluginEntry {
+        wasm: None,
+        ..entry(id, "", &[], &[])
+    }
+}
+
 /// The PluginRunner that answers the Gasho server with the parts of `h`, its messages written by hub_client.rs.
 fn runner(h: &H) -> (Arc<crate::plugins::PluginRunner>, mpsc::UnboundedReceiver<String>) {
     let (hub, out) = crate::hub_client::connected();
     let runner = crate::plugins::PluginRunner::new(crate::plugins::PluginOptions {
-        cache_dir: h.dir.path().join("js-cache"),
-        data_dir: h.dir.path().join("data"),
-        machine: MachineWire {
-            id: "m1".into(),
-            name: "test".into(),
-        },
         send: Arc::new(move |m| hub.send(m)),
-        session: Arc::new(|_| Box::pin(async { None })),
-        folders: Arc::new(Vec::new),
-        github: Arc::new(GitHubProxy::new(fake_gh(h.dir.path()))),
-        run: crate::plugin_host::testing::no_runs(),
+        // "s1" was started from Gasho.
+        session: Arc::new(|id| {
+            let session = matches!(id.as_str(), "s1" | "not-gashos").then(|| Session {
+                managed: id == "s1",
+                cwd: "/w".into(),
+                id,
+                ..Default::default()
+            });
+            Box::pin(async move { session })
+        }),
         enabled: true,
-        wasm: Some(h.plugins.clone()),
+        wasm: h.plugins.clone(),
     });
     (runner, out)
 }
@@ -1405,7 +1413,7 @@ async fn what_is_given_to_the_host_in_one_call_has_a_limit() {
 
     let e = h.call("probe", "big", json!({"mb": 70}), false).await.unwrap_err();
     assert_eq!(e, Fail::user(COPIED_TOO_MUCH));
-    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
     assert_eq!(h.state("probe").1.as_deref(), Some(COPIED_TOO_MUCH));
     assert_eq!(
         h.call("other", "echo", json!({}), false).await.unwrap()["caller"],
@@ -1430,6 +1438,57 @@ async fn a_session_that_stopped_is_asked_of_the_parts() {
         (n.plugin.as_str(), n.title.as_str(), n.body.as_deref()),
         ("probe", "probe: s1", Some("/w"))
     );
+}
+
+// 4rtofl/Gasho.Daemon#489, 8: as the hook of a session that stopped asks: of the sessions Gasho started alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_sessions_notification_is_what_a_component_says_of_a_session_gasho_started() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (runner, _out) = runner(&h);
+    // One with daemon.js alone has nothing to say of it.
+    runner.update(vec![daemon_js("old")]);
+    assert!(!runner.hears_session_stop());
+    assert_eq!(runner.session_stop("s1").await, None);
+    runner.update(vec![daemon_js("old"), entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    assert!(runner.hears_session_stop());
+    let n = runner.session_stop("s1").await.unwrap();
+    assert_eq!(
+        (n.plugin.as_str(), n.title.as_str(), n.body.as_deref()),
+        ("probe", "probe: s1", Some("/w"))
+    );
+    assert_eq!(runner.session_stop("not-gashos").await, None);
+    assert_eq!(runner.session_stop("gone").await, None);
+}
+
+// 4rtofl/Gasho.Daemon#489, 3 and 4: beside a plugin with daemon.js alone, the components run and answer, also that of a
+// plugin which has a daemon.js too (each entry here names one: `hash`).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_components_answer_beside_a_plugin_with_daemon_js_alone() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let (runner, mut out) = runner(&h);
+    runner.update(vec![daemon_js("old"), entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let mut ask = async |plugin: &str, session: Option<&str>| {
+        let (session, params) = (session.map(str::to_string), Some(json!({"x": 1})));
+        let echo = "echo".to_string();
+        runner
+            .request("r1".into(), plugin.into(), session, echo, params, 15_000, false, "app")
+            .await;
+        loop {
+            let m: Value = serde_json::from_str(&out.recv().await.unwrap()).unwrap();
+            if m["type"] == "plugin.response" {
+                return m;
+            }
+        }
+    };
+    assert_eq!(ask("probe", None).await["result"]["params"], json!({"x": 1}));
+    assert_eq!(ask("probe", Some("s1")).await["result"]["session"], "s1");
+    assert_eq!(ask("probe", Some("gone")).await["error"], NO_SESSION);
+    assert_eq!(ask("old", None).await["error"], crate::plugins::OLD_PLUGIN);
+    assert_eq!(ask("probe", None).await["result"]["caller"], "app");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1596,12 +1655,12 @@ async fn a_part_that_failed_is_started_again_when_it_is_declared_anew() {
     let h = harness(b"not the component".to_vec());
     let other = cache::sha256_hex(b"another");
     h.plugins.update(vec![entry("probe", &other, &[], &[])]);
-    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
     h.plugins.update(vec![entry("probe", &other, &[], &[])]);
     assert_eq!(h.state("probe").0, DaemonPluginStatusState::Failed);
     assert_eq!(h.fetched.load(Ordering::SeqCst), 1);
     h.plugins.update(vec![entry("probe", &other, &[], &["echo"])]);
-    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    crate::wasm_plugins::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
 }
 
 // 4rtofl/Gasho.Epic#1652: settings and shared values alone are told to the part that runs: it is not started again.
@@ -1636,12 +1695,12 @@ async fn a_replaced_version_that_fails_late_leaves_the_new_one_running() {
     let h = held_harness(bytes);
     h.plugins
         .update(vec![entry("probe", &cache::sha256_hex(b"old"), &[], &[])]);
-    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 1).await;
+    crate::wasm_plugins::testing::until(|| h.fetched.load(Ordering::SeqCst) == 1).await;
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
-    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    crate::wasm_plugins::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
     h.other_gate.add_permits(1);
     // Its start is over once only this test and the start of the new version hold the parts.
-    crate::plugin_host::testing::until(|| Arc::strong_count(&h.plugins) == 2).await;
+    crate::wasm_plugins::testing::until(|| Arc::strong_count(&h.plugins) == 2).await;
     assert_eq!(h.state("probe"), (DaemonPluginStatusState::Stopped, None));
     h.gate.add_permits(1);
     h.running("probe").await;
@@ -1654,7 +1713,7 @@ async fn a_replaced_version_that_fails_late_leaves_the_new_one_running() {
 // ---- while a component is made ready (4rtofl/Gasho.Daemon#467) ----
 
 // 完了の条件 1: a call that comes while the component is made ready is answered once it is; one whose time is up before
-// says so as with daemon.js, and never runs.
+// says so, and never runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_waits_until_the_part_is_ready_for_as_long_as_it_may_take() {
     let Some(bytes) = probe() else { return };
@@ -1676,7 +1735,7 @@ async fn a_call_waits_until_the_part_is_ready_for_as_long_as_it_may_take() {
         .await;
     assert_eq!(late, Err(Fail::user("working server から応答がありません。")));
     let call = h.calling("echo", json!({"a": 1}));
-    crate::plugin_host::testing::until(|| h.waiting("probe") == 1).await;
+    crate::wasm_plugins::testing::until(|| h.waiting("probe") == 1).await;
     assert!(!call.is_finished());
     h.gate.add_permits(1);
     assert_eq!(call.await.unwrap().unwrap().unwrap()["params"], json!({"a": 1}));
@@ -1690,7 +1749,7 @@ async fn the_calls_that_wait_say_why_the_part_could_not_be_made_ready() {
     h.plugins
         .update(vec![entry("probe", &cache::sha256_hex(b"another"), &[], &[])]);
     let calls = [h.calling("echo", json!({})), h.calling("info", json!({}))];
-    crate::plugin_host::testing::until(|| h.waiting("probe") == 2).await;
+    crate::wasm_plugins::testing::until(|| h.waiting("probe") == 2).await;
     h.other_gate.add_permits(1);
     for c in calls {
         assert_eq!(c.await.unwrap(), Err(Fail::user(cache::SHA256_MISMATCH)));
@@ -1705,7 +1764,7 @@ async fn a_component_that_waits_to_be_compiled_is_not_once_its_plugin_is_removed
     let h = harness(bytes);
     let held = h.plugins.turns.turn(0).await;
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
-    crate::plugin_host::testing::until(|| h.plugins.turns.waiting() == 1).await;
+    crate::wasm_plugins::testing::until(|| h.plugins.turns.waiting() == 1).await;
     assert_eq!(h.state("probe").0, DaemonPluginStatusState::Stopped);
     h.plugins.update(vec![]);
     drop(held);
@@ -1767,7 +1826,7 @@ async fn the_version_before_answers_until_the_new_one_is_ready_and_ends_the_call
     h.answers("waiting-calls", json!(1)).await;
 
     h.plugins.update(vec![entry("probe", &h.next, &[], &[])]);
-    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    crate::wasm_plugins::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
     assert_eq!(h.version().await, h.sha);
     let st = h.plugins.status().remove(0);
     assert_eq!(
@@ -1779,7 +1838,7 @@ async fn the_version_before_answers_until_the_new_one_is_ready_and_ends_the_call
     h.other_gate.add_permits(1);
     h.running("probe").await;
     assert_eq!(h.version().await, h.next);
-    crate::plugin_host::testing::until(|| data.join("stopped").exists()).await;
+    crate::wasm_plugins::testing::until(|| data.join("stopped").exists()).await;
     assert_eq!(h.version().await, h.next);
     assert!(!taken.is_finished());
     std::fs::write(data.join("go"), "").unwrap();
@@ -1811,7 +1870,7 @@ async fn the_rules_and_the_limits_hold_for_the_calls_that_waited_and_for_those_a
     h.plugins
         .update(vec![entry("probe", &h.sha, &["process"], &["claude"])]);
     let waited: Vec<_> = refused.iter().map(|(p, _)| h.calling("run", p.clone())).collect();
-    crate::plugin_host::testing::until(|| h.waiting("probe") == refused.len()).await;
+    crate::wasm_plugins::testing::until(|| h.waiting("probe") == refused.len()).await;
     h.gate.add_permits(1);
     for (call, (_, why)) in waited.into_iter().zip(&refused) {
         let said = said(call.await.unwrap());
@@ -1853,7 +1912,7 @@ async fn the_views_of_a_part_replaced_by_the_same_component_are_asked_to_be_draw
     h.plugins.update(vec![entry("probe", &h.sha, &["process"], &["echo"])]);
     h.running("probe").await;
     let wants = json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "v1"});
-    crate::plugin_host::testing::until(|| {
+    crate::wasm_plugins::testing::until(|| {
         std::iter::from_fn(|| h.sent.try_recv().ok()).any(|m| serde_json::to_value(m).unwrap() == wants)
     })
     .await;
@@ -1874,12 +1933,12 @@ async fn turned_off_or_removed_the_calls_that_wait_fail_and_nothing_is_made_read
     for (i, now) in [vec![off.clone()], Vec::new()].into_iter().enumerate() {
         h.plugins.update(vec![on.clone()]);
         let call = h.calling("echo", json!({}));
-        crate::plugin_host::testing::until(|| h.waiting("probe") == 1).await;
-        crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == i + 1).await;
+        crate::wasm_plugins::testing::until(|| h.waiting("probe") == 1).await;
+        crate::wasm_plugins::testing::until(|| h.fetched.load(Ordering::SeqCst) == i + 1).await;
         h.plugins.update(now);
         assert_eq!(call.await.unwrap(), Err(Fail::user(NOT_RUNNING)));
         // Only this test holds the parts.
-        crate::plugin_host::testing::until(|| Arc::strong_count(&h.plugins) == 1).await;
+        crate::wasm_plugins::testing::until(|| Arc::strong_count(&h.plugins) == 1).await;
         assert_eq!(h.state("probe"), (DaemonPluginStatusState::Off, None));
     }
 
@@ -1898,7 +1957,7 @@ async fn turned_off_or_removed_the_calls_that_wait_fail_and_nothing_is_made_read
     let h = held_harness(b"not got".to_vec());
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     let call = h.calling("echo", json!({}));
-    crate::plugin_host::testing::until(|| h.waiting("probe") == 1).await;
+    crate::wasm_plugins::testing::until(|| h.waiting("probe") == 1).await;
     h.plugins.stop_all().await;
     assert_eq!(call.await.unwrap(), Err(Fail::user(NOT_RUNNING)));
 }
@@ -1913,7 +1972,7 @@ async fn a_new_version_that_fails_leaves_the_one_before_answering_and_the_status
     h.running("probe").await;
     h.plugins
         .update(vec![entry("probe", &cache::sha256_hex(b"another"), &[], &[])]);
-    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
     let st = h.plugins.status().remove(0);
     assert_eq!(
         (st.error.as_deref(), st.sha256.as_deref()),
@@ -1947,14 +2006,14 @@ async fn the_version_before_is_told_of_settings_and_shared_values_while_a_new_on
 
     let mut e = entry("probe", &cache::sha256_hex(b"another"), &[], &[]);
     h.plugins.update(vec![e.clone()]);
-    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    crate::wasm_plugins::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
     e.settings.insert("mode".into(), json!("made ready"));
     e.shared.insert("k".into(), json!(1));
     h.plugins.update(vec![e.clone()]);
     has("made ready", 1).await;
 
     h.other_gate.add_permits(1);
-    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
     e.settings.insert("mode".into(), json!("failed"));
     e.shared.insert("k".into(), json!(2));
     h.plugins.update(vec![e.clone()]);
@@ -2331,7 +2390,7 @@ impl H {
     async fn pid(&self, name: &str) -> i32 {
         let file = self.dir.path().join("data/probe").join(name);
         let read = || std::fs::read_to_string(&file).ok()?.strip_suffix('\n')?.parse().ok();
-        crate::plugin_host::testing::until(|| read().is_some()).await;
+        crate::wasm_plugins::testing::until(|| read().is_some()).await;
         read().unwrap()
     }
 }
@@ -2374,7 +2433,7 @@ async fn a_child_that_ignores_sigterm_does_not_outlive_gasho_daemon_when_its_com
     let r = h.call("probe", "run", params, false).await.unwrap();
     assert_eq!(r["killed"], true, "{r}");
     let (command, child) = (h.pid("command").await, h.pid("child").await);
-    crate::plugin_host::testing::until(|| !alive(command)).await;
+    crate::wasm_plugins::testing::until(|| !alive(command)).await;
     assert!(alive(child));
     h.plugins.stop_all().await;
     gone_at_once(child).await;
@@ -2620,5 +2679,5 @@ async fn a_copy_is_asked_only_with_session_ask_and_stopped_once_let_go() {
     assert_eq!(h.host.stopped.load(Ordering::SeqCst), 0);
     let wait = json!({"id": "s1", "prompt": "待つ"});
     assert_eq!(h.call("asks", "ask-drop", wait, false).await.unwrap(), json!({}));
-    crate::plugin_host::testing::until(|| h.host.stopped.load(Ordering::SeqCst) == 1).await;
+    crate::wasm_plugins::testing::until(|| h.host.stopped.load(Ordering::SeqCst) == 1).await;
 }
