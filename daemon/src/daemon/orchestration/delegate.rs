@@ -180,13 +180,19 @@ pub(super) fn folder_name(name: &str) -> String {
     format!("{}-{}", slug.trim_end_matches('-'), random_hex(3))
 }
 
-/// The first message of a subtask's session. It never starts with "!" or "/", which an agent may take for a command.
-pub(super) fn message(prompt: &str, branch: Option<&str>) -> String {
+/// The first message of a subtask's session, in a worktree on `branch` if it has one of its own. It never starts with
+/// "!" or "/", which an agent may take for a command. `commits`: a commit does not stop it to ask the person.
+pub(super) fn message(prompt: &str, branch: Option<&str>, commits: bool) -> String {
+    let end = if commits {
+        "終わったらコミットしてください"
+    } else {
+        "コミットはしないでください（ここでのコミットは、利用者の確認で止まることがあります）。変えたファイルは、そのまま残して終えてください"
+    };
     let place = match branch {
         None => "ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。"
             .to_string(),
         Some(b) => format!(
-            "ここは、このサブタスクのために作った worktree です（ブランチ {b}）。変更はこの中だけで行い、終わったらコミットしてください。別の worktree やセッションは作らないでください。"
+            "ここは、このサブタスクのために作った worktree です（ブランチ {b}）。変更はこの中だけで行い、{end}。別の worktree やセッションは作らないでください。"
         ),
     };
     format!(
@@ -223,7 +229,7 @@ impl Daemon {
             }
             tokio::time::sleep(MODE_STEP).await;
         }
-        log!("the screen of {id} does not show its permission mode; its subtasks change nothing");
+        log!("the screen of {id} does not show its permission mode; it is taken for one that changes nothing");
         Access::Read
     }
 
@@ -412,11 +418,15 @@ impl Daemon {
             return Err(started.error.unwrap_or_else(|| "起動できませんでした。".into()));
         };
         let branch = made.and_then(|m| m.worktree.branch.as_deref());
+        // Only Claude Code in auto mode is known to commit without asking. The git folder of a worktree is outside of it:
+        // Codex's sandbox keeps it read-only, agy's does not show it, and Qwen Code says nothing of it. By the mode it is
+        // in: with a model that auto mode does not take, Claude Code starts in its manual one.
+        let commits = branch.is_some() && offer.agent == AgentKind::Claude && self.access_of(&id).await == Access::Auto;
         let sent = self
             .input_from(
                 &format!("orchestration-{}", random_hex(8)),
                 &id,
-                &message(&task.prompt, branch),
+                &message(&task.prompt, branch, commits),
                 Switches::default(),
                 Vec::new(),
                 InputFrom::Automation,
