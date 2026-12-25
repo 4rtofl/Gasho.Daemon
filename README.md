@@ -178,6 +178,28 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - 状態は持たない。画面（Gasho.Web）は、会話の記録にある `set_steps` の呼び出しの入力から工程を組み立てる。記録での名前は、Claude Code と Codex が `mcp__gasho__set_steps`（Codex は `mcpToolCall` を gasho-daemon がこの名前にする）、Antigravity は agy が付ける名前のまま（本物では確かめていない。モックは `mcp_gasho_set_steps`）
 - Claude Code に `CLAUDE_CODE_ENABLE_TODO_TOOLS` は付けない（Claude Code の TaskCreate と 2 重にしない）
 
+### ほかのエージェントとモデルに任せる道具 orchestration_*（#500）
+
+セッションが、作業の一部をほかのエージェントやモデルのセッション（子）に並列で任せる道具です（4rtofl/Gasho.Epic#1735）。画面からの `session.launch` が `orchestration: true` を付けたセッションにだけ、同じ MCP のサーバーを `--tools …,orchestration` でつなぎ、決まりの文に段落（`orchestration.rs` の `RULE_TEXT`）を足します。capabilities に `canLaunchOrchestration: true` を言います。渡したかどうかはセッションの記録に持ち、休止からの再開・開き直し・フォークでも同じにします。`gasho-daemon session launch` と自動処理が起動するセッション、チャット、Qwen Code のセッションには渡しません。
+
+- `orchestration_roster`：いま使えるモデル（未導入・未ログインのエージェントのものは入らない）と、その特徴・Effort・役割、役割ごとの候補を返す。特徴と候補は `orchestration/profiles.rs` の表にあり、特徴は各社の公式の説明にあるものだけを書く
+- `orchestration_delegate`：サブタスク（1 回に 8 つまで）ごとに子を起動し、指示文を送って、すぐ返す。`isolation: "read"` は司令塔と同じフォルダー、`"worktree"` は今のコミットから `<リポジトリ>-worktrees/<名前>` に作る worktree とブランチで動く。起動できなかったものは、理由つきで返す
+- `orchestration_collect`：子が終わるのを待ち、状態（`done`・`working`・`waiting`・`failed`）と最後の返答を返す。`worktree` の子には、コミットと差分の要約も付ける。待つのは長くて 100 秒（codex-acp の Codex では 45 秒）。確認待ちの子があれば、待たずに返す。子は、セッションの記録（`launchedBy` と `subtask`）から引くので、gasho-daemon の再起動のあとも続きを待てる
+
+呼び出しは、画面の道具と同じく control socket（`orchestration.call`）を通り、セッションを鍵で見分けます。エージェントの承認なしで呼べるので、起動するフォルダーや権限は引数に無く、gasho-daemon が司令塔から決めます。子には、オーケストレーションの道具も画面の道具も渡しません。
+
+子が利用者に聞かずに進める範囲は、司令塔より広くしません（`orchestration/access.rs`）。各エージェントのモードを 4 段にそろえ、分からないものは「変えない」とみなします。子は、起動・再開・フォークのたびに、同じ段か、それより狭いモードになります。
+
+| 司令塔の段 | 司令塔のモード | `worktree` の子のモード |
+|---|---|---|
+| 変えない | Claude Code の plan、Codex の read-only、Antigravity の plan | 任せられない |
+| 変更のたびに聞く | Claude Code の manual・dontAsk、Codex の approval `untrusted`、Antigravity の default | Claude Code は manual、Codex は read-only のサンドボックスで承認を求める、Antigravity と Qwen Code は default |
+| フォルダーの中は聞かない | Claude Code の acceptEdits、Codex の workspace-write、Antigravity の accept-edits | Claude Code は acceptEdits、Codex は workspace-write（ネットワークなし）、Antigravity は accept-edits、Qwen Code は auto-edit |
+| 安全なコマンドも聞かない | Claude Code の auto・bypassPermissions、Codex の danger-full-access、Antigravity の auto | Claude Code・Antigravity・Qwen Code は auto、Codex は workspace-write |
+
+- `read` の子は、Claude Code では書き込みの道具を外し、Codex では read-only のサンドボックスで承認を求めずに動かす。Claude Code の Bash からの書き込みは、auto のときは指示文だけで止めている。Antigravity と Qwen Code には書き込みを拒むモードが無いので、変更のたびに利用者に聞く default と指示文にする
+- 司令塔と違うエージェントの子は、利用者がそのエージェントに前もって許可したものを使えない（司令塔が上の 3 段までのとき）。Claude Code は `--restricted` で設定を読まずに起動し、Codex は利用者の MCP サーバーとアプリを外す。外せない許可（Codex の `rules`、Antigravity と Qwen Code の許可の一覧、フォルダーにあるそのエージェントの設定、設定 codex-acp）があれば、起動せずに理由を返す
+
 ### Claude Code の会話の記録での Stop の hook の止め（4rtofl/Gasho.Epic#469）
 
 Stop の hook が Claude のターンの終わりを止め、Claude が続けた所（止められた所）を、gasho-daemon は、Claude Code の会話の記録（`projects/<フォルダー>/<セッションの id>.jsonl`）の 1 行の本文の頭の文で見分けます（`daemon/src/transcript.rs` の `parse_record`）。Claude Code が決まりとして示した形ではなく、Claude Code 2.1.341 の記録から読み取った前提です（4rtofl/Gasho.Daemon#180）。
