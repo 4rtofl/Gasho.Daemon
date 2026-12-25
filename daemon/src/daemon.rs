@@ -1745,6 +1745,7 @@ impl Daemon {
             can_launch_tables: Some(true),
             can_launch_agent_model: Some(true),
             can_launch_orchestration: Some(true),
+            orchestration_defaults: None,
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
@@ -1953,6 +1954,7 @@ impl Daemon {
             H::Welcome
             | H::LaunchDefaults { .. }
             | H::AgentDefaults { .. }
+            | H::OrchestrationSettings { .. }
             | H::WorktreeNameResult { .. }
             | H::Unrecognized => return,
         };
