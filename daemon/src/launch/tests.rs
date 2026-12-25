@@ -42,8 +42,7 @@ fn fixture() -> Fixture {
     let agents = dir.join("agents.json");
     std::fs::write(&agents, "[]").unwrap();
     let claude = dir.join("claude");
-    std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", agents.display())).unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::util::write_program(&claude, &format!("#!/bin/sh\ncat '{}'\n", agents.display()));
     let folder = dir.join("cloned");
     std::fs::create_dir(&folder).unwrap();
     let claude_dir = dir.join("claude-dir");
@@ -497,7 +496,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
 fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_codes_file() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
         let fake = Arc::new(fake);
@@ -515,7 +514,7 @@ fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_
 fn a_claude_code_whose_file_has_its_id_and_state_at_once_is_launched_within_200_ms() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
@@ -546,7 +545,7 @@ fn id_before_the_trust_question(f: &Fixture) -> Arc<FakeStart> {
 fn while_claude_codes_file_has_the_id_without_a_state_the_launch_goes_on_and_answers_the_trust_question_with_one_yes() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let fake = id_before_the_trust_question(&f);
         let (d, _) = f.daemon(fake.clone());
         let r = d
@@ -562,7 +561,7 @@ fn while_claude_codes_file_has_the_id_without_a_state_the_launch_goes_on_and_ans
 fn while_claude_codes_file_has_the_id_without_a_state_a_launch_without_trust_still_stops_at_the_trust_question() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let fake = id_before_the_trust_question(&f);
         let (d, _) = f.daemon(fake.clone());
         let r = d
@@ -581,7 +580,7 @@ fn while_claude_codes_file_has_the_id_without_a_state_a_launch_without_trust_sti
 fn a_claude_code_whose_file_never_has_a_state_is_still_launched_with_the_id_in_it() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         fake.no_status = true;
@@ -601,15 +600,14 @@ fn while_claude_codes_file_has_no_id_claude_agents_is_started_after_a_second_and
     rt().block_on(async {
         let f = fixture();
         let calls = f.dir.join("calls");
-        std::fs::write(
-            &f.claude,
-            format!(
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!(
                 "#!/bin/sh\ndate +%s%N >> '{}'\ncat '{}'\n",
                 calls.display(),
                 f.agents.display()
             ),
-        )
-        .unwrap();
+        );
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         // Claude Code's file is never written: only the list has the session, from 2.6 s on.
@@ -659,7 +657,7 @@ fn while_claude_codes_file_has_no_id_claude_agents_is_started_after_a_second_and
 fn a_claude_code_that_ends_before_it_has_a_session_id_fails_the_launch_and_its_terminal_is_closed() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.registry = Some(f.claude_dir.join("sessions").join("none.json"));
         let (pid, c) = child(false);
@@ -1589,11 +1587,10 @@ fn a_new_session_is_answered_with_only_after_a_list_of_sessions_that_has_it_is_s
     rt().block_on(async {
         let f = fixture();
         // `claude agents` takes a while, as on a busy machine.
-        std::fs::write(
-            &f.claude,
-            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
-        )
-        .unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        );
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         let fake = Arc::new(fake);
@@ -1669,10 +1666,13 @@ fn temporary_folders_are_given_removed_with_the_session_once_it_has_ended_and_ke
             .insert(OPENING.into(), Instant::now() + Duration::from_secs(30));
         f.write_agents(json!([{ "pid": own_pid(), "sessionId": RUNNING }]));
         // Nothing is removed without the list of what runs.
-        std::fs::write(&f.claude, "#!/bin/sh\nexit 1\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\nexit 1\n");
         d.sweep_claude_tmp().await;
         assert!(gone.exists());
-        std::fs::write(&f.claude, format!("#!/bin/sh\ncat '{}'\n", f.agents.display())).unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\ncat '{}'\n", f.agents.display()),
+        );
         d.sweep_claude_tmp().await;
         assert!(!gone.exists());
         assert!(earlier.exists() && opening.exists() && running.exists() && own.exists());
@@ -1779,11 +1779,10 @@ fn the_conversation_from_before_clear_opened_again_while_a_refresh_runs_is_no_lo
         )
         .unwrap();
         // `claude agents` takes a while, as on a busy machine: a refresh reads it before the conversation is opened.
-        std::fs::write(
-            &f.claude,
-            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
-        )
-        .unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        );
         d.schedule_refresh(Duration::ZERO);
         sleep(Duration::from_millis(100)).await;
         let r = d.resume(OLD, None).await;
@@ -4173,16 +4172,15 @@ fn counting_fixture() -> (Fixture, PathBuf, PathBuf) {
     let f = fixture();
     let runs = f.dir.join("runs");
     let gate = f.dir.join("gate");
-    std::fs::write(
-        &f.claude,
-        format!(
+    crate::util::write_program(
+        Path::new(&f.claude),
+        &format!(
             "#!/bin/sh\necho \"$1\" >> '{}'\nwhile [ -e '{}' ]; do sleep 0.02; done\ncat '{}'\n",
             runs.display(),
             gate.display(),
             f.agents.display()
         ),
-    )
-    .unwrap();
+    );
     (f, runs, gate)
 }
 

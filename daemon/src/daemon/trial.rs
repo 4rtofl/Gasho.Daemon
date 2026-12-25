@@ -284,7 +284,6 @@ async fn trial_problem(socket: PathBuf) -> Option<String> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     use gasho_protocol::HubToDaemon;
@@ -461,14 +460,12 @@ pub(super) mod tests {
     async fn the_repositories_gh_can_clone_are_listed() {
         let dir = tempfile::tempdir().unwrap();
         let gh = dir.path().join("gh");
-        std::fs::write(
+        crate::util::write_program(
             &gh,
             r#"#!/bin/sh
 echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"r","owner":{"login":"o"}}]}}}}'
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let (d, mut sent) = make(dir.path());
         let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
         d.cfg.gh_bin = gh.to_string_lossy().into_owned();
@@ -635,8 +632,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
     fn installed(layout: &Layout, version: &str) {
         let bin = binary_in(&version_dir(layout, version));
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&bin, &format!("#!/bin/sh\necho {version}\n"));
     }
 
     /// `to`, just started as the service by an update from FROM: its start is counted (start_on_trial).
