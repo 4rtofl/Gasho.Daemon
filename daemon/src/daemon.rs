@@ -921,12 +921,13 @@ impl Daemon {
         text("cwd").is_some_and(|cwd| self.runs_for_plugin(cwd, text("session_id").unwrap_or_default()))
     }
 
-    fn on_hook(self: &Arc<Self>, payload: &Value) {
+    pub(crate) fn on_hook(self: &Arc<Self>, payload: &Value) {
         if self.is_from_plugin(payload) {
             return;
         }
         self.hook_seen(payload);
         self.note_transcript_path(payload);
+        self.note_permission_mode(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };

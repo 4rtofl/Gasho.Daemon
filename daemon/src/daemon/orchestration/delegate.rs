@@ -335,14 +335,21 @@ impl Daemon {
             tokio::time::sleep(MODE_STEP).await;
         }
         // One that stopped at its usage limit may show that, or a list of what to do about it, in the place of its mode.
-        if let Some(file) = self.transcript_file(&now).await
-            && let Ok(Ok(text)) = tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES)).await
-            && let Some(access) = Access::noted_by_claude(&text)
-        {
+        let noted = match self.transcript_file(&now).await {
+            None => None,
+            Some(file) => tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|text| Access::noted_by_claude(&text)),
+        };
+        let told = self.mode_in_hooks(&now).map(|m| Access::of_claude(Some(&m)));
+        // The narrower: either may be from before its mode was changed.
+        if let Some(access) = noted.into_iter().chain(told).min() {
             return access;
         }
         log!(
-            "neither the screen nor the transcript of {id} tells its permission mode; it is taken for one that changes nothing"
+            "neither the screen, the transcript nor a hook of {id} tells its permission mode; it is taken for one that changes nothing"
         );
         Access::Read
     }
