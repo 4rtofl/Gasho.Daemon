@@ -186,6 +186,24 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - `orchestration_delegate`：サブタスク（1 回に 8 つまで）ごとに子を起動し、指示文を送って、すぐ返す。`isolation: "read"` は司令塔と同じフォルダー、`"worktree"` は今のコミットから `<リポジトリ>-worktrees/<名前>` に作る worktree とブランチで動く。起動できなかったものは、理由つきで返す。Effort は、候補の設定、役割の設定、司令塔の渡した `effort`、役割の推奨の段階、モデルの既定の順に決め、モデルに無い段階は、近い段階にする。答えの `effort` は起動した段階で、利用者が固定した段階で起動したときは、`fixedEffort` にその段階が入る。子には、画面の新しいセッションの既定（`agent.defaults`）も、利用者が Codex の config や Claude Code に保存した段階も使わない。Claude Code は既定の段階を一覧で言わないので、公式の文書の段階（`model_catalog.rs` の `default_effort`）を `--effort` で渡す。API 接続と、その文書に無いモデルには渡せず、利用者が Claude Code に保存した段階があれば、それで動く
 - `orchestration_collect`：子が終わるのを待ち、状態（`done`・`working`・`waiting`・`failed`）と最後の返答を返す。`worktree` の子には、変更の要約（コミット、差分、コミットせずに残した変更）も付ける。待つのは長くて 100 秒（codex-acp の Codex では 45 秒）。確認待ちの子があれば、待たずに返す。子は、セッションの記録（`launchedBy` と `subtask`）から引くので、gasho-daemon の再起動のあとも続きを待てる
 
+利用枠が足りないモデルは飛ばし、次の候補に替えます（4rtofl/Gasho.Epic#1737、#511。`daemon/src/daemon/orchestration/limits.rs` と `reroute.rs`）。替えるのは、役割で任せた子だけです。エージェントとモデルを指定した子は替えず、残り少なければ答えの `limit` に理由を書いて起動し、上限に達していれば起動せずに理由とリセットの時刻を返します。
+
+- 起動の前：候補のモデルにかかる枠（5 時間・週、Claude Code のモデルごとの枠、Antigravity のグループの枠）の使用率が、閾値（`orchestration.settings` の `limits.worker`。既定 90%）以上なら飛ばす。残枠は `usage.get` と同じ読み方で読み、5 分までは覚えている値を使う。読むのを待つのは 10 秒までで、読めない候補は、飛ばさずに使う。API 接続と Qwen Code の残枠は見ない
+- 途中：子のターンが利用枠の上限で止まると、次の候補の新しいセッションが、同じ指示文で続きをする。`worktree` の子は、同じ worktree とブランチで、前の子が残した変更があることを指示文の前に書く。候補ごとに 1 回までで、止まってから 10 分を過ぎたものは替えない。止まったセッションは残し、`orchestration_collect` は新しいほうだけを返す（前の ID で聞かれても、新しいほうを返す）
+- 上限に達したモデルは、リセットの時刻まで使わない。時刻が分からないときは 1 時間
+- 使える候補が無ければ、起動せずに、いちばん早くリセットされる候補の時刻と、それぞれの理由を返す
+- 替えた先の子も、司令塔（と、前の子）より広くは動かさない。広くなる候補は飛ばす
+- 替えたことは、道具の答えと `SessionInfo` の `rerouted` に、古い順に入る。任せた内容は、state フォルダーの `subtasks.json` に持つ
+- 閾値の既定は、`capabilities` の `orchestrationDefaults.limits` で言う
+
+上限で止まったことは、次の印だけで見分けます。一時的な 429、過負荷、印の無いエラーは、上限として扱わず、失敗として返します。
+
+| エージェント | 上限とみなす印 | 上限とみなさないもの |
+|---|---|---|
+| Claude Code | 会話の記録の最後の行が `isApiErrorMessage` で、`apiError` が `usage_limit_reached`（2.1.337〜2.1.354 の実際の記録）か、`error` が `rate_limit` で文が「You've hit your … limit」（公式の文書）。枠とリセットの時刻は `apiErrorParams.rate_limit_info` から読む | 「not your usage limit」や「Request rejected (429)」の `rate_limit`、`server_error` |
+| Codex | ターンの `error.codexErrorInfo` が `usageLimitExceeded`・`apiKeySpendLimitExceeded`・`projectSpendLimitExceeded`・`organizationSpendLimitExceeded`（app-server の型）。codex-acp では、`session/prompt` のエラーのコード `-32003`（同じ 4 つ） | `rateLimitExceeded`・`serverOverloaded` |
+| Antigravity | ターンの最後の行が「⚠」で始まり「quota reached」を含む（agy 1.6.4 の実際の返答。エラーにはならない）。リセットは「Resets in 4h20m47s」から読む | 「Resource has been exhausted (e.g. check quota).」（枠が残っていても出る） |
+
 利用者が変えた特徴・役割・候補・Effort は、Gasho サーバーが `orchestration.settings` で送ります（4rtofl/Gasho.Epic#1736。形は Gasho.Hub の `docs/orchestration.md`）。gasho-daemon は、それを `orchestration/profiles.rs` の表に重ね（`Guide`）、次の呼び出しから使います。`welcome` のたびに忘れ、送られてこなければ表のままで動きます。特徴はモデルごと、役割は書いた項目ごとに置き換えます。組込の役割の推奨の段階は、候補だけを変えても残ります。表に無い名前の役割は足し、`candidates` が無ければ、使える候補の無い役割として扱います。型に無い項目と、知らない Effort は読み飛ばします。読めない設定は、無いものとして扱います。表の中身は、`capabilities` の `orchestrationDefaults` で言います。
 
 呼び出しは、画面の道具と同じく control socket（`orchestration.call`）を通り、セッションを鍵で見分けます。エージェントの承認なしで呼べるので、起動するフォルダーや権限は引数に無く、gasho-daemon が司令塔から決めます。子には、オーケストレーションの道具も画面の道具も渡しません。

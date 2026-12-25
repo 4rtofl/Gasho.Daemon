@@ -8,7 +8,7 @@
 // changed of it goes over it (Guide; 4rtofl/Gasho.Epic#1736).
 use gasho_protocol::AgentKind::{self, Antigravity, Claude, Codex};
 use gasho_protocol::{
-    OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsRolesItem,
+    Int, OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsLimits, OrchestrationDefaultsRolesItem,
     OrchestrationDefaultsRolesItemRecommended as Recommended, OrchestrationEffort, OrchestrationLevel as Level,
     OrchestrationModel, OrchestrationProfile, OrchestrationSettings,
 };
@@ -242,6 +242,12 @@ const ROLES: &[Kind] = &[
     },
 ];
 
+/// The shares used from which a model is spared: the person's choice (4rtofl/Gasho.Epic#1737).
+const LIMITS: OrchestrationDefaultsLimits = OrchestrationDefaultsLimits {
+    worker: Int(90),
+    commander: Int(95),
+};
+
 /// All of the data above, as the Gasho server is told it (capabilities' orchestrationDefaults).
 pub fn defaults() -> OrchestrationDefaults {
     OrchestrationDefaults {
@@ -271,7 +277,7 @@ pub fn defaults() -> OrchestrationDefaults {
                     .collect(),
             })
             .collect(),
-        limits: None,
+        limits: Some(LIMITS),
     }
 }
 
@@ -292,6 +298,7 @@ pub struct Guide {
     /// The person's first: the first of a model is the one that holds.
     profiles: Vec<OrchestrationProfile>,
     pub roles: Vec<Role>,
+    pub limits: OrchestrationDefaultsLimits,
 }
 
 impl Default for Guide {
@@ -349,7 +356,17 @@ impl Guide {
                 role.candidates = candidates;
             }
         }
-        Self { profiles, roles }
+        let set = settings.limits.unwrap_or_default();
+        let share = |set: Option<Int>, own: Int| set.filter(|p| (1..=100).contains(&p.0)).unwrap_or(own);
+        let limits = OrchestrationDefaultsLimits {
+            worker: share(set.worker, LIMITS.worker),
+            commander: share(set.commander, LIMITS.commander),
+        };
+        Self {
+            profiles,
+            roles,
+            limits,
+        }
     }
 
     /// What the model `model` of `agent` is good at, run with `account` (None: the agent's default).

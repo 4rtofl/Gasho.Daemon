@@ -227,7 +227,8 @@ pub fn already_allowed(agent: AgentKind, home: &Path, folder: &Path, top: &Path)
     }
 }
 
-fn name_of(agent: AgentKind) -> &'static str {
+/// The agent as the person knows it.
+pub fn name_of(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Codex => "Codex",
         AgentKind::Antigravity => "Antigravity",

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::super::Daemon;
+use super::reroute::passed;
 use crate::orchestration::Collect;
 use crate::orchestration::access::Subtask;
 use crate::util::now_ms;
@@ -92,7 +93,15 @@ fn end_of(reply: &str, max: usize) -> (String, bool) {
 }
 
 impl Daemon {
-    /// The subtasks that the session `me` gave, oldest first, with what each is kept to.
+    /// What the session `id` is kept to, as a subtask that another session gave.
+    pub(super) fn subtask_of(&self, id: &str) -> Option<Subtask> {
+        let own = self.managed().get(id).and_then(|m| m.subtask.clone());
+        own.or_else(|| self.codex.subtask(id))
+            .or_else(|| self.acp_of(id).and_then(|a| a.subtask(id)))
+    }
+
+    /// The subtasks that the session `me` gave, oldest first, with what each is kept to. Of one that went on in another
+    /// session after a usage limit, that one.
     fn subtasks_of(&self, me: &str) -> Vec<(SessionInfo, Subtask)> {
         let gave = |by: &str| {
             // It had another id before /clear.
@@ -102,12 +111,9 @@ impl Daemon {
             .plugin_sessions()
             .into_iter()
             .filter(|i| i.launched_by.as_ref().is_some_and(|p| gave(&p.session_id)))
+            .filter(|i| self.reroutes.now(&i.session_id) == i.session_id)
             .filter_map(|i| {
-                let id = i.session_id.as_str();
-                let own = self.managed().get(id).and_then(|m| m.subtask.clone());
-                let kept = own
-                    .or_else(|| self.codex.subtask(id))
-                    .or_else(|| self.acp_of(id).and_then(|a| a.subtask(id)))?;
+                let kept = self.subtask_of(&i.session_id)?;
                 Some((i, kept))
             })
             .collect();
@@ -129,6 +135,7 @@ impl Daemon {
         loop {
             let mut found = self.subtasks_of(&me);
             if let Some(ids) = &call.sessions {
+                let ids: Vec<String> = ids.iter().map(|id| self.reroutes.now(id)).collect();
                 let given = |id: &String| found.iter().any(|(i, _)| i.session_id == *id);
                 if let Some(other) = ids.iter().find(|id| !given(id)) {
                     return Err(format!("このセッションが任せたサブタスクではありません：{other}"));
@@ -145,10 +152,15 @@ impl Daemon {
                     }
                     (None, Some(s)) => s,
                     (None, None) => {
-                        let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
-                        let s = match self.said_in(id, REPLIES).await {
-                            Ok(said) => state_by(&said, since, now_ms()),
-                            Err(e) => State::Failed(e),
+                        let s = match self.after_limit(id).await {
+                            Some(s) => s,
+                            None => {
+                                let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
+                                match self.said_in(id, REPLIES).await {
+                                    Ok(said) => state_by(&said, since, now_ms()),
+                                    Err(e) => State::Failed(e),
+                                }
+                            }
                         };
                         if s != State::Working {
                             ended.insert(id.clone(), s.clone());
@@ -186,6 +198,9 @@ async fn told(found: &[(SessionInfo, Subtask)], states: Vec<State>, unstarted: V
             "agent": info.agent.unwrap_or(AgentKind::Claude),
             "model": info.model,
         });
+        if let Some(r) = &info.rerouted {
+            o["rerouted"] = passed(r);
+        }
         let ended = matches!(state, State::Done(_));
         match state {
             State::Working => o["status"] = json!("working"),

@@ -9,22 +9,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, OrchestrationEffort, SessionParent};
+use gasho_protocol::{
+    AgentKind, OrchestrationEffort, OrchestrationLimit, OrchestrationLimitKind, OrchestrationModel,
+    OrchestrationRerouted, SessionParent,
+};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::super::Daemon;
-use super::{Offer, candidates, own_effort, with_unread};
+use super::reroute::{Given, passed};
+use super::{Offer, candidates, model_of, own_effort, with_unread};
 use crate::accounts::{AGY_DIR, Agent};
 use crate::launch::{InputFrom, MAX_INPUT, Switches};
 use crate::log;
 use crate::managed::random_hex;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, already_allowed};
+use crate::orchestration::limits::{called, local_time, reason_of};
 use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
 use crate::util::js_len;
-use crate::worktrees::{AddedWorktree, add_worktree, remove_worktree};
+use crate::worktrees::{add_worktree, remove_worktree};
 
 /// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
 const MAX_PROMPT: usize = MAX_INPUT - 1000;
@@ -34,6 +39,8 @@ const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", 
 /// drawn may not show.
 const MODE_STEP: Duration = Duration::from_millis(200);
 const MODE_TRIES: usize = 10;
+/// What a subtask is told first in the worktree of the session that had it before.
+const GOING_ON: &str = "この作業は、別のモデルが途中まで進め、利用枠の上限で止まりました。そこまでの変更は、コミットか、コミットしていない変更として、この worktree に残っています。消さずに、git log・git status・git diff で確かめてから、続きを進めてください。";
 
 /// The subtasks being started: those that take longer than orchestration_delegate waits are told of by
 /// orchestration_collect.
@@ -97,10 +104,22 @@ impl Subtasks {
 
 /// The session that gives subtasks.
 #[derive(Clone)]
-struct Giver {
+pub(super) struct Giver {
     at: SessionParent,
     agent: AgentKind,
-    access: Access,
+    pub(super) access: Access,
+}
+
+impl Giver {
+    /// What a subtask of it is kept to on `agent`, in a worktree made at `base` if it has one of its own.
+    fn keeps(&self, isolation: Isolation, agent: AgentKind, base: Option<String>) -> Subtask {
+        Subtask {
+            access: self.access,
+            isolation,
+            foreign: self.agent != agent,
+            base,
+        }
+    }
 }
 
 /// The model a subtask runs on, and the effort level it starts at (none: the model's own).
@@ -110,6 +129,10 @@ pub(super) struct Pick {
     pub(super) effort: Option<String>,
     /// The level the person fixed for the role or its candidate, which `effort` is the nearest to.
     pub(super) fixed: Option<OrchestrationEffort>,
+    /// The candidates of its role passed over for their usage limits, the best first.
+    pub(super) rerouted: Vec<OrchestrationRerouted>,
+    /// The usage limit that the model is near, which the task asked for itself.
+    pub(super) limit: Option<OrchestrationLimit>,
 }
 
 /// The level of `levels` nearest to `effort`. "none" is what turns thinking off, and else the lowest: level_for gives
@@ -119,10 +142,38 @@ fn nearest(effort: &str, levels: &[String]) -> Option<String> {
     level(effort).or_else(|| level("minimal"))
 }
 
+/// Why no candidate of `role` can be used: the usage limits they are all under, and which is reset first.
+fn none_left(role: &str, limited: &[OrchestrationRerouted]) -> String {
+    if limited.is_empty() {
+        return format!(
+            "役割「{role}」の候補に、いま使えるモデルがありません。orchestration_roster で選んで、agent と model を渡してください。"
+        );
+    }
+    let resets = |r: &OrchestrationRerouted| r.limit.resets_at.map(|t| t.0);
+    let first = limited.iter().filter(|r| resets(r).is_some()).min_by_key(|r| resets(r));
+    let first = first.and_then(|r| Some(format!("{}（{}）", called(&r.from), local_time(resets(r)?)?)));
+    let reasons: Vec<String> = limited
+        .iter()
+        .map(|r| format!("{}：{}", called(&r.from), reason_of(&r.limit)))
+        .collect();
+    format!(
+        "役割「{role}」の候補は、利用枠のため、いまどれも使えません。いちばん早くリセットされるのは {} です。{}",
+        first.unwrap_or_else(|| "分かりません".into()),
+        reasons.join("。")
+    )
+}
+
 /// The model for `task` among those `offered`: the one it names, else the first candidate of its role (of its agent's,
-/// when it names one). Its effort level is the one fixed for its role in `guide`, else the one it asks for, else the one
-/// recommended for its role, else the model's own as far as it has to be asked for (Offer::default_effort).
-pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick, String> {
+/// when it names one) that is not one of those `tried` nor under a usage limit (`limit_on`). Its effort level is the one
+/// fixed for its role in `guide`, else the one it asks for, else the one recommended for its role, else the model's own
+/// as far as it has to be asked for (Offer::default_effort).
+pub(super) fn pick(
+    task: &Task,
+    guide: &Guide,
+    offered: &[Offer],
+    tried: &[OrchestrationModel],
+    limit_on: &dyn Fn(&Offer) -> Option<OrchestrationLimit>,
+) -> Result<Pick, String> {
     let known = |name: &String| {
         guide
             .role(name)
@@ -130,6 +181,7 @@ pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick
     };
     let role = task.role.as_ref().map(known).transpose()?;
     let of_agent = |o: &&Offer| task.agent.is_none_or(|a| a == o.agent);
+    let mut rerouted = Vec::new();
     let offer = if let Some(account) = &task.account {
         offered
             .iter()
@@ -149,10 +201,24 @@ pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick
                 )
             })?
     } else if let Some(role) = role {
-        candidates(role, offered)
-            .into_iter()
-            .find(of_agent)
-            .ok_or_else(|| format!("役割「{}」の候補に、いま使えるモデルがありません。orchestration_roster で選んで、agent と model を渡してください。", role.name))?
+        let mut limited = Vec::new();
+        let mut free = None;
+        for (o, limit) in candidates(role, offered, limit_on) {
+            let from = model_of(o);
+            match limit {
+                _ if !of_agent(&o) => {}
+                Some(limit) => limited.push(OrchestrationRerouted { from, limit }),
+                None if tried.contains(&from) => {}
+                None => {
+                    free = Some(o);
+                    break;
+                }
+            }
+        }
+        let free = free.ok_or_else(|| none_left(&role.name, &limited))?;
+        limited.retain(|r| !tried.contains(&r.from));
+        rerouted = limited;
+        free
     } else {
         return Err("role か、agent と model を渡してください。".into());
     };
@@ -162,6 +228,16 @@ pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick
         return Err(format!(
             "この effort はありません：{e}（{} のどれか）",
             EFFORTS.join("・")
+        ));
+    }
+    let limit = match task.by_role() {
+        Some(_) => None,
+        None => limit_on(offer),
+    };
+    if let Some(l) = limit.as_ref().filter(|l| l.kind == OrchestrationLimitKind::Reached) {
+        return Err(format!(
+            "{}。モデルを指定した委譲なので、ほかのモデルには替えていません。リセットのあとに任せ直すか、ほかのモデルか役割を選んでください。",
+            reason_of(l)
         ));
     }
     let fixed = role
@@ -176,6 +252,8 @@ pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick
         offer: offer.clone(),
         effort: effort.and_then(|e| nearest(&e, &offer.efforts)),
         fixed,
+        rerouted,
+        limit,
     })
 }
 
@@ -255,6 +333,50 @@ impl Daemon {
         Access::Read
     }
 
+    /// The session `me`, as the one that gives a subtask now.
+    pub(super) async fn giver(&self, me: &str) -> Result<Giver, String> {
+        let at = self.parent_at(me).ok_or("このセッションのフォルダーが分かりません。")?;
+        Ok(Giver {
+            at,
+            agent: self.agent_of(me),
+            access: self.access_of(me).await,
+        })
+    }
+
+    /// The model for `task` now, which works in `cwd` (pick), and not one of those `tried`. In the place of one passed
+    /// over, one that would go further than the giver is passed over too: it is then one of `tried`.
+    pub(super) async fn pick_now(
+        &self,
+        giver: &Giver,
+        task: &Task,
+        cwd: &Path,
+        tried: &mut Vec<OrchestrationModel>,
+    ) -> Result<Pick, String> {
+        let (guide, offered) = (self.guide(), self.offered());
+        let again = !tried.is_empty();
+        let mut further = String::new();
+        loop {
+            let limit_on = |o: &Offer| self.limit_on(o, guide.limits.worker.0);
+            let p = pick(task, &guide, &offered, tried, &limit_on).map_err(|e| format!("{e}{further}"))?;
+            // Of the first of its role, or of the one it names, start_subtask_in tells it.
+            if !again && p.rerouted.is_empty() {
+                return Ok(p);
+            }
+            if !giver.keeps(task.isolation, p.offer.agent, None).confined() {
+                return Ok(p);
+            }
+            let Some(why) = self.goes_further(p.offer.agent, cwd).await else {
+                return Ok(p);
+            };
+            let model = model_of(&p.offer);
+            further += &format!(
+                " {} には、{why}、このセッションの権限より広く動けてしまうので任せていません。",
+                called(&model)
+            );
+            tried.push(model);
+        }
+    }
+
     /// How long a call of the session `id` is answered in at the latest: codex-acp takes no other limit than Codex's
     /// default for a tool, a minute.
     pub(super) fn longest_wait(&self, id: &str) -> Duration {
@@ -274,28 +396,19 @@ impl Daemon {
                 "サブタスクは、1 回に 1 つから {MAX_TASKS} つまで渡してください。"
             ));
         }
-        let at = self.parent_at(me).ok_or("このセッションのフォルダーが分かりません。")?;
-        let giver = Giver {
-            at,
-            agent: self.agent_of(me),
-            access: self.access_of(me).await,
-        };
+        let giver = self.giver(me).await?;
         let unread = self.read_unknown_models().await;
-        let (guide, offered) = (self.guide(), self.offered());
+        self.read_limits_for(&call.tasks).await;
         let starts: Vec<_> = call
             .tasks
             .into_iter()
             .map(|task| {
                 let name = name_of(&task);
-                let picked = pick(&task, &guide, &offered);
                 let number = self.subtasks.begin(&giver.at.session_id, &name);
                 let (d, giver, called) = (self.clone(), giver.clone(), name.clone());
                 // Of its own: it goes on when the call is given up on.
                 let start = tokio::spawn(async move {
-                    let r = match picked {
-                        Ok(p) => d.start_subtask(&giver, &task, &called, p).await,
-                        Err(e) => Err(e),
-                    };
+                    let r = d.start_subtask(&giver, task, called).await;
                     d.subtasks.end(number, r.as_ref().err());
                     r
                 });
@@ -324,13 +437,10 @@ impl Daemon {
     }
 
     /// Starts one subtask, and sends it its instructions. A worktree made for one that does not start is taken away.
-    async fn start_subtask(
-        self: &Arc<Self>,
-        giver: &Giver,
-        task: &Task,
-        name: &str,
-        Pick { offer, effort, fixed }: Pick,
-    ) -> Result<Value, String> {
+    async fn start_subtask(self: &Arc<Self>, giver: &Giver, task: Task, name: String) -> Result<Value, String> {
+        let p = self
+            .pick_now(giver, &task, Path::new(&giver.at.cwd), &mut Vec::new())
+            .await?;
         if task.prompt.trim().is_empty() {
             return Err("prompt が空です。".into());
         }
@@ -346,12 +456,23 @@ impl Daemon {
             }
             Isolation::Worktree => {
                 let _one = self.subtasks.worktrees.lock().await;
-                Some(add_worktree(Path::new(&giver.at.cwd), &folder_name(name)).await?)
+                Some(add_worktree(Path::new(&giver.at.cwd), &folder_name(&name)).await?)
             }
         };
-        let started = self
-            .start_subtask_in(giver, task, name, &offer, effort.as_deref(), made.as_ref())
-            .await;
+        let cwd = made.as_ref().map(|m| m.cwd.to_string_lossy().into_owned());
+        let on = model_of(&p.offer);
+        let given = Given {
+            name: name.clone(),
+            cwd: cwd.unwrap_or_else(|| giver.at.cwd.clone()),
+            branch: made.as_ref().and_then(|m| m.worktree.branch.clone()),
+            base: made.as_ref().map(|m| m.base.clone()),
+            tried: vec![on.clone()],
+            on,
+            rerouted: p.rerouted.clone(),
+            before: Vec::new(),
+            task: task.clone(),
+        };
+        let started = self.start_subtask_in(giver, given, &p).await;
         let (id, warning) = match started {
             Ok(s) => s,
             Err(e) => {
@@ -364,6 +485,13 @@ impl Daemon {
             }
         };
         log!("{} gave the subtask {id} ({name})", giver.at.session_id);
+        let Pick {
+            offer,
+            effort,
+            fixed,
+            rerouted,
+            limit,
+        } = p;
         let mut answer = json!({
             "name": name,
             "status": "started",
@@ -384,6 +512,12 @@ impl Daemon {
         if let Some(a) = &offer.account {
             answer["account"] = json!(a);
         }
+        if !rerouted.is_empty() {
+            answer["rerouted"] = passed(&rerouted);
+        }
+        if let Some(l) = limit {
+            answer["limit"] = json!(reason_of(&l));
+        }
         if let Some(w) = warning {
             answer["warning"] = json!(w);
         }
@@ -394,25 +528,17 @@ impl Daemon {
         Ok(answer)
     }
 
-    /// The session of a subtask, started with its instructions: its id, and what was not as asked.
-    async fn start_subtask_in(
+    /// The session of a subtask, started with its instructions on the model of `p`: its id, and what was not as asked.
+    pub(super) async fn start_subtask_in(
         self: &Arc<Self>,
         giver: &Giver,
-        task: &Task,
-        name: &str,
-        offer: &Offer,
-        effort: Option<&str>,
-        made: Option<&AddedWorktree>,
+        given: Given,
+        p: &Pick,
     ) -> Result<(String, Option<String>), String> {
-        let cwd = made.map_or_else(|| PathBuf::from(&giver.at.cwd), |m| m.cwd.clone());
-        let sub = Subtask {
-            access: giver.access,
-            isolation: task.isolation,
-            foreign: giver.agent != offer.agent,
-            base: made.map(|m| m.base.clone()),
-        };
+        let offer = &p.offer;
+        let sub = giver.keeps(given.task.isolation, offer.agent, given.base.clone());
         if sub.confined()
-            && let Some(why) = self.goes_further(offer.agent, &cwd).await
+            && let Some(why) = self.goes_further(offer.agent, Path::new(&given.cwd)).await
         {
             return Err(format!(
                 "{why}、このセッションの権限より広く動けてしまうので、このエージェントには任せられません。別のエージェントを選んでください。"
@@ -420,15 +546,15 @@ impl Daemon {
         }
         // A session of Claude Code works in a folder that Claude Code trusts already; a worktree is that of a commit of
         // it, and with another agent's session the settings of the folder are not read (Subtask::claude_args).
-        let trust = giver.agent == AgentKind::Claude || made.is_some();
+        let trust = giver.agent == AgentKind::Claude || given.task.isolation == Isolation::Worktree;
         let started = self
             .launch_with_profile(
-                &cwd.to_string_lossy(),
-                Some(name),
+                &given.cwd,
+                Some(&given.name),
                 trust,
                 Some(offer.agent),
                 false,
-                effort,
+                p.effort.as_deref(),
                 // An API connection runs its own.
                 offer.account.is_none().then_some(offer.model.as_str()),
                 Some(&giver.at.session_id),
@@ -446,16 +572,23 @@ impl Daemon {
         let Some(id) = started.session_id.filter(|_| started.ok) else {
             return Err(started.error.unwrap_or_else(|| "起動できませんでした。".into()));
         };
-        let branch = made.and_then(|m| m.worktree.branch.as_deref());
+        let branch = given.branch.clone();
         // Only Claude Code in auto mode is known to commit without asking. The git folder of a worktree is outside of it:
         // Codex's sandbox keeps it read-only, agy's does not show it, and Qwen Code says nothing of it. By the mode it is
         // in: with a model that auto mode does not take, Claude Code starts in its manual one.
         let commits = branch.is_some() && offer.agent == AgentKind::Claude && self.access_of(&id).await == Access::Auto;
+        let prompt = if branch.is_some() && !given.before.is_empty() {
+            format!("{GOING_ON}\n\n{}", given.task.prompt)
+        } else {
+            given.task.prompt.clone()
+        };
+        // Before it can stop at a usage limit.
+        self.keep_given(&id, given);
         let sent = self
             .input_from(
                 &format!("orchestration-{}", random_hex(8)),
                 &id,
-                &message(&task.prompt, branch, commits),
+                &message(&prompt, branch.as_deref(), commits),
                 Switches::default(),
                 Vec::new(),
                 InputFrom::Automation,
@@ -463,6 +596,7 @@ impl Daemon {
             .await;
         if !sent.ok {
             self.remove(&id).await;
+            self.reroutes.forget(&id);
             return Err(format!("指示文を送れませんでした：{}", sent.error.unwrap_or_default()));
         }
         Ok((id, started.warning))

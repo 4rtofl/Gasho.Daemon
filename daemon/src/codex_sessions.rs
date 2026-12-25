@@ -44,6 +44,7 @@ use crate::launch::{error, result};
 use crate::log;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::limits::codex_spent;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
@@ -244,6 +245,8 @@ struct Thread {
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
+    /// The last turn stopped at a usage limit.
+    spent: bool,
     /// How many turns have started: a command for the shell and a compaction start one that their answer does not name.
     turns_started: u64,
     /// The input that started the turn going on.
@@ -1486,6 +1489,11 @@ impl CodexSessions {
         self.lock().threads.get(session_id)?.subtask.clone()
     }
 
+    /// Whether the thread's last turn stopped at a usage limit.
+    pub fn stopped_at_limit(&self, session_id: &str) -> bool {
+        self.lock().threads.get(session_id).is_some_and(|t| t.spent)
+    }
+
     /// How far the thread goes without asking the person, as Codex last told.
     pub fn access(&self, session_id: &str) -> Access {
         self.lock().threads.get(session_id).map_or(Access::Read, |t| t.access)
@@ -2561,6 +2569,7 @@ impl CodexSessions {
                 },
                 "turn/started" => {
                     t.turns_started += 1;
+                    t.spent = false;
                     t.turn_id = params
                         .get("turn")
                         .and_then(|turn| turn.get("id"))
@@ -3518,6 +3527,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         resume_error: None,
         turn_id: None,
         last_turn_ended: None,
+        spent: false,
         turns_started: 0,
         sent_text: None,
         said: None,
@@ -3566,6 +3576,7 @@ fn on_turn_end(t: &mut Thread, turn: &Value) -> Said {
         }
     }
     t.info.last_activity_at = Some(Int(now_ms()));
+    t.spent = codex_spent(turn);
     let appended = t.add_entries(entries_of_turn_end(turn));
     let mut events = Vec::new();
     let mut ended = None;

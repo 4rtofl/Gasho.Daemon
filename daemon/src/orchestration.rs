@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod access;
+pub mod limits;
 pub mod profiles;
 
 /// The control socket's op that calls an orchestration tool.
@@ -46,7 +47,7 @@ pub enum Isolation {
 }
 
 /// A subtask, as orchestration_delegate takes it: for a role, or for an agent (and one of its models).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Task {
     pub prompt: String,
@@ -64,6 +65,15 @@ pub struct Task {
     pub account: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+}
+
+impl Task {
+    /// The role whose candidates it can go to; none when it names the model it is for.
+    pub fn by_role(&self) -> Option<&String> {
+        self.role
+            .as_ref()
+            .filter(|_| self.model.is_none() && self.account.is_none())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -91,14 +101,14 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": ROSTER,
             "title": "任せられるエージェントとモデルを見る",
-            "description": "この working server でいま使えるエージェントとモデルを、特徴・対応する Effort・向く役割とともに返す。役割ごとの候補（先頭から順に使う）と Effort の決め方も返す。役割の effort が recommended なら、effort を渡さない子は、役割の recommended.effort（推奨の段階）で起動する。recommended.hard があれば、難しい作業のときだけ、その段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。effort が段階（high など）なら、利用者が固定したもので、渡した effort より優先する。候補に effort があれば、その候補では役割のものより優先する。ログインしているのにモデルの一覧を読めなかったエージェントがあれば、理由とともに unread に入る。orchestration_delegate の前に呼ぶ。",
+            "description": "この working server でいま使えるエージェントとモデルを、特徴・対応する Effort・向く役割とともに返す。役割ごとの候補（先頭から順に使う）と Effort の決め方も返す。役割の effort が recommended なら、effort を渡さない子は、役割の recommended.effort（推奨の段階）で起動する。recommended.hard があれば、難しい作業のときだけ、その段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。effort が段階（high など）なら、利用者が固定したもので、渡した effort より優先する。候補に effort があれば、その候補では役割のものより優先する。候補に limit があれば、その候補は利用枠が残り少ないか上限に達していて、いまは飛ばされる（limit は理由とリセットの時刻）。ログインしているのにモデルの一覧を読めなかったエージェントがあれば、理由とともに unread に入る。orchestration_delegate の前に呼ぶ。",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         }),
         json!({
             "name": DELEGATE,
             "title": "サブタスクを並列に任せる",
-            "description": format!("サブタスクを 1 つ以上（{MAX_TASKS} つまで）まとめて渡し、それぞれを別のセッションとして並列に起動する。終わりは待たずに、起動できたセッションの ID と、起動できなかったサブタスクの理由を返す。結果は orchestration_collect で受け取る。"),
+            "description": format!("サブタスクを 1 つ以上（{MAX_TASKS} つまで）まとめて渡し、それぞれを別のセッションとして並列に起動する。終わりは待たずに、起動できたセッションの ID と、起動できなかったサブタスクの理由を返す。結果は orchestration_collect で受け取る。役割で任せた作業は、候補の利用枠が残り少ないか上限に達していれば、その候補を飛ばして次の候補で起動し、飛ばした候補と理由を rerouted に入れる。使える候補が無ければ起動せず、いちばん早くリセットされる候補とその時刻を返す。agent と model を渡した作業は、ほかのモデルに替えない（残り少なければ起動して limit に書き、上限に達していれば起動せずにリセットの時刻を返す）。"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -131,7 +141,7 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": COLLECT,
             "title": "任せたサブタスクの結果を受け取る",
-            "description": format!("任せたサブタスクが終わるのを待ち、それぞれの状態（完了・作業中・確認待ち・失敗）と最後の返答を返す。worktree のものには、ブランチと変更の要約（コミット、差分、コミットせずに残した変更）も付く。すべて終わるか、どれかが確認待ちになるか、待つ時間（長くて {MAX_WAIT_SECONDS} 秒）が過ぎると返る。作業中のものが残っていたら、もう一度呼ぶ。"),
+            "description": format!("任せたサブタスクが終わるのを待ち、それぞれの状態（完了・作業中・確認待ち・失敗）と最後の返答を返す。worktree のものには、ブランチと変更の要約（コミット、差分、コミットせずに残した変更）も付く。すべて終わるか、どれかが確認待ちになるか、待つ時間（長くて {MAX_WAIT_SECONDS} 秒）が過ぎると返る。作業中のものが残っていたら、もう一度呼ぶ。役割で任せた作業が途中で利用枠の上限に達すると、次の候補が新しいセッションで続きをする（worktree は同じもの）。そのときは続けているほうだけを返し、替えた理由が rerouted に入る。"),
             "inputSchema": {
                 "type": "object",
                 "properties": {

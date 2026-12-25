@@ -1140,6 +1140,11 @@ impl Daemon {
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
+        // It would go on by itself once its usage limit is reset, beside the session that went on with its work
+        // (daemon/orchestration/reroute.rs).
+        if o.options.subtask.is_some() {
+            more.insert("autoContinueAtUsageLimit".into(), Value::Bool(false));
+        }
         let (status_args, status_env) = status_line_launch(
             &hook_socket,
             self.cfg.hook_secret.as_deref(),
