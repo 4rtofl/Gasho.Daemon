@@ -471,7 +471,19 @@ pub(super) mod tests {
         let names: Vec<&str> = roles.iter().map(|r| r["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["設計・調査", "実装", "UI・フロントエンド", "レビュー・検証", "軽量作業"]
+            [
+                "コード調査",
+                "設計",
+                "設計レビュー",
+                "実装",
+                "コードレビュー",
+                "UI・フロントエンド",
+                "軽量作業"
+            ]
+        );
+        assert_eq!(
+            roles[3]["recommended"],
+            serde_json::json!({ "effort": "medium", "hard": "xhigh" })
         );
         let models = own["models"].as_array().unwrap();
         for r in roles {

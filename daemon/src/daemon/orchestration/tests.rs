@@ -60,7 +60,7 @@ fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
             .collect()
     };
     let own = Guide::default();
-    assert_eq!(models(&own, "設計・調査"), ["gemini-4-carbon", "opus"]);
+    assert_eq!(models(&own, "設計"), ["gemini-4-carbon", "opus"]);
     assert_eq!(models(&own, "実装"), ["opus", "gemini-4-carbon"]);
     assert!(models(&own, "軽量作業").is_empty());
 
@@ -75,7 +75,7 @@ fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
     ] }] }));
     let first = candidates(set.role("実装").unwrap(), &offered);
     assert_eq!(first, [&offered[2], &offered[0]]);
-    assert_eq!(models(&set, "設計・調査"), models(&own, "設計・調査"));
+    assert_eq!(models(&set, "設計"), models(&own, "設計"));
 }
 
 #[test]
@@ -99,7 +99,14 @@ fn the_roster_has_the_offered_models_with_what_they_are_good_at_their_effort_lev
     assert_eq!(models[1]["efforts"], json!(["low", "high"]));
     assert_eq!(
         models[1]["roles"],
-        json!(["設計・調査", "実装", "レビュー・検証", "軽量作業"])
+        json!([
+            "コード調査",
+            "設計",
+            "設計レビュー",
+            "実装",
+            "コードレビュー",
+            "軽量作業"
+        ])
     );
     // A model Gasho knows nothing of: listed, with no guess about it.
     assert_eq!(
@@ -131,7 +138,16 @@ fn the_roster_has_the_offered_models_with_what_they_are_good_at_their_effort_lev
     assert_eq!(ui["candidates"], json!([]));
     // Until the person fixes one, the effort level is the session's to choose.
     let efforts: Vec<&Value> = r["roles"].as_array().unwrap().iter().map(|r| &r["effort"]).collect();
-    assert_eq!(efforts, [&json!("recommended"); 5]);
+    assert_eq!(efforts, [&json!("recommended"); 7]);
+    let levels: Vec<Option<&Value>> = r["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.get("recommended"))
+        .collect();
+    assert_eq!(levels[0], Some(&json!({ "effort": "low" })));
+    assert_eq!(levels[3], Some(&json!({ "effort": "medium", "hard": "xhigh" })));
+    assert_eq!(levels[5..], [None, None]);
 }
 
 // 4rtofl/Gasho.Daemon#507
@@ -156,6 +172,7 @@ fn the_roster_has_what_the_person_changed_and_the_rest_as_gasho_has_it() {
                     { "agent": "codex", "model": "gpt-6.2-sol", "effort": "low" },
                 ] },
                 { "name": "実装", "effort": "xhigh" },
+                { "name": "コード調査", "candidates": [{ "agent": "claude", "model": "haiku" }] },
                 { "name": "翻訳", "effort": "high", "candidates": [
                     { "agent": "antigravity", "model": "gemini-4-carbon" },
                     { "agent": "claude", "model": "opus", "effort": "recommended" },
@@ -178,6 +195,13 @@ fn the_roster_has_what_the_person_changed_and_the_rest_as_gasho_has_it() {
     // Only its effort level was changed: its models are Gasho's.
     assert_eq!(role(&set, "実装")["effort"], "xhigh");
     assert_eq!(role(&set, "実装")["candidates"], role(&own, "実装")["candidates"]);
+    // Only its models were changed: the effort level recommended for the work stays.
+    assert_eq!(
+        role(&set, "コード調査"),
+        json!({ "role": "コード調査", "effort": "recommended", "recommended": { "effort": "low" }, "candidates": [
+            { "agent": "claude", "model": "haiku" },
+        ] })
+    );
     // One of the person's own.
     assert_eq!(
         role(&set, "翻訳"),
@@ -185,7 +209,7 @@ fn the_roster_has_what_the_person_changed_and_the_rest_as_gasho_has_it() {
             { "agent": "claude", "model": "opus", "effort": "recommended" },
         ] })
     );
-    for name in ["設計・調査", "UI・フロントエンド", "レビュー・検証"] {
+    for name in ["設計", "設計レビュー", "コードレビュー", "UI・フロントエンド"] {
         assert_eq!(role(&set, name), role(&own, name));
     }
 
@@ -365,16 +389,13 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
     };
     let e = |s: &str| Some(s.to_string());
     // A role alone: its first candidate that can be used now.
+    assert_eq!(picked(json!({ "role": "UI・フロントエンド" })), ("opus".into(), None));
     assert_eq!(
-        picked(json!({ "role": "設計・調査" })),
-        ("gemini-4-carbon".into(), None)
-    );
-    assert_eq!(
-        picked(json!({ "role": "設計・調査", "agent": "claude", "effort": "high" })),
-        ("opus".into(), e("high"))
+        picked(json!({ "role": "UI・フロントエンド", "agent": "antigravity", "effort": "high" })),
+        ("gemini-4-carbon".into(), e("high"))
     );
     // An agent and a model: that one, whatever the role says of it.
-    let haiku = json!({ "agent": "claude", "model": "haiku", "role": "設計・調査", "effort": "max" });
+    let haiku = json!({ "agent": "claude", "model": "haiku", "role": "設計", "effort": "max" });
     // It has no effort levels: none is set.
     assert_eq!(picked(haiku), ("haiku".into(), None));
     // The nearest level below the one asked for, else the lowest.
@@ -427,12 +448,62 @@ fn without_an_effort_level_asked_for_or_fixed_a_model_is_given_the_one_known_as_
     let guide = guide(json!({ "roles": [{ "name": "実装", "effort": "high" }] }));
     for (args, effort) in [
         (json!({ "agent": "claude", "model": "opus" }), "medium"),
-        (json!({ "role": "設計・調査" }), "medium"),
-        (json!({ "role": "設計・調査", "effort": "low" }), "low"),
+        (json!({ "role": "UI・フロントエンド" }), "medium"),
+        (json!({ "role": "UI・フロントエンド", "effort": "low" }), "low"),
+        // The one recommended for the work goes before it.
+        (json!({ "role": "コード調査" }), "low"),
         (json!({ "role": "実装" }), "high"),
     ] {
         let p = pick(&task(args.clone()), &guide, &offered).unwrap();
         assert_eq!(p.effort.as_deref(), Some(effort), "{args}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn a_subtask_starts_at_the_effort_level_recommended_for_its_role_unless_another_is_asked_for_or_fixed() {
+    let all = ["low", "medium", "high", "xhigh", "max"];
+    let offered = [
+        offer(AgentKind::Claude, "opus", &all),
+        offer(AgentKind::Codex, "gpt-6.3-astra", &all),
+        offer(AgentKind::Codex, "gpt-6.2-sol", &["low", "high"]),
+        offer(
+            AgentKind::Antigravity,
+            "gemini-4-neon",
+            &["low", "medium", "high", "xhigh"],
+        ),
+    ];
+    let own = Guide::default();
+    // Its models alone changed, its level fixed, and a role of the person's own.
+    let set = guide(json!({ "roles": [
+        { "name": "実装", "candidates": [{ "agent": "codex", "model": "gpt-6.2-sol" }] },
+        { "name": "設計", "effort": "low" },
+        { "name": "翻訳", "candidates": [{ "agent": "claude", "model": "opus" }] },
+    ] }));
+    for (guide, more, model, effort) in [
+        (&own, json!({ "role": "コード調査" }), "opus", Some("low")),
+        (&own, json!({ "role": "設計" }), "gemini-4-neon", Some("high")),
+        (&own, json!({ "role": "設計レビュー" }), "gpt-6.3-astra", Some("medium")),
+        (&own, json!({ "role": "実装" }), "opus", Some("medium")),
+        (
+            &own,
+            json!({ "role": "コードレビュー" }),
+            "gpt-6.3-astra",
+            Some("medium"),
+        ),
+        (
+            &own,
+            json!({ "role": "実装", "effort": "xhigh" }),
+            "opus",
+            Some("xhigh"),
+        ),
+        // The nearest its model has.
+        (&set, json!({ "role": "実装" }), "gpt-6.2-sol", Some("low")),
+        (&set, json!({ "role": "設計" }), "gemini-4-neon", Some("low")),
+        (&set, json!({ "role": "翻訳" }), "opus", None),
+    ] {
+        let p = pick(&task(more.clone()), guide, &offered).unwrap_or_else(|e| panic!("{more}: {e}"));
+        assert_eq!((p.offer.model.as_str(), p.effort.as_deref()), (model, effort), "{more}");
     }
 }
 
@@ -443,10 +514,10 @@ fn a_role_without_candidates_is_told_as_one_that_no_model_can_be_used_for_and_th
     let guide = guide(json!({ "roles": [
         { "name": "翻訳", "effort": "high" },
         { "name": "要約", "candidates": [] },
-        { "name": "レビュー・検証", "candidates": [] },
+        { "name": "設計レビュー", "candidates": [] },
     ] }));
     let r = roster(&guide, &offered);
-    for name in ["翻訳", "要約", "レビュー・検証"] {
+    for name in ["翻訳", "要約", "設計レビュー"] {
         let role = r["roles"].as_array().unwrap().iter().find(|r| r["role"] == name);
         assert_eq!(role.unwrap()["candidates"], json!([]), "{name}");
         let e = pick(&task(json!({ "role": name })), &guide, &offered).unwrap_err();
@@ -472,7 +543,7 @@ fn an_effort_level_the_person_fixed_goes_before_the_one_asked_for_and_recommende
     ];
     let guide = guide(json!({ "roles": [
         { "name": "実装", "effort": "xhigh" },
-        { "name": "レビュー・検証", "effort": "high", "candidates": [
+        { "name": "コードレビュー", "effort": "high", "candidates": [
             { "agent": "claude", "model": "opus", "effort": "recommended" },
             { "agent": "codex", "model": "gpt-6.2-sol", "effort": "max" },
             { "agent": "antigravity", "model": "gemini-4-carbon" },
@@ -505,15 +576,15 @@ fn an_effort_level_the_person_fixed_goes_before_the_one_asked_for_and_recommende
             None,
         ),
         // The candidate's goes before the role's, "recommended" too.
-        (json!({ "role": "レビュー・検証", "effort": "low" }), Some("low"), None),
-        (json!({ "role": "レビュー・検証" }), None, None),
+        (json!({ "role": "コードレビュー", "effort": "low" }), Some("low"), None),
+        (json!({ "role": "コードレビュー" }), Some("medium"), None),
         (
-            json!({ "role": "レビュー・検証", "agent": "codex", "effort": "low" }),
+            json!({ "role": "コードレビュー", "agent": "codex", "effort": "low" }),
             Some("high"),
             Some("max"),
         ),
         (
-            json!({ "role": "レビュー・検証", "agent": "antigravity", "effort": "low" }),
+            json!({ "role": "コードレビュー", "agent": "antigravity", "effort": "low" }),
             Some("high"),
             Some("high"),
         ),
@@ -558,7 +629,7 @@ async fn the_roster_goes_by_the_settings_sent_last_until_the_gasho_server_connec
     };
     // None sent yet.
     let own = roles().await;
-    assert_eq!(own.len(), 5);
+    assert_eq!(own.len(), 7);
     let more = json!({ "roles": [{ "name": "翻訳", "candidates": [{ "agent": "claude", "model": "opus" }] }] });
     set(more.clone());
     assert_eq!(roles().await, [own.clone(), vec!["翻訳".to_string()]].concat());

@@ -27,7 +27,34 @@ fn every_candidate_of_a_role_has_a_note_and_is_there_once() {
     // A model whose makers say nothing of it that Gasho knows has none, and Qwen Code's are the person's own.
     assert!(guide.profile(AgentKind::Claude, None, "claude-mythos-5-2").is_none());
     assert!(guide.profile(AgentKind::Qwen, None, "qwen4-coder").is_none());
-    assert!(guide.role("設計・調査").is_some() && guide.role("設計").is_none());
+    assert!(guide.role("設計").is_some() && guide.role("調査").is_none());
+}
+
+// 4rtofl/Gasho.Daemon#507: as the person chose them (4rtofl/Gasho.Epic#1736).
+#[test]
+fn the_roles_have_their_first_models_and_recommended_effort_levels_in_the_order_of_the_work() {
+    let own = serde_json::to_value(defaults()).unwrap();
+    let roles: Vec<_> = own["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let first = &r["candidates"][0];
+            json!([r["name"], first["agent"], first["model"], r.get("recommended")])
+        })
+        .collect();
+    assert_eq!(
+        json!(roles),
+        json!([
+            ["コード調査", "claude", "opus", { "effort": "low" }],
+            ["設計", "antigravity", "gemini-4-neon", { "effort": "high" }],
+            ["設計レビュー", "codex", "gpt-6.3-astra", { "effort": "medium" }],
+            ["実装", "claude", "opus", { "effort": "medium", "hard": "xhigh" }],
+            ["コードレビュー", "codex", "gpt-6.3-astra", { "effort": "medium" }],
+            ["UI・フロントエンド", "codex", "gpt-6.3-astra", null],
+            ["軽量作業", "claude", "haiku", null],
+        ])
+    );
 }
 
 // 4rtofl/Gasho.Daemon#507: the settings are the same for every working server, whatever version each runs.
@@ -73,7 +100,7 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     let wait = &tools[2]["inputSchema"]["properties"]["waitSeconds"];
     assert_eq!(wait["maximum"], json!(MAX_WAIT_SECONDS));
 
-    let whole = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "name": "調査", "role": "設計・調査",
+    let whole = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "name": "調査", "role": "設計",
         "agent": "codex", "model": "gpt-6.3-astra", "account": "a", "effort": "high" }] });
     let mut said: Vec<&String> = whole["tasks"][0].as_object().unwrap().keys().collect();
     let mut schema: Vec<&String> = tasks["items"]["properties"].as_object().unwrap().keys().collect();
@@ -104,5 +131,13 @@ fn a_session_is_told_when_the_effort_level_is_its_own_to_choose() {
     for said in [&tools[0]["description"], &effort["description"], &json!(RULE_TEXT)] {
         let said = said.as_str().unwrap();
         assert!(said.contains("recommended") && said.contains("固定"), "{said}");
+        assert!(said.contains("hard"), "{said}");
     }
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn a_session_is_told_the_roles_in_the_order_of_the_work_that_ends_in_code() {
+    let flow: Vec<String> = defaults().roles.into_iter().take(5).map(|r| r.name).collect();
+    assert!(RULE_TEXT.contains(&flow.join(" → ")), "{RULE_TEXT}");
 }
