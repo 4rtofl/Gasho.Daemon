@@ -931,9 +931,12 @@ mod tests {
                 "{encoding}, not picked"
             );
         }
-        // Cut within a character, too.
-        for encoding in ["Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE"] {
-            let logged = log.repeat(100);
+        // Cut within a character, too, a short one and a long one.
+        for (encoding, times) in ["Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE"]
+            .into_iter()
+            .flat_map(|encoding| [(encoding, 1), (encoding, 100)])
+        {
+            let logged = log.repeat(times);
             let mut cut = encoded(&format!("{logged}警"), encoding);
             cut.pop();
             let tmp = folder(&[("a.log", &cut)]);
@@ -941,7 +944,7 @@ mod tests {
             assert_eq!(
                 f.text.as_deref().map(|text| text.trim_start_matches('\u{feff}')),
                 Some(format!("{logged}\u{fffd}").as_str()),
-                "{encoding}"
+                "{encoding}, {times} times"
             );
         }
         // A binary file without a NUL has them among bytes that are not in the encoding.
@@ -955,8 +958,14 @@ mod tests {
     // Such a text can be right in Shift_JIS as well, in which it is garbage.
     #[tokio::test]
     async fn a_utf_8_text_cut_within_a_character_is_not_told_to_be_in_another_encoding() {
-        let log = "2024/01/02 10:00 起動しました\n".repeat(30);
-        for (before, after) in [(&b""[..], &b"\xe8\xb5"[..]), (b"\xb7", b"")] {
+        let cuts: [(&str, &[u8], &[u8]); 4] = [
+            ("2024/01/02 10:00 起動しました\n", b"", b"\xe8\xb5"),
+            ("2024/01/02 10:00 起動しました\n", b"\xb7", b""),
+            ("temp 25°C ± 1\n", b"", b"\xc2"),
+            ("temp 25°C ± 1\n", b"\xb0", b""),
+        ];
+        for (line, before, after) in cuts {
+            let log = line.repeat(30);
             let cut = [before, log.as_bytes(), after].concat();
             let tmp = folder(&[("a.log", &cut)]);
             let f = read_file_at(tmp.path(), "a.log", Some("auto")).await.unwrap();
