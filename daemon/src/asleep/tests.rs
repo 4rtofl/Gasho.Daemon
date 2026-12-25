@@ -69,6 +69,8 @@ struct Term {
     transcript: Option<std::path::PathBuf>,
     viewers: i64,
     footer: String,
+    /// The footer once a Claude Code was started; the same when none.
+    footer_started: Option<String>,
     killed: Vec<String>,
     started: Vec<TerminalStart>,
     fail_start: bool,
@@ -157,7 +159,8 @@ impl SessionTerminal for FakeTerm {
             if t.fast {
                 "  ↯ ? for shortcuts".into()
             } else {
-                t.footer.clone()
+                let started = t.footer_started.clone().filter(|_| !t.started.is_empty());
+                started.unwrap_or_else(|| t.footer.clone())
             },
             String::new(),
         ]
@@ -1004,6 +1007,51 @@ fn a_subtask_of_claude_code_starts_in_the_mode_of_the_session_that_gives_it_and_
         let m = s.d.managed().get(FORK).unwrap().clone();
         assert_eq!(m.launched_by.unwrap().session_id, SID);
         assert_eq!(m.subtask.unwrap().isolation, Isolation::Read);
+    });
+}
+
+// A commit is asked for only where the person is not asked about it: the subtasks would all stop at their ends.
+#[test]
+fn a_subtask_of_claude_code_is_told_to_commit_only_while_it_is_in_auto_mode() {
+    const AUTO: &str = "  ⏵⏵ auto mode on (shift+tab to cycle)";
+    const EDITS: &str = "  ⏵⏵ accept edits on (shift+tab to cycle)";
+    const MANUAL: &str = "  ⏸ manual mode on · ? for shortcuts";
+    rt().block_on(async {
+        for (giver, own, says) in [
+            (AUTO, AUTO, "終わったらコミットしてください"),
+            (EDITS, EDITS, "コミットはしないでください"),
+            // Claude Code starts in its manual mode with a model that auto mode does not take.
+            (AUTO, MANUAL, "コミットはしないでください"),
+        ] {
+            let s = setup().await;
+            let git = |args: &[&str]| {
+                let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+                let ok = Command::new("git").args(who).args(args).current_dir(&s.folder).status();
+                assert!(ok.unwrap().success(), "{args:?}");
+            };
+            git(&["init", "--quiet", "--initial-branch=main"]);
+            git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            s.d.accounts.set_catalog_for_tests(
+                crate::accounts::HOME,
+                Some(crate::model_catalog::tests::catalog_2_1_353()),
+            );
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            s.term.t().footer = giver.into();
+            s.term.t().footer_started = Some(own.into());
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "直す", "isolation": "worktree", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+            ] } });
+            let r = s.d.on_control(call).await;
+            let entered = s.term.entered();
+            assert!(entered.len() == 1 && entered[0].contains(says), "{own}: {r} {entered:?}");
+        }
     });
 }
 
