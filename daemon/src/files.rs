@@ -622,7 +622,8 @@ mod tests {
         }
     }
 
-    // A screen that does not know `otherImage` goes on saying that the file is not text: Chromium draws neither.
+    // A screen that does not know `otherImage` goes on saying what it said of the file, that it is not text, or is too
+    // large for one: Chromium draws neither.
     #[tokio::test]
     async fn a_tiff_or_a_heic_is_sent_apart_from_the_images_every_screen_draws() {
         let tmp = tempfile::tempdir().unwrap();
@@ -645,8 +646,14 @@ mod tests {
         for (name, size) in [("most.tiff", MAX_IMAGE_BYTES), ("more.tiff", MAX_IMAGE_BYTES + 1)] {
             std::fs::write(tmp.path().join(name), vec![0; size]).unwrap();
         }
+        std::fs::write(tmp.path().join("text.tiff"), "text").unwrap();
+        let f = read_file_at(tmp.path(), "text.tiff").await.unwrap();
+        assert_eq!((f.other_image.is_some(), f.text.as_deref()), (true, Some("text")));
         let f = read_file_at(tmp.path(), "most.tiff").await.unwrap();
-        assert_eq!((f.other_image.is_some(), f.too_large), (true, None));
+        assert_eq!(
+            (f.other_image.is_some(), f.binary, f.too_large),
+            (true, None, Some(true))
+        );
         let f = read_file_at(tmp.path(), "more.tiff").await.unwrap();
         assert_eq!((f.other_image, f.binary, f.too_large), (None, None, Some(true)));
     }
