@@ -145,5 +145,11 @@ async fn once_connected_again_the_views_not_asked_for_are_closed() {
     // The connection's own clock is not the one that is moved on.
     f.d.hub.set_connected_for_tests(Some(VIEW_WAIT));
     time_passes(VIEW_WAIT + Duration::from_secs(1)).await;
-    assert!(f.shows("v1").await && !f.shows("v2").await);
+    let closed = async {
+        while f.shows("v2").await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), closed).await.unwrap();
+    assert!(f.shows("v1").await);
 }

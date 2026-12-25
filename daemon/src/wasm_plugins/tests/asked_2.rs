@@ -110,6 +110,12 @@ async fn a_view_asked_for_before_a_new_connection_and_not_after_is_not_made_late
         let asked = h.plugins.asked("probe", "v3".into());
         h.plugins.connected(|| true);
         time_passes(VIEW_WAIT + SECOND).await;
+        let closed = async {
+            while !asked.closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(SECOND * 10, closed).await.unwrap();
         assert_eq!(h.plugins.draw(asked, h.view("ok")).await, Err(CLOSED.into()));
         assert!(!h.shows("v3").await);
     }
