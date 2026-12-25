@@ -42,14 +42,12 @@ impl Said {
 impl Rig {
     /// Every name under .test is this machine.
     async fn named() -> Option<Rig> {
-        use std::os::unix::fs::PermissionsExt;
         let rig = Rig::new().await?;
         let chromium = program()?;
         let file = rig.dir.path().join("chromium.sh");
         let rules = "--host-resolver-rules=MAP *.test 127.0.0.1";
         let text = format!("#!/bin/sh\nexec '{}' '{rules}' \"$@\"\n", chromium.display());
-        std::fs::write(&file, text).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&file, &text);
         *rig.find.lock().unwrap() = Some(file);
         Some(rig)
     }

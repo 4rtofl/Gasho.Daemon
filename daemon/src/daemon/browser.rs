@@ -229,6 +229,16 @@ mod tests {
         }
         let asked = asked.expect("nothing was asked");
         assert_eq!(asked.browser.unwrap().site, "https://docs.invalid");
+        // Only the person answers it: neither an automation nor `gasho-daemon session answer` has it as Claude's
+        // question (4rtofl/Gasho.Epic#1251).
+        d.state
+            .lock()
+            .unwrap()
+            .tracked
+            .insert("with".into(), crate::daemon::new_session_for_tests("with", "/work"));
+        assert!(d.question_of("with").is_none());
+        let from_cli = json!({ "op": "session.answer", "sessionId": "with", "id": asked.id, "answers": ["許可"] });
+        assert_eq!(d.on_control(from_cli).await["ok"], false);
         let answer = |id: &str| {
             json!({ "type": "permission.answer", "requestId": format!("r-{id}"), "sessionId": "with",
                 "permissionId": id, "decision": "deny", "message": "見ないで" })
