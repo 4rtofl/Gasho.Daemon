@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gasho_protocol::{AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
+use gasho_protocol::{
+    AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptEntry, TranscriptTurn,
+};
 use indexmap::IndexMap;
 use serde_json::Value;
 
