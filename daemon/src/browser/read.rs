@@ -502,7 +502,10 @@ impl Doc {
     pub async fn bar(&self, barred: &mut Barred) -> Result<bool, String> {
         const BAR: &str = "function () { const bars = !this.inert; if (bars) this.inert = true; return bars; }";
         let frames = self.frames().await?;
-        for f in frames.iter().filter(|f| !f.open && !barred.seen.contains(&f.id)) {
+        for f in &frames {
+            if f.open || barred.seen.contains(&f.id) {
+                continue;
+            }
             let Some(owner) = f.owner else { return Ok(false) };
             // Not of GROUP, which is let go of with the call: these are, once the frames are as they were.
             let params = json!({ "backendNodeId": owner });

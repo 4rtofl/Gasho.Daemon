@@ -26,20 +26,40 @@
           "signature_hash": "3b7e785adbe56482f3564a8a3e46749c5a5c81b1867480d8ddc752d71d1b2d25",
           "body_hash": "e96e9838f4a136d71008f93a94299429607247d506f9f3af0b9d8c458020cb96"
         },
+        "daemon::src::browser::read::tests::a_frame_whose_page_is_not_told_is_covered_unless_it_is_known_to_be_anothers": {
+          "file": "daemon/src/browser/read/tests.rs",
+          "signature_hash": "a19af9ef947f07b479ef3bbb576f8d60571d25f31048e84e2785d698579b41eb",
+          "body_hash": "f0fd1791cbd1a33ffe17fe56f40545cb91420730d1a406cda77fa4ef9178adae"
+        },
         "daemon::src::browser::tests::agent::a_frame_of_another_site_is_not_read_and_is_covered_and_not_pressed": {
           "file": "daemon/src/browser/tests/agent.rs",
           "signature_hash": "b14ebb0d7790836467dfc74ce515def72e67ed608c40743af25348f31ab39bff",
-          "body_hash": "a4b701c69931eaf42314ddbe5bb22edde6329555d53304b90f1a678c06b471bb"
+          "body_hash": "e9505e2fb261a42aa5384093b4293d653cff094e9b3db72924b02fdd92ccbae8"
         },
         "daemon::src::browser::tests::agent::a_page_takes_the_agent_to_another_site_only_once_the_person_allows_it": {
           "file": "daemon/src/browser/tests/agent.rs",
           "signature_hash": "a4abb867a52debbb5a8a059f9492aae3eedddb84a6997b14d9754b85403823f3",
           "body_hash": "12550deced8376227a973a72a209af2f8fc4a3196d875ede8da0fdfb3df8fae2"
         },
+        "daemon::src::browser::tests::agent::a_window_that_a_button_or_a_key_opens_beside_the_page_waits_for_the_person_too": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "61c9edff2d2398a98302f6a768a738fd144946ef6ea916982ef51a1b94eb7295",
+          "body_hash": "20a37c56e660520c2ff68245175a350001499e07e8dcd0ca88f1753362da9f7d"
+        },
         "daemon::src::browser::tests::agent::another_site_is_opened_only_once_the_person_allows_it": {
           "file": "daemon/src/browser/tests/agent.rs",
           "signature_hash": "702ef5e81158d6ab5294213abd561574d970c774742b1d3c5ed69aba78a6bbec",
           "body_hash": "aab1f97f875d58b96d356c1d8ceda0cf100bb68284bfc4830f1bad0a82ba7950"
+        },
+        "daemon::src::browser::tests::agent::typing_ends_once_a_frame_of_another_site_has_the_focus": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "ec27592173892fb7ded448b2668f8f294670f60ce39b50eb728375c6847d7987",
+          "body_hash": "119a8dc7ade481a24ee675397408decce509624c037c6372dac7b718b3f7946c"
+        },
+        "daemon::src::browser::tests::agent::what_is_typed_stays_in_the_page_though_it_gives_a_frame_of_another_site_the_focus": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "017e31adc7c854a06b3fdc27f5848b5c8f2c09fe029f5c8bb41e5e614cf6cdb2",
+          "body_hash": "67d983bf1a935adc9fb16af37e387218944a3e453a25d38aea4fe5a3ca5ce3b6"
         }
       }
     },
