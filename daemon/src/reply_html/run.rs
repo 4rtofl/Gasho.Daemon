@@ -374,6 +374,8 @@ pub struct Run {
     epoch: u64,
     /// Chromium's data folder: made for each start, and gone with it.
     data: Option<PathBuf>,
+    /// The end of the ones before, and of their data.
+    ending: Option<tokio::task::JoinHandle<()>>,
     starting: bool,
     chromium: Option<Chromium>,
     events: Option<mpsc::UnboundedReceiver<Event>>,
@@ -400,6 +402,7 @@ impl Run {
             rx,
             epoch: 0,
             data: None,
+            ending: None,
             starting: false,
             chromium: None,
             events: None,
@@ -426,7 +429,8 @@ impl Run {
                         if over {
                             self.close_all(Reason::NoSession, NO_SESSION);
                         }
-                        if let Some(ending) = self.stop() {
+                        self.stop();
+                        if let Some(ending) = self.ending.take() {
                             let _ = ending.await;
                         }
                         let _ = done.send(());
@@ -562,7 +566,7 @@ impl Run {
     }
 
     /// Lets go of Chromium, or of its start. What runs ends beside, and its data goes with it.
-    fn stop(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+    fn stop(&mut self) {
         self.epoch += 1;
         self.starting = false;
         self.events = None;
@@ -576,16 +580,21 @@ impl Run {
             }
         }
         let (chromium, data) = (self.chromium.take(), self.data.take());
-        (chromium.is_some() || data.is_some()).then(|| {
-            tokio::spawn(async move {
-                if let Some(c) = chromium {
-                    c.end().await;
-                }
-                if let Some(d) = data {
-                    remove(&d).await;
-                }
-            })
-        })
+        if chromium.is_none() && data.is_none() {
+            return;
+        }
+        let before = self.ending.take();
+        self.ending = Some(tokio::spawn(async move {
+            if let Some(c) = chromium {
+                c.end().await;
+            }
+            if let Some(d) = data {
+                remove(&d).await;
+            }
+            if let Some(b) = before {
+                let _ = b.await;
+            }
+        }));
     }
 
     /// Chromium ended by itself.
@@ -732,8 +741,12 @@ impl Run {
         if self.views.values().any(|v| v.pages.iter().any(waits)) {
             return;
         }
-        for target in std::mem::take(&mut self.unclaimed).into_keys() {
+        for (target, session) in std::mem::take(&mut self.unclaimed) {
             self.close_target(&target);
+            // It waits to be told to run, and the page that opened it with it. Told so after the end, nothing of it runs.
+            if let Some(cdp) = self.cdp() {
+                cdp.tell(Some(&session), "Runtime.runIfWaitingForDebugger", json!({}));
+            }
         }
     }
 
@@ -972,7 +985,8 @@ impl Run {
             return;
         };
         (p.making, p.made, p.raw, p.height, p.focus) = (None, None, None, None, Value::Null);
-        p.loading = true;
+        // It is read anew once it is looked at, unless it is told why it is not shown.
+        p.loading = p.error.is_none();
         p.frames.clear();
         let (live, list) = (p.live.take(), p.list.take());
         if let Some(l) = list {
@@ -1427,6 +1441,10 @@ impl Run {
                 if !l.went || (f["url"] == "about:blank" && p.strays == 0 && p.loading && !failed) {
                     return;
                 }
+                if !self.ctx.wall.chromium {
+                    // (Without the wall, in the tests, it goes on there, to show what the wall keeps from it.)
+                    return;
+                }
                 // It went where nothing is asked for (a blob: of its own): it is read again.
                 p.strays += 1;
                 if p.strays >= STRAYS || failed {
@@ -1657,7 +1675,7 @@ impl Run {
         self.let_go(view, n);
         let Some(v) = self.views.get_mut(view) else { return };
         let p = &mut v.pages[n];
-        (p.error, p.strays, p.blocked_due) = (None, 0, None);
+        (p.error, p.loading, p.strays, p.blocked_due) = (None, true, 0, None);
         let had = std::mem::take(&mut p.blocked).count() > 0;
         v.again = true;
         if had {

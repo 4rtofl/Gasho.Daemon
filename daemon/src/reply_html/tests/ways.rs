@@ -76,7 +76,7 @@ pub const WAYS: &[Way] = &[
         files: &[], reaches: true, told: Some(Connect) },
     Way { name: "wstream", html: "<script>new WebSocketStream('wss://{H}/w')</script>",
         files: &[], reaches: false, told: None },
-    Way { name: "keepalive", html: "<script>addEventListener('pagehide',()=>{fetch('http://{H}/k',{keepalive:true,mode:'no-cors'});navigator.sendBeacon('http://{H}/b')})</script>",
+    Way { name: "keepalive", html: "<script>addEventListener('pagehide',()=>{fetch('http://{H}/k',{keepalive:true,mode:'no-cors'});navigator.sendBeacon('http://{H}/b')});setTimeout(()=>{location.href='about:blank'},300)</script>",
         files: &[], reaches: true, told: None },
     Way { name: "fetchlater", html: "<script>fetchLater('https://{H}/l')</script>",
         files: &[], reaches: false, told: None },
