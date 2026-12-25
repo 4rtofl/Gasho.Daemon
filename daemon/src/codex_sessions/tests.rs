@@ -3779,7 +3779,7 @@ async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_withou
         .sessions
         .launch("/work", None, None, None, None, None, false, &options, None)
         .await;
-    assert!(r.unwrap_err().contains("no config"));
+    assert!(r.err().unwrap().contains("no config"));
     assert!(t.server.called("thread/start").is_empty());
 }
 

@@ -188,7 +188,7 @@ pub struct State {
     repos: Cache<Option<Vec<SessionRepo>>>,
     worktrees: Cache<Option<SessionWorktree>>,
     pub can_launch: bool,
-    claude: Option<ClaudeInfo>,
+    pub(crate) claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     antigravity: Option<AgentInfo>,
     qwen: Option<AgentInfo>,
