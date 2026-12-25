@@ -532,6 +532,9 @@ async fn a_file_in_the_sessions_folder_is_read_part_by_part() {
         .collect();
     std::fs::write(work.join("out/資料 1.zip"), &zip).unwrap();
     std::os::unix::fs::symlink("out", work.join("latest")).unwrap();
+    // An image kept by another name, as some tools keep the files of a folder.
+    std::fs::write(work.join("out/3f2a"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::os::unix::fs::symlink("3f2a", work.join("out/logo.png")).unwrap();
     // A session started in a folder by a link to it, as one in /tmp is on macOS.
     std::os::unix::fs::symlink(&work, dir.join("linked")).unwrap();
     for cwd in ["work", "linked"] {
@@ -548,7 +551,49 @@ async fn a_file_in_the_sessions_folder_is_read_part_by_part() {
             assert_eq!(m["media"]["offset"], json!(crate::media::MAX_MEDIA_PART), "{path}");
             assert!(m["media"]["mtime"].as_i64().unwrap() > 0, "{path}");
         }
+        let (mime, _) = whole_of(&d, &mut sent, &format!("{cwd}/out/logo.png")).await;
+        assert_eq!(mime, "image/png", "by the name asked for");
     }
+}
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test(start_paused = true)]
+async fn a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (work, attachments) = (dir.join("work"), dir.join("attachments").join("s1"));
+    for folder in [&work, &attachments] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("a.zip"), b"PK").unwrap();
+    }
+    let work_s = work.to_string_lossy().into_owned();
+    // No refresh runs.
+    let (d, mut sent) = daemon(dir);
+    d.managed()
+        .add(crate::managed::ManagedSession::new("s1", "t1", 0, &work_s, "s1"));
+    d.codex.wait_for_tests("thread-1", &work_s, "一つ目");
+    let ask = |session: &str, path: &Path| {
+        d.on_hub_message(HubToDaemon::MediaGet {
+            request_id: "r".into(),
+            session_id: session.into(),
+            path: path.to_string_lossy().into_owned(),
+            offset: Int(0),
+            length: Int(2),
+        });
+        tokio::time::Instant::now()
+    };
+    // What the user attached, and a file in the folder of a session of Codex, which is known without a refresh.
+    for (session, folder) in [("s1", &attachments), ("thread-1", &work)] {
+        let at = ask(session, &folder.join("a.zip"));
+        let m = first_of(&mut sent, &["media"]).await.remove("media").unwrap();
+        assert_eq!(m["media"]["size"], json!(2), "{session}: {m}");
+        assert!(at.elapsed() < FIRST_REFRESH_WAIT, "{session}");
+    }
+    let at = ask("s2", &work.join("a.zip"));
+    let m = first_of(&mut sent, &["media"]).await.remove("media").unwrap();
+    assert_eq!(m["notFound"], json!(true), "{m}");
+    // The Gasho server waits 15 s for an answer.
+    assert!((FIRST_REFRESH_WAIT..Duration::from_secs(15)).contains(&at.elapsed()));
 }
 
 // 4rtofl/Gasho.Epic#1260

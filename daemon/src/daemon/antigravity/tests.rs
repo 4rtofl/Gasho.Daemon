@@ -700,6 +700,36 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
     );
 }
 
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test]
+async fn a_file_attached_in_a_session_of_antigravity_is_read() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "antigravity" }))
+        .await;
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    let attached = f.tmp.path().join("attachments").join(&id);
+    std::fs::create_dir_all(&attached).unwrap();
+    let file = attached.join("20261208T090000-1-a.zip");
+    std::fs::write(&file, b"PK").unwrap();
+    d.on_hub_message(HubToDaemon::MediaGet {
+        request_id: "r".into(),
+        session_id: id,
+        path: file.to_string_lossy().into_owned(),
+        offset: gasho_protocol::Int(0),
+        length: gasho_protocol::Int(2),
+    });
+    let mut seen = Vec::new();
+    until(|| {
+        sent_now(&mut sent, &mut seen);
+        seen.iter().any(|m| m["type"] == "media")
+    })
+    .await;
+    let read = seen.iter().find(|m| m["type"] == "media").unwrap();
+    assert_eq!(read["media"]["data"], json!("UEs="), "{read}");
+}
+
 // ---- accounts (4rtofl/Gasho.Daemon#231) ----
 
 const AGY_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
