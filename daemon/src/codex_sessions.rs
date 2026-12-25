@@ -35,6 +35,7 @@ use crate::codex_map::{
     CodexModel, CodexRequest, InputKind, ToolCall, agents_of, entries_of_item, entries_of_turn_end, error_message,
     event_summary, input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input,
     skill_path, skills_of, slash_name, stringify_pretty, text_of, tool_failed, tool_of, transcript_of, user_input,
+    whole_text,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -2999,6 +3000,11 @@ impl CodexSessions {
         if turns.is_empty() {
             return Ok(Vec::new());
         }
+        Ok(transcript_of(&turns, &self.items(rpc, id).await?))
+    }
+
+    /// The items of a thread, each with its turn, page by page.
+    async fn items(&self, rpc: &Arc<CodexRpc>, id: &str) -> Result<Vec<(String, Value)>, RpcError> {
         let mut items: Vec<(String, Value)> = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -3015,7 +3021,26 @@ impl CodexSessions {
                 break;
             }
         }
-        Ok(transcript_of(&turns, &items))
+        Ok(items)
+    }
+
+    /// The whole texts of the messages `ids` (their entries' uuids) of a thread, read again: its conversation has those
+    /// longer than a screen shows cut (codex_map::was_cut).
+    pub async fn whole_texts(
+        self: &Arc<Self>,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<HashMap<String, String>, String> {
+        let account = self.lock().threads.get(session_id).map(|t| t.account.clone());
+        let rpc = self.ensure(&account.ok_or("session not found")?).await?;
+        let items = self.items(&rpc, session_id).await.map_err(|e| e.to_string())?;
+        Ok(items
+            .iter()
+            .filter_map(|(_, item)| {
+                let id = item.get("id")?.as_str().filter(|id| ids.iter().any(|i| i == id))?;
+                Some((id.to_string(), whole_text(item)?))
+            })
+            .collect())
     }
 
     /// After a reconnection: what the conversation gained while the connection was gone reaches the browsers.

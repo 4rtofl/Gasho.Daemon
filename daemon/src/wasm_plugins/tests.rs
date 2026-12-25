@@ -28,15 +28,24 @@ use crate::plugin_host::testing::fake_gh;
 
 /// The tests' component; none (and a note) where it was not built.
 fn probe() -> Option<Vec<u8>> {
-    match std::env::var("GASHO_WASM_PROBE") {
+    built("GASHO_WASM_PROBE")
+}
+
+/// The same built against plugin API 2.0's WIT, as the plugins released for it are.
+fn probe_2_0() -> Option<Vec<u8>> {
+    built("GASHO_WASM_PROBE_2_0")
+}
+
+fn built(var: &str) -> Option<Vec<u8>> {
+    match std::env::var(var) {
         Ok(p) => Some(std::fs::read(&p).unwrap_or_else(|e| panic!("{p}: {e}"))),
         Err(_) => {
             assert!(
                 std::env::var_os("CI").is_none(),
-                "CI builds the probe: GASHO_WASM_PROBE is missing"
+                "CI builds the probe: {var} is missing"
             );
             eprintln!(
-                "no GASHO_WASM_PROBE: the component is not run (cargo build --release --target wasm32-wasip3 in wasm-host/probe)"
+                "no {var}: the component is not run (cargo build --release --target wasm32-wasip3 in wasm-host/probe)"
             );
             None
         }
@@ -47,9 +56,49 @@ struct FakeHost {
     folders: Vec<String>,
     /// What runs for "claude" (as GASHO_CLAUDE_BIN names it).
     claude: String,
+    /// The questions put to a copy of a session, and those that were stopped.
+    asked: Arc<Mutex<Vec<(String, AskOptions)>>>,
+    stopped: Arc<AtomicUsize>,
+}
+
+/// The messages of the session "s1".
+fn said() -> Vec<Message> {
+    let m = |n: u64| Message {
+        id: Some(format!("m{n}")),
+        role: if n.is_multiple_of(2) { "user" } else { "assistant" }.into(),
+        text: format!("発言 {n}"),
+        at: Some(1000 + n),
+    };
+    (0..60).map(m).collect()
 }
 
 impl PartHost for FakeHost {
+    fn messages(&self, id: &str, _max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
+        let said = if id == "s1" { Ok(said()) } else { Err(NO_SESSION.into()) };
+        Box::pin(async { said })
+    }
+    fn can_ask_copy(&self, id: &str) -> Result<(), String> {
+        if id == "s1" { Ok(()) } else { Err(NO_SESSION.into()) }
+    }
+    /// Answers "待つ" only once it is stopped.
+    fn ask_copy(
+        &self,
+        _id: &str,
+        prompt: String,
+        options: AskOptions,
+        mut stop: watch::Receiver<bool>,
+    ) -> BoxFuture<'static, Result<String, PluginError>> {
+        let stopped = self.stopped.clone();
+        self.asked.lock().unwrap().push((prompt.clone(), options));
+        Box::pin(async move {
+            if prompt != "待つ" {
+                return Ok(format!("答え：{prompt}"));
+            }
+            let _ = stop.wait_for(|s| *s).await;
+            stopped.fetch_add(1, Ordering::SeqCst);
+            Err(PluginError::User("止めました。".into()))
+        })
+    }
     fn sessions(&self) -> Vec<Session> {
         vec![Session {
             id: "s1".into(),
@@ -100,6 +149,7 @@ struct H {
     /// So is `next`, and the bytes of any other SHA-256: they are the component's too, so that version fails.
     other_gate: Arc<Semaphore>,
     sha: String,
+    host: Arc<FakeHost>,
     /// The SHA-256 of another version, which does the same.
     next: String,
     dir: tempfile::TempDir,
@@ -124,6 +174,13 @@ fn held_harness(bytes: Vec<u8>) -> H {
     let next_bytes = Arc::new([bytes.as_slice(), &[0, 2, 1, b'x']].concat());
     let next = cache::sha256_hex(&next_bytes);
     let bytes = Arc::new(bytes);
+    let host = Arc::new(FakeHost {
+        folders: vec![dir.path().join("folder").to_string_lossy().into_owned()],
+        claude: fake_claude(dir.path()),
+        asked: Arc::default(),
+        stopped: Arc::default(),
+    });
+    let github = Arc::new(GitHubProxy::new(fake_gh(dir.path())));
     let plugins = WasmPlugins::new(WasmOptions {
         cache_dir: dir.path().join("cache"),
         data_dir: dir.path().join("data"),
@@ -148,11 +205,9 @@ fn held_harness(bytes: Vec<u8>) -> H {
                 })
             })
         },
-        host: Arc::new(FakeHost {
-            folders: vec![dir.path().join("folder").to_string_lossy().into_owned()],
-            claude: fake_claude(dir.path()),
-        }),
-        github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
+        host: host.clone(),
+        attachments: Attachments::new(github.clone()),
+        github,
         changed: Arc::new(|| {}),
     });
     H {
@@ -162,9 +217,17 @@ fn held_harness(bytes: Vec<u8>) -> H {
         gate,
         other_gate,
         sha,
+        host,
         next,
         dir,
     }
+}
+
+/// An entry of a plugin built for the plugin API `api`.
+fn entry_for(api: &str, id: &str, sha: &str, permissions: &[&str]) -> DaemonPluginEntry {
+    let mut e = entry(id, sha, permissions, &[]);
+    e.wasm.as_mut().unwrap().api = api.into();
+    e
 }
 
 fn entry(id: &str, sha: &str, permissions: &[&str], commands: &[&str]) -> DaemonPluginEntry {
@@ -1284,7 +1347,7 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
     let mut h = harness(bytes);
     let mut e = entry("probe", &h.sha, &[], &[]);
     e.shared.insert("k".into(), json!(1));
-    h.plugins.update(vec![e]);
+    h.plugins.update(vec![e.clone()]);
     h.running("probe").await;
     assert_eq!(
         h.call("probe", "shared-get", json!({"key": "k"}), false).await.unwrap()["value"],
@@ -1323,6 +1386,9 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
         h.call("probe", "hub", json!({}), false).await.unwrap()["user"],
         NOT_RELAYED
     );
+    // A part is told of what it set itself too, once the Gasho server gives it to every part.
+    e.shared.insert("k".into(), json!(2));
+    assert_eq!(h.told(e).await, [json!({"what": "shared", "key": "k"})]);
 }
 
 // 4rtofl/Gasho.Epic#1478: settings changed while the part is starting are those it reads once it runs, and it is told
@@ -1743,6 +1809,55 @@ async fn a_new_version_that_fails_leaves_the_one_before_answering_and_the_status
     // Given back the version that runs, nothing has failed.
     h.plugins.update(vec![was]);
     assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
+}
+
+// 4rtofl/Gasho.Daemon#462, 10: while a new version is made ready, and once it could not be, the one before, which goes on
+// answering, is told of settings and shared values; given back its version, it is not told of them again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_version_before_is_told_of_settings_and_shared_values_while_a_new_one_does_not_run() {
+    let Some(bytes) = probe() else { return };
+    let h = held_harness(bytes);
+    h.gate.add_permits(1);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let has = async |mode: &str, k: u32| {
+        let info = h.call("probe", "info", json!({}), false).await.unwrap();
+        assert_eq!(
+            (&info["version"], &info["settings"]["mode"]),
+            (&json!(h.sha), &json!(mode))
+        );
+        let shared = h.call("probe", "shared-get", json!({"key": "k"}), false).await.unwrap();
+        assert_eq!(shared["value"], json!(k));
+    };
+
+    let mut e = entry("probe", &cache::sha256_hex(b"another"), &[], &[]);
+    h.plugins.update(vec![e.clone()]);
+    crate::plugin_host::testing::until(|| h.fetched.load(Ordering::SeqCst) == 2).await;
+    e.settings.insert("mode".into(), json!("made ready"));
+    e.shared.insert("k".into(), json!(1));
+    h.plugins.update(vec![e.clone()]);
+    has("made ready", 1).await;
+
+    h.other_gate.add_permits(1);
+    crate::plugin_host::testing::until(|| h.state("probe").0 == DaemonPluginStatusState::Failed).await;
+    e.settings.insert("mode".into(), json!("failed"));
+    e.shared.insert("k".into(), json!(2));
+    h.plugins.update(vec![e.clone()]);
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Failed);
+    has("failed", 2).await;
+
+    e.wasm = entry("probe", &h.sha, &[], &[]).wasm;
+    h.plugins.update(vec![e.clone()]);
+    assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
+    has("failed", 2).await;
+    let (settings, shared) = (
+        json!({"what": "settings", "key": null}),
+        json!({"what": "shared", "key": "k"}),
+    );
+    assert_eq!(
+        h.told(e).await,
+        [&settings, &shared, &settings, &shared].map(Value::clone)
+    );
 }
 
 // 完了の条件 6: the daemon part's hub.call goes to the Gasho server (plugin.hub.call) when it relays it (hub.features
@@ -2176,4 +2291,208 @@ async fn no_command_starts_once_gasho_daemon_ends() {
     c.process_group(0);
     let e = h.plugins.commands.spawn(&mut c).err().unwrap();
     assert_eq!(e.to_string(), STOPPED);
+}
+
+// ---- plugin API 2.1 (4rtofl/Gasho.Daemon#462) ----
+
+/// `error` of what the probe's method says.
+fn error_of(r: &Value) -> &str {
+    // Of an exec-error, or of a plugin-error for the person.
+    let e = r["error"].as_str().or(r["user"].as_str());
+    e.unwrap_or_else(|| panic!("no error: {r}"))
+}
+
+// 完了の条件 1: a component built for plugin API 2.0 and one built for 2.1 run; one for 2.2 is not taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn components_for_2_0_and_2_1_run_and_one_for_2_2_is_not_taken() {
+    assert!(runs_component(&entry_for("2.0", "p", "00", &[])));
+    assert!(runs_component(&entry_for("2.1", "p", "00", &[])));
+    assert!(!runs_component(&entry_for("2.2", "p", "00", &[])));
+    let (Some(old), Some(new)) = (probe_2_0(), probe()) else {
+        return;
+    };
+    assert_ne!(cache::sha256_hex(&old), cache::sha256_hex(&new));
+    for (api, bytes) in [("2.0", old), ("2.1", new)] {
+        let h = harness(bytes);
+        h.plugins.update(vec![entry_for(api, "probe", &h.sha, &[])]);
+        h.running("probe").await;
+        let r = h.call("probe", "echo", json!({"a": 1}), false).await.unwrap();
+        assert_eq!(r["params"], json!({"a": 1}), "{api}");
+        let info = h.call("probe", "info", json!({}), false).await.unwrap();
+        assert_eq!(info["api"], "2.1", "{api}");
+        // Its views and its hook.
+        h.plugins.render("probe", "v".into(), h.view("ok")).await.unwrap();
+        h.plugins.stop_all().await;
+    }
+}
+
+// 完了の条件 2: for a plugin of 2.1, gh is not run without github.read and github.write; for one of 2.0, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn gh_needs_its_permissions_from_2_1_on() {
+    let read = json!({"args": ["issue", "list", "--repo", "o/r"], "repo": "o/r"});
+    let write = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r"});
+    let url = "https://github.com/user-attachments/assets/6ccdf6c6-91fd-4d53-86ba-ef9e6236b80e";
+    if let Some(bytes) = probe() {
+        let h = harness(bytes);
+        h.plugins.update(vec![
+            entry_for("2.1", "none", &h.sha, &[]),
+            entry_for("2.1", "reads", &h.sha, &["github.read"]),
+            entry_for("2.1", "writes", &h.sha, &["github.write"]),
+        ]);
+        for id in ["none", "reads", "writes"] {
+            h.running(id).await;
+        }
+        let no_read = "このプラグインには、GitHub を読む権限（github.read）がありません。";
+        let no_write = "このプラグインには、GitHub を変える権限（github.write）がありません。";
+        for id in ["none", "writes"] {
+            let r = h.call(id, "gh-read", read.clone(), true).await.unwrap();
+            assert_eq!(error_of(&r), no_read);
+            assert_eq!(r["forPerson"], true);
+            let r = h.call(id, "attachment", json!({"url": url}), true).await.unwrap();
+            assert_eq!(error_of(&r), no_read);
+        }
+        for id in ["none", "reads"] {
+            let r = h.call(id, "gh-write", write.clone(), true).await.unwrap();
+            assert_eq!(error_of(&r), no_write);
+        }
+        let r = h.call("reads", "gh-read", read.clone(), false).await.unwrap();
+        assert_eq!(r["stdout"], "issue list --repo o/r ");
+        // Past the permission: a URL that is not one of an attachment is refused, with nobody asked.
+        let elsewhere = json!({"url": "https://example.com/a.png"});
+        let r = h.call("reads", "attachment", elsewhere, false).await.unwrap();
+        assert_eq!(error_of(&r), attachments::NOT_AN_ATTACHMENT);
+        let r = h.call("writes", "gh-write", write.clone(), false).await.unwrap();
+        assert_eq!(error_of(&r), READ_ONLY);
+        let r = h.call("writes", "gh-write", write.clone(), true).await.unwrap();
+        assert_eq!(r["stdout"], "issue pin 1 --repo o/r ");
+    }
+    let Some(bytes) = probe_2_0() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry_for("2.0", "probe", &h.sha, &[])]);
+    h.running("probe").await;
+    for (method, args) in [("gh-read", read), ("gh-write", write)] {
+        let want = args["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .fold(String::new(), |all, a| all + a.as_str().unwrap() + " ");
+        let r = h.call("probe", method, args, true).await.unwrap();
+        assert_eq!(r["stdout"], want, "{method}");
+    }
+}
+
+// 完了の条件 6 and 7: files, only with files.read; those outside the repositories are refused (files/tests.rs).
+#[tokio::test(flavor = "multi_thread")]
+async fn files_of_a_repository_are_read_only_with_files_read() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![
+        entry_for("2.1", "none", &h.sha, &["github.read", "session.read", "session.ask"]),
+        entry_for("2.1", "reads", &h.sha, &["files.read"]),
+    ]);
+    h.running("none").await;
+    h.running("reads").await;
+    let root = h.dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(repo.join("a.txt"), "中身").unwrap();
+    std::fs::write(root.join("secret.txt"), "secret").unwrap();
+    let path = |p: &str| json!({"path": root.join(p)});
+    for method in ["stat", "read-folder", "read-text", "real-path"] {
+        let r = h.call("none", method, path("repo/a.txt"), false).await.unwrap();
+        assert_eq!(
+            error_of(&r),
+            "このプラグインには、リポジトリのファイルを読む権限（files.read）がありません。",
+            "{method}"
+        );
+        let r = h.call("reads", method, path("secret.txt"), false).await.unwrap();
+        assert_eq!(error_of(&r), files::OUTSIDE, "{method}");
+    }
+    let r = h.call("reads", "read-text", path("repo/a.txt"), false).await.unwrap();
+    assert_eq!(r, json!({"text": "中身"}));
+    let r = h.call("reads", "stat", path("repo/a.txt"), false).await.unwrap();
+    assert_eq!((&r["kind"], &r["size"]), (&json!("file"), &json!(6)));
+    let r = h.call("reads", "stat", path("none"), false).await.unwrap();
+    assert_eq!(r, Value::Null);
+    let r = h.call("reads", "read-folder", path("repo"), false).await.unwrap();
+    assert_eq!(r, json!([[".git", "folder"], ["a.txt", "file"]]));
+    let r = h
+        .call("reads", "real-path", path("repo/.git/../a.txt"), false)
+        .await
+        .unwrap();
+    assert_eq!(r, path("repo/a.txt"));
+}
+
+// 完了の条件 5 and 7: messages, only with session.read: the newest, 50 at most, the oldest first.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_are_given_only_with_session_read_and_50_at_most() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![
+        entry_for("2.1", "none", &h.sha, &["session.input", "files.read"]),
+        entry_for("2.1", "reads", &h.sha, &["session.read"]),
+    ]);
+    h.running("none").await;
+    h.running("reads").await;
+    let r = h.call("none", "messages", json!({"id": "s1"}), false).await.unwrap();
+    assert_eq!(
+        error_of(&r),
+        "このプラグインには、セッションの会話を読む権限（session.read）がありません。"
+    );
+    let r = h
+        .call("reads", "messages", json!({"id": "s1", "max": 2}), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        r,
+        json!([
+            {"id": "m58", "role": "user", "text": "発言 58", "at": 1058},
+            {"id": "m59", "role": "assistant", "text": "発言 59", "at": 1059},
+        ])
+    );
+    let r = h
+        .call("reads", "messages", json!({"id": "s1", "max": 1000}), false)
+        .await
+        .unwrap();
+    assert_eq!(r.as_array().unwrap().len(), 50);
+    let r = h.call("reads", "messages", json!({"id": "gone"}), false).await.unwrap();
+    assert_eq!(error_of(&r), NO_SESSION);
+}
+
+// 完了の条件 7 and 8: a copy of a session is asked only with session.ask, and stopped when the part lets go of asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_asked_only_with_session_ask_and_stopped_once_let_go() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![
+        entry_for("2.1", "none", &h.sha, &["session.read"]),
+        entry_for("2.1", "asks", &h.sha, &["session.ask"]),
+    ]);
+    h.running("none").await;
+    h.running("asks").await;
+    let no_ask = "このプラグインには、セッションの写しに聞く権限（session.ask）がありません。";
+    let ask = json!({"id": "s1", "prompt": "何をしている？", "model": "haiku", "timeoutMs": 20_000});
+    let r = h.call("none", "ask", ask.clone(), false).await.unwrap();
+    assert_eq!(error_of(&r), no_ask);
+    let r = h.call("none", "can-ask", json!({"id": "s1"}), false).await.unwrap();
+    assert_eq!(r, json!({"ok": false, "why": no_ask}));
+    assert!(h.host.asked.lock().unwrap().is_empty());
+
+    let r = h.call("asks", "can-ask", json!({"id": "s1"}), false).await.unwrap();
+    assert_eq!(r, json!({"ok": true}));
+    let r = h.call("asks", "can-ask", json!({"id": "gone"}), false).await.unwrap();
+    assert_eq!(r, json!({"ok": false, "why": NO_SESSION}));
+    let r = h.call("asks", "ask", ask, false).await.unwrap();
+    assert_eq!(r, json!({"answer": "答え：何をしている？"}));
+    let options = AskOptions {
+        model: Some("haiku".into()),
+        effort: None,
+        timeout_ms: Some(20_000),
+    };
+    assert_eq!(*h.host.asked.lock().unwrap(), [("何をしている？".to_string(), options)]);
+    assert_eq!(h.host.stopped.load(Ordering::SeqCst), 0);
+    let wait = json!({"id": "s1", "prompt": "待つ"});
+    assert_eq!(h.call("asks", "ask-drop", wait, false).await.unwrap(), json!({}));
+    crate::plugin_host::testing::until(|| h.host.stopped.load(Ordering::SeqCst) == 1).await;
 }

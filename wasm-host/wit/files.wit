@@ -1,0 +1,37 @@
+package gasho:plugin@2.1.0;
+
+/// The files of the git repositories on this working server, read only (needs the permission "files.read"): those in a
+/// folder that has a `.git`, and those in the git folder it names. Outside them, a plugin opens only its data-dir (with
+/// wasi:filesystem).
+@since(version = 2.1.0)
+interface files {
+  use types.{plugin-error, timestamp};
+
+  enum file-kind {
+    file,
+    folder,
+    link,
+    other,
+  }
+  record file-info {
+    kind: file-kind,
+    size: u64,
+    modified: timestamp,
+    /// Another text once the file is written anew or replaced.
+    stamp: string,
+  }
+  record folder-entry {
+    name: string,
+    kind: file-kind,
+  }
+
+  /// What is at `path` (an absolute path), a link itself rather than what it leads to: none when nothing is there.
+  stat: async func(path: string) -> result<option<file-info>, plugin-error>;
+  /// What a folder holds, by name: 10,000 entries at most.
+  read-folder: async func(path: string) -> result<list<folder-entry>, plugin-error>;
+  /// The text of a file: 1 MB at most.
+  read-text: async func(path: string) -> result<string, plugin-error>;
+  /// `path` with its links followed.
+  real-path: async func(path: string) -> result<string, plugin-error>;
+}
+

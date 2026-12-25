@@ -1322,6 +1322,39 @@ async fn the_conversation_is_read_page_by_page_and_what_comes_later_is_added_onc
 }
 
 #[tokio::test]
+async fn a_message_the_conversation_has_cut_is_read_again_whole() {
+    let t = Setup::new();
+    t.launch().await;
+    let long = "あ".repeat(50_000);
+    let (sent, said) = (long.clone(), format!("{long}終わり"));
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "t1", "status": "completed" }], "nextCursor": null }))
+    });
+    let answer = said.clone();
+    t.server.handle("thread/items/list", move |p, _| {
+        Ok(if p.get("cursor").is_some() {
+            json!({ "data": [{ "turnId": "t1", "item": { "type": "agentMessage", "id": "m1", "text": answer } }], "nextCursor": null })
+        } else {
+            json!({ "data": [
+                { "turnId": "t1", "item": { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": sent }, { "type": "text", "text": "b" }] } },
+                { "turnId": "t1", "item": { "type": "agentMessage", "id": "m0", "text": "短い" } }
+            ], "nextCursor": "next-items" })
+        })
+    });
+    let entries = t.sessions.page(THREAD, None, 10).await.0;
+    let cut: Vec<String> = entries
+        .iter()
+        .filter(|e| matches!(&e.blocks[0], gasho_protocol::TranscriptBlock::Text { text } if crate::codex_map::was_cut(text)))
+        .map(|e| e.uuid.clone())
+        .collect();
+    assert_eq!(cut, ["u1", "m1"]);
+    let whole = t.sessions.whole_texts(THREAD, &cut).await.unwrap();
+    assert_eq!(whole.len(), 2);
+    assert_eq!(whole["u1"], format!("{long}\nb"));
+    assert_eq!(whole["m1"], said);
+}
+
+#[tokio::test]
 async fn the_turns_of_a_conversation_read_are_known_a_message_after_begins_one_and_a_completed_turn_is_told() {
     let t = Setup::new();
     t.launch().await;
