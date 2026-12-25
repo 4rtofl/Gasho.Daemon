@@ -13,7 +13,6 @@ use gasho_protocol::{
     CommandResult, DaemonPluginEntry, DaemonPluginStatusState, DaemonPluginWasm, DaemonToHub, MachineWire,
     PluginComponent, PluginPartKind,
 };
-use gasho_wasm_host::asked::CLOSED;
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, Session, ViewContext};
 use gasho_wasm_host::watch::{COPIED_TOO_MUCH, MEMORY_EXCEEDED, TIMED_OUT};

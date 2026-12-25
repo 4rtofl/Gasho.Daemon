@@ -253,14 +253,16 @@ impl Daemon {
                 request_id,
                 view,
             } => {
+                // Now, and not in the task: a plugin.view.close that comes next holds for this one.
+                let asked = d.plugins.components().map(|w| w.asked(&plugin, instance));
                 tokio::spawn(async move {
-                    let r = match d.plugins.components() {
+                    let r = match d.plugins.components().zip(asked) {
                         None => Err(NOT_ON.to_string()),
-                        Some(w) => {
+                        Some((w, asked)) => {
                             let session = d.component_session(view.session_id.as_deref()).await;
                             let host = d.wasm_parts();
                             let view = wasm_plugins::view_of(host.as_ref(), &view, session);
-                            w.render(&plugin, instance, view).await
+                            w.draw(asked, view).await
                         }
                     };
                     d.hub.send(tree_message(request_id, r));

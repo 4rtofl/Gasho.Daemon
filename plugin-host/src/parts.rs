@@ -19,6 +19,7 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use gasho_protocol::{DaemonPluginStatus, DaemonPluginStatusState, PluginHostToHub};
+use gasho_wasm_host::asked::{AskedView, AskedViews, CLOSED};
 use gasho_wasm_host::bindings::export::{lifecycle, methods};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
@@ -127,7 +128,7 @@ enum Req {
         reply: Reply<String>,
     },
     Render {
-        instance: String,
+        asked: AskedView,
         view: Box<ViewContext>,
         reply: Reply<Tree>,
     },
@@ -251,6 +252,8 @@ pub struct HubParts {
     engine: OnceLock<Built>,
     /// Whose component is compiled.
     turns: Arc<Turns>,
+    /// The views the screens show, whether their parts run or not.
+    asked: AskedViews,
     inner: Mutex<Inner>,
     me: Weak<HubParts>,
 }
@@ -263,6 +266,7 @@ impl HubParts {
             world: Arc::new(Mutex::new(World::default())),
             engine: OnceLock::new(),
             turns: Turns::new(),
+            asked: AskedViews::default(),
             inner: Mutex::new(Inner::default()),
             me: me.clone(),
         })
@@ -822,14 +826,20 @@ impl HubParts {
         Ok(serde_json::from_str(&r).ok())
     }
 
-    /// plugin.view.render: the view's tree, checked.
-    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Drawn, String> {
-        let part = self.part(plugin).map_err(|f| f.error)?;
+    /// plugin.view.render came: to be called at once, before anything is waited for, so that a plugin.view.close that
+    /// comes after it holds. `draw` draws it.
+    pub fn asked(&self, plugin: &str, instance: &str) -> AskedView {
+        self.asked.ask(plugin, instance)
+    }
+
+    /// The tree of a view that was asked for, checked.
+    pub async fn draw(&self, asked: AskedView, view: ViewContext) -> Result<Drawn, String> {
+        let part = self.part(&asked.plugin).map_err(|f| f.error)?;
         views::drawn_by(view.app.revision, part.revision)?;
         let tree = part
             .ask(
                 |reply| Req::Render {
-                    instance,
+                    asked,
                     view: Box::new(view),
                     reply,
                 },
@@ -891,6 +901,7 @@ impl HubParts {
 
     /// plugin.view.close.
     pub fn close(&self, plugin: &str, instance: String) {
+        self.asked.close(plugin, &instance);
         if let Ok(p) = self.part(plugin) {
             let _ = p.tx.send(Req::Close { instance });
         }
@@ -1112,9 +1123,12 @@ impl Serve {
                     }
                 }
             }
-            Req::Render { instance, view, reply } => {
+            Req::Render { asked, view, reply } => {
+                if asked.closed() {
+                    return self.answer(reply, Ok(Err(Fail::user(CLOSED))));
+                }
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let r = self.ui.render(a, instance, *view).await;
+                let r = self.ui.render(a, asked.instance, *view).await;
                 self.answer(reply, r.map(Ok))?;
             }
             Req::Contributions {

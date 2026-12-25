@@ -112,7 +112,7 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
             },
             ..Default::default()
         };
-        let tree = parts.render("check", "check".into(), view).await?.tree;
+        let tree = parts.draw(parts.asked("check", "check"), view).await?.tree;
         parts.stop_all().await;
         Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
     });
