@@ -168,8 +168,6 @@ fn with_shim(shim: &Path, path: &str) -> std::io::Result<String> {
 /// question about the others is never answered here. The list is that of the policy URLBlocklist, which it reads from
 /// its data folder where no policy of the machine sets one (url_blocklist_manager.cc: GetPrefList). Not while it runs.
 pub(super) fn bar_mail(data: &Path) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let folder = data.join("Default");
     let file = folder.join("Preferences");
     let mut all: Value = match std::fs::read(&file) {
@@ -190,14 +188,7 @@ pub(super) fn bar_mail(data: &Path) -> std::io::Result<()> {
     }
     all["policy"]["url_blocklist"] = barred;
     std::fs::create_dir_all(&folder)?;
-    let new = folder.join(format!(".Preferences-{}", super::unique()));
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&new)?;
-    out.write_all(all.to_string().as_bytes())?;
-    std::fs::rename(&new, &file)
+    super::replace(&file, &all.to_string())
 }
 
 /// Why it did not start, for the person, from what it wrote.

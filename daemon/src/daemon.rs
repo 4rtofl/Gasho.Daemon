@@ -783,8 +783,8 @@ impl Daemon {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
-        self.codex.stop_all().await;
-        self.browsers.stop_all().await;
+        // Together: launchd kills what has not ended 20 s after it was asked to.
+        tokio::join!(self.codex.stop_all(), self.browsers.stop_all());
         // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
         tokio::join!(
             self.antigravity.detach_all(),
