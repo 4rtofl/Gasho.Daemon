@@ -82,6 +82,7 @@ impl ui::GuestView for View {
         match event.action.as_str() {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "fail" => return Err(user("probe: handle failed")),
+            "panic" => panic!("probe: handle panics"),
             "wait" => {
                 WAITING.fetch_add(1, Ordering::SeqCst);
                 while !GO.load(Ordering::SeqCst) {

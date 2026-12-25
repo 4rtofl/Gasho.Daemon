@@ -28,8 +28,10 @@
 // - "wait-file": waits until params.path is there, then does params.then (its method and params), if any;
 //   "waiting-calls": how many wait so.
 // - "log": host.log, and a line on stdout and stderr.
+// - "panic": a panic (the part traps), also as the action of a view's event.
 //
-// Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any.
+// Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any, and panics when
+// it has the setting "initPanic".
 //
 // And what plugin API 2.1 added (not with the feature api-2-0, which builds the same part against plugin API 2.0's WIT,
 // wit-2.0/, as the plugins released for it are; the feature api-2-1 builds it against 2.1's, wit-2.1/):
@@ -221,6 +223,9 @@ impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         host::log(LogLevel::Info, "probe: init");
         let settings: Value = serde_json::from_str(&host::settings()).unwrap_or(Value::Null);
+        if settings.get("initPanic").is_some() {
+            panic!("probe: init panics");
+        }
         match settings.get("initErrorMb").and_then(Value::as_u64) {
             Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
             None => Ok(()),
@@ -472,6 +477,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             json!({})
         }
         "fail" => return Err(user("probe: failed")),
+        "panic" => panic!("probe: panic"),
         _ => return call_2_1(method, p).await,
     })
 }

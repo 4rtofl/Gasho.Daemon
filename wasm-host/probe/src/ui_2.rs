@@ -209,6 +209,7 @@ impl ui_2::GuestView for View {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "echo" => screen.toast(&value_json(&event.value).to_string()),
             "fail" => return Err(user("probe: handle failed")),
+            "panic" => panic!("probe: handle panics"),
             "asks" => {
                 let p = [("a".to_string(), "b".to_string())];
                 screen.open_session_panel("m1", "s1", "panel", &p);

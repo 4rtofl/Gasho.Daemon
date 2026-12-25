@@ -86,6 +86,7 @@ impl ui::GuestView for View {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "open" => screen.open_url("https://example.com/probe"),
             "fail" => return Err(user("probe: handle failed")),
+            "panic" => panic!("probe: handle panics"),
             "write" => crate::gh_write("handle").await,
             "wait" => {
                 WAITING.fetch_add(1, Ordering::SeqCst);

@@ -18,6 +18,7 @@ plugin API 2 のプラグインの部分（WebAssembly の component、WIT は `
 - `asked`：画面が頼んで、まだ閉じていない view。描く前に閉じられたものと、host がつながり直してから頼まれていないものを見分ける
 - `screens`：part が画面に頼むこと。`handle` の答えに入れるものと、答えたあとに送るものと、その限り
 - `streams`：子のプロセスの stdin・stdout・stderr を WASI 0.3 の stream につなぐ
+- `errors`：part が止まった・始められなかったわけ（`Why`）。人に見せる 1 行の文と、落ちた所まで入ったログの文
 - `groups`：import の呼び出しが、どの呼び出し（task group）から来たか（`github.write` を、kind が write のメソッドと、画面の操作に限る）
 - `bindings`：world `gasho:plugin/daemon-plugin` と `gasho:plugin/hub-plugin` の bindgen と、2.0・2.1 の part の `ui`
 

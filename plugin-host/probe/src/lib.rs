@@ -13,7 +13,7 @@
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
-// - "spin": a loop that never ends; "panic": a panic (the part traps).
+// - "spin": a loop that never ends; "panic": a panic (the part traps), also as the action of a view's event.
 // - "sleep": waits params.ms (in the host: its code does not run meanwhile), then answers.
 // - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh; "redraw": params.times times, refresh
 //   and the invalidate of each of params.instances.
@@ -26,7 +26,7 @@
 // - "log": hub-host.log, and a line on stdout and stderr.
 // - "fail": a user error.
 //
-// Its init fails with a user error of settings.initErrorMb MB, when that is set.
+// Its init fails with a user error of settings.initErrorMb MB, when that is set, and panics when settings.initPanic is.
 //
 // And what plugin API 2.2 added (without the feature api-2-1):
 //
@@ -115,6 +115,9 @@ impl lifecycle::Guest for Probe {
         INITS.fetch_add(1, Ordering::SeqCst);
         hub_host::log(LogLevel::Info, "probe: init");
         let settings: Value = serde_json::from_str(&hub_host::settings()).unwrap_or(Value::Null);
+        if settings.get("initPanic").is_some() {
+            panic!("probe: init panics");
+        }
         match settings.get("initErrorMb").and_then(Value::as_u64) {
             Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
             None => Ok(()),
