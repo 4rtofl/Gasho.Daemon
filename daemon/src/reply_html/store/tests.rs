@@ -197,6 +197,27 @@ fn a_link_is_followed_nowhere() {
     }
 }
 
+// 9
+#[test]
+fn the_sessions_folder_is_known_by_its_other_names() {
+    let p = Place::new();
+    p.write("work/b/index.html", "x");
+    p.write("out/a.html", "outside");
+    // As /tmp of macOS leads to /private/tmp, where the session tells that it is.
+    symlink(p.dir.path(), p.dir.path().join("up")).unwrap();
+    let real = p.work().canonicalize().unwrap();
+    let by = |f: &str| p.dir.path().join("up").join(f).to_str().unwrap().to_string();
+    assert_eq!(
+        p.store.put("s", &real, &by("work/b/index.html")).unwrap().path,
+        "b/index.html"
+    );
+    assert_eq!(p.store.put("s", &real, &by("work/b")).unwrap().path, "b/");
+    for asked in ["out/a.html", "work/../out/a.html"] {
+        let put = p.store.put("s", &real, &by(asked));
+        assert!(put.is_err(), "{asked}");
+    }
+}
+
 #[test]
 fn a_pipe_does_not_hold_it_up() {
     let p = Place::new();
