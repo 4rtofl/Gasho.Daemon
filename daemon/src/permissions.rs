@@ -80,6 +80,9 @@ pub struct AnswerDetails {
 
 /// The tool input shown in Gasho: pretty JSON, clipped.
 const MAX_INPUT: usize = 4000;
+/// Why an answer to a question is refused that Gasho cannot give Claude Code.
+pub(crate) const QUESTION_NOT_HERE: &str =
+    "この質問は Gasho から答えられません。ターミナルか公式アプリで答えてください。";
 /// A plan shown in Gasho, clipped. The plan Claude Code gets back is the one it sent, whole.
 const MAX_PLAN: usize = 40_000;
 /// What one answer to a question may say, written in Gasho.
@@ -718,7 +721,7 @@ impl PermissionRequests {
             }
         } else if h.tool_name == "AskUserQuestion" {
             if h.info.questions.is_none() {
-                return Err("この質問には、Gasho から答えられません。端末か公式アプリで答えてください。".into());
+                return Err(QUESTION_NOT_HERE.into());
             }
             let answers = question_answers(&h.input, details.answers.as_deref())?;
             let mut input = h.input.clone();
