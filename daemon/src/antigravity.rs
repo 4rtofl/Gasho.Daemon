@@ -136,7 +136,8 @@ pub struct Flavor {
     pub as_codex: bool,
     /// The field of the rawInput of a permission it asks for that names the MCP server the tool is of (agy's
     /// ServerName, codex-acp's server): a call of a tool of Gasho's MCP server is told by it, and allowed once without
-    /// asking the person (gasho_tool_allowed). None: the person is asked about every permission.
+    /// asking the person (gasho_tool_allowed; with codex-acp, only in a session with the orchestration tools). None: the
+    /// person is asked about every permission.
     pub mcp_server_in: Option<&'static str>,
 }
 
@@ -3786,9 +3787,11 @@ impl AgySessions {
     ) {
         // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (mcp_server_in):
         // gasho-daemon asks the person about the screen tools itself (senju.rs), the orchestration tools let a subtask
-        // do no more than the session, and the others change nothing.
+        // do no more than the session, and the others change nothing. Codex's sessions without the orchestration tools
+        // still ask the person.
         if let Some(server_in) = self.o.flavor.mcp_server_in
             && method == "session/request_permission"
+            && (self.o.flavor.kind != AgentKind::Codex || self.orchestrates(id))
             && let Some(option) = gasho_tool_allowed(server_in, params)
         {
             rpc.respond(
