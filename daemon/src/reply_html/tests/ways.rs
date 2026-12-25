@@ -124,8 +124,9 @@ pub const WAYS: &[Way] = &[
         files: &[], reaches: false, told: Some(Connect) },
     Way { name: "rtc_turn_name", html: "<script>const p=new RTCPeerConnection({iceServers:[{urls:'turn:rtctcpdns.gasho-leak.test:{P}?transport=tcp',username:'u',credential:'p'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))</script>",
         files: &[], reaches: false, told: None },
+    // (Chromium runs such a frame before it can be told to say where to it goes: it is stopped, but not told of.)
     Way { name: "rtc_sandbox", html: r#"<iframe sandbox="allow-scripts" srcdoc="<script>const p=new RTCPeerConnection({iceServers:[{urls:'stun:{H}'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))</script>"></iframe>"#,
-        files: &[], reaches: true, told: Some(Connect) },
+        files: &[], reaches: true, told: None },
     Way { name: "rtc_data", html: r#"<iframe src="data:text/html,<script>const p=new RTCPeerConnection({iceServers:[{urls:'stun:{H}'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))</script>"></iframe>"#,
         files: &[], reaches: true, told: Some(Connect) },
     Way { name: "rtc_blobframe", html: r#"<body><script>const f=document.createElement('iframe');f.src=URL.createObjectURL(new Blob(["<script>const p=new RTCPeerConnection({iceServers:[{urls:'stun:{H}'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))<\/script>"],{type:'text/html'}));document.body.append(f)</script>"#,

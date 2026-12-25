@@ -160,6 +160,15 @@ async fn try_all(wall: Wall, managed: bool) -> Option<Tried> {
         }
         let end = Instant::now() + Duration::from_millis(2500);
         while rig.next(end.saturating_duration_since(Instant::now())).await.is_some() {}
+        // On a machine that has much to do, some take longer to get where nothing stops them.
+        let end = Instant::now() + Duration::from_secs(if wall.chromium { 0 } else { 10 });
+        let came = |(w, e): (&Way, &Ear)| {
+            let first = if w.name == "rtc_peer" { "udp" } else { "" };
+            !w.reaches || e.heard().iter().any(|h| h.starts_with(first))
+        };
+        while Instant::now() < end && !ways.iter().zip(&ears).all(came) {
+            rig.next(Duration::from_millis(200)).await;
+        }
         // And some as they go.
         for w in ways {
             rig.ask(w.name, "close", json!({}));

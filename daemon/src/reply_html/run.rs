@@ -1270,6 +1270,10 @@ impl Run {
             self.inner.insert(session.to_string(), page);
             if info["type"] == "iframe" {
                 prepare(cdp, session, false);
+            } else {
+                // A worker: what it is kept from is told in its own session, and so are the workers that it starts.
+                cdp.tell(Some(session), "Audits.enable", json!({}));
+                cdp.tell(Some(session), "Target.setAutoAttach", inner_attach());
             }
             return cdp.tell(Some(session), "Runtime.runIfWaitingForDebugger", json!({}));
         }
@@ -2097,15 +2101,19 @@ fn emulate(cdp: &Cdp, session: &str, theme: HtmlTheme) {
     );
 }
 
+/// Has the frames and workers of a session told, each with a session of its own, before they run.
+fn inner_attach() -> Value {
+    json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true })
+}
+
 /// Tells Chromium what is to be told of a page, or of a frame in it with a session of its own.
 fn prepare(cdp: &Cdp, session: &str, own: bool) {
-    let inner = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true });
     for (method, params) in [
         ("Page.enable", json!({})),
         ("Runtime.enable", json!({})),
         ("Audits.enable", json!({})),
         ("Page.setInterceptFileChooserDialog", json!({ "enabled": true })),
-        ("Target.setAutoAttach", inner),
+        ("Target.setAutoAttach", inner_attach()),
         (
             "Runtime.addBinding",
             json!({ "name": TELL, "executionContextName": WORLD }),

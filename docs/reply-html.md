@@ -55,6 +55,10 @@ Chrome の管理のポリシーは、起動の旗に勝ちます。Linux のコ�
 - macOS の構成プロファイルで配るポリシー（同じ名前のポリシーなので、同じに止まる見込み）
 - ポリシーで強制的に入る拡張（`ExtensionInstallForcelist`）。拡張はページの外で動き、ページの中身を読んで送れるものがある。機械の管理者が入れたものなので、止める対象にしていない
 
+### 止めたと伝えられないもの
+
+`sandbox` を付けた `iframe`（`srcdoc`）の中の WebRTC は、止まりますが、`html.blocked` の件数に入りません。Chromium が、その枠を動かし始めてから知らせるので、行き先を読む部分を先に入れられないためです。
+
 ## データを分ける
 
 - セッションごとに Chromium を 1 つ、見る口ごとに別の入れ物（`Target.createBrowserContext`）を使う。cookie・localStorage・IndexedDB などは、ほかの見る口からも IntegratedBrowser からも読めず、見る口を閉じると消える
