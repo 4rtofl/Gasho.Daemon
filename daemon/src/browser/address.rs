@@ -10,6 +10,10 @@ use gasho_protocol::BrowserPageErrorKind as Kind;
 /// The most characters of an address.
 const LIMIT: usize = 8192;
 
+/// The most bytes of an address that an app is told: those of all of a session's tabs go in one message (written). More
+/// than LIMIT, so that one that was cut is never opened in place of the whole.
+const TOLD: usize = 40_000;
+
 pub const ONLY_WEB: &str = "開けるのは、http か https のアドレスだけです。";
 
 /// `text` as Chromium is told it, or why it is not opened.
@@ -93,6 +97,19 @@ pub fn for_record(url: &str) -> String {
     let _ = u.set_username("");
     let _ = u.set_password(None);
     u.into()
+}
+
+/// `url` as the apps are told it: a page may give itself an address of 2 MB. "…" at its end: there was more.
+pub fn told(url: &str) -> String {
+    let mut bytes = 0;
+    let cut = url.char_indices().find(|(at, c)| {
+        bytes += super::written(&url[*at..at + c.len_utf8()]);
+        bytes > TOLD
+    });
+    match cut {
+        Some((at, _)) => format!("{}…", &url[..at]),
+        None => url.to_string(),
+    }
 }
 
 /// Why a page did not open, from Chromium's name for it (`net::ERR_…`): its kind, and what the person is told.

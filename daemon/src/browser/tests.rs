@@ -1208,6 +1208,73 @@ async fn clearing_the_data_forgets_the_login_of_this_session_alone() {
     assert!(s.shown().title.starts_with("who=me me "), "{}", s.shown().title);
 }
 
+// 14 and 16
+#[tokio::test]
+async fn the_pictures_go_on_when_the_data_is_cleared_while_marks_are_measured() {
+    let s = site(&[("/", FORM)]);
+    let url = format!("{}/", s.url);
+    let Some(mut rig) = Rig::page(url.clone()).await else {
+        return;
+    };
+    rig.settle().await;
+    assert!(rig.last.is_some());
+    // The marks of the picture at hand begin to be measured, and Chromium is let go before it has answered.
+    let tab = rig.states["v"].tab.clone();
+    let marks = json!([{ "id": "a", "selector": [".go"], "url": url }]);
+    rig.ask("v", "marks.set", json!({ "tab": tab, "marks": marks }));
+    rig.ask("v", "data.clear", json!({ "requestId": "d" }));
+    rig.until("browser.data.cleared", |m| {
+        matches!(m, DaemonToHub::BrowserDataCleared { error: None, .. }).then_some(())
+    })
+    .await;
+    let marks = rig.picture("the page read again", |_| true).await.marks.unwrap();
+    assert_eq!(marks[0].id, "a");
+}
+
+#[tokio::test]
+async fn what_a_page_makes_very_long_is_told_in_messages_the_gasho_server_passes_on() {
+    // A page of a short address that gives itself a long one, and writes more than 1 MB.
+    let s = site(&[(
+        "/",
+        r#"<!doctype html><title>-</title><style>* { margin: 0 }</style><button style="width: 200px; height: 40px">Go</button>
+        <script>for (let i = 0; i < 200; i++) console.log(i + " " + "世".repeat(3000));
+        history.replaceState(null, "", "/?" + "a".repeat(1200000)); document.title = "long"</script>"#,
+    )]);
+    let Some(mut rig) = Rig::new().await else { return };
+    rig.open("v", "s", Some(format!("{}/", s.url))).await;
+    let passes = |m: &DaemonToHub| {
+        let long = serde_json::to_string(m).unwrap().len();
+        assert!(long <= 1 << 20, "{long} bytes");
+    };
+    rig.until("the long address", |m| match m {
+        DaemonToHub::BrowserState { tabs, .. } => {
+            passes(m);
+            tabs.iter()
+                .any(|t| t.title == "long" && t.url.ends_with('…'))
+                .then_some(())
+        }
+        _ => None,
+    })
+    .await;
+    let tab = rig.states["v"].tab.clone();
+    rig.ask("v", "console.get", json!({ "requestId": "c", "tab": tab }));
+    let (first, last) = rig
+        .until("browser.console", |m| match m {
+            DaemonToHub::BrowserConsole { entries, .. } => {
+                passes(m);
+                let last = entries.iter().any(|e| e.text.starts_with("199 "));
+                Some((entries[0].text.clone(), last))
+            }
+            _ => None,
+        })
+        .await;
+    assert!(first.starts_with("これより古い "), "{first}");
+    assert!(last, "the newest is not there");
+    // An element has the address its tab is told to have.
+    let e = rig.element(50, 20).await;
+    assert_eq!((e.name.as_deref(), &e.url), (Some("Go"), &rig.states["v"].shown().url));
+}
+
 // 15
 #[tokio::test]
 async fn the_text_selected_is_told_but_not_a_passwords() {

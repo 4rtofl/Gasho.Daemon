@@ -14,7 +14,7 @@
 // The agent's tools (tools.rs) operate the same tabs through the same task: run/agent.rs holds which tab is the
 // agent's and whether the person has taken it over, leave.rs which sites the person lets it see, and read.rs and
 // outline.rs what it sees of a page.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -225,6 +225,21 @@ fn view_of(m: &HubToDaemon) -> Option<&str> {
     }
 }
 
+/// The bytes of `s` in the JSON that the Gasho server writes, or a little more: it passes on no message of more than
+/// 1 MB (Gasho.Hub's go/internal/relay/browser.go), and the app would hear nothing.
+fn written(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            '"' | '\\' => 2,
+            '\0'..='\x1f' | '\u{2028}' | '\u{2029}' => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
+
+/// A view being opened (Browsers::begin), by its ID: each has one of its own.
+pub struct Opening(String);
+
 /// A session's browser: its folder, and its task once a view opened it.
 struct Browser {
     folder: PathBuf,
@@ -252,6 +267,8 @@ pub struct Browsers {
     ctx: Arc<Ctx>,
     /// By session.
     sessions: Mutex<HashMap<String, Browser>>,
+    /// The views being opened: one closed meanwhile is taken out, and then not opened.
+    opening: Mutex<HashSet<String>>,
     keys: AtomicU64,
 }
 
@@ -311,13 +328,32 @@ impl Browsers {
                 installing: tokio::sync::Mutex::default(),
             }),
             sessions: Mutex::new(sessions),
+            opening: Mutex::default(),
             keys: AtomicU64::new(1),
         }
     }
 
+    /// browser.open, as soon as it comes: from now on a close finds the view, though its session is still to be looked
+    /// for (then open_begun, or no_session).
+    pub fn begin(&self, view: String) -> Opening {
+        self.opening.lock().unwrap().insert(view.clone());
+        Opening(view)
+    }
+
     /// Opens a view of the session's browser, starting it if it does not run; answered with browser.opened. The caller
-    /// has made sure that there is such a session (else `no_session`).
-    pub fn open(&self, view: String, session: &str, (width, height, scale): (i64, i64, f64), url: Option<String>) {
+    /// has made sure that there is such a session. One closed meanwhile is not opened, and gets no answer.
+    pub fn open_begun(
+        &self,
+        Opening(view): Opening,
+        session: &str,
+        (width, height, scale): (i64, i64, f64),
+        url: Option<String>,
+    ) {
+        // Held until the browser is told of it: a close finds it here, or there.
+        let mut opening = self.opening.lock().unwrap();
+        if !opening.remove(&view) {
+            return;
+        }
         let key = match self.key_of(session) {
             Ok(k) => k,
             Err(e) => {
@@ -334,8 +370,16 @@ impl Browsers {
         self.tell(key, Msg::Open { view, size, url });
     }
 
-    pub fn no_session(&self, view: String) {
-        self.refuse(view, BrowserRefusalReason::NoSession, NO_SESSION.into());
+    /// Opens a view whose session is known already.
+    #[cfg(test)]
+    fn open(&self, view: String, session: &str, size: (i64, i64, f64), url: Option<String>) {
+        self.open_begun(self.begin(view), session, size, url);
+    }
+
+    pub fn no_session(&self, Opening(view): Opening) {
+        if self.opening.lock().unwrap().remove(&view) {
+            self.refuse(view, BrowserRefusalReason::NoSession, NO_SESSION.into());
+        }
     }
 
     fn refuse(&self, view: String, reason: BrowserRefusalReason, error: String) {
@@ -384,6 +428,9 @@ impl Browsers {
             // A refusal of a message whose view the Gasho server could not read.
             return (!matches!(m, HubToDaemon::BrowserRefused { .. })).then_some(m);
         };
+        if matches!(m, HubToDaemon::BrowserClose { .. }) {
+            self.opening.lock().unwrap().remove(view);
+        }
         let key = {
             let mut views = self.ctx.views.lock().unwrap();
             match m {
@@ -422,6 +469,7 @@ impl Browsers {
 
     /// The connection to the Gasho server ended, and every view with it. The browsers go on.
     pub fn close_views(&self) {
+        self.opening.lock().unwrap().clear();
         self.ctx.views.lock().unwrap().clear();
         for s in self.ctx.slots.lock().unwrap().values() {
             let _ = s.tx.send(Msg::Unwatched);
