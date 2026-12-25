@@ -211,15 +211,23 @@ async fn what_is_read_of_a_session_before_the_first_refresh_is_answered_after_it
         session_id: "s1".into(),
         path: String::new(),
     });
+    d.on_hub_message(HubToDaemon::MediaGet {
+        request_id: "r3".into(),
+        session_id: "s1".into(),
+        path: agents.to_string_lossy().into_owned(),
+        offset: Int(0),
+        length: Int(1),
+    });
     let answers = tokio::time::timeout(
         Duration::from_secs(10),
-        first_of(&mut sent, &["transcript.page", "dir"]),
+        first_of(&mut sent, &["transcript.page", "dir", "media"]),
     )
     .await
     .expect("the answers");
     let page = &answers["transcript.page"];
     assert_eq!((page["error"].clone(), page["total"].clone()), (Value::Null, json!(10)));
     assert_eq!(answers["dir"]["error"], Value::Null);
+    assert_eq!(answers["media"]["error"], Value::Null, "a file in the session's folder");
 }
 
 #[tokio::test(start_paused = true)]
@@ -477,12 +485,13 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
     std::fs::create_dir_all(&scratchpad).unwrap();
     std::fs::write(scratchpad.join("sent.zip"), b"PK").unwrap();
     std::fs::write(scratchpad.join("secret.txt"), b"x").unwrap();
+    std::os::unix::fs::symlink(scratchpad.join("sent.zip"), work.join("latest.zip")).unwrap();
     let scratchpad_s = scratchpad.to_string_lossy().into_owned();
     let work_s = work.to_string_lossy().into_owned();
     let call = json!({ "type": "assistant", "cwd": work_s, "message": { "content": [{
         "type": "tool_use", "id": "f1", "name": "SendUserFile",
         "input": { "files": [
-            "a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png", format!("{scratchpad_s}/sent.zip")
+            "a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png", format!("{scratchpad_s}/sent.zip"), "latest.zip"
         ] }
     }] } });
     std::fs::write(projects.join("s1.jsonl"), format!("{call}\n")).unwrap();
@@ -506,8 +515,11 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
         assert_eq!(mime, want, "{name}");
         assert!(got == *bytes, "{name}: the bytes differ");
     }
-    let (_, got) = whole_of(&d, &mut sent, &format!("{scratchpad_s}/sent.zip")).await;
-    assert_eq!(got, b"PK");
+    // Out of the session's folder, and by a link there that points out of it.
+    for path in [format!("{scratchpad_s}/sent.zip"), format!("{work_s}/latest.zip")] {
+        let (_, got) = whole_of(&d, &mut sent, &path).await;
+        assert_eq!(got, b"PK", "{path}");
+    }
     // A file the conversation did not send is not read, though it is next to one it sent.
     let m = media_of(&d, &mut sent, &format!("{scratchpad_s}/secret.txt"), 0).await;
     assert_eq!(
@@ -537,12 +549,24 @@ async fn a_file_in_the_sessions_folder_is_read_part_by_part() {
     std::os::unix::fs::symlink("3f2a", work.join("out/logo.png")).unwrap();
     // A session started in a folder by a link to it, as one in /tmp is on macOS.
     std::os::unix::fs::symlink(&work, dir.join("linked")).unwrap();
-    for cwd in ["work", "linked"] {
-        let cwd = dir.join(cwd).to_string_lossy().into_owned();
+    // A name written on another OS, which is no UTF-8 (macOS takes none).
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"\x8e\x91\x97\xbf.zip");
+        std::fs::write(work.join(name), b"PK").unwrap();
+        std::os::unix::fs::symlink(name, work.join("old.zip")).unwrap();
+    }
+    for (cwd, other) in [("work", "linked"), ("linked", "work")] {
+        let [cwd, other] = [cwd, other].map(|folder| dir.join(folder).to_string_lossy().into_owned());
         let (d, mut sent) = daemon(dir);
         follow_s1(&d, &cwd).await;
-        // By its own path, and by a link that stays in the folder.
-        for path in [format!("{cwd}/out/資料 1.zip"), format!("{cwd}/latest/資料 1.zip")] {
+        // By its own path, by a link that stays in the folder, and by the folder's other path.
+        for path in [
+            format!("{cwd}/out/資料 1.zip"),
+            format!("{cwd}/latest/資料 1.zip"),
+            format!("{other}/out/資料 1.zip"),
+        ] {
             let (mime, got) = whole_of(&d, &mut sent, &path).await;
             assert_eq!(mime, "application/octet-stream", "{path}");
             assert!(got == zip, "{path}: the bytes differ");
@@ -553,6 +577,8 @@ async fn a_file_in_the_sessions_folder_is_read_part_by_part() {
         }
         let (mime, _) = whole_of(&d, &mut sent, &format!("{cwd}/out/logo.png")).await;
         assert_eq!(mime, "image/png", "by the name asked for");
+        #[cfg(target_os = "linux")]
+        assert_eq!(whole_of(&d, &mut sent, &format!("{cwd}/old.zip")).await.1, b"PK");
     }
 }
 
@@ -589,11 +615,30 @@ async fn a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_r
         assert_eq!(m["media"]["size"], json!(2), "{session}: {m}");
         assert!(at.elapsed() < FIRST_REFRESH_WAIT, "{session}");
     }
+    // The Gasho server waits 15 s for an answer.
+    const GIVEN_UP: Duration = Duration::from_secs(15);
     let at = ask("s2", &work.join("a.zip"));
     let m = first_of(&mut sent, &["media"]).await.remove("media").unwrap();
     assert_eq!(m["notFound"], json!(true), "{m}");
-    // The Gasho server waits 15 s for an answer.
-    assert!((FIRST_REFRESH_WAIT..Duration::from_secs(15)).contains(&at.elapsed()));
+    assert!((FIRST_REFRESH_WAIT..GIVEN_UP).contains(&at.elapsed()));
+
+    // One the refresh comes to meanwhile, whose long transcript it reads for longer: its folder is known.
+    ask("s3", &work.join("a.zip"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s3".into(), new_session_for_tests("s3", &work_s));
+    d.conversation("s3");
+    let (_reading, ended) = tokio::sync::watch::channel(());
+    d.reading.first_reads.lock().unwrap().insert("s3".into(), ended);
+    let answer = tokio::time::timeout(GIVEN_UP - Duration::from_secs(1), first_of(&mut sent, &["media"])).await;
+    let m = answer
+        .expect("not waited for till its transcript is read")
+        .remove("media")
+        .unwrap();
+    assert_eq!(m["media"]["size"], json!(2), "{m}");
 }
 
 // 4rtofl/Gasho.Epic#1260
