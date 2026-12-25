@@ -510,6 +510,9 @@ impl Server {
             "thread": self.thread(c),
             "model": c.model.clone().unwrap_or_else(|| MODEL.into()),
             "reasoningEffort": c.effort.clone().unwrap_or_else(|| "medium".into()),
+            // Codex's own in a folder it trusts: how far a session's subtasks may go (orchestration/access.rs).
+            "approvalPolicy": "on-request",
+            "sandbox": { "type": "workspaceWrite" },
             "cwd": c.cwd,
         })
     }
@@ -725,6 +728,7 @@ impl Server {
         let item = |turn: &Turn| format!("{}-{}", turn.id, turn.events.len());
         let mut outcome = Outcome::Completed;
         let mut answer: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         // The commands left running in the background, by their item's id.
         let mut left: Vec<(String, scenario::Background)> = Vec::new();
         for step in steps {
@@ -735,7 +739,7 @@ impl Server {
             }
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref()));
                     let id = item(&turn);
                     let started = json!({ "type": "agentMessage", "id": id, "text": "" });
                     self.notify(
@@ -926,11 +930,13 @@ impl Server {
                         json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                     );
                 }
-                Step::Screen {
+                Step::Call {
                     tool,
                     input,
                     may_refuse,
                 } => {
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let env = self.screens.lock().unwrap().get(&thread).cloned();
                     let ended = |turn: &mut Turn, text: &str| {
                         let id = item(turn);
@@ -941,9 +947,12 @@ impl Server {
                             json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                         );
                     };
-                    if env.is_none() {
+                    if !env.as_ref().is_some_and(|e| e.has(&tool)) {
                         // Codex has no such tool: the thread was not given it.
-                        ended(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        ended(
+                            &mut turn,
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
+                        );
                         break;
                     }
                     let id = item(&turn);
@@ -959,6 +968,7 @@ impl Server {
                         .ok()
                         .flatten();
                     let Some(called) = called else { break };
+                    giving.heard(&tool, &called);
                     let done = screen_item(&id, &tool, &input, &called);
                     turn.events.push(Event::Tool {
                         id,
@@ -972,7 +982,7 @@ impl Server {
                         json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                     );
                     if called.error() && !may_refuse {
-                        ended(&mut turn, super::screen::REFUSED_TEXT);
+                        ended(&mut turn, refused);
                         break;
                     }
                 }

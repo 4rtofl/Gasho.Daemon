@@ -663,6 +663,7 @@ impl Agent {
         let stopped = || run.load(Ordering::SeqCst) != RUN;
         let mut failure = None;
         let mut answer: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         let declined = |turn: &mut Turn, text: &str| {
             let id = format!("{}-{}", turn.id, turn.events.len());
             self.update(
@@ -679,7 +680,7 @@ impl Agent {
             let id = format!("{}-{}", turn.id, turn.events.len());
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref()));
                     for piece in scenario::pieces(&text) {
                         self.update(
                             session,
@@ -777,20 +778,25 @@ impl Agent {
                         error: false,
                     });
                 }
-                Step::Screen {
+                Step::Call {
                     tool,
                     input,
                     may_refuse,
                 } => {
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let env = self
                         .sessions
                         .lock()
                         .unwrap()
                         .get(session)
                         .and_then(|s| s.screen.clone());
-                    if env.is_none() {
+                    if !env.as_ref().is_some_and(|e| e.has(&tool)) {
                         // agy has no such tool: the session was not given it.
-                        declined(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        declined(
+                            &mut turn,
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
+                        );
                         break;
                     }
                     let call = screen_call(&id, &tool, &input, None);
@@ -823,7 +829,7 @@ impl Agent {
                             output: said.into(),
                             error: true,
                         });
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
                         break;
                     }
                     let (t, i) = (tool.clone(), input.clone());
@@ -832,6 +838,7 @@ impl Agent {
                         .ok()
                         .flatten();
                     let Some(called) = called else { break };
+                    giving.heard(&tool, &called);
                     let mut done = screen_call(&id, &tool, &input, Some(&called.text()));
                     if called.error() {
                         done["status"] = json!("failed");
@@ -845,7 +852,7 @@ impl Agent {
                         error: called.error(),
                     });
                     if called.error() && !may_refuse {
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
                         break;
                     }
                 }

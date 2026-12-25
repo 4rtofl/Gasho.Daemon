@@ -1464,6 +1464,7 @@ impl Session {
         let pace = scenario::pace();
         let mut last_text = String::new();
         let mut answer: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         let mut ended = Ended::Done;
         // The work this turn leaves running in the background.
         let mut started: Vec<Left> = Vec::new();
@@ -1486,7 +1487,7 @@ impl Session {
             let tool_id = format!("toolu_mock_{}", random_uuid()[..12].replace('-', ""));
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref()));
                     self.ui.say("⏺ ");
                     for piece in scenario::pieces(&text) {
                         self.ui.add(&piece);
@@ -1753,11 +1754,13 @@ impl Session {
                                 "tool_response": [{ "type": "text", "text": output }] }),
                     );
                 }
-                Step::Screen {
+                Step::Call {
                     tool,
                     input,
                     may_refuse,
                 } => {
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let tool_name = mcp_name(&tool);
                     self.transcript.lock().unwrap().assistant(
                         &message_id,
@@ -1778,11 +1781,12 @@ impl Session {
                             .tool_result(&tool_id, &said, true, now_ms());
                         self.ui.say(format!("  ⎿  {said}"));
                         say(
-                            &super::screen::no_tools_text(super::mock_home().as_deref()),
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
                             &mut last_text,
                         );
                         break;
                     };
+                    giving.heard(&tool, &called);
                     let content = called.claude_content();
                     self.transcript
                         .lock()
@@ -1799,7 +1803,7 @@ impl Session {
                                     "error": called.text() }),
                         );
                         if !may_refuse {
-                            say(super::screen::REFUSED_TEXT, &mut last_text);
+                            say(refused, &mut last_text);
                             break;
                         }
                     } else {

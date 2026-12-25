@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::orchestration::SUBTASKS;
+
 /// The files of scenarios/, by name, as build.rs embeds them.
 pub const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mock_scenarios.rs"));
 
@@ -44,7 +46,7 @@ pub fn ended_text(title: &str) -> String {
 
 /// What the text of a step is replaced in: the message (cut to 40 characters), and the words that choose the
 /// scenarios of the agent, a line each. A text after a question also has ANSWER replaced, as the mock runs, with what
-/// was answered.
+/// was answered, and one after a call of an orchestration tool SUBTASKS, with how the subtasks go.
 const QUOTED: &str = "{quoted}";
 const WORDS: &str = "{words}";
 const ANSWER: &str = "{answer}";
@@ -86,12 +88,13 @@ pub enum Step {
     /// A subagent (Claude Code's Agent; only Claude Code's scenarios), whose own conversation is written aside: it is
     /// given `prompt` and answers `result`. In the background, it runs on after the turn, as a command does.
     Subagent(Subagent),
-    /// A screen tool (senju::tools::NAMES) called with `input` as the agent calls a tool of Gasho's MCP server, by
-    /// what gasho-daemon gave the session for it (mock_agents/screen.rs): gasho-daemon decides it, asks the person
-    /// when it must, and sends it to the Senju. Its answer is shown as the tool's. A session given no screen tools
-    /// says so (screen::NO_TOOLS_TEXT), and the turn ends; so does a call refused (screen::REFUSED_TEXT), unless
+    /// A tool of Gasho's MCP server that gasho-daemon answers, called with `input` by what gasho-daemon gave the session
+    /// for it (mock_agents/screen.rs): a screen tool (senju::tools::NAMES), which gasho-daemon decides, asks the person
+    /// about when it must, and sends to the Senju; or an orchestration tool (orchestration::NAMES), which starts and
+    /// watches other sessions (mock_agents/orchestration.rs). Its answer is shown as the tool's. A session not given the
+    /// tool says so (screen::no_tools_text), and the turn ends; so does a call refused (screen::refused_text), unless
     /// `may_refuse`, which goes on.
-    Screen {
+    Call {
         tool: String,
         input: Value,
         may_refuse: bool,
@@ -150,12 +153,13 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 15] = [
+const KINDS: [(&str, &[&str]); 16] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
     ("screen", &["input", "may_refuse"]),
+    ("orchestration", &["input"]),
     ("wait", &["then"]),
     ("automation", &[]),
     ("question", &["header", "options"]),
@@ -390,10 +394,20 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             let tool = text("screen")?;
             let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
             super::screen::check(&tool, &input).map_err(|e| format!("{tool} の歩み：{e}"))?;
-            Step::Screen {
+            Step::Call {
                 tool,
                 input,
                 may_refuse: flag("may_refuse")?,
+            }
+        }
+        "orchestration" => {
+            let tool = text("orchestration")?;
+            let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
+            super::orchestration::check(&tool, &input)?;
+            Step::Call {
+                tool,
+                input,
+                may_refuse: false,
             }
         }
         "wait" => {
@@ -483,7 +497,8 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Text(_) => return None,
         Step::Command { .. } => "command",
         Step::Tool { .. } => "tool",
-        Step::Screen { .. } => "screen",
+        Step::Call { tool, .. } if gives(tool) => "orchestration",
+        Step::Call { .. } => "screen",
         Step::Wait { .. } => "wait",
         Step::Automation(_) => "automation",
         Step::Question(_) => "question",
@@ -495,6 +510,11 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::OlderPageError(_) => "older_page_error",
         Step::Fail(_) => "fail",
     })
+}
+
+/// Whether `tool` is one of the orchestration tools.
+fn gives(tool: &str) -> bool {
+    crate::orchestration::NAMES.contains(&tool)
 }
 
 /// A scenario of the file `name`, among `files`.
@@ -541,6 +561,19 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
             "{ANSWER} は、question の歩みより後の文にだけ書けます（steps[{i}]）"
         ));
     }
+    let called = steps
+        .iter()
+        .position(|s| matches!(s, Step::Call { tool, .. } if gives(tool)));
+    let told = steps
+        .iter()
+        .position(|s| matches!(s, Step::Text(t) if t.contains(SUBTASKS)));
+    if let Some(i) = told
+        && called.is_none_or(|c| c > i)
+    {
+        return Err(format!(
+            "{SUBTASKS} は、orchestration の歩みより後の文にだけ書けます（steps[{i}]）"
+        ));
+    }
     if let Some(kind) = steps.iter().filter_map(kind_of).find(|k| CLAUDE_ONLY.contains(k))
         && f.agents != [Agent::Claude]
     {
@@ -562,13 +595,13 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Background(_)
                 | Step::Subagent(_)
                 | Step::Image(_)
-                | Step::Screen { .. }
+                | Step::Call { .. }
                 | Step::OlderPageError(_)
         )
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -846,7 +879,7 @@ pub enum Event {
         /// completed, failed or declined.
         status: String,
     },
-    /// A tool of Gasho's MCP server (Step::Tool, Step::Screen), and its answer's text. `error`: it answered an error
+    /// A tool of Gasho's MCP server (Step::Tool, Step::Call), and its answer's text. `error`: it answered an error
     /// (a screen tool refused).
     Tool {
         id: String,
@@ -974,7 +1007,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Background(_)
             | Step::Subagent(_)
             | Step::Image(_)
-            | Step::Screen { .. }
+            | Step::Call { .. }
             | Step::Automation(_)
             | Step::OlderPageError(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {

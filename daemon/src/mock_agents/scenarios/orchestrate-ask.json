@@ -1,0 +1,45 @@
+{
+  "id": "orchestrate-ask",
+  "name": "任せた先が確認待ち",
+  "description": "サブタスクを 2 つ任せ、1 つがコマンドの実行の許可を求めて止まったところで、確認待ちと答える（オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 190,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。使えるエージェントとモデルを見て、許可の要る作業と、調べものを 1 つずつ任せます。"
+    },
+    {
+      "orchestration": "orchestration_roster"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "許可の要る作業",
+            "prompt": "許可の要るコマンドを 1 つ実行して、結果を返してください。",
+            "isolation": "read"
+          },
+          {
+            "name": "構成を調べる",
+            "prompt": "このフォルダーの構成を調べて、要点を返してください。",
+            "isolation": "read"
+          }
+        ]
+      }
+    },
+    {
+      "text": "任せました。終わるのを待ちます。\n\n{subtasks}"
+    },
+    {
+      "orchestration": "orchestration_collect"
+    },
+    {
+      "text": "任せた作業の、いまの様子です。\n\n{subtasks}\n\n確認待ちの作業は、そのセッションを開いて確認に答えると、続きます（モック）。"
+    }
+  ]
+}
