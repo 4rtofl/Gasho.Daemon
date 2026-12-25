@@ -48,14 +48,19 @@ const WAIT_RULE: &str = "ターンを終えるときに、後で自分から作�
 /// it from reaching gasho-daemon, which reads the command itself.
 const WAIT_AS_IS: &str = "このコマンドは、承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する。失敗しても、実行したことは Gasho に伝わるので、やり直さない。ほかのコマンドと `&&`・`;`・`|` などでつながず、`cd` も前に付けず、それだけを 1 つのコマンドとして実行する。";
 
+/// How to write the number of an issue or a pull request of another repository: Gasho's screens link a bare "#123" to the
+/// session's own. The same words for every agent.
+const REF_RULE: &str = "返答で Issue・PR の番号を書くとき、セッションのリポジトリ以外のものは `owner/repo#番号` で書く（番号だけの `#123` は、画面でセッションのリポジトリのものとしてリンクになる）。";
+
 /// The rule of the sessions of Claude Code that Gasho starts, appended to the system prompt: what to do instead of a
-/// subagent in a worktree, when to run `gasho-daemon session wait`, and the paragraphs on the tools of Gasho's MCP
-/// server it is given (`tools`): when to put a figure in a reply, and when to write the steps.
+/// subagent in a worktree, when to run `gasho-daemon session wait`, how to write the issues and pull requests of other
+/// repositories, and the paragraphs on the tools of Gasho's MCP server it is given (`tools`): when to put a figure in a
+/// reply, and when to write the steps.
 pub fn system_prompt(tools: Tools) -> String {
     let instead = format!("{LAUNCH_INSTEAD}手順はスキル {LAUNCH_SKILL} にある（{LAUNCH_STEPS}）。");
     let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{WAIT_RULE}{tools}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{WAIT_RULE}{REF_RULE}{tools}"
     )
 }
 
@@ -78,7 +83,7 @@ pub fn codex_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
     };
     let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{tools}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{REF_RULE}{tools}"
     )
 }
 
@@ -109,7 +114,7 @@ fn acp_instructions(agent: &str, plugin_dir: Option<&Path>, tools: Tools) -> Str
     };
     let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{tools}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{REF_RULE}{tools}"
     )
 }
 
