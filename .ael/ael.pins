@@ -36,6 +36,11 @@
           "signature_hash": "b14ebb0d7790836467dfc74ce515def72e67ed608c40743af25348f31ab39bff",
           "body_hash": "e9505e2fb261a42aa5384093b4293d653cff094e9b3db72924b02fdd92ccbae8"
         },
+        "daemon::src::browser::tests::agent::a_frame_of_another_site_that_comes_under_the_mouse_meanwhile_is_not_pressed": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "a56b0eb175b7a2a9d97d758f207256e6016f518ff99a16fa7f21ac7a2f13312a",
+          "body_hash": "9a7cacf7ea39ccb62fa14fbd7ac2ff8eb51374b36992bc7fba5cf9966cabbf07"
+        },
         "daemon::src::browser::tests::agent::a_page_takes_the_agent_to_another_site_only_once_the_person_allows_it": {
           "file": "daemon/src/browser/tests/agent.rs",
           "signature_hash": "a4abb867a52debbb5a8a059f9492aae3eedddb84a6997b14d9754b85403823f3",
@@ -50,6 +55,11 @@
           "file": "daemon/src/browser/tests/agent.rs",
           "signature_hash": "702ef5e81158d6ab5294213abd561574d970c774742b1d3c5ed69aba78a6bbec",
           "body_hash": "aab1f97f875d58b96d356c1d8ceda0cf100bb68284bfc4830f1bad0a82ba7950"
+        },
+        "daemon::src::browser::tests::agent::pressing_ends_once_a_frame_of_another_site_is_under_the_mouse_and_no_button_stays_down": {
+          "file": "daemon/src/browser/tests/agent.rs",
+          "signature_hash": "da21e7e7839b696e66cd8da8bbc5fb26447f342717ea87be09075078f2eefdfc",
+          "body_hash": "5b2a7a6f0f8f90c416109abfbef030154bce2f74ca60995d3bdbe965e60a7eae"
         },
         "daemon::src::browser::tests::agent::typing_ends_once_a_frame_of_another_site_has_the_focus": {
           "file": "daemon/src/browser/tests/agent.rs",
