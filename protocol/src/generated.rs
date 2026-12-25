@@ -10985,6 +10985,23 @@ impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
 ///    "roles"
 ///  ],
 ///  "properties": {
+///    "limits": {
+///      "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///      "type": "object",
+///      "required": [
+///        "commander",
+///        "worker"
+///      ],
+///      "properties": {
+///        "commander": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "worker": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
 ///    "models": {
 ///      "type": "array",
 ///      "items": {
@@ -11036,11 +11053,48 @@ impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OrchestrationDefaults {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationDefaultsLimits>,
     pub models: ::std::vec::Vec<OrchestrationProfile>,
     pub roles: ::std::vec::Vec<OrchestrationDefaultsRolesItem>,
 }
 impl ::std::convert::From<&OrchestrationDefaults> for OrchestrationDefaults {
     fn from(value: &OrchestrationDefaults) -> Self {
+        value.clone()
+    }
+}
+///Absent from a gasho-daemon that goes by no usage limit.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///  "type": "object",
+///  "required": [
+///    "commander",
+///    "worker"
+///  ],
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsLimits {
+    pub commander: crate::int::Int,
+    pub worker: crate::int::Int,
+}
+impl ::std::convert::From<&OrchestrationDefaultsLimits> for OrchestrationDefaultsLimits {
+    fn from(value: &OrchestrationDefaultsLimits) -> Self {
         value.clone()
     }
 }
@@ -11311,6 +11365,230 @@ impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLevel {
         value.parse()
     }
 }
+///A usage limit of a plan that a model is under.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A usage limit of a plan that a model is under.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "kind",
+///    "window"
+///  ],
+///  "properties": {
+///    "account": {
+///      "description": "The agent's account whose limit it is (AgentAccount.id).",
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "kind": {
+///      "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///      "type": "string",
+///      "enum": [
+///        "near",
+///        "reached"
+///      ]
+///    },
+///    "percent": {
+///      "description": "The share used, 0 to 100, when it was read.",
+///      "type": "number"
+///    },
+///    "resetsAt": {
+///      "description": "When it can be used again (ms since the epoch), when that is known.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "window": {
+///      "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///      "type": "object",
+///      "properties": {
+///        "minutes": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "name": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimit {
+    ///The agent's account whose limit it is (AgentAccount.id).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    ///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+    pub kind: OrchestrationLimitKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub percent: ::std::option::Option<f64>,
+    ///When it can be used again (ms since the epoch), when that is known.
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub resets_at: ::std::option::Option<crate::int::Int>,
+    pub window: OrchestrationLimitWindow,
+}
+impl ::std::convert::From<&OrchestrationLimit> for OrchestrationLimit {
+    fn from(value: &OrchestrationLimit) -> Self {
+        value.clone()
+    }
+}
+///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///  "type": "string",
+///  "enum": [
+///    "near",
+///    "reached"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLimitKind {
+    #[serde(rename = "near")]
+    Near,
+    #[serde(rename = "reached")]
+    Reached,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLimitKind {
+    fn from(value: &OrchestrationLimitKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLimitKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Near => f.write_str("near"),
+            Self::Reached => f.write_str("reached"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLimitKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "near" => Ok(Self::Near),
+            "reached" => Ok(Self::Reached),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///  "type": "object",
+///  "properties": {
+///    "minutes": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimitWindow {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub minutes: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationLimitWindow> for OrchestrationLimitWindow {
+    fn from(value: &OrchestrationLimitWindow) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimitWindow {
+    fn default() -> Self {
+        Self {
+            minutes: Default::default(),
+            name: Default::default(),
+        }
+    }
+}
+///From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.",
+///  "type": "object",
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationLimits {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub worker: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&OrchestrationLimits> for OrchestrationLimits {
+    fn from(value: &OrchestrationLimits) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimits {
+    fn default() -> Self {
+        Self {
+            commander: Default::default(),
+            worker: Default::default(),
+        }
+    }
+}
 ///A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.
 ///
 /// <details><summary>JSON schema</summary>
@@ -11402,6 +11680,41 @@ impl ::std::convert::From<&OrchestrationProfile> for OrchestrationProfile {
         value.clone()
     }
 }
+///A model that a subtask was not given to, or not left with, and the limit that was why.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model that a subtask was not given to, or not left with, and the limit that was why.",
+///  "type": "object",
+///  "required": [
+///    "from",
+///    "limit"
+///  ],
+///  "properties": {
+///    "from": {
+///      "$ref": "#/definitions/OrchestrationModel"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationRerouted {
+    pub from: OrchestrationModel,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&OrchestrationRerouted> for OrchestrationRerouted {
+    fn from(value: &OrchestrationRerouted) -> Self {
+        value.clone()
+    }
+}
 ///A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else "recommended".
 ///
 /// <details><summary>JSON schema</summary>
@@ -11471,6 +11784,9 @@ impl ::std::convert::From<&OrchestrationRole> for OrchestrationRole {
 ///      },
 ///      "additionalProperties": true
 ///    },
+///    "limits": {
+///      "$ref": "#/definitions/OrchestrationLimits"
+///    },
 ///    "models": {
 ///      "type": "array",
 ///      "items": {
@@ -11493,6 +11809,8 @@ pub struct OrchestrationSettings {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub commander: ::std::option::Option<OrchestrationSettingsCommander>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationLimits>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub models: ::std::option::Option<::std::vec::Vec<OrchestrationProfile>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub roles: ::std::option::Option<::std::vec::Vec<OrchestrationRole>>,
@@ -11506,6 +11824,7 @@ impl ::std::default::Default for OrchestrationSettings {
     fn default() -> Self {
         Self {
             commander: Default::default(),
+            limits: Default::default(),
             models: Default::default(),
             roles: Default::default(),
         }
@@ -18864,6 +19183,13 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///        "$ref": "#/definitions/SessionRepo"
 ///      }
 ///    },
+///    "rerouted": {
+///      "description": "A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationRerouted"
+///      }
+///    },
 ///    "resumeError": {
 ///      "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
 ///      "type": "string"
@@ -19078,6 +19404,9 @@ pub struct SessionInfo {
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repos: ::std::option::Option<::std::vec::Vec<SessionRepo>>,
+    ///A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub rerouted: ::std::option::Option<::std::vec::Vec<OrchestrationRerouted>>,
     ///Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.
     #[serde(
         rename = "resumeError",

@@ -362,6 +362,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
+        rerouted: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         started_at: None,
