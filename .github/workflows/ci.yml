@@ -79,9 +79,11 @@ jobs:
 
   # The design in .ael/ (AEL, https://ael.sh/; 4rtofl/Gasho.Epic#1200) against the code, by its syntax trees and without
   # a model. Not a required check of main's ruleset yet: it runs two weeks first, and another issue decides.
-  # A pull request checks the merge with its base's tip: --allow-spec-edit lets an edit of .ael/ be checked with the
-  # code, since whether to take it is decided by a person's review of the Epic's pull request, not here. ael diff fails
-  # on a breaking change of the design. main checks the whole of it. Last, whatever came before, `ael pin` writes
+  # A pull request checks the merge commit it checks out against that commit's first parent (HEAD^1), the base the merge
+  # was made on: the base branch's tip may have moved on while the job waited for a runner (4rtofl/Gasho.Epic#1456).
+  # --allow-spec-edit lets an edit of .ael/ be checked with the code, since whether to take it is decided by a person's
+  # review of the Epic's pull request, not here. ael diff fails on a breaking change of the design. main checks the
+  # whole of it. Last, whatever came before, `ael pin` writes
   # .ael/ael.pins again for the artifact ael-pins (CONTRIBUTING.md, "AEL"): its hashes are made by ael alone, and ael
   # does not run on the machines of this repository's sessions.
   ael:
@@ -118,15 +120,16 @@ jobs:
       - name: ael check (pull request)
         if: github.event_name == 'pull_request'
         env:
-          BASE: origin/${{ github.base_ref }}
+          BASE: HEAD^1
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$BASE" HEAD
+          # The merge commit and the base it is compared with, for the log.
+          git log --no-walk=unsorted --format='%H %s' HEAD "$BASE"
           ael check --allow-spec-edit --incremental --base "$BASE" --strict </dev/null
       - name: ael diff (pull request)
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install.outcome == 'success' }}
         env:
-          BASE: origin/${{ github.base_ref }}
+          BASE: HEAD^1
         # Against a base without .ael/ (the pull request that brings it in), every `[ael] ignore` pattern of kcl.mod
         # counts as a breaking change, so --fail-on-breaking would always fail: there, the diff is only shown, and
         # whether to take the first spec is decided by a person's review of the Epic's pull request.
@@ -174,15 +177,18 @@ jobs:
             wasm-host/probe
             plugin-host/probe
       # The tests' components of the plugins of plugin API 2, for wasm32-wasip3: a daemon part (wasm-host/probe), which
-      # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE), and a hub part (plugin-host/probe),
-      # which gasho-plugin-host's run, and wasm_plugins.rs's with gasho-plugin-host (GASHO_HUB_PROBE). The tests fail
-      # without them in CI.
+      # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE; built once more against
+      # plugin API 2.0's WIT, as the plugins released for it are: GASHO_WASM_PROBE_2_0), and a hub part
+      # (plugin-host/probe), which gasho-plugin-host's run, and wasm_plugins.rs's with gasho-plugin-host
+      # (GASHO_HUB_PROBE). The tests fail without them in CI.
       - if: matrix.command == 'test'
         name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
           cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_WASM_PROBE_2_0=$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       - run: ${{ matrix.run }}
 
@@ -221,8 +227,10 @@ jobs:
       - name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
           cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_WASM_PROBE_2_0=$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores.

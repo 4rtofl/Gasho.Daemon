@@ -683,6 +683,11 @@ pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(St
 /// Runs `command` with `input` on its standard input, and gives what it printed; None when it failed or took longer
 /// than `timeout`.
 pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<String> {
+    // One at a time: on macOS, std opens a pipe and only then marks it close-on-exec, so that a command started from
+    // another thread in between would keep this one's pipes, whose ends then never come while it runs
+    // (4rtofl/Gasho.Epic#1580).
+    static STARTING: Mutex<()> = Mutex::new(());
+    let starting = STARTING.lock().unwrap();
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", command])
         .stdin(std::process::Stdio::piped())
@@ -690,6 +695,7 @@ pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<St
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    drop(starting);
     if let Some(mut w) = child.stdin.take() {
         let _ = w.write_all(input.to_string().as_bytes());
     }
@@ -3654,11 +3660,19 @@ mod tests {
     fn claudes_question_through_two_hooks_at_once_is_one_card_of_gasho_and_one_answer_goes_on() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().to_path_buf();
+        // Each waits for its answer while there is the folder, so that none runs on after the test.
         let hook = |n: u32| {
             format!(
-                "cat > '{0}/in-{n}.json'; while [ ! -f '{0}/out-{n}.json' ]; do sleep 0.02; done; cat '{0}/out-{n}.json'",
+                "cat > '{0}/in-{n}.json'; while [ ! -f '{0}/out-{n}.json' ]; do [ -d '{0}' ] || exit 1; sleep 0.02; done; \
+                 cat '{0}/out-{n}.json'",
                 d.display()
             )
+        };
+        // Under another name until all of it is written: the hook reads the file as soon as it is there.
+        let give = |n: u32, answer: &str| {
+            let part = d.join(format!("out-{n}.part"));
+            std::fs::write(&part, answer).unwrap();
+            std::fs::rename(&part, d.join(format!("out-{n}.json"))).unwrap();
         };
         let mut s = Arc::try_unwrap(session_in(&d, None)).ok().unwrap();
         s.settings = vec![
@@ -3667,9 +3681,13 @@ mod tests {
                                                         "hooks": [{ "type": "command", "command": hook(2), "timeout": 3600 }] }] } }),
         ];
         let s = Arc::new(s);
+        let (ended, end) = mpsc::channel();
         let turn = {
             let s = s.clone();
-            std::thread::spawn(move || s.run_turn("/mock:question"))
+            std::thread::spawn(move || {
+                s.run_turn("/mock:question");
+                let _ = ended.send(());
+            })
         };
         // Both run before either is answered.
         let given = |n: u32| -> Option<Value> {
@@ -3703,11 +3721,20 @@ mod tests {
             .collect();
         assert_eq!(answers[0], answers[1]);
         // The first hook's answer is enough: the turn goes on while the other has not yet printed it.
-        std::fs::write(d.join("out-1.json"), &answers[0]).unwrap();
+        give(1, &answers[0]);
+        // Far longer than a turn takes (under a second): a turn that waits on fails the test, and does not hold up CI.
+        let limit = Duration::from_secs(60);
+        if end.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            panic!(
+                "the turn did not end in {limit:?} after hook 1 was given its answer (out-1.json): it waits for what hook 1 \
+                 prints, while hook 2 waits for out-2.json; said so far: {:?}",
+                said(&d)
+            );
+        }
         turn.join().unwrap();
         let texts = said(&d);
         assert!(texts[1].starts_with("「表」でまとめます。"), "{texts:?}");
-        std::fs::write(d.join("out-2.json"), &answers[1]).unwrap();
+        give(2, &answers[1]);
     }
 
     // ---- The screens (the Beta feature senju) ----

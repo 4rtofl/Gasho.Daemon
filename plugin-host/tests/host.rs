@@ -11,13 +11,28 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use gasho_wasm_host::redraws::GATHER;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, pipe};
 
 /// What gasho-wasm-host says of code that ran too long (watch.rs).
 const TIMED_OUT: &str = gasho_wasm_host::watch::TIMED_OUT;
+
+/// The longest line gasho-hub reads from gasho-plugin-host, which it ends at a longer one (MaxLine of its
+/// go/internal/pluginhost).
+const HUB_MAX_LINE: usize = 8 << 20;
+
+/// What gasho-plugin-host says of an answer too large to send (send.rs).
+const ANSWER_TOO_LARGE: &str = "答えが大きすぎます（JSON にして 8MB まで）。";
+
+/// What gasho-plugin-host says of what a part gives an import, when it is too large (imports.rs).
+const GIVEN_TOO_MUCH: &str = "渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。";
+const SHARED_TOO_LARGE: &str = "値が大きすぎます（64KB まで）。";
+
+/// What gasho-plugin-host says of a view that is not there (parts.rs).
+const NO_VIEW: &str = "この view はありません。開き直してください。";
 
 /// What gasho-plugin-host says, and ends, when fd 3 is not open, or is not a Unix socket (main.rs).
 const FD_3_NOT_OPEN: &str = "fd 3 is not open";
@@ -115,7 +130,7 @@ async fn start() -> Host {
         next: 0,
     };
     let hello = h.take(|m| m["type"] == "hello", Duration::from_secs(10)).await;
-    assert_eq!(hello["api"], "2.0");
+    assert_eq!(hello["api"], "2.1");
     assert!(hello["version"].as_str().is_some_and(|v| !v.is_empty()));
     h
 }
@@ -140,6 +155,7 @@ impl Host {
                 Ok(r) => panic!("gasho-plugin-host closed the socket: {r:?}"),
                 Err(_) => panic!("no such message within {wait:?}; kept: {:?}", self.kept),
             };
+            assert!(line.len() < HUB_MAX_LINE, "gasho-hub ends it at a line this long");
             let m: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
             if m["type"] == "plugin.status" {
                 self.status = m["plugins"].as_array().cloned().unwrap_or_default();
@@ -207,6 +223,66 @@ impl Host {
         sha
     }
 
+    /// plugin.start of "probe", kept starting: its component's file is a pipe, returned once gasho-plugin-host (which has
+    /// taken `start` by then) has opened it. `start`: the version, the settings and the shared values.
+    async fn start_held(&mut self, bytes: &[u8], start: &Value) -> pipe::Sender {
+        let path = self.held_path();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a path that ends with a NUL, which mkfifo only reads.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        self.send_held(bytes, start).await;
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            match pipe::OpenOptions::new().open_sender(&path) {
+                Ok(p) => return p,
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {}
+                Err(e) => panic!("{}: {e}", path.display()),
+            }
+            assert!(Instant::now() < until, "the component was not opened");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn held_path(&self) -> PathBuf {
+        self.dir.path().join("held.wasm")
+    }
+
+    /// plugin.start of the component `start_held` keeps.
+    async fn send_held(&mut self, bytes: &[u8], start: &Value) {
+        let mut m = json!({
+            "type": "plugin.start", "plugin": "probe", "api": "2.0", "sha256": sha256(bytes),
+            "path": self.held_path(), "dataDir": self.data_dir("probe"),
+        });
+        for (k, v) in start.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        self.send(m).await;
+    }
+
+    /// Gives gasho-plugin-host the component `start_held` keeps, once it has taken every message sent before.
+    async fn let_run(&mut self, mut held: pipe::Sender, bytes: &[u8]) {
+        // Messages are taken in the order they came: the answer (it does not run yet) says those before were taken.
+        assert!(self.call("probe", "info", json!({})).await.is_err());
+        held.write_all(bytes).await.unwrap();
+        drop(held);
+        self.state("probe", "running").await;
+    }
+
+    /// What lifecycle.changed told "probe", in order, until now: a shared value set here is told after all of it.
+    async fn told(&mut self) -> Vec<Value> {
+        self.send(json!({"type": "plugin.shared", "plugin": "probe", "key": "last", "value": true}))
+            .await;
+        for _ in 0..200 {
+            let told = self.call("probe", "changed", json!({})).await.unwrap();
+            let told = told.as_array().unwrap();
+            if let Some(i) = told.iter().position(|t| t == &json!({"what": "shared", "key": "last"})) {
+                return told[..i].to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the part was not told of the last change");
+    }
+
     async fn daemons(&mut self) {
         self.send(json!({
             "type": "daemons",
@@ -259,6 +335,55 @@ impl Host {
     async fn call(&mut self, plugin: &str, method: &str, params: Value) -> Result<Value, String> {
         let id = self.ask(plugin, method, params, 15_000, json!({})).await;
         self.answer(&id, Duration::from_secs(20)).await
+    }
+
+    /// Waits until the method `method` of "probe" answers `want`.
+    async fn answers(&mut self, method: &str, want: Value) {
+        let mut last = Value::Null;
+        for _ in 0..200 {
+            last = self.call("probe", method, json!({})).await.unwrap();
+            if last == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{method} answers {last}, not {want}");
+    }
+
+    /// Sends plugin.view.event to the view `instance` of "probe", and gives its requestId.
+    async fn event(&mut self, instance: &str, action: &str) -> String {
+        let id = self.request_id();
+        self.send(json!({
+            "type": "plugin.view.event", "requestId": id, "plugin": "probe", "instance": instance,
+            "event": {"action": action, "key": "k", "value": {"tag": "none"}},
+        }))
+        .await;
+        id
+    }
+
+    /// Draws the view `instance` of "probe".
+    async fn draw(&mut self, instance: &str) {
+        let id = self.request_id();
+        self.send(json!({
+            "type": "plugin.view.render", "requestId": id, "plugin": "probe", "instance": instance,
+            "view": {"slot": "page", "id": "ok",
+                "app": {"kind": "web", "revision": 1, "narrow": false, "settings": {}}},
+        }))
+        .await;
+        assert!(self.view_answer(&id).await["tree"].is_object());
+    }
+
+    /// What was sent of the type `kind` and not taken, up to now: read as the answer to a call that comes after it.
+    async fn sent(&mut self, kind: &str) -> Vec<Value> {
+        self.call("probe", "inits", json!({})).await.unwrap();
+        let (sent, kept) = self.kept.drain(..).partition(|m| m["type"] == kind);
+        self.kept = kept;
+        sent
+    }
+
+    /// The answer to plugin.view.render or plugin.view.event.
+    async fn view_answer(&mut self, id: &str) -> Value {
+        self.take(|m| m["requestId"] == id, Duration::from_secs(10)).await
     }
 }
 
@@ -614,6 +739,104 @@ async fn a_new_version_takes_the_calls_and_the_old_one_answers_its_own() {
     );
 }
 
+// 4rtofl/Gasho.Epic#1652: when the version that runs is asked for again while a new one starts, it goes on running, with
+// what it was given last, and the new one is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_taken_back_while_it_started_does_not_run() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, sha) = running_probe(&bytes).await;
+    let v2 = other_version(&bytes, "2");
+    let start = json!({"version": "2.0.0", "settings": {"mode": "b"}, "shared": {"k": 2}});
+    let mut held = h.start_held(&v2, &start).await;
+    h.start_plugin("probe", "1.0.1", &bytes, json!({"mode": "b"})).await;
+    // Messages are taken in the order they came: the answer says that plugin.start was.
+    assert_eq!(h.call("probe", "info", json!({})).await.unwrap()["version"], "1.0.1");
+    held.write_all(&v2).await.unwrap();
+    drop(held);
+    // The one of the two that is stopped leaves its file.
+    let data_dir = h.data_dir("probe");
+    let stopped = |version: &str| data_dir.join(format!("stopped-{version}")).exists();
+    let until = Instant::now() + Duration::from_secs(120);
+    while !stopped("1.0.1") && !stopped("2.0.0") {
+        assert!(Instant::now() < until, "neither version was stopped");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(stopped("2.0.0"), "the version taken back runs");
+    let info = h.call("probe", "info", json!({})).await.unwrap();
+    assert_eq!(
+        (info["version"].clone(), info["settings"].clone()),
+        (json!("1.0.1"), json!({"mode": "b"}))
+    );
+    assert_eq!(h.state("probe", "running").await["sha256"], sha.as_str());
+}
+
+// 4rtofl/Gasho.Epic#1478: the version, the settings and the shared values that change while a hub part is starting are
+// those it reads once it runs, and it is told of each once.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changes_while_a_hub_part_starts_reaches_it() {
+    let Some(bytes) = probe() else { return };
+    let mut h = start().await;
+    let mut start = json!({
+        "version": "1.0.0", "settings": {"mode": "a"}, "shared": {"kept": 1, "changed": 1, "removed": 1},
+    });
+    let held = h.start_held(&bytes, &start).await;
+    // The same component, named by another version.
+    start["version"] = json!("1.0.1");
+    h.send_held(&bytes, &start).await;
+    h.send(json!({"type": "plugin.settings", "plugin": "probe", "settings": {"mode": "b"}}))
+        .await;
+    for m in [
+        json!({"type": "plugin.shared", "plugin": "probe", "key": "changed", "value": 2}),
+        json!({"type": "plugin.shared", "plugin": "probe", "key": "added", "value": 3}),
+        json!({"type": "plugin.shared", "plugin": "probe", "key": "removed"}),
+    ] {
+        h.send(m).await;
+    }
+    h.let_run(held, &bytes).await;
+    let info = h.call("probe", "info", json!({})).await.unwrap();
+    assert_eq!(info["version"], "1.0.1");
+    assert_eq!(info["settings"], json!({"mode": "b"}));
+    for (k, v) in [
+        ("kept", json!(1)),
+        ("changed", json!(2)),
+        ("added", json!(3)),
+        ("removed", Value::Null),
+    ] {
+        let r = h.call("probe", "shared-get", json!({"key": k})).await.unwrap();
+        assert_eq!(r["value"], v, "{k}");
+    }
+    let mut told: Vec<String> = h
+        .told()
+        .await
+        .iter()
+        .map(|t| {
+            format!(
+                "{} {}",
+                t["what"].as_str().unwrap(),
+                t["key"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    told.sort();
+    assert_eq!(told, ["settings ", "shared added", "shared changed", "shared removed"]);
+}
+
+// 4rtofl/Gasho.Epic#1478: a hub part given the same values again while it starts is told nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_part_is_told_nothing_when_nothing_changed_while_it_started() {
+    let Some(bytes) = probe() else { return };
+    let mut h = start().await;
+    let start = json!({"version": "1.0.0", "settings": {"mode": "a"}, "shared": {"k": 1}});
+    let held = h.start_held(&bytes, &start).await;
+    h.send_held(&bytes, &start).await;
+    h.send(json!({"type": "plugin.settings", "plugin": "probe", "settings": {"mode": "a"}}))
+        .await;
+    h.send(json!({"type": "plugin.shared", "plugin": "probe", "key": "k", "value": 1}))
+        .await;
+    h.let_run(held, &bytes).await;
+    assert_eq!(h.told().await, Vec::<Value>::new());
+}
+
 // The views and the shared values of the hub part go as gasho-daemon's go (plugin.view.*, plugin.shared.set).
 #[tokio::test(flavor = "multi_thread")]
 async fn views_contributions_and_shared_values_go_over_the_socket() {
@@ -699,6 +922,49 @@ async fn views_contributions_and_shared_values_go_over_the_socket() {
         h.call("probe", "shared-get", json!({"key": "k"})).await.unwrap()["value"],
         3
     );
+}
+
+// 4rtofl/Gasho.Epic#1652: a view closed while its handler waits is dropped once the handler has ended; the part and its
+// other views go on meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    for v in ["v1", "v2"] {
+        let id = h.request_id();
+        h.send(json!({
+            "type": "plugin.view.render", "requestId": id, "plugin": "probe", "instance": v,
+            "view": {
+                "slot": "page", "id": "ok", "app": {"kind": "web", "revision": 1, "narrow": false, "settings": {}},
+            },
+        }))
+        .await;
+        assert!(h.view_answer(&id).await["tree"].is_object());
+    }
+    let waiting = h.event("v1", "wait").await;
+    h.answers("waiting", json!(1)).await;
+    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v1"}))
+        .await;
+    // For the screen it is closed at once.
+    let toast = h.event("v1", "toast").await;
+    assert_eq!(h.view_answer(&toast).await["error"], NO_VIEW);
+    let toast = h.event("v2", "toast").await;
+    assert_eq!(
+        h.view_answer(&toast).await["screen"],
+        json!([{"type": "toast", "message": "probe: k"}])
+    );
+    h.answers("dropped", json!([])).await;
+
+    h.call("probe", "go", json!({})).await.unwrap();
+    assert_eq!(
+        h.view_answer(&waiting).await["screen"],
+        json!([{"type": "toast", "message": "waited: v1"}])
+    );
+    h.answers("dropped", json!(["v1"])).await;
+    // With no call under way, it is dropped at once.
+    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "v2"}))
+        .await;
+    h.answers("dropped", json!(["v1", "v2"])).await;
 }
 
 // gasho-plugin-host ends when gasho-hub closes the socket.
@@ -809,4 +1075,122 @@ fn check_runs_a_hub_part_once() {
     assert_eq!(r["echo"]["params"], json!({"check": true}));
     assert_eq!(r["tree"]["nodes"].as_array().map(Vec::len), Some(4));
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+// 4rtofl/Gasho.Daemon#464, 1: gasho-hub ends gasho-plugin-host, and every part with it, at a line of more than 8 MiB
+// (Host::take fails at one).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_too_large_for_gasho_hub_is_an_error_and_the_other_parts_go_on() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    h.start_plugin("other", "1.0.0", &bytes, json!({})).await;
+    h.state("other", "running").await;
+
+    let r = h.call("probe", "big", json!({"mb": 9})).await;
+    assert_eq!(r, Err(ANSWER_TOO_LARGE.into()));
+    let echo = h.call("other", "echo", json!({"n": 1})).await.unwrap();
+    assert_eq!(echo["params"], json!({"n": 1}));
+    // The part that answered it goes on too, and what fits goes whole.
+    let r = h.call("probe", "big", json!({"mb": 7})).await.unwrap();
+    assert_eq!(r.as_str().unwrap().len(), 7 << 20);
+}
+
+// plugin.status is of every plugin: a long error of one is not to keep the others' state from gasho-hub.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_error_of_a_part_that_does_not_start_is_cut_in_plugin_status() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    h.start_plugin("bad", "1.0.0", &bytes, json!({"initErrorMb": 9})).await;
+    let st = h.state("bad", "failed").await;
+    assert_eq!(st["error"].as_str().unwrap(), "x".repeat(2000));
+    assert_eq!(h.state_of("probe").unwrap()["state"], "running");
+}
+
+// 4rtofl/Gasho.Daemon#464, 2
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_value_of_more_than_64_kb_is_an_error_and_is_not_sent() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    // As JSON, with its quotes: 64 KB and a byte.
+    let over = json!({"key": "k", "value": "x".repeat((64 << 10) - 1)});
+    let r = h.call("probe", "shared-set", over).await.unwrap();
+    assert_eq!(r, json!({"user": SHARED_TOO_LARGE}));
+    assert!(h.sent("plugin.shared.set").await.is_empty());
+
+    let most = json!({"key": "k", "value": "x".repeat((64 << 10) - 2)});
+    let id = h.ask("probe", "shared-set", most, 15_000, json!({})).await;
+    let set = h
+        .take(|m| m["type"] == "plugin.shared.set", Duration::from_secs(5))
+        .await;
+    h.send(json!({"type": "plugin.shared.result", "requestId": set["requestId"]}))
+        .await;
+    assert_eq!(h.answer(&id, Duration::from_secs(10)).await.unwrap(), json!({}));
+}
+
+// 4rtofl/Gasho.Daemon#464, 3
+#[tokio::test(flavor = "multi_thread")]
+async fn too_much_given_to_daemons_call_is_an_error_and_is_not_sent() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    // Numbers that are longer once read and written again: 3 MB as the part gives them, more than 8 MiB as sent.
+    let grows = format!("[1e15{}]", ",1e15".repeat(600_000));
+    for p in [
+        json!({"machine": "m1", "method": "m", "params": "x".repeat(5 << 20)}),
+        json!({"machine": "m1", "method": "x".repeat(5 << 20), "params": null}),
+        json!({"machine": "m1", "method": "m", "raw": grows}),
+    ] {
+        let r = h.call("probe", "daemons-call", p).await.unwrap();
+        assert_eq!(r, json!({"user": GIVEN_TOO_MUCH}));
+    }
+    assert!(h.sent("daemons.call").await.is_empty());
+
+    // What gasho-hub itself refuses, in its own words, still goes to it.
+    let p = json!({"machine": "m1", "method": "m", "params": "x".repeat(1 << 20)});
+    let id = h.ask("probe", "daemons-call", p, 15_000, json!({})).await;
+    let call = h.take(|m| m["type"] == "daemons.call", Duration::from_secs(10)).await;
+    h.send(json!({"type": "daemons.result", "requestId": call["requestId"], "result": 1}))
+        .await;
+    assert_eq!(
+        h.answer(&id, Duration::from_secs(10)).await.unwrap(),
+        json!({"result": 1})
+    );
+}
+
+// 4rtofl/Gasho.Daemon#464, 4 (what is told and when, to the message: gasho-wasm-host's redraws.rs).
+#[tokio::test(flavor = "multi_thread")]
+async fn views_invalidated_again_and_again_are_told_of_once_each_at_a_time() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    h.draw("i1").await;
+    h.draw("i2").await;
+    let began = Instant::now();
+    let p = json!({"instances": ["i1", "i2", "none"], "times": 5000});
+    h.call("probe", "redraw", p).await.unwrap();
+    tokio::time::sleep(GATHER * 10).await;
+    let told = h.sent("plugin.view.invalidate").await;
+    let refreshed = h.sent("plugin.view.refresh").await.len();
+    let most = 1 + (began.elapsed().as_millis() / GATHER.as_millis()) as usize;
+    let of = |i: &str| told.iter().filter(|m| m["instance"] == i).count();
+    for n in [of("i1"), of("i2"), refreshed] {
+        assert!((1..=most).contains(&n), "{n} of at most {most}");
+    }
+    assert_eq!(of("i1") + of("i2"), told.len(), "only of the views it has");
+
+    // One that was closed is not told of, and one more asked later is.
+    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "i1"}))
+        .await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.call("probe", "dropped", json!({})).await.unwrap() != json!(["i1"]) {
+        assert!(Instant::now() < until, "the view was not dropped");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.call("probe", "redraw", json!({"instances": ["i1", "i2"], "times": 1}))
+        .await
+        .unwrap();
+    tokio::time::sleep(GATHER * 10).await;
+    let told = h.sent("plugin.view.invalidate").await;
+    assert_eq!(
+        told,
+        [json!({"type": "plugin.view.invalidate", "plugin": "probe", "instance": "i2"})]
+    );
 }

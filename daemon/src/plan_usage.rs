@@ -553,16 +553,13 @@ mod tests {
     fn silent_claude(dir: &std::path::Path, stays: bool) -> String {
         let script = dir.join("claude");
         let trap = if stays { "trap '' TERM\n" } else { "" };
-        std::fs::write(
+        crate::util::write_program(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\n{trap}echo $$ > '{d}/pid'\nsleep 600 &\necho $! > '{d}/child'\nwait\n",
                 d = dir.display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         script.to_string_lossy().into()
     }
 
@@ -676,16 +673,13 @@ mod tests {
         let count = dir.path().join("count");
         let script = dir.path().join("claude");
         let line = answer(json!({"rate_limits": {"seven_day": {"utilization": 9}}}));
-        std::fs::write(
+        crate::util::write_program(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\necho x >> '{}'\nread a\nread b\nsleep 0.2\necho '{line}'\n",
                 count.display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let r = PlanUsageReader::new(script.to_string_lossy().into(), dir.path().join("_usage"));
         let (a, b) = tokio::join!(r.read("home", Vec::new()), r.read("home", Vec::new()));
         assert_eq!(a.unwrap().seven_day.map(|w| w.percent), Some(9.0));
@@ -824,17 +818,14 @@ mod tests {
         let tmp = std::fs::canonicalize(tmp.path()).unwrap();
         // A stand-in for Claude Code that notes each run and the folder it runs in.
         let script = tmp.join("claude");
-        std::fs::write(
+        crate::util::write_program(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$(pwd) ${{CLAUDE_CONFIG_DIR:-home}}\" >> '{}'\nread a\nread b\nsleep 0.1\necho '{}'\n",
                 tmp.join("runs").display(),
                 usage_answer()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let runs = || -> Vec<String> {
             std::fs::read_to_string(tmp.join("runs"))
                 .unwrap_or_default()
