@@ -92,7 +92,7 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": ROSTER,
             "title": "任せられるエージェントとモデルを見る",
-            "description": "この working server でいま使えるエージェントとモデルを、特徴・対応する Effort・向く役割とともに返す。役割ごとの候補（先頭から順に使う）も返す。orchestration_delegate の前に呼ぶ。",
+            "description": "この working server でいま使えるエージェントとモデルを、特徴・対応する Effort・向く役割とともに返す。役割ごとの候補（先頭から順に使う）も返す。ログインしているのにモデルの一覧を読めなかったエージェントがあれば、理由とともに unread に入る。orchestration_delegate の前に呼ぶ。",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         }),

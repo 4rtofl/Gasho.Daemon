@@ -2483,13 +2483,12 @@ fn list_sol(f: &Fixture) {
     });
 }
 
-/// The models orchestration_roster gives the session whose key is `key`.
-async fn rostered(d: &Arc<Daemon>, key: &Value) -> Vec<Value> {
+/// orchestration_roster's answer to the session whose key is `key`.
+async fn rostered(d: &Arc<Daemon>, key: &Value) -> Value {
     let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
     let r = d.on_control(call).await;
     assert_eq!(r["result"]["isError"], false, "{r}");
-    let roster: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    roster["models"].as_array().unwrap().clone()
+    serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
 }
 
 // 4rtofl/Gasho.Daemon#500
@@ -2510,7 +2509,8 @@ async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_
     assert!(rule.ends_with(crate::orchestration::RULE_TEXT), "{rule}");
     until("the models", 5000, || d.codex.models().is_some()).await;
 
-    let models = rostered(&d, &server["env"]["GASHO_SCREEN_KEY"]).await;
+    let roster = rostered(&d, &server["env"]["GASHO_SCREEN_KEY"]).await;
+    let models = roster["models"].as_array().unwrap();
     assert_eq!(models.len(), 1, "{models:?}");
     assert_eq!(
         (&models[0]["agent"], &models[0]["model"], &models[0]["efforts"]),
@@ -2521,7 +2521,7 @@ async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_
 #[tokio::test]
 async fn the_models_of_codex_are_read_for_the_roster_before_any_session_of_codex_has_run() {
     let f = Fixture::new();
-    list_sol(&f);
+    f.server.handle("model/list", |_, _| Err("no models".into()));
     let (d, _sent) = f.daemon();
     let mut giver = crate::managed::ManagedSession::new("claude-1", "t-1", 1, &f.folder.to_string_lossy(), "作業");
     giver.orchestration = true;
@@ -2530,7 +2530,16 @@ async fn the_models_of_codex_are_read_for_the_roster_before_any_session_of_codex
     d.refresh_codex().await;
     assert_eq!(d.codex.models(), None);
 
-    let models = rostered(&d, &json!("k")).await;
+    // Codex does not say them: it is told of, with why.
+    let roster = rostered(&d, &json!("k")).await;
+    assert_eq!(roster["models"], json!([]));
+    assert_eq!(roster["unread"][0]["agent"], "codex", "{roster}");
+    assert!(roster["unread"][0]["reason"].as_str().is_some_and(|r| !r.is_empty()));
+
+    list_sol(&f);
+    let roster = rostered(&d, &json!("k")).await;
+    assert!(roster.get("unread").is_none(), "{roster}");
+    let models = roster["models"].as_array().unwrap();
     assert_eq!(models.len(), 1, "{models:?}");
     assert_eq!(
         (&models[0]["agent"], &models[0]["model"]),
