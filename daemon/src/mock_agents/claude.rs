@@ -9,7 +9,7 @@
 // line of --settings as Claude Code does, so the permission it asks for reaches Gasho through `hooks relay`. Its
 // folder is the mocks' own (claude/): it reads and writes nothing of a real Claude Code. Also `claude --version`,
 // `auth status`, `auth login` and `auth logout` for the account of CLAUDE_CONFIG_DIR (login.rs), `agents --json`, and
-// the two `-p` that gasho-daemon runs.
+// the `-p` that gasho-daemon runs.
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +24,7 @@ use super::login::{self, Account, Cli};
 use super::scenario::{self, Agent, Step, Usage};
 use crate::history::project_dir_name;
 use crate::managed::random_uuid;
+use crate::model_catalog::ALIASES;
 use crate::util::{iso_time, now_ms};
 
 pub const VERSION: &str = "2.1.345";
@@ -181,7 +182,45 @@ pub fn agents(dir: &Path) -> Vec<Value> {
     out
 }
 
-/// `claude -p …`: the plan's usage (stream-json control requests) or a turn's title.
+/// The answer to a control request of `claude -p` (stream-json): the plan's usage, or the models offered.
+fn control_answer(request: &Value) -> Value {
+    let response = match request.pointer("/request/subtype").and_then(Value::as_str) {
+        Some("get_usage") => match Account::current(Cli::Claude).and_then(|a| a.identity()) {
+            // Each account's usage is its own (login.rs).
+            Some(me) => {
+                let at = |h: i64| iso_time(now_ms() + h * 3_600_000);
+                let (five_hour, week) = me.used();
+                json!({ "subscription_type": me.plan, "rate_limits": {
+                    "five_hour": { "utilization": five_hour, "resets_at": at(3) },
+                    "seven_day": { "utilization": week, "resets_at": at(72) },
+                    "seven_day_sonnet": { "utilization": 8, "resets_at": at(72) },
+                }})
+            }
+            None => json!({}),
+        },
+        Some("initialize") => {
+            let models: Vec<Value> = ALIASES
+                .iter()
+                .map(|&a| {
+                    let (id, name) = model_of(Some(a));
+                    let (name, description) = match a {
+                        "default" => ("Default (recommended)".into(), format!("{name} · モックのモデル")),
+                        _ => (name, "モックのモデル".into()),
+                    };
+                    json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
+                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] })
+                })
+                .collect();
+            json!({ "commands": [], "models": models })
+        }
+        _ => json!({}),
+    };
+    let id = request.get("request_id").cloned().unwrap_or(Value::Null);
+    json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": response } })
+}
+
+/// `claude -p …`: the answers to control requests (stream-json) or a turn's title.
 fn print_mode(args: &[String]) -> i32 {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -194,26 +233,10 @@ fn print_mode(args: &[String]) -> i32 {
             if v.get("type").and_then(Value::as_str) != Some("control_request") {
                 continue;
             }
-            let id = v.get("request_id").cloned().unwrap_or(Value::Null);
-            let response = match v.pointer("/request/subtype").and_then(Value::as_str) {
-                Some("get_usage") => match Account::current(Cli::Claude).and_then(|a| a.identity()) {
-                    // Each account's usage is its own (login.rs).
-                    Some(me) => {
-                        let at = |h: i64| iso_time(now_ms() + h * 3_600_000);
-                        let (five_hour, week) = me.used();
-                        json!({ "subscription_type": me.plan, "rate_limits": {
-                            "five_hour": { "utilization": five_hour, "resets_at": at(3) },
-                            "seven_day": { "utilization": week, "resets_at": at(72) },
-                            "seven_day_sonnet": { "utilization": 8, "resets_at": at(72) },
-                        }})
-                    }
-                    None => json!({}),
-                },
-                _ => json!({}),
-            };
-            let answer = json!({ "type": "control_response",
-                                 "response": { "subtype": "success", "request_id": id, "response": response } });
-            if writeln!(out, "{answer}").and_then(|_| out.flush()).is_err() {
+            if writeln!(out, "{}", control_answer(&v))
+                .and_then(|_| out.flush())
+                .is_err()
+            {
                 break;
             }
         }

@@ -354,6 +354,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 | `/mock:orchestrate-worktree` | worktree が 2 つ増え（ブランチは `add-icon-<6 文字>` と `add-banner-<6 文字>`）、その中で動くセッションが 1 つずつ増える。どちらも画像を 1 つ書くので、司令塔の答えに、ブランチと「コミットしていない変更 1 件」が付く |
 | `/mock:orchestrate-ask` | セッションが 2 つ増える。「許可の要る作業」が確認のカードを出して止まり、司令塔は「確認待ち」と答えてターンを終える。「許可の要る作業」を開いて許可すると、続きを書いて終わる |
 
+- gasho-daemon を起動したばかりで、どのエージェントのセッションもまだ動かしていなくても、そのまま送れます。使えるモデルの一覧は、道具が呼ばれたときに gasho-daemon が読みます
 - `/mock:orchestrate-worktree` は、コミットのある git のリポジトリのフォルダーで起動したセッションで送ります。リポジトリでないと、2 つとも起動せず、司令塔がその理由を答えます
 - オーケストレーションを On にせずに起動したセッションに同じ文を送ると、「このセッションには、オーケストレーションの道具がありません。…」と書いて止まり、セッションは増えません
 - 増えたセッションと worktree は残ります。要らなくなったら、本物のときと同じに、画面から消します
@@ -378,6 +379,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 - ログインで開くページは `https://example.com/gasho-mock-login?agent=<claude|codex|agy>` です。本物のログインのページではありません。コードは、ページに関わらず、6 文字以上の文なら何でも通ります
 - 足したアカウントは、エージェントごとに足した順の番号で、`claude-1@example.com`・`codex-1@example.com`・`agy-1@example.com` のメールアドレスになります。プランは、Claude Code が `pro`・`team`・`max`、Codex が `pro`・`team`・`plus` の順に回ります。Antigravity は、本物と同じくプランを言いません
 - `home` は、いつも `mock@example.com`（Claude Code は `max`、Codex は `plus`）でログインしています。`home` をログアウトすると、gasho-daemon を起動し直すまで、ログインしていない状態になります
+- モックの Claude Code は、モデルの一覧（`claude -p` の `initialize`）に、本物の `/model` と同じ 5 つ（`default`・`opus`・`fable`・`sonnet`・`haiku`）を答えます。どのアカウントでも同じです
 - 使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`、agy の `usage --json`）は、アカウントの番号から作った、アカウントごとの値です（`home` は今までと同じ 12%・40%）
   - agy の `usage --json` は、本物と同じ形で、2 つのグループ（`Gemini Models`・`Claude and GPT models`）の 5 時間と週の枠を答えます。モックのモデル（`Gemini 4 (mock)`）は `Gemini Models` にあり、その枠がアカウントの値です。`Claude and GPT models` の枠は、使っていない（0%）・リセット時刻なしです。ログインしていないアカウントには、本物と同じく、エラーを出して 1 で終えます
   - gasho-daemon が agy の使用量を読むのは、Beta 機能 `antigravity-usage` が有効なときです

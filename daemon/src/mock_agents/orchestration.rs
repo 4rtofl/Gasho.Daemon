@@ -121,6 +121,8 @@ fn lines(subtasks: &[Value]) -> String {
 
 fn line(t: &Value) -> String {
     let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or_default();
+    // Without its marks of code: one cut off its pair would take in what follows.
+    let shown = |k: &str| clip(&s(k).replace('`', ""), REPLY_SHOWN);
     let who = match (s("agent"), s("model")) {
         ("", _) => String::new(),
         (agent, "") => format!("（{agent}）"),
@@ -130,8 +132,8 @@ fn line(t: &Value) -> String {
         "started" => "起動しました".into(),
         "starting" => "起動しています".into(),
         "working" => "作業中".into(),
-        "waiting" => format!("確認待ち（{}）", clip(s("reason"), REPLY_SHOWN)),
-        "done" => format!("完了「{}」", clip(s("reply"), REPLY_SHOWN)),
+        "waiting" => format!("確認待ち（{}）", shown("reason")),
+        "done" => format!("完了「{}」", shown("reply")),
         _ => format!("失敗（{}）", s("error")),
     };
     let branch = Some(s("branch"))
