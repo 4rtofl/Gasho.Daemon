@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use common::{card, errors, first, program, run, shown, text_of, warnings, words};
 use g2rusl::tree::{Form, Part, Tree};
-use g2rusl::{Kind, Live, Now, Refused, Value, check, ticket};
+use g2rusl::{Kind, Live, Now, Refused, Value, check, refused_send, ticket};
 use serde_json::json;
 
 const ESTIMATE: &str = include_str!("../fixtures/good/estimate.g2");
@@ -137,6 +137,240 @@ fn a_chosen_value_that_is_gone_goes_back_to_the_first() {
         // It does not come back by itself.
         state.set("most", 3.0).unwrap();
         assert_eq!(&*shown(&run(&program, &mut state), "now").text, "a");
+    }
+}
+
+/// The values chosen in each Checklist of a tree, and whether it offers them all.
+fn checked(tree: &Tree) -> Vec<(Vec<g2rusl::Scalar>, bool)> {
+    let lists = tree.nodes.iter().filter_map(|n| match &n.part {
+        Part::Checklist(p) => {
+            let offered = p.value.iter().all(|v| p.options.iter().any(|o| o.value == *v));
+            Some((p.value.clone(), offered))
+        }
+        _ => None,
+    });
+    lists.collect()
+}
+
+#[test]
+fn what_is_gone_from_a_checklist_is_no_longer_chosen() {
+    let source = |first: &str| {
+        card(
+            &format!(
+                "data all = [\"a\", \"b\", \"c\"]\nstate most = 3\nstate picks = {first}\nlet some = all.filter((x, i) => i < most)"
+            ),
+            "<Slider bind={most} label=\"most\" min={1} max={3} />
+             <Checklist bind={picks} label=\"picks\"><Each of={some} as=\"x\"><Option value={x} /></Each></Checklist>
+             <Value label=\"count\" value={count(picks)} />
+             <Send text={`${join(picks)} にします`}>送る</Send>",
+        )
+    };
+    let sent = |tree: &Tree| {
+        let text = tree.nodes.iter().find_map(|n| match &n.part {
+            Part::Send(p) => Some(p.text.to_string()),
+            _ => None,
+        });
+        text.expect("a Send")
+    };
+    // Whether the person has chosen them or the text has.
+    for (first, chosen) in [("[]", true), ("[\"a\", \"c\"]", false)] {
+        let program = program(&source(first));
+        let mut state = program.start();
+        if chosen {
+            let two = Value::list(vec!["a".into(), "c".into()]).unwrap();
+            state.set("picks", two).unwrap();
+        }
+        let tree = run(&program, &mut state);
+        assert_eq!((&*shown(&tree, "count").text, &*sent(&tree)), ("2", "a、c にします"));
+        state.set("most", 2.0).unwrap();
+        // Only what is gone is taken out, from the tree and from the state.
+        let tree = run(&program, &mut state);
+        assert_eq!((&*shown(&tree, "count").text, &*sent(&tree)), ("1", "a にします"));
+        assert_eq!(
+            state.get("picks").and_then(Value::as_list),
+            Some(&[Value::from("a")][..])
+        );
+        // It does not come back by itself.
+        state.set("most", 3.0).unwrap();
+        assert_eq!(&*sent(&run(&program, &mut state)), "a にします");
+    }
+}
+
+/// A value is gone when nothing bound to its state offers it: not when it is in another list, on a shape, or left out.
+#[test]
+fn what_another_part_offers_is_not_gone() {
+    let picks = |values: &[&str]| Value::list(values.iter().map(|v| Value::from(*v)).collect()).unwrap();
+    let groups = card(
+        "data groups = [{ name: \"画面\", of: [\"a\", \"b\"] }, { name: \"API\", of: [\"c\"] }]\nstate picks = []",
+        "<Each of={groups} as=\"g\">
+           <Checklist bind={picks} label={g.name}><Each of={g.of} as=\"x\"><Option value={x} /></Each></Checklist>
+         </Each>
+         <Text>{join(picks)}</Text>",
+    );
+    let map = card(
+        "state picks = []",
+        "<Checklist bind={picks} label=\"picks\"><Option value=\"a\" /></Checklist>
+         <Canvas width={400} height={200} label=\"l\"><Circle x={99} y={99} r={9} bind={picks} value=\"c\" /></Canvas>
+         <Text>{join(picks)}</Text>",
+    );
+    for source in [groups, map] {
+        let program = program(&source);
+        let mut state = program.start();
+        state.set("picks", picks(&["a", "c", "x"])).unwrap();
+        run(&program, &mut state);
+        assert_eq!(state.get("picks"), Some(&picks(&["a", "c"])));
+    }
+
+    let many = card(
+        "state picks = []",
+        "<Checklist bind={picks} label=\"n\"><Each of={range(0, 230)} as=\"i\"><Option value={i} /></Each></Checklist><Text>{join(picks)}</Text>",
+    );
+    let program = program(&many);
+    let mut state = program.start();
+    let two = Value::list(vec![1.0.into(), 220.0.into()]).unwrap();
+    state.set("picks", two.clone()).unwrap();
+    run(&program, &mut state);
+    assert_eq!(state.get("picks"), Some(&two));
+}
+
+/// Options may hang on what is chosen, so that taking one out takes out the next: it still settles.
+#[test]
+fn a_checklist_settles_whatever_its_options_hang_on() {
+    let source = card(
+        "state picks = []",
+        "<Checklist bind={picks} label=\"n\"><Each of={range(0, count(picks) - 1)} as=\"i\"><Option value={i} /></Each></Checklist><Text>{join(picks)}</Text>",
+    );
+    let program = program(&source);
+    for chosen in 0..40 {
+        let mut state = program.start();
+        let picks: Vec<Value> = (0..chosen).map(|i| f64::from(i).into()).collect();
+        state.set("picks", Value::list(picks).unwrap()).unwrap();
+        let tree = run(&program, &mut state);
+        assert!(checked(&tree)[0].1, "{chosen}: {tree:?}");
+        // And it stays as it is.
+        assert_eq!(run(&program, &mut state), tree, "{chosen}");
+    }
+}
+
+/// A range is of numbers, not of places in a drawing: it is not held where a drawing is.
+#[test]
+fn a_range_is_as_it_is_written() {
+    let source = card(
+        "state yen = 30000000\nstate bytes = -20000000000",
+        "<Slider bind={yen} label=\"yen\" min={0} max={100000000} step={1000000} />
+         <Step bind={bytes} label=\"bytes\" min={-30000000000} max={0} />
+         <Value label=\"now\" value={yen} /><Value label=\"size\" value={bytes} />",
+    );
+    let program = program(&source);
+    let mut state = program.start();
+    let ranges = |tree: &Tree| {
+        let (Part::Slider(yen), Part::Step(bytes)) = (&tree.nodes[0].part, &tree.nodes[1].part) else {
+            panic!("{tree:?}")
+        };
+        ((yen.min, yen.max, yen.value), (bytes.min, bytes.max, bytes.value))
+    };
+    let tree = run(&program, &mut state);
+    assert_eq!(ranges(&tree), ((0.0, 1e8, 3e7), (-3e10, 0.0, -2e10)));
+    state.set("yen", 1e8).unwrap();
+    let tree = run(&program, &mut state);
+    assert_eq!(ranges(&tree).0, (0.0, 1e8, 1e8));
+    assert_eq!(shown(&tree, "now").number, Some(1e8));
+
+    // Beyond the whole numbers there are, it is said, and not held in silence.
+    let of = |max: &str| {
+        let slider = format!("<Slider bind={{n}} label=\"n\" min={{0}} max={{{max}}} /><Text>{{n}}</Text>");
+        errors(&card("state n = 1", &slider))
+    };
+    assert_eq!(of("9007199254740991"), Vec::<&str>::new());
+    assert_eq!(of("9007199254740994"), ["D09"]);
+    assert_eq!(of("1e300"), ["D09"]);
+}
+
+/// A turn is no place either: a clock that has gone on for long still turns.
+#[test]
+fn a_turn_goes_on_however_far_it_is() {
+    let turned = |degrees: &str| {
+        let shape = format!("<Rect x={{9}} y={{9}} w={{9}} h={{9}} rotate={{{degrees}}} />");
+        let tree = first(&card(
+            "",
+            &format!("<Canvas width={{400}} height={{200}} label=\"l\">{shape}</Canvas>"),
+        ));
+        let Part::Canvas(canvas) = &tree.nodes[0].part else {
+            panic!("{tree:?}")
+        };
+        canvas.shapes[0].rotate
+    };
+    assert_eq!(turned("720"), 720.0);
+    assert_eq!(turned("360 * 1000000 + 30"), 30.0);
+    assert_eq!(turned("-360 * 1000000 - 30"), -30.0);
+    assert_eq!(turned("1e300 - 1e300"), 0.0);
+}
+
+/// gasho-daemon runs an input that starts with "!" in the shell.
+#[test]
+fn a_send_does_not_start_a_command() {
+    let sends = |declarations: &str, text: &str, more: &str| {
+        let body = format!("<Send text={text}>送る</Send>{more}");
+        let checked = check(&card(declarations, &body));
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .all(|d| d.code != "D21" || !d.hint.is_empty()),
+            "{}",
+            checked.report()
+        );
+        errors(&card(declarations, &body))
+    };
+    let none = Vec::<&str>::new();
+    // As it is written: also in what is not shown first.
+    for text in [
+        "\"!ls\"",
+        "\"  !ls\"",
+        "{`!ls`}",
+        "{` \\n!ls`}",
+        "{\"!\" + \"ls\"}",
+        "{1 > 2 ? \"!ls\" : \"はい\"}",
+        "{say}",
+        "{` ${say}`}",
+    ] {
+        assert_eq!(
+            sends("let say = \"!ls\"", text, "<Text>{say}</Text>"),
+            ["D21"],
+            "{text}"
+        );
+    }
+    let hidden = "state on = false";
+    let shown = "<Checkbox bind={on} label=\"on\" /><If test={on}><Send text=\"!ls\" style=\"secondary\">x</Send></If>";
+    assert_eq!(sends(hidden, "\"はい\"", shown), ["D21"]);
+    // As a value makes it.
+    let select = "<Select bind={n} label=\"n\"><Option value=\"\" label=\"-\" /><Option value=\"!ls\" /></Select>";
+    assert_eq!(sends("state n = \"\"", "{n}", select), ["D21"]);
+    let first = "<Field bind={n} label=\"n\" />";
+    assert_eq!(sends("state n = \"\"", "{`${n}!ls`}", first), ["D21"]);
+    // One said elsewhere, a wide one and a command of the agent's are words.
+    for text in ["\"ls!\"", "\"！ls\"", "\"/compact\"", "{`案 !${1}`}"] {
+        assert_eq!(sends("", text, ""), none, "{text}");
+    }
+
+    // What the person writes is only known when it is sent: the app asks the same.
+    let field = card(
+        "state n = \"\"",
+        "<Field bind={n} label=\"n\" /><Send text={n}>送る</Send>",
+    );
+    let program = program(&field);
+    let mut state = program.start();
+    state.set("n", "!ls").unwrap();
+    let tree = run(&program, &mut state);
+    let Part::Send(send) = &tree.nodes[1].part else {
+        panic!("{tree:?}")
+    };
+    assert!(refused_send(&send.text).is_some_and(|why| why.contains('!')));
+    for text in ["!ls", " \n　!ls", "!"] {
+        assert!(refused_send(text).is_some(), "{text}");
+    }
+    for text in ["", "ls", "a !ls", "！ls", "/compact", "a\n!ls"] {
+        assert_eq!(refused_send(text), None, "{text}");
     }
 }
 
