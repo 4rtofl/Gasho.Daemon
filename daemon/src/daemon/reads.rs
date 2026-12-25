@@ -22,7 +22,7 @@ use crate::files::{list_dir, read_file_at, write_file_at};
 use crate::git::{github_repo_of, nested_repos};
 use crate::git_graph::read_git_graph;
 use crate::log;
-use crate::media::{MediaFailed, file_in, read_media_part};
+use crate::media::{MediaFailed, file_in, mime_of, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
 use crate::util::{home_dir, now_ms};
 
@@ -115,31 +115,12 @@ impl Daemon {
                 offset,
                 length,
             } => spawn(self, move |d| async move {
-                // Only one that the session's conversation sent, wherever it is (Claude sends screenshots from its
-                // scratchpad, outside the session's folder), one the user attached to it, in its attachment folders, or
-                // one in the session's folder, whose files the screen reads by file.get too.
-                let file = match d.sent_file(&session_id, &path).await {
-                    Some(true) => Ok(path),
-                    sent => {
-                        let folder = d.folder_of(&session_id).await;
-                        let known = sent.is_some() || folder.is_some();
-                        let mut dirs = d.attachment_dirs(&session_id);
-                        dirs.extend(folder);
-                        match file_in(&dirs, &path).await {
-                            Some(file) => file,
-                            None if !known => Err(MediaFailed {
-                                error: NO_SESSION.into(),
-                                not_found: true,
-                            }),
-                            None => Err(MediaFailed {
-                                error: NOT_SHOWN.into(),
-                                not_found: false,
-                            }),
-                        }
-                    }
-                };
-                let read = match file {
-                    Ok(file) => read_media_part(&file, offset, length).await,
+                let read = match d.media_file(&session_id, &path).await {
+                    Ok(file) => read_media_part(&file, offset, length).await.map(|mut part| {
+                        // `file` is where a link leads, which can have any name.
+                        part.mime = mime_of(&path).into();
+                        part
+                    }),
                     Err(e) => Err(e),
                 };
                 let reply = match read {
@@ -290,19 +271,56 @@ impl Daemon {
             })
     }
 
+    /// The file at `path` that media.get asks for, to read, or why it is not read. Only one in the session's folder, whose
+    /// files the screen reads by file.get too, one the user attached to it, in its attachment folders, or one that its
+    /// conversation sent, wherever it is (Claude sends screenshots from its scratchpad, outside the session's folder).
+    async fn media_file(&self, session_id: &str, path: &str) -> Result<String, MediaFailed> {
+        // First what is known without a wait: sent_file waits for the first refresh and for the first read of the
+        // conversation, and the Gasho server asks for a file part by part.
+        if let Some(file) = self.file_in_folders(session_id, path).await {
+            return file;
+        }
+        let sent = self.sent_file(session_id, path).await;
+        if sent == Some(true) {
+            return Ok(path.into());
+        }
+        // The folder of a session of Claude Code is known once the first refresh has ended. It is waited for once: the
+        // Gasho server gives up before a second wait ends.
+        if let Some(file) = self.file_in_folders(session_id, path).await {
+            return file;
+        }
+        let known = sent.is_some() || self.known_folder(session_id).is_some();
+        Err(MediaFailed {
+            error: if known { NOT_SHOWN } else { NO_SESSION }.into(),
+            not_found: !known,
+        })
+    }
+
+    /// As media_file, of the attachment folders and the folder of the session, as far as they are known now.
+    async fn file_in_folders(&self, session_id: &str, path: &str) -> Option<Result<String, MediaFailed>> {
+        let mut dirs = self.attachment_dirs(session_id);
+        dirs.extend(self.known_folder(session_id));
+        file_in(&dirs, path).await
+    }
+
     /// The folder of a session this daemon knows, of either agent.
     async fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
+        match self.known_folder(session_id) {
+            Some(folder) => Some(folder),
+            None => self.tracked_session(session_id).await.map(|i| PathBuf::from(i.cwd)),
+        }
+    }
+
+    /// As folder_of, without a wait for the first refresh.
+    fn known_folder(&self, session_id: &str) -> Option<PathBuf> {
         // Codex's sessions are known before the Gasho server is connected to.
-        if let Some(cwd) = self
-            .codex
+        self.codex
             .cwd_of(session_id)
             .or_else(|| self.antigravity.cwd_of(session_id))
             .or_else(|| self.qwen.cwd_of(session_id))
             .or_else(|| self.codex_acp.cwd_of(session_id))
-        {
-            return Some(PathBuf::from(cwd));
-        }
-        self.tracked_session(session_id).await.map(|i| PathBuf::from(i.cwd))
+            .or_else(|| self.tracked_info(session_id).map(|i| i.cwd))
+            .map(PathBuf::from)
     }
 
     async fn github_of(&self, cwd: &Path) -> Option<GitHubRepo> {

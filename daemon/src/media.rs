@@ -49,6 +49,11 @@ fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
     })
 }
 
+/// The type a browser is told of the file `file`, by its name.
+pub fn mime_of(file: &str) -> &'static str {
+    media_type(file).map_or(OTHER_MIME, |(_, mime)| mime)
+}
+
 /// `path.extname(p)`: from the last "." of the last part of the path, unless the part starts with it.
 pub fn extname(p: &str) -> &str {
     let p = p.trim_end_matches('/');
@@ -196,7 +201,6 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
     if !(0..=SAFE).contains(&offset) || !(0..=MAX_MEDIA_PART).contains(&length) {
         return Err(failed("読む範囲の指定が正しくありません。"));
     }
-    let mime = media_type(file).map_or(OTHER_MIME, |(_, mime)| mime);
     // A FIFO or a device would block, or never end: it is not opened. The open of a FIFO waits for a writer, so this is
     // known before it (from what a symbolic link points to, as the open follows it).
     let st = tokio::fs::metadata(file).await.map_err(|e| failed_by(&e))?;
@@ -221,7 +225,7 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
         }
     }
     Ok(MediaPart {
-        mime: mime.into(),
+        mime: mime_of(file).into(),
         size: Int(size),
         mtime: Int(mtime_ms(&st)),
         offset: Int(offset),
