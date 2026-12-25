@@ -13,6 +13,10 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# Built against plugin API 2.1's WIT (../../wasm-host/probe/wit-2.1/) rather than ../../wasm-host/wit.
+api-2-1 = []
+
 [dependencies]
 serde_json = "1"
 wit-bindgen = { version = "0.64.1", features = ["async-spawn"] }

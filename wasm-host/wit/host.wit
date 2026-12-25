@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// This plugin's daemon part, on this working server.
 interface host {
@@ -71,13 +71,18 @@ interface github {
   /// `orgs|users/<name>/packages`, and in `repos/<owner>/<name>/` `assignees`, `branches`, `commits`, `compare`,
   /// `issues`, `labels`, `milestones`, `pulls` and `actions/runs|jobs|workflows`, each with what is under it.
   read: async func(args: list<string>, options: read-options) -> result<output, exec-error>;
-  /// Changes GitHub (assign, comment, …). The operations log records each one, with the plugin's id.
+  /// Changes GitHub (assign, comment, …): from a "write" method, or from what the person did in a view (ui.view.handle,
+  /// ui.contribution-event; @since 2.2). The operations log records each one, with the plugin's id.
   /// `issue close|reopen|edit|lock|unlock|pin|unpin|transfer|comment`,
   /// `pr close|reopen|edit|lock|unlock|comment|merge|ready|update-branch`, `run rerun`, and `api`: with `--method`
   /// (POST, PATCH, PUT or DELETE) `issues`, `labels`, `milestones` and `pulls` in `repos/<owner>/<name>/`, each with
   /// what is under it, or `graphql` with queries and mutations. `--body-file` and `-F key=@file` take only a regular
   /// file in host.data-dir (by its absolute path, through no symbolic link, 1 MiB at most).
   write: async func(args: list<string>, options: write-options) -> result<output, exec-error>;
+  /// `write`, with what the operations log says of it in place of the command: a few words for the person ("#17 のラベル
+  /// を変える").
+  @since(version = 2.2.0)
+  write-noted: async func(summary: string, args: list<string>, options: write-options) -> result<output, exec-error>;
 
   /// An image attached to an issue, a pull request or a comment on GitHub.
   @since(version = 2.1.0)
@@ -86,6 +91,10 @@ interface github {
     media-type: func() -> string;
     /// Its bytes: at most 8 MB.
     data: func() -> list<u8>;
+    /// What an image of a view takes to show it (parts-2.image.src, parts-2.markdown.images), in the daemon part's views
+    /// and in the hub part's: the app asks this working server for the bytes, which are not in the tree.
+    @since(version = 2.2.0)
+    src: func() -> string;
   }
   /// The image at https://github.com/user-attachments/assets/<uuid>: none when anyone may read it there (the app shows it
   /// by that URL), else as the account of gh reads it (needs the permission "github.read"). gasho-daemon asks for it with
@@ -120,7 +129,7 @@ interface process {
     stdin: option<list<u8>>,
     /// Stopped after this long (its process group gets SIGTERM): 30 s when absent.
     timeout-ms: option<u32>,
-    /// What is kept of each stream, in bytes: 8 MB when absent. More stops it.
+    /// What is kept of each stream, in bytes: 8 MB when absent, at most 64 MB. More stops it.
     max-output: option<u32>,
   }
 
