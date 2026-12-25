@@ -1183,8 +1183,7 @@ fn asked(s: &Setup) -> Option<SessionHandoff> {
 }
 
 /// SID has the orchestration tools and stopped at the week's limit of Opus: what the person is asked about it then.
-async fn stopped_at_opus(s: &Setup) -> SessionHandoff {
-    use std::io::Write;
+async fn asked_at_opus(s: &Setup) -> SessionHandoff {
     s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
         status: gasho_protocol::AgentStatus::Available,
         subscription_type: Some("max".into()),
@@ -1193,19 +1192,13 @@ async fn stopped_at_opus(s: &Setup) -> SessionHandoff {
     let catalog = crate::model_catalog::tests::catalog_2_1_353();
     s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
     s.d.managed().get_mut(SID).unwrap().orchestration = true;
-    let said = |model: &str, text: &str| json!({ "role": "assistant", "model": model, "content": [{ "type": "text", "text": text }] });
-    let limit = json!({ "status": "rejected", "resetsAt": now_ms() / 1000 + 3600, "rateLimitType": "seven_day_opus" });
-    let file = s.claude_dir.join("projects").join("p").join(format!("{SID}.jsonl"));
-    let mut out = std::fs::OpenOptions::new().append(true).open(file).unwrap();
-    for line in [
+    let said = json!({ "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "直しています" }] });
+    let lines = [
         json!({ "type": "user", "uuid": "u1", "cwd": s.folder, "message": { "role": "user", "content": "入口を直してほしい" } }),
-        json!({ "type": "assistant", "uuid": "a2", "cwd": s.folder, "message": said("claude-opus-5-5", "直しています") }),
-        json!({ "type": "assistant", "uuid": "a3", "cwd": s.folder, "message": said("<synthetic>", "You've hit your Opus limit"),
-            "isApiErrorMessage": true, "error": "rate_limit", "apiError": "usage_limit_reached",
-            "apiErrorParams": { "rate_limit_info": limit } }),
-    ] {
-        writeln!(out, "{line}").unwrap();
-    }
+        json!({ "type": "assistant", "uuid": "a2", "cwd": s.folder, "message": said }),
+        stopped_at_opus(),
+    ];
+    write_transcript(s, SID, &lines);
     s.d.refresh_wait().await;
     s.d.commander_ended(SID, true);
     until("the question", || asked(s).is_some()).await;
@@ -1218,7 +1211,7 @@ fn the_work_of_a_claude_code_at_its_limit_goes_on_in_a_new_one_in_the_mode_it_wa
     rt().block_on(async {
         let s = setup().await;
         s.term.t().footer = "  ⏵⏵ accept edits on (shift+tab to cycle)".into();
-        let h = stopped_at_opus(&s).await;
+        let h = asked_at_opus(&s).await;
         assert_eq!(h.limit.kind, gasho_protocol::OrchestrationLimitKind::Reached);
         let models: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
         assert_eq!(models, ["fable", "sonnet"]);
@@ -1263,10 +1256,34 @@ fn the_work_of_a_claude_code_at_its_limit_goes_on_in_a_new_one_in_the_mode_it_wa
 }
 
 #[test]
+fn the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_instead() {
+    rt().block_on(async {
+        for (noted, mode) in [(Some("auto"), "auto"), (Some("default"), "manual"), (None, "plan")] {
+            let s = setup().await;
+            s.term.t().footer = AT_LIMIT.into();
+            if let Some(m) = noted {
+                write_transcript(
+                    &s,
+                    SID,
+                    &[json!({ "type": "permission-mode", "permissionMode": m, "sessionId": SID })],
+                );
+            }
+            let h = asked_at_opus(&s).await;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            assert!(r.ok, "{r:?}");
+            let args = s.term.t().started[0].args.clone();
+            let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+            assert_eq!(args[at + 1], mode, "{noted:?}");
+        }
+    });
+}
+
+#[test]
 fn when_claude_code_does_not_start_the_work_stays_where_it_was() {
     rt().block_on(async {
         let s = setup().await;
-        let h = stopped_at_opus(&s).await;
+        let h = asked_at_opus(&s).await;
         s.term.t().fail_start = true;
         let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
         assert!(
