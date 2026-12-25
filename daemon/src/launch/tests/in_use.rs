@@ -193,17 +193,17 @@ fn a_worktree_a_session_begins_to_start_in_while_its_changes_are_counted_is_not_
         let (fake, pid, c) = slow_start(&f, &done);
         let (d, _sent) = f.daemon(fake.clone());
         let (counts, go) = counting(&t);
+        let mut launching = None;
         let begins = async {
             until("the changes to be counted", || counts.exists()).await;
-            let launching = starts(&d, &fake, &done, true).await;
+            launching = Some(starts(&d, &fake, &done, true).await);
             std::fs::write(&go, "").unwrap();
-            launching
         };
-        let (r, launching) = tokio::join!(d.remove_unused_worktree(unused(&done)), begins);
+        let (r, ()) = tokio::join!(d.remove_unused_worktree(unused(&done)), begins);
         let why = r.unwrap_err();
         assert!(why.contains(STARTING), "{why}");
         shows(&fake);
-        let r = launching.await.unwrap();
+        let r = launching.unwrap().await.unwrap();
         assert!(r.ok && t.done.exists() && is_alive(pid), "{r:?}");
         kill_child(&c);
     });
