@@ -4227,6 +4227,11 @@ fn a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own() {
         let catalog = crate::model_catalog::catalog_of(&reply.to_string());
         assert!(catalog.is_some());
         d.accounts.set_catalog_for_tests(crate::accounts::HOME, catalog);
+        d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+            status: gasho_protocol::AgentStatus::Available,
+            subscription_type: None,
+            version: None,
+        });
         let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
         giver.orchestration = true;
         d.managed().add(giver);
