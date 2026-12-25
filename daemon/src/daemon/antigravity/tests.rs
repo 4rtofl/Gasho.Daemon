@@ -390,12 +390,10 @@ async fn without_agy_or_its_login_a_launch_says_why_and_how_to_mend_it_and_claud
 
     // Not logged in: looked for again, it still is not (`agy models` exits with 1).
     let script = f.tmp.path().join("agy");
-    std::fs::write(
+    crate::util::write_program(
         &script,
         "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.5.25;;\n*) exit 1;;\nesac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     let (d, _) = f.daemon_of(&script.to_string_lossy(), Some(AgentStatus::LoginRequired));
     let r = d
         .launch(
@@ -458,17 +456,15 @@ async fn agy_is_found_by_its_version_and_its_login_by_the_exit_code_of_agy_model
     let version = tmp.path().join("version");
     std::fs::write(&version, "1.5.25\n").unwrap();
     // agy updates itself while it runs agy models.
-    std::fs::write(
+    crate::util::write_program(
         &bin,
-        format!(
+        &format!(
             "#!/bin/sh\ncase \"$1\" in\n--version) cat '{v}';;\nmodels) echo 1.5.26 > '{v}'; echo run >> '{}'; [ -e '{}' ] || {{ echo 'Error: Please sign in to view available models.' >&2; exit 1; }}; printf 'gemini-4-hydrogen\\tGemini 4 Hydrogen\\n';;\n*) exit 2;;\nesac\n",
             models.display(),
             logged_in.display(),
             v = version.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     let bin = bin.to_string_lossy().into_owned();
     let runs = || std::fs::read_to_string(&models).map(|t| t.lines().count()).unwrap_or(0);
 

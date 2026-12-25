@@ -406,8 +406,8 @@ impl Browsers {
             slots.values().filter_map(|s| s.group).collect()
         };
         let send = self.ctx.send.clone();
-        tokio::task::spawn_blocking(move || {
-            let (ports, error) = match ports::listening(&groups) {
+        tokio::spawn(async move {
+            let (ports, error) = match ports::listening(&groups).await {
                 Ok(p) => (p, None),
                 Err(e) => (Vec::new(), Some(e)),
             };
@@ -527,7 +527,7 @@ impl Browsers {
             return;
         }
         if let Some(b) = sessions.remove(from) {
-            if let Err(e) = std::fs::write(b.folder.join(SESSION_FILE), to) {
+            if let Err(e) = replace(&b.folder.join(SESSION_FILE), to) {
                 log!("browser: could not write whose a folder is: {e}");
             }
             sessions.insert(to.to_string(), b);
@@ -585,6 +585,24 @@ impl Browsers {
         let all = futures_util::future::join_all(keys.into_iter().map(|k| self.end(k, false)));
         let _ = tokio::time::timeout(STOP_WAIT, all).await;
     }
+}
+
+/// Writes `text` beside `file` (0600) and renames it over, so that a write that fails or is cut short leaves the file
+/// as it was. (As terminal.rs's replace_private, which is the sessions', not the browser's to use: .ael/daemon.)
+fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let new = file.with_file_name(format!(".new-{}", unique()));
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?;
+    out.write_all(text.as_bytes())
+        .and_then(|()| std::fs::rename(&new, file))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&new);
+        })
 }
 
 /// Makes a browser's folder, which only this user may read: a session's cookies are in it.

@@ -48,12 +48,12 @@
         "daemon::src::browser::chromium::tests::a_chromium_that_does_not_match_its_hash_is_not_put_in_place": {
           "file": "daemon/src/browser/chromium/tests.rs",
           "signature_hash": "c21e0611e7b6768229ccff56912ed239d095ad3fdd1a45bd54531df7a67c7db4",
-          "body_hash": "c064219c0c4def98b3422848d3550d796b13b8e081a49bdce01daa153d76470e"
+          "body_hash": "6fba74611374d4a9a0f5fbdcad8b8515f3e2bd51983bd79d3ced949b5e7f5250"
         },
         "daemon::src::browser::tests::a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches": {
           "file": "daemon/src/browser/tests.rs",
           "signature_hash": "800d5386c218b0deea79bf4e9da53525c8c220b99dac003faa1a5777a7164bf6",
-          "body_hash": "6b24a23233fee9cf9ff3e6f62a944ff3d9b19b13186c8251ba6031b795e733f6"
+          "body_hash": "06be452baad1070807896c5fc7ee2f2e7b1c748a3fa81a114053b266560d4dc6"
         }
       }
     },
@@ -62,7 +62,7 @@
         "daemon::src::browser::tests::a_chromium_listens_on_no_port": {
           "file": "daemon/src/browser/tests.rs",
           "signature_hash": "68ac7a00b41b8944e7d9fafca113a6d253ece1e4abce892465997d1f4c711743",
-          "body_hash": "3b44ff77f8dceab4df2a1f27953936f8896a51023bcf75d2087958b643af638e"
+          "body_hash": "30d6af32bff7ad693dbc2dbe77cfe2258f8b0810f4abde2bac37b5ec8218be61"
         },
         "daemon::src::browser::tests::a_session_that_is_over_takes_its_chromium_and_its_data_with_it": {
           "file": "daemon/src/browser/tests.rs",
@@ -180,7 +180,7 @@
         "daemon::src::release::tests::a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256": {
           "file": "daemon/src/release/tests.rs",
           "signature_hash": "08373155c63d42753c20e27558b610710544991102643f33a0edf15ab0f5cb8d",
-          "body_hash": "1d94538ce54bd1b90ac4b74b59145455a2bba82fca96666cf8a9efcdcbb3fac1"
+          "body_hash": "266720a9ea130dfbffab7c3e08006ea34f321d98e125869cdf214fe39dea133b"
         }
       }
     }

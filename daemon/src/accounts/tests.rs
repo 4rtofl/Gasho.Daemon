@@ -85,8 +85,7 @@ esac
         log = dir.join("claude-calls.log").display(),
         secret = SECRET
     );
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&file, &script);
     file.to_string_lossy().into_owned()
 }
 
@@ -159,8 +158,7 @@ esac
         dir = dir.display(),
         secret = SECRET
     );
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&file, &script);
     file.to_string_lossy().into_owned()
 }
 
@@ -208,8 +206,7 @@ esac
         prompt = AGY_LOGIN_OUTPUT,
         secret = SECRET
     );
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&file, &script);
     file.to_string_lossy().into_owned()
 }
 

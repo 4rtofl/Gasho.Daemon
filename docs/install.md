@@ -9,7 +9,7 @@ SPDX-License-Identifier: MPL-2.0
 gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。
 
 ```sh
-curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7740 --code <登録コード>
+curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7742 --code <登録コード>
 ```
 
 - `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません。`http://` の URL を使ってよい場面は、下の「Gasho サーバーの URL」にあります
@@ -30,7 +30,7 @@ curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http:/
 |---|---|
 | gasho-daemon・gasho-terminal-host・`claude-plugin/` | `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME` で変えられる）。隠したフォルダーに写してから名前を変える |
 | 動かす版へのリンク | `~/.local/share/gasho/daemon/current` → `versions/<版>` |
-| コマンド | `~/.local/bin/gasho-daemon` → `…/current/gasho-daemon`。`~/.local/bin` が PATH に無ければ、ログインシェルの設定ファイル（zsh は `~/.zshrc`、bash は Linux で `~/.bashrc`・Mac で `~/.bash_profile`、fish は `~/.config/fish/conf.d/gasho-daemon.fish`、ほかは `~/.profile`）に 1 行足す。新しいシェルから使える |
+| コマンド | `~/.local/bin/gasho-daemon` → `…/current/gasho-daemon`。`~/.local/bin` が PATH に無ければ、ログインシェルの設定ファイル（zsh は `~/.zshrc`、bash は Linux で `~/.bashrc`・Mac で `~/.bash_profile`・`~/.bash_login`・`~/.profile` の順で最初にあるもの、どれも無ければ新しい `~/.bash_profile`、fish は `~/.config/fish/conf.d/gasho-daemon.fish`、ほかは `~/.profile`）に 1 行足す。新しいシェルから使える |
 | 常駐の設定 | Linux は systemd のユーザーのサービス（`~/.config/systemd/user/gasho-daemon.service`）、Mac は launchd のエージェント（`~/Library/LaunchAgents/local.gasho.daemon.plist`）。前のファイルは `.bak` に残す |
 
 Linux の常駐の設定は、`/bin/sh` で `current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を起動します。そのため、`current` を TS 版に戻しても同じファイルで起動します。
@@ -48,7 +48,7 @@ Linux では、ログアウトしているあいだも動かすために、`logi
 登録コードを付けずに流したときは、置くだけで常駐は始めません。あとで登録すると、常駐を始めます。
 
 ```sh
-gasho-daemon register --server http://<Gasho サーバー>:7740 --code <登録コード>
+gasho-daemon register --server http://<Gasho サーバー>:7742 --code <登録コード>
 ```
 
 ### 登録コードを環境変数で渡す
@@ -56,8 +56,8 @@ gasho-daemon register --server http://<Gasho サーバー>:7740 --code <登録�
 `--code` の代わりに、環境変数 `GASHO_CODE` で登録コードを渡せます。登録コードは、install.sh と gasho-daemon の引数に入りません。
 
 ```sh
-curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=<登録コード> sh -s -- --server http://<Gasho サーバー>:7740
-GASHO_CODE=<登録コード> gasho-daemon register --server http://<Gasho サーバー>:7740
+curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=<登録コード> sh -s -- --server http://<Gasho サーバー>:7742
+GASHO_CODE=<登録コード> gasho-daemon register --server http://<Gasho サーバー>:7742
 ```
 
 - `GASHO_CODE` は `sh`（install.sh を流す側）に付けます。`curl` に付けても届きません
@@ -144,7 +144,7 @@ gasho-daemon にチャネルはありません（4rtofl/Gasho.Daemon#343）。�
 
 - 前の版は、Gasho サーバーから受けたチャネル（`release.channel`）を state フォルダーの `release-channel` に残していました。今の版は、それを読まず、起動のときに消します。Gasho サーバーが `release.channel` を送ってきても、読み捨てます
 - Gasho の画面の「更新」（`daemon.update`）と `gasho-daemon update <版>` は、書いた版を入れます（前の版に戻す道のため）。どの版を出すかは、Gasho サーバーと画面が決めます
-- 取り先の `/daemon/stable/install.sh`・`/daemon/stable/latest.json`（[infra/install/README.md](../infra/install/README.md)）は、チャネルを持っていた前の gasho-daemon のために残しています。今の gasho-daemon は読みません
+- 取り先の `/daemon/stable/install.sh`・`/daemon/stable/latest.json`（[infra/install/README.md](../infra/install/README.md)）は、チャネルを持っていた前の gasho-daemon のために残していて、最新のリリースのものを返します（`<取り先>/install.sh`・`<取り先>/latest.json` と同じ）。今の gasho-daemon は読みません
 
 ## 手で TS 版に戻すとき
 

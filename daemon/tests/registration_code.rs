@@ -8,7 +8,7 @@
 // they write down what they were started with, and this machine's launchd and systemd are not touched.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -21,10 +21,17 @@ const DAEMON: &str = env!("CARGO_BIN_EXE_gasho-daemon");
 /// What gasho-daemon starts, in `install` (its `doctor` too) and `register`.
 const STARTED: [&str; 7] = ["systemctl", "launchctl", "loginctl", "node", "git", "gh", "claude"];
 
+/// Written by another process, as write_program of src/util.rs does, for the other tests to start processes meanwhile.
 fn write_exec(file: &Path, text: &str) {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, text).unwrap();
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut sh = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(file)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "{}", file.display());
 }
 
 /// A working server without gasho-daemon, and a Gasho server for it.
@@ -284,4 +291,30 @@ fn a_code_without_a_server_and_an_empty_one_register_nothing() {
     }
     assert_eq!(*m.asked.lock().unwrap(), Vec::<Value>::new());
     assert!(!m.at("home/.config").exists() && !m.at("home/.local").exists());
+}
+
+/// gasho-hub, on 7742, answers POST /api/pair. gasho-web, on 7740, answers it with 404 (4rtofl/Gasho.Daemon#495).
+#[test]
+fn install_without_a_code_and_doctor_tell_to_register_with_gasho_hub() {
+    let m = Machine::new();
+    let out = m.install_sh(&[], None);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        said.contains("gasho-daemon register --server http://<Gasho server>:7742 --code <code>\n"),
+        "{said}"
+    );
+
+    let installed = m.at("home/.local/bin/gasho-daemon");
+    let out = m
+        .command(installed.to_str().unwrap(), None)
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("gasho-daemon register --server http://<Gasho サーバー>:7742 --code <コード>\n"),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

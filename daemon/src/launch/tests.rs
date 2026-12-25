@@ -10,7 +10,9 @@ use std::process::{Child, Command, Stdio};
 use super::*;
 use crate::config::DaemonConfig;
 use crate::screen::read_screen;
-use crate::screen::tests::{PARAGRAPH, chrome_screen, mcp_screen, repl_screen, trust_screen_in};
+use crate::screen::tests::{
+    PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
+};
 
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
@@ -42,8 +44,7 @@ fn fixture() -> Fixture {
     let agents = dir.join("agents.json");
     std::fs::write(&agents, "[]").unwrap();
     let claude = dir.join("claude");
-    std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", agents.display())).unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::util::write_program(&claude, &format!("#!/bin/sh\ncat '{}'\n", agents.display()));
     let folder = dir.join("cloned");
     std::fs::create_dir(&folder).unwrap();
     let claude_dir = dir.join("claude-dir");
@@ -212,6 +213,8 @@ struct FakeStart {
     /// The lines of the folder of the git repository the folder is part of, in the trust question's box; none when it
     /// is in none.
     repository: Vec<&'static str>,
+    /// The "Yes, …" of the trust question as Claude Code 2.1.358 asks it; none for the question as it was before.
+    yes_2_1_358: Option<&'static str>,
     agents: PathBuf,
     folder: String,
     /// The name `claude agents` lists the session under, if any.
@@ -246,6 +249,7 @@ impl FakeStart {
             chrome: false,
             warnings: Vec::new(),
             repository: Vec::new(),
+            yes_2_1_358: None,
             agents: f.agents.clone(),
             folder: folder_of(f),
             listed_as: None,
@@ -319,7 +323,13 @@ impl SessionTerminal for FakeStart {
         let blank = self.blank_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
         let text = match *self.shown.lock().unwrap() {
             _ if blank => String::new(),
-            Shown::Trust => trust_screen_in(*self.cursor.lock().unwrap() == 1, &self.warnings, &self.repository),
+            Shown::Trust => {
+                let on_yes = *self.cursor.lock().unwrap() == 1;
+                match self.yes_2_1_358 {
+                    Some(yes) => trust_screen_2_1_358(on_yes, yes),
+                    None => trust_screen_in(on_yes, &self.warnings, &self.repository),
+                }
+            }
             Shown::Mcp => mcp_screen(),
             Shown::Chrome => chrome_screen(),
             Shown::Repl if self.quiet => repl_screen(&[]).replace("◐ medium · /effort", ""),
@@ -424,6 +434,85 @@ fn with_trust_a_folder_in_a_git_repository_is_trusted_with_its_repository_and_th
     });
 }
 
+/// Claude Code 2.1.358 in a git worktree it does not trust, with `yes` as the lower choice of its question.
+fn trust_question_of_2_1_358(f: &Fixture, yes: &'static str) -> Arc<FakeStart> {
+    let mut fake = FakeStart::new(f);
+    fake.yes_2_1_358 = Some(yes);
+    Arc::new(fake)
+}
+
+#[test]
+fn with_trust_the_question_of_claude_code_2_1_358_is_answered_with_one_yes_and_the_session_starts() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert_eq!(fake.keys(), ["Down", "Enter"]);
+        assert!(fake.killed.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn without_trust_the_launch_stops_at_the_question_of_claude_code_2_1_358_and_nothing_is_pressed() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), false, None, false, None, None, None)
+            .await;
+        assert!(!r.ok);
+        assert_eq!(r.needs_trust, Some(true));
+        assert!(r.error.unwrap().contains("まだ Claude Code に信頼されていません"));
+        assert_eq!(
+            r.trust_warnings.unwrap(),
+            [
+                "/home/u/src/Foo",
+                "Opened from /home/u/src/Foo-worktrees/79-x",
+                "Files here can run code without asking.",
+            ]
+        );
+        assert!(fake.keys().is_empty());
+        assert_eq!(fake.killed.lock().unwrap().len(), 1);
+        assert!(!d.managed().has(SID));
+    });
+}
+
+#[test]
+fn a_question_that_would_also_trust_the_home_folder_is_not_answered_even_with_trust_and_the_error_says_why() {
+    rt().block_on(async {
+        // The second as a pane too narrow for the choice wraps it.
+        for yes in [YES_AND_HOME, "Yes, I trust this repository\n   and my home folder"] {
+            for trust in [true, false] {
+                let f = fixture();
+                let fake = trust_question_of_2_1_358(&f, yes);
+                let (d, _) = f.daemon(fake.clone());
+                let r = d
+                    .launch(&folder_of(&f), Some("clone-test"), trust, None, false, None, None, None)
+                    .await;
+                assert!(!r.ok);
+                let error = r.error.unwrap();
+                if trust {
+                    assert_eq!(r.needs_trust, None);
+                    assert!(error.contains("ホームのフォルダー"), "{error}");
+                } else {
+                    assert_eq!(r.needs_trust, Some(true));
+                    assert!(error.contains("まだ Claude Code に信頼されていません"), "{error}");
+                    assert_eq!(r.trust_warnings.unwrap().len(), 3);
+                }
+                assert!(fake.keys().is_empty());
+                assert_eq!(fake.killed.lock().unwrap().len(), 1);
+                assert!(!d.managed().has(SID));
+            }
+        }
+    });
+}
+
 #[test]
 fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_starts() {
     rt().block_on(async {
@@ -497,7 +586,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
 fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_codes_file() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
         let fake = Arc::new(fake);
@@ -515,7 +604,7 @@ fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_
 fn a_claude_code_whose_file_has_its_id_and_state_at_once_is_launched_within_200_ms() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
@@ -546,7 +635,7 @@ fn id_before_the_trust_question(f: &Fixture) -> Arc<FakeStart> {
 fn while_claude_codes_file_has_the_id_without_a_state_the_launch_goes_on_and_answers_the_trust_question_with_one_yes() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let fake = id_before_the_trust_question(&f);
         let (d, _) = f.daemon(fake.clone());
         let r = d
@@ -562,7 +651,7 @@ fn while_claude_codes_file_has_the_id_without_a_state_the_launch_goes_on_and_ans
 fn while_claude_codes_file_has_the_id_without_a_state_a_launch_without_trust_still_stops_at_the_trust_question() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let fake = id_before_the_trust_question(&f);
         let (d, _) = f.daemon(fake.clone());
         let r = d
@@ -581,7 +670,7 @@ fn while_claude_codes_file_has_the_id_without_a_state_a_launch_without_trust_sti
 fn a_claude_code_whose_file_never_has_a_state_is_still_launched_with_the_id_in_it() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         fake.no_status = true;
@@ -601,15 +690,14 @@ fn while_claude_codes_file_has_no_id_claude_agents_is_started_after_a_second_and
     rt().block_on(async {
         let f = fixture();
         let calls = f.dir.join("calls");
-        std::fs::write(
-            &f.claude,
-            format!(
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!(
                 "#!/bin/sh\ndate +%s%N >> '{}'\ncat '{}'\n",
                 calls.display(),
                 f.agents.display()
             ),
-        )
-        .unwrap();
+        );
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         // Claude Code's file is never written: only the list has the session, from 2.6 s on.
@@ -659,7 +747,7 @@ fn while_claude_codes_file_has_no_id_claude_agents_is_started_after_a_second_and
 fn a_claude_code_that_ends_before_it_has_a_session_id_fails_the_launch_and_its_terminal_is_closed() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.registry = Some(f.claude_dir.join("sessions").join("none.json"));
         let (pid, c) = child(false);
@@ -1589,11 +1677,10 @@ fn a_new_session_is_answered_with_only_after_a_list_of_sessions_that_has_it_is_s
     rt().block_on(async {
         let f = fixture();
         // `claude agents` takes a while, as on a busy machine.
-        std::fs::write(
-            &f.claude,
-            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
-        )
-        .unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        );
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         let fake = Arc::new(fake);
@@ -1669,10 +1756,13 @@ fn temporary_folders_are_given_removed_with_the_session_once_it_has_ended_and_ke
             .insert(OPENING.into(), Instant::now() + Duration::from_secs(30));
         f.write_agents(json!([{ "pid": own_pid(), "sessionId": RUNNING }]));
         // Nothing is removed without the list of what runs.
-        std::fs::write(&f.claude, "#!/bin/sh\nexit 1\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\nexit 1\n");
         d.sweep_claude_tmp().await;
         assert!(gone.exists());
-        std::fs::write(&f.claude, format!("#!/bin/sh\ncat '{}'\n", f.agents.display())).unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\ncat '{}'\n", f.agents.display()),
+        );
         d.sweep_claude_tmp().await;
         assert!(!gone.exists());
         assert!(earlier.exists() && opening.exists() && running.exists() && own.exists());
@@ -1779,11 +1869,10 @@ fn the_conversation_from_before_clear_opened_again_while_a_refresh_runs_is_no_lo
         )
         .unwrap();
         // `claude agents` takes a while, as on a busy machine: a refresh reads it before the conversation is opened.
-        std::fs::write(
-            &f.claude,
-            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
-        )
-        .unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        );
         d.schedule_refresh(Duration::ZERO);
         sleep(Duration::from_millis(100)).await;
         let r = d.resume(OLD, None).await;
@@ -4173,16 +4262,15 @@ fn counting_fixture() -> (Fixture, PathBuf, PathBuf) {
     let f = fixture();
     let runs = f.dir.join("runs");
     let gate = f.dir.join("gate");
-    std::fs::write(
-        &f.claude,
-        format!(
+    crate::util::write_program(
+        Path::new(&f.claude),
+        &format!(
             "#!/bin/sh\necho \"$1\" >> '{}'\nwhile [ -e '{}' ]; do sleep 0.02; done\ncat '{}'\n",
             runs.display(),
             gate.display(),
             f.agents.display()
         ),
-    )
-    .unwrap();
+    );
     (f, runs, gate)
 }
 

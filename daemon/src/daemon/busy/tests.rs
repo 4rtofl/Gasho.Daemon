@@ -56,6 +56,10 @@ trait Fake: Send + 'static {
     fn paste_fails(&mut self) -> bool {
         false
     }
+    /// These keys do not reach the pane, and the call fails.
+    fn keys_fail(&mut self, _keys: &[&str]) -> bool {
+        false
+    }
 }
 
 struct Term<F>(Mutex<F>);
@@ -72,6 +76,9 @@ impl<F: Fake> SessionTerminal for Term<F> {
 
     fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
         let mut f = self.0.lock().unwrap();
+        if f.keys_fail(keys) {
+            return Box::pin(async { Err("the pane did not answer".to_string()) });
+        }
         for k in keys {
             f.key(k);
         }
@@ -125,15 +132,13 @@ impl Fixture {
         std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
         // A `claude` that keeps how often it ran and lists nothing.
         let claude = dir.join("claude-bin");
-        std::fs::write(
+        crate::util::write_program(
             &claude,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n",
                 dir.join("claude-runs").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         Fixture {
             _tmp: tmp,
             dir,
@@ -2452,6 +2457,107 @@ fn a_question_held_through_the_hook_is_shown_from_it_and_answered_with_the_answe
     });
 }
 
+/// `gasho-daemon session answer` on the control socket, with these fields.
+async fn session_answer(d: &Arc<Daemon>, more: Value) -> Value {
+    let mut req = json!({ "op": "session.answer", "sessionId": SID });
+    for (k, v) in more.as_object().unwrap() {
+        req[k] = v.clone();
+    }
+    d.on_control(crate::control::parse_request(&req).unwrap()).await
+}
+
+#[test]
+fn session_answer_reads_claudes_question_and_answers_each_by_an_options_name_or_in_words() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        d.busy.asked.lock().unwrap().clear();
+        let questions = json!([
+            { "question": "どの案？", "header": "案", "options": [{ "label": "A 案", "description": "速い" }, { "label": "B 案" }] },
+            { "question": "いつ出す？", "header": "時期", "options": [{ "label": "今日" }, { "label": "明日" }] },
+        ]);
+        let hold = d
+            .hold_hook(&hook(
+                "PermissionRequest",
+                json!({ "tool_name": "AskUserQuestion", "tool_input": { "questions": questions } }),
+            ))
+            .unwrap();
+        let read = session_answer(&d, json!({})).await;
+        assert_eq!((&read["ok"], &read["questions"]), (&json!(true), &questions), "{read}");
+        let id = read["id"].as_str().unwrap().to_string();
+
+        // Not all of them answered, or another question asked meanwhile: nothing is answered.
+        for wrong in [
+            json!({ "answers": ["A 案"] }),
+            json!({ "answers": ["A 案", ""] }),
+            json!({ "id": "another", "answers": ["A 案", "今日"] }),
+        ] {
+            let r = session_answer(&d, wrong.clone()).await;
+            assert_eq!(r["ok"], false, "{wrong}");
+        }
+        assert_eq!(requests(&d).unwrap()[0].id, id);
+
+        let r = session_answer(&d, json!({ "id": id, "answers": ["B 案", "来週の月曜"] })).await;
+        assert_eq!((&r["ok"], &r["id"]), (&json!(true), &json!(id)), "{r}");
+        let body = hold.reply.await.unwrap().unwrap();
+        let decision = &body["hookSpecificOutput"]["decision"];
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(
+            decision["updatedInput"]["answers"],
+            json!({ "どの案？": "B 案", "いつ出す？": "来週の月曜" })
+        );
+        // Answered: it asks nothing now.
+        let r = session_answer(&d, json!({ "answers": ["A 案", "今日"] })).await;
+        assert_eq!(r["ok"], false, "{r}");
+    });
+}
+
+#[test]
+fn session_answer_answers_a_question_that_only_the_transcript_has_as_the_next_message() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        let read = session_answer(&d, json!({})).await;
+        assert_eq!(read["id"], "question:toolu_1", "{read}");
+        let r = session_answer(&d, json!({ "answers": ["PR #8 を先に待つ"] })).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(c.0.lock().unwrap().keys[0], "Esc");
+    });
+}
+
+#[test]
+fn session_answer_answers_neither_a_permission_nor_a_plan() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 0);
+        for more in [json!({}), json!({ "answers": ["Yes"] })] {
+            let r = session_answer(&d, more).await;
+            assert_eq!(r["ok"], false, "{r}");
+        }
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        let mut holds = Vec::new();
+        for (tool, input) in [
+            ("Bash", json!({ "command": "rm -rf x" })),
+            ("ExitPlanMode", json!({ "plan": "# 計画" })),
+        ] {
+            let mut hold = d
+                .hold_hook(&hook(
+                    "PermissionRequest",
+                    json!({ "tool_name": tool, "tool_input": input }),
+                ))
+                .unwrap();
+            let r = session_answer(&d, json!({ "answers": ["Yes"] })).await;
+            assert_eq!(r["ok"], false, "{tool}: {r}");
+            assert!(hold.reply.try_recv().is_err(), "{tool}");
+            holds.push(hold);
+        }
+        assert_eq!(requests(&d).unwrap().len(), 2);
+        // One Gasho did not start.
+        d.managed().remove(SID);
+        assert_eq!(session_answer(&d, json!({})).await["ok"], false);
+    });
+}
+
 // ---- a permission dialog without a hook (permission-dialog.test.ts) ----
 
 /// Claude Code 2.1.326's permission dialog for a command, while Claude has made two at once.
@@ -3065,6 +3171,8 @@ struct Background {
     /// Once x has stopped a task in the list, the next x goes to that task (and does nothing) until the cursor moves.
     stale: bool,
     details_of: usize,
+    /// The next call that presses this key fails, and the key does not reach the pane.
+    lost_key: Option<&'static str>,
     /// What would have done harm: keys that reached the prompt box when they were not meant for it.
     harm: Vec<String>,
     submitted: Vec<String>,
@@ -3083,6 +3191,7 @@ impl Background {
             cursor: 0,
             stale: false,
             details_of: 0,
+            lost_key: None,
             harm: Vec::new(),
             submitted: Vec::new(),
             stopped: Vec::new(),
@@ -3422,6 +3531,14 @@ impl Fake for Background {
         self.box_text.push_str(text);
     }
 
+    fn keys_fail(&mut self, keys: &[&str]) -> bool {
+        let lost = self.lost_key.is_some_and(|k| keys.contains(&k));
+        if lost {
+            self.lost_key = None;
+        }
+        lost
+    }
+
     fn ansi(&mut self) -> String {
         let mut lines = self.head();
         match self.mode {
@@ -3604,6 +3721,70 @@ fn stopping_claude_one_esc_and_a_second_stop_right_after_sends_none() {
         assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
         sleep(50).await;
+        assert!(ok(&d.interrupt(SID).await));
+        // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
+        assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#445: a stop that failed is not one just made.
+#[test]
+fn a_stop_refused_for_text_in_the_prompt_box_stops_the_subagents_when_asked_for_again_at_once() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![agent("a1", "copyright reader")]);
+        b.box_text = "書きかけ".into();
+        let (d, c) = background(&f, b, "busy");
+        let r = d.interrupt(SID).await;
+        assert!(!r.ok);
+        assert!(r.error.unwrap().contains("書きかけ"));
+        {
+            let mut s = c.0.lock().unwrap();
+            assert!(s.stopped.is_empty());
+            s.box_text.clear();
+        }
+        let r = d.interrupt(SID).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["a1"]);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn a_stop_that_failed_in_the_list_of_background_tasks_closes_it_and_stops_them_when_asked_for_again_at_once() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![agent("a1", "copyright reader")]);
+        b.lost_key = Some("x");
+        let (d, c) = background(&f, b, "busy");
+        assert!(!d.interrupt(SID).await.ok);
+        {
+            let s = c.0.lock().unwrap();
+            assert!(s.stopped.is_empty());
+            // Left open, the next stop would only close it.
+            assert!(s.mode == Mode::Prompt);
+        }
+        let r = d.interrupt(SID).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["a1"]);
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_then_no_second_one() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(Vec::new());
+        b.turn = true;
+        b.lost_key = Some("Esc");
+        let (d, c) = background(&f, b, "busy");
+        assert!(!d.interrupt(SID).await.ok);
+        assert!(c.0.lock().unwrap().harm.is_empty());
+        assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
         // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
         assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);

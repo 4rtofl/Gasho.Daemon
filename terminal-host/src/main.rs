@@ -267,8 +267,11 @@ impl Host {
         })
     }
 
+    /// A line of the host's log, on stdout. One that cannot be written (the log is on a full disk) is dropped: println!
+    /// panics then, and the release build aborts on a panic, which ends the program in the terminal too.
     fn log(&self, what: &str) {
-        println!("{} [terminal {}] {what}", iso_now(), self.cfg.name);
+        let line = format!("{} [terminal {}] {what}\n", iso_now(), self.cfg.name);
+        _ = std::io::stdout().write_all(line.as_bytes());
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

@@ -12,15 +12,15 @@ use gasho_protocol::{BrowserPort, Int};
 const LIMIT: usize = 100;
 const NAME: usize = 100;
 
-/// Blocks. `not` is the process groups that are left out (the browsers' Chromiums), as gasho-daemon itself is.
-pub fn listening(not: &[i32]) -> Result<Vec<BrowserPort>, String> {
+/// `not` is the process groups that are left out (the browsers' Chromiums), as gasho-daemon itself is.
+pub async fn listening(not: &[i32]) -> Result<Vec<BrowserPort>, String> {
     let me = std::process::id() as i32;
     let ours = |pid: i32| {
         // SAFETY: only asks.
         pid == me || not.contains(&unsafe { libc::getpgid(pid) })
     };
     let mut ports: BTreeMap<u16, Option<String>> = BTreeMap::new();
-    for (port, process) in found()? {
+    for (port, process) in found().await? {
         if process.as_ref().is_some_and(|(pid, _)| ours(*pid)) {
             continue;
         }
@@ -46,7 +46,15 @@ pub fn listening(not: &[i32]) -> Result<Vec<BrowserPort>, String> {
 pub(super) type Found = (u16, Option<(i32, String)>);
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn found() -> Result<Vec<Found>, String> {
+pub(super) async fn found() -> Result<Vec<Found>, String> {
+    // There may be many processes to look through.
+    tokio::task::spawn_blocking(from_proc)
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn from_proc() -> Result<Vec<Found>, String> {
     // SAFETY: only asks.
     let me = unsafe { libc::getuid() }.to_string();
     let mut sockets: Vec<(u16, String)> = Vec::new();
@@ -100,17 +108,19 @@ fn listener(line: &str, uid: &str) -> Option<(u16, String)> {
     Some((port, f.get(9)?.to_string()))
 }
 
+/// Not on a thread of its own: every process is started on the runtime's (runtime() in main.rs).
 #[cfg(target_os = "macos")]
-pub(super) fn found() -> Result<Vec<Found>, String> {
+pub(super) async fn found() -> Result<Vec<Found>, String> {
     // SAFETY: only asks.
     let me = unsafe { libc::getuid() }.to_string();
-    let out = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-a", "-u", &me, "-iTCP", "-sTCP:LISTEN", "+c", "0", "-F", "pcn"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("待ち受けているポートを読めませんでした：{e}"))?;
-    // It ends with 1 when there are none, too.
-    Ok(from_lsof(&String::from_utf8_lossy(&out.stdout)))
+    let args = ["-nP", "-a", "-u", &me, "-iTCP", "-sTCP:LISTEN", "+c", "0", "-F", "pcn"];
+    let out = match crate::util::run("/usr/sbin/lsof", &args, &crate::util::Run::default()).await {
+        Ok(out) => out,
+        // It ends with 1 when there are none, too.
+        Err(e) if e.code.is_some() && !e.killed => e.stdout,
+        Err(e) => return Err(format!("待ち受けているポートを読めませんでした：{}", e.message)),
+    };
+    Ok(from_lsof(&out))
 }
 
 /// `lsof -F pcn`: a process's ID (p) and name (c), then the address (n) of each of its sockets.

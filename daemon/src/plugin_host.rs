@@ -29,7 +29,7 @@ const READY: Duration = Duration::from_secs(10);
 /// How long `stop` may take before SIGTERM, and SIGTERM before SIGKILL.
 pub const STOP: Duration = Duration::from_secs(5);
 /// How long an old version keeps answering the calls it took before it is stopped.
-const DRAIN: Duration = Duration::from_secs(130);
+pub(crate) const DRAIN: Duration = Duration::from_secs(130);
 /// The heap a daemon part's Node.js may use.
 const MAX_OLD_SPACE: &str = "--max-old-space-size=512";
 
@@ -634,14 +634,11 @@ pub(crate) mod testing {
 
     /// A gh that prints its arguments, and fails (4) when the first is "fail".
     pub fn fake_gh(dir: &Path) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let gh = dir.join("gh");
-        std::fs::write(
+        crate::util::write_program(
             &gh,
             "#!/bin/sh\nif [ \"$1\" = fail ]; then echo bad >&2; exit 4; fi\nprintf '%s ' \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         gh.to_string_lossy().into_owned()
     }
 

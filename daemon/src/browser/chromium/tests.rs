@@ -81,6 +81,13 @@ const SCRIPT: &[u8] = b"#!/bin/sh\necho hi\n";
 // 4rtofl/Gasho.Daemon#429, 8
 #[test]
 fn a_chromium_that_does_not_match_its_hash_is_not_put_in_place() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "a_chromium_that_does_not_match_its_hash_is_not_put_in_place",
+    ) {
+        return;
+    }
     let zip = zip_of(&[("shell/chrome-headless-shell", 0o100_755, SCRIPT)]);
     let (_server, good) = served(&zip);
     let dir = tempfile::tempdir().unwrap();

@@ -174,7 +174,10 @@ impl Daemon {
         }
         let d = self.clone();
         let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, move |why| {
-            eprintln!(
+            use std::io::Write;
+            // Not eprintln!, which panics when it cannot be written (util::print_log).
+            let _ = writeln!(
+                std::io::stderr(),
                 "{} [gasho-daemon] stopped on trial: {why}",
                 crate::util::iso_time(crate::util::now_ms())
             );
@@ -281,7 +284,6 @@ async fn trial_problem(socket: PathBuf) -> Option<String> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     use gasho_protocol::HubToDaemon;
@@ -299,7 +301,15 @@ pub(super) mod tests {
     pub(in crate::daemon) fn make(
         dir: &std::path::Path,
     ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let cfg = DaemonConfig {
+        make_with(dir, |_| {})
+    }
+
+    /// `make`, with what `change` changes of its configuration.
+    pub(in crate::daemon) fn make_with(
+        dir: &std::path::Path,
+        change: impl FnOnce(&mut DaemonConfig),
+    ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let mut cfg = DaemonConfig {
             hub_url: "ws://127.0.0.1:1".into(),
             server: None,
             machine_id: "m".into(),
@@ -329,6 +339,7 @@ pub(super) mod tests {
             hibernate_after_ms: None,
             mock_home: None,
         };
+        change(&mut cfg);
         let env = indexmap::IndexMap::new();
         let terminals = SessionTerminals::new(
             Terminals::new(dir, env.clone(), "/x/host".into(), false),
@@ -449,14 +460,12 @@ pub(super) mod tests {
     async fn the_repositories_gh_can_clone_are_listed() {
         let dir = tempfile::tempdir().unwrap();
         let gh = dir.path().join("gh");
-        std::fs::write(
+        crate::util::write_program(
             &gh,
             r#"#!/bin/sh
 echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"r","owner":{"login":"o"}}]}}}}'
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let (d, mut sent) = make(dir.path());
         let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
         d.cfg.gh_bin = gh.to_string_lossy().into_owned();
@@ -532,6 +541,17 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         }
         assert_eq!(opened["terminal"], "t1");
         assert_eq!(opened["error"], "セッションが見つかりません。");
+
+        // One closed while its session is still looked for is not opened: nothing is answered (4rtofl/Gasho.Daemon#445).
+        d.on_hub_message(HubToDaemon::TerminalOpen {
+            terminal: "t2".into(),
+            session_id: "no-such-session".into(),
+            cols: gasho_protocol::Int(80),
+            rows: gasho_protocol::Int(24),
+        });
+        d.on_hub_message(HubToDaemon::TerminalClose { terminal: "t2".into() });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(last_of(&mut sent, "terminal.opened"), Value::Null);
     }
 
     #[tokio::test]
@@ -612,8 +632,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
     fn installed(layout: &Layout, version: &str) {
         let bin = binary_in(&version_dir(layout, version));
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&bin, &format!("#!/bin/sh\necho {version}\n"));
     }
 
     /// `to`, just started as the service by an update from FROM: its start is counted (start_on_trial).
@@ -765,6 +784,55 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert_eq!(current_version(&layout).as_deref(), Some("1.0.1"));
     }
 
+    // 4rtofl/Gasho.Epic#1682: on macOS, what gasho-daemon starts while it asks the new version for `hooks relay` can get
+    // the pipe of the answer, which then does not end: the version was taken for one without it.
+    #[test]
+    fn as_it_ends_after_an_update_it_starts_nothing_else_while_it_asks_the_new_version_for_hooks_relay() {
+        const FOLDER: &str = "GASHO_TEST_QUIT_IN";
+        if let Some(dir) = std::env::var_os(FOLDER).map(std::path::PathBuf::from) {
+            // The process that ends (quit).
+            crate::runtime().unwrap().block_on(async {
+                let layout = layout_in(&dir.join("daemon"));
+                let (d, _sent) = make(&dir);
+                assert!(d.updater.set(updater_of(&layout, FROM, TRIAL_MS)).is_ok());
+                tokio::spawn(async move {
+                    loop {
+                        if dir.join("asked").exists() && !dir.join("answered").exists() {
+                            std::fs::write(dir.join("beside"), "").unwrap();
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                });
+                d.quit(crate::self_update::UPDATE_EXIT_CODE).await;
+            });
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(&dir.path().join("daemon"));
+        installed(&layout, "1.0.1");
+        // It takes a while to say its usage.
+        crate::util::write_program(
+            &binary_in(&version_dir(&layout, "1.0.1")),
+            &format!(
+                "#!/bin/sh\n: >'{0}/asked'\n/bin/sleep 0.5\necho 'hooks relay' >&2\n: >'{0}/answered'\nexit 1\n",
+                dir.path().display()
+            ),
+        );
+        switch_to(&layout, "1.0.1").unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = "as_it_ends_after_an_update_it_starts_nothing_else_while_it_asks_the_new_version_for_hooks_relay";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::{name}")])
+            .env(FOLDER, dir.path())
+            .env("GASHO_CLAUDE_DIR", dir.path().join("claude-dir"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(crate::self_update::UPDATE_EXIT_CODE), "{said}");
+        assert!(dir.path().join("answered").exists(), "it asked the new version: {said}");
+        assert!(!dir.path().join("beside").exists(), "something else ran meanwhile");
+    }
+
     // 4rtofl/Gasho.Epic#1425
     #[tokio::test]
     async fn a_version_on_trial_whose_port_another_program_has_says_so_and_is_confirmed_by_its_hook_socket() {
@@ -813,6 +881,43 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert!(u.on_trial());
         assert!(layout.trial_file.exists());
         assert_eq!(went_back_for(&layout, "1.0.1").as_deref(), Some(why.as_str()));
+    }
+
+    // 4rtofl/Gasho.Epic#1555: the version on trial has made the HTTP hooks relays; the version it goes back to has no
+    // `hooks relay`.
+    #[tokio::test]
+    async fn the_http_hooks_a_version_on_trial_replaced_are_http_ones_again_once_it_goes_back_to_one_without_the_relay()
+    {
+        use crate::hooks::{HookForm, fit_hooks, http_hooks_config, installed_hook_events};
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), DAEMON_VERSION);
+        let port = answering().await;
+        let (d, _sent) = make_on(dir.path(), port);
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.launched.mcp_program = Some(binary_in(&layout.current));
+        let d = Arc::new(d);
+        let file = d.cfg.claude_dir.join("settings.json");
+        std::fs::create_dir_all(&d.cfg.claude_dir).unwrap();
+        let before = json!({ "model": "opus", "hooks": http_hooks_config(port, Some("s3")) });
+        std::fs::write(&file, before.to_string()).unwrap();
+
+        assert_eq!(d.start_hooks().await, Ok(()));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(installed_hook_events(&text, port, HookForm::Command).len(), 9, "{text}");
+        assert!(installed_hook_events(&text, port, HookForm::Http).is_empty(), "{text}");
+        assert_eq!(
+            crate::hooks::relay_programs(&text, port),
+            [binary_in(&layout.current).to_string_lossy()]
+        );
+
+        // It ends before it is confirmed; its next start goes back, as main.rs does.
+        assert_eq!(
+            start_on_trial(&layout, DAEMON_VERSION, &|_| {}, 7).as_deref(),
+            Some(FROM)
+        );
+        fit_hooks(&layout, &file, port, Some("s3"), &|_| {});
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(after, before);
     }
 
     #[tokio::test(start_paused = true)]

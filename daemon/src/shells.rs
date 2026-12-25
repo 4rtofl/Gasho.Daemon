@@ -107,6 +107,13 @@ struct Conn {
     tx: mpsc::UnboundedSender<ToConn>,
 }
 
+/// A terminal being opened (Shells::begin).
+pub struct Opening {
+    terminal: String,
+    /// Tells it from another opening of the same id.
+    token: Arc<()>,
+}
+
 pub struct Shells {
     terminals: Terminals,
     /// What the shells run with: the sessions' terminals' (managed::clean_env), nothing of gasho-daemon's settings.
@@ -115,6 +122,8 @@ pub struct Shells {
     pending: PendingFn,
     /// The terminals attached, by the Gasho server's id.
     conns: Mutex<HashMap<String, Conn>>,
+    /// Those being opened, by the same ids: one closed meanwhile is taken out, and then not attached.
+    opening: Mutex<HashMap<String, Arc<()>>>,
     /// One shell starts at a time: two opens of one folder start one shell, and the limit is not passed.
     starting: tokio::sync::Mutex<()>,
 }
@@ -136,6 +145,7 @@ impl Shells {
             send,
             pending,
             conns: Mutex::new(HashMap::new()),
+            opening: Mutex::new(HashMap::new()),
             starting: tokio::sync::Mutex::new(()),
         })
     }
@@ -147,27 +157,74 @@ impl Shells {
         });
     }
 
-    /// terminal.open: attaches `terminal` to the shell of `cwd` (the folder of the session it names; None when there is
-    /// no such session), starting the shell if there is none. Answered with terminal.opened, then the screen.
-    pub async fn open(self: &Arc<Self>, terminal: String, cwd: Option<String>, cols: i64, rows: i64) {
+    /// terminal.open, as soon as it comes: from now on a close finds `terminal`, though its session is still to be
+    /// looked for and its shell to be started (open_begun).
+    pub fn begin(&self, terminal: String) -> Opening {
         // The same id again: the terminal before it is detached first.
         self.close_quietly(&terminal);
+        let token = Arc::new(());
+        self.opening.lock().unwrap().insert(terminal.clone(), token.clone());
+        Opening { terminal, token }
+    }
+
+    /// Whether the terminal is still to be opened: neither closed meanwhile, nor opened again.
+    fn still_opening(&self, o: &Opening) -> bool {
+        let opening = self.opening.lock().unwrap();
+        opening.get(&o.terminal).is_some_and(|t| Arc::ptr_eq(t, &o.token))
+    }
+
+    /// Ends the opening: whether the terminal was still to be opened. Only then is terminal.open answered.
+    fn end_opening(&self, o: &Opening) -> bool {
+        let mut opening = self.opening.lock().unwrap();
+        let still = opening.get(&o.terminal).is_some_and(|t| Arc::ptr_eq(t, &o.token));
+        if still {
+            opening.remove(&o.terminal);
+        }
+        still
+    }
+
+    fn refuse(&self, o: &Opening, error: String) {
+        if self.end_opening(o) {
+            self.opened(&o.terminal, Some(error));
+        }
+    }
+
+    /// Attaches the terminal of terminal.open to the shell of `cwd` (the folder of the session it names; None when
+    /// there is no such session), starting the shell if there is none. Answered with terminal.opened, then the screen;
+    /// one closed meanwhile is not attached, and gets no answer.
+    pub async fn open_begun(self: &Arc<Self>, o: Opening, cwd: Option<String>, cols: i64, rows: i64) {
+        let terminal = &o.terminal;
         let Some(cwd) = cwd else {
-            return self.opened(&terminal, Some(NO_SESSION.into()));
+            return self.refuse(&o, NO_SESSION.into());
         };
+        if !self.still_opening(&o) {
+            return;
+        }
         let (cols, rows) = clamp_size(cols, rows);
         let name = shell_name(&cwd);
         if let Err(e) = self.ensure_shell(&name, &cwd, cols, rows).await {
             log!("terminal {terminal}: could not open the shell of {cwd}: {e}");
-            return self.opened(&terminal, Some(e));
+            return self.refuse(&o, e);
         }
-        match self.attach(&terminal, &name, cols, rows).await {
-            Ok(()) => log!("terminal {terminal}: opened the shell of {cwd}"),
+        // Attached, it would give the shell its size.
+        if !self.still_opening(&o) {
+            return;
+        }
+        match self.attach(&o, &name, cols, rows).await {
+            Ok(true) => log!("terminal {terminal}: opened the shell of {cwd}"),
+            Ok(false) => {}
             Err(e) => {
                 log!("terminal {terminal}: could not attach to the shell of {cwd}: {e}");
-                self.opened(&terminal, Some(e));
+                self.refuse(&o, e);
             }
         }
+    }
+
+    /// Opens a terminal whose session is known already.
+    #[cfg(test)]
+    pub async fn open(self: &Arc<Self>, terminal: String, cwd: Option<String>, cols: i64, rows: i64) {
+        let o = self.begin(terminal);
+        self.open_begun(o, cwd, cols, rows).await;
     }
 
     /// The shell `name` runs: one that answers is kept, one that exited is closed and started again. One that does not
@@ -223,7 +280,9 @@ impl Shells {
         }
     }
 
-    async fn attach(self: &Arc<Self>, terminal: &str, name: &str, cols: u16, rows: u16) -> Result<(), String> {
+    /// Attaches the terminal to the shell `name`, and passes on what both say; false when it was closed meanwhile (the
+    /// connection to the shell's host then ends here).
+    async fn attach(self: &Arc<Self>, o: &Opening, name: &str, cols: u16, rows: u16) -> Result<bool, String> {
         let socket = self.terminals.socket_of(name);
         let c = UnixStream::connect(&socket).await.map_err(not_attached)?;
         let (read, mut write) = c.into_split();
@@ -243,16 +302,18 @@ impl Shells {
             return Err(not_attached(m["error"].as_str().unwrap_or("refused")));
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        self.conns.lock().unwrap().insert(
-            terminal.to_string(),
-            Conn {
-                shell: name.to_string(),
-                tx,
-            },
-        );
-        self.opened(terminal, None);
+        let terminal = o.terminal.clone();
+        {
+            let mut conns = self.conns.lock().unwrap();
+            // While `conns` is held: a close (close_quietly) finds the terminal in `opening` or then in `conns`.
+            if !self.end_opening(o) {
+                return Ok(false);
+            }
+            let shell = name.to_string();
+            conns.insert(terminal.clone(), Conn { shell, tx });
+        }
+        self.opened(&terminal, None);
         let me = self.clone();
-        let terminal = terminal.to_string();
         tokio::spawn(async move {
             let end = me.pass(&terminal, lines, write, rx).await;
             let mut conns = me.conns.lock().unwrap();
@@ -269,7 +330,7 @@ impl Shells {
                 });
             }
         });
-        Ok(())
+        Ok(true)
     }
 
     /// Passes the shell's output to the Gasho server and the terminal's keys, sizes and redraws to the shell, until
@@ -385,8 +446,10 @@ impl Shells {
     }
 
     fn close_quietly(&self, terminal: &str) -> bool {
+        // `opening` first: a terminal goes from there to `conns` (attach).
+        let opening = self.opening.lock().unwrap().remove(terminal);
         let conn = self.conns.lock().unwrap().remove(terminal);
-        conn.map(|c| _ = c.tx.send(ToConn::Close)).is_some()
+        conn.map(|c| _ = c.tx.send(ToConn::Close)).is_some() || opening.is_some()
     }
 
     /// terminal.close: detaches the terminal; the shell runs on.
@@ -408,6 +471,8 @@ impl Shells {
     /// The connection to the Gasho server is new: the terminals of the one before are gone (the browsers open them
     /// again).
     pub fn close_all(&self) {
+        // In this order, as close_quietly.
+        self.opening.lock().unwrap().clear();
         let conns: Vec<Conn> = self.conns.lock().unwrap().drain().map(|(_, c)| c).collect();
         for c in conns {
             let _ = c.tx.send(ToConn::Close);
