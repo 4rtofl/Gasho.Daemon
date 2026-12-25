@@ -680,6 +680,25 @@ mod tests {
         }
     }
 
+    // A bare "#123" becomes a link to the session's own repository in Gasho's screens, so every agent is told, once and in
+    // the same words, to write the others' as `owner/repo#番号` (4rtofl/Gasho.Epic#1775).
+    #[test]
+    fn every_agent_is_told_once_how_to_write_the_issues_and_prs_of_other_repositories() {
+        let rule = "返答で Issue・PR の番号を書くとき、セッションのリポジトリ以外のものは `owner/repo#番号` で書く";
+        let plugin = Some(Path::new("/pkg/claude-plugin"));
+        for tools in [NONE, BOTH] {
+            for (agent, told) in [
+                ("Claude Code", system_prompt(tools)),
+                ("Codex", codex_instructions(plugin, tools)),
+                ("Antigravity", antigravity_instructions(plugin, tools)),
+                ("Qwen Code", qwen_instructions(plugin, tools)),
+            ] {
+                assert_eq!(told.matches(rule).count(), 1, "{agent}: {told}");
+                assert_eq!(told.matches("owner/repo#").count(), 1, "{agent}: {told}");
+            }
+        }
+    }
+
     // The figures of a reply: Claude Code is given Gasho's MCP server, its tools allowed, and the paragraph on the
     // figures of a reply; Codex and Antigravity the paragraph (their servers go with their threads). Without the server
     // (its program not known), nothing of it.
