@@ -4,14 +4,18 @@
 
 // The scenes of kaimami's tests (kaimami/test/peek.test.ts in 4rtofl/Gasho.Plugins), with stand-ins for claude, codex
 // and agy: shell scripts that write down what they were run with. The agents' own CLIs never run.
+use gasho_wasm_host::bindings::import::types::PluginError;
+use gasho_wasm_host::core::AskOptions;
 use serde_json::json;
 
 use super::*;
 use crate::accounts::ApiConn;
 use crate::daemon::new_session_for_tests;
 use crate::daemon::trial::tests::make_with;
+use crate::daemon::wasm_parts::DaemonParts;
 use crate::managed::ManagedSession;
 use crate::util::write_program;
+use crate::wasm_plugins::PartHost as _;
 
 const ACCOUNT: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const LEFT_BEFORE: [&str; 5] = [
@@ -625,6 +629,48 @@ async fn nothing_is_left_when_it_is_stopped_or_no_longer_waited_for() {
     assert_eq!(asked.await.unwrap(), say("覗くのを止めました。"));
     assert_eq!(ask(&d, "s1").await, say("覗くのを止めました。"));
     assert_eq!(f.ran("claude", "-p").len(), 4);
+}
+
+// 4rtofl/Gasho.Daemon#462, 8: what a plugin's component asks (sessions.ask-copy) is asked of a copy, with its options;
+// once it lets go of what it asked (`stop` is gone), the copy stops and leaves nothing.
+#[tokio::test]
+async fn a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy() {
+    let f = Fixture::new();
+    f.agent("claude", ANSWERS);
+    let d = f.daemon();
+    let parts = DaemonParts {
+        me: Arc::new(OnceLock::from(Arc::downgrade(&d))),
+        hub: d.hub.clone(),
+        machine: "m".into(),
+    };
+    assert_eq!(parts.can_ask_copy("s1"), Ok(()));
+    assert!(parts.can_ask_copy("gone").is_err());
+    let options = AskOptions {
+        model: Some("haiku".into()),
+        effort: Some("high".into()),
+        timeout_ms: Some(20_000),
+    };
+    let (_stop, stopped) = watch::channel(false);
+    let answer = parts.ask_copy("s1", "いまの様子は？".into(), options.clone(), stopped);
+    assert_eq!(answer.await.unwrap(), "いま: `sleep 25` を実行中");
+    assert_eq!(
+        f.only("claude", "-p").args[8..12],
+        ["--model", "haiku", "--effort", "high"]
+    );
+
+    f.agent("claude", HANGS);
+    let (stop, stopped) = watch::channel(false);
+    let asked = tokio::spawn(parts.ask_copy("s1", "いまの様子は？".into(), options, stopped));
+    until("the copy", || {
+        f.ran("claude", "-p").iter().any(|r| r.dir.join("hangs").exists())
+    })
+    .await;
+    drop(stop);
+    match asked.await.unwrap() {
+        Err(PluginError::User(e)) => assert_eq!(e, "覗くのを止めました。"),
+        other => panic!("{other:?}"),
+    }
+    f.assert_nothing_left().await;
 }
 
 #[tokio::test]

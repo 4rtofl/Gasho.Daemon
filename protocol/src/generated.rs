@@ -17119,7 +17119,12 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginPartKind {
 ///    "worktree.remove",
 ///    "session.notification",
 ///    "terminal",
-///    "process"
+///    "process",
+///    "github.read",
+///    "github.write",
+///    "files.read",
+///    "session.read",
+///    "session.ask"
 ///  ]
 ///}
 /// ```
@@ -17140,6 +17145,16 @@ pub enum PluginPermission {
     Terminal,
     #[serde(rename = "process")]
     Process,
+    #[serde(rename = "github.read")]
+    GithubRead,
+    #[serde(rename = "github.write")]
+    GithubWrite,
+    #[serde(rename = "files.read")]
+    FilesRead,
+    #[serde(rename = "session.read")]
+    SessionRead,
+    #[serde(rename = "session.ask")]
+    SessionAsk,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -17159,6 +17174,11 @@ impl ::std::fmt::Display for PluginPermission {
             Self::SessionNotification => f.write_str("session.notification"),
             Self::Terminal => f.write_str("terminal"),
             Self::Process => f.write_str("process"),
+            Self::GithubRead => f.write_str("github.read"),
+            Self::GithubWrite => f.write_str("github.write"),
+            Self::FilesRead => f.write_str("files.read"),
+            Self::SessionRead => f.write_str("session.read"),
+            Self::SessionAsk => f.write_str("session.ask"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -17174,6 +17194,11 @@ impl ::std::str::FromStr for PluginPermission {
             "session.notification" => Ok(Self::SessionNotification),
             "terminal" => Ok(Self::Terminal),
             "process" => Ok(Self::Process),
+            "github.read" => Ok(Self::GithubRead),
+            "github.write" => Ok(Self::GithubWrite),
+            "files.read" => Ok(Self::FilesRead),
+            "session.read" => Ok(Self::SessionRead),
+            "session.ask" => Ok(Self::SessionAsk),
             _ => Err("invalid value".into()),
         }
     }

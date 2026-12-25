@@ -203,6 +203,38 @@ async fn gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_
 }
 
 #[tokio::test]
+async fn what_was_said_with_antigravity_is_read_whole_without_thinking_and_commands() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "antigravity" }))
+        .await;
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    assert!(d.said_in(&id, 50).await.unwrap().is_empty());
+    // As long as an input may be, nearly.
+    let long = "あ".repeat(19_000);
+    for (n, text) in [long.as_str(), "やあ"].into_iter().enumerate() {
+        let r = d
+            .on_control(json!({ "op": "session.input", "sessionId": id, "text": text }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        let mut said = Vec::new();
+        for _ in 0..200 {
+            said = d.said_in(&id, 50).await.unwrap();
+            if said.len() == 2 * (n + 1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let roles: Vec<&str> = said.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant"].repeat(n + 1));
+        assert_eq!(said[2 * n].text, text);
+        assert!(said[2 * n].at.is_some() && said[2 * n].id.is_some());
+        assert!(!said[2 * n + 1].text.contains("Thinking"), "{}", said[2 * n + 1].text);
+    }
+}
+
+#[tokio::test]
 async fn a_launch_puts_gashos_hook_into_agys_hooks_file_once_unless_it_was_taken_out() {
     let f = Fixture::new();
     let (d, _sent) = f.daemon(Some(AgentStatus::Available));

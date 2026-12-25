@@ -1112,6 +1112,7 @@ mod tests {
             fetch: Arc::new(|_, _| Box::pin(async { Err(OFFLINE.to_string()) })),
             host: Arc::new(NoHost),
             github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
+            attachments: crate::wasm_plugins::Attachments::new(Arc::new(GitHubProxy::new("gh".into()))),
             changed: Arc::new(|| {}),
         });
         let runner = PluginRunner::new(PluginOptions {

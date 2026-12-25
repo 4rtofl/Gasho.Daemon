@@ -359,6 +359,16 @@ impl Daemon {
         find_transcript(&self.cfg.claude_dir, id).await
     }
 
+    /// The transcript of a session of Claude Code, once there is one.
+    pub(super) async fn transcript_file(&self, id: &str) -> Option<PathBuf> {
+        let shared = self.conversation(id);
+        let mut c = self.read_conversation(id, &shared).await;
+        match &c.transcript {
+            Some(file) => Some(file.clone()),
+            None => self.look_for_transcript(id, &mut c).await,
+        }
+    }
+
     /// Follows a session's transcript, once there is one, and takes what it says (the transcript part of update). Returns
     /// once it is read: the first read of a long conversation takes seconds, without the conversation's lock (see
     /// follow_with).
