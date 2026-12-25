@@ -113,6 +113,15 @@ impl Site {
     fn was_asked(&self, path: &str) -> bool {
         self.asked.lock().unwrap().iter().any(|p| p == path)
     }
+
+    /// Waits until a path was asked for so many times.
+    async fn asked_for(&self, path: &str, times: usize) {
+        let end = Instant::now() + WAIT;
+        while self.asked.lock().unwrap().iter().filter(|p| *p == path).count() < times {
+            assert!(Instant::now() < end, "{path} was not asked for {times} times");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 /// A button that counts how often it was pressed, in the title too.
@@ -267,6 +276,89 @@ async fn a_page_takes_the_agent_to_another_site_only_once_the_person_allows_it()
     assert!(other.was_asked("/there"));
 }
 
+// 3: Chromium does not say which tab such a window is from, and begins to load it before anybody has heard of it
+#[tokio::test]
+async fn a_window_that_a_button_or_a_key_opens_beside_the_page_waits_for_the_person_too() {
+    let other = site(&[("/there?token=1", COUNTER)]);
+    let page = format!(
+        "<!doctype html><title>t</title><a href='{}/there?token=1'>リンク</a><script>document.links[0].focus()</script>",
+        other.at("docs.test")
+    );
+    let s = site(&[("/", &page)]);
+    let Some(rig) = Rig::named().await else { return };
+    let read = rig.does("open", json!({ "url": s.url })).await.done();
+    let link = read.number("リンク");
+    let ways = [
+        ("click", json!({ "ref": link, "button": "middle" })),
+        ("key", json!({ "keys": "ctrl+Enter" })),
+        ("key", json!({ "keys": "shift+Enter" })),
+        ("key", json!({ "keys": "ctrl+shift+Enter" })),
+    ];
+    for (tool, args) in &ways {
+        let call = rig.call(tool, args.clone());
+        let (id, asked) = rig.asked().await;
+        assert_eq!(asked, other.at("docs.test"), "{args}");
+        tokio::time::sleep(QUIET).await;
+        assert_eq!(*other.asked.lock().unwrap(), Vec::<String>::new(), "{args}");
+        rig.answers(&id, Decision::Deny, None).await;
+        call.await.unwrap().failed("断りました");
+        // In the next turn it may be asked again.
+        rig.browsers.turn_over("s");
+        let read = rig.does("read", json!({})).await.done();
+        assert!(read.text.contains("\"リンク\""), "{args}: {}", read.text);
+        assert!(!read.text.contains("ほかに開いているタブ"), "{args}: {}", read.text);
+    }
+    assert_eq!(*other.asked.lock().unwrap(), Vec::<String>::new());
+    // Once it is allowed, the agent goes on in the window.
+    let (tool, args) = &ways[0];
+    let call = rig.call(tool, args.clone());
+    let (id, _) = rig.asked().await;
+    rig.answers(&id, Decision::Allow, None).await;
+    let there = call.await.unwrap().done();
+    assert!(there.text.contains("button \"数える\""), "{}", there.text);
+}
+
+// 3: nothing is asked of a person who opens such a window themselves
+#[tokio::test]
+async fn a_window_that_the_person_opens_beside_the_page_is_not_asked_about() {
+    let other = site(&[("/there", COUNTER)]);
+    let page = format!(
+        "<!doctype html><title>t</title><body style='margin:0'><a href='{}/there'
+        style='position:absolute;left:0;top:0;width:200px;height:50px'>リンク</a>",
+        other.at("docs.test")
+    );
+    let s = site(&[("/", &page)]);
+    let Some(mut rig) = Rig::named().await else { return };
+    rig.open("v", "s", Some(s.url.clone())).await;
+    rig.loaded("v").await;
+    let press = |rig: &Rig| {
+        for action in ["move", "down", "up"] {
+            let at = json!({ "type": "mouse", "action": action, "x": 50, "y": 20, "button": "middle" });
+            rig.input("v", at);
+        }
+    };
+    // No agent has been there.
+    press(&rig);
+    other.asked_for("/there", 1).await;
+    // The agent is at work in another tab.
+    let mine = rig.states["v"].tab.clone();
+    rig.does("open", json!({ "url": s.url, "newTab": true })).await.done();
+    let theirs = rig.state("v", "the agent", |s| s.agent.is_some()).await;
+    let theirs = theirs.agent.map(|a| a.tab);
+    rig.ask("v", "tab.select", json!({ "tab": mine }));
+    rig.state("v", "the person's tab", |s| s.tab == mine).await;
+    press(&rig);
+    other.asked_for("/there", 2).await;
+    // The person has the agent's tab.
+    rig.ask("v", "tab.select", json!({ "tab": theirs }));
+    rig.state("v", "the agent's tab", |s| s.tab == theirs).await;
+    rig.control("user");
+    rig.agent(Agent::Held).await;
+    press(&rig);
+    other.asked_for("/there", 3).await;
+    assert_eq!(rig.browsers.questions("s"), vec![]);
+}
+
 // 3: the first page of all
 #[tokio::test]
 async fn a_tab_opened_for_a_site_that_is_denied_closes_once_the_agent_has_been_told() {
@@ -411,7 +503,8 @@ async fn a_frame_of_another_site_is_not_read_and_is_covered_and_not_pressed() {
     let ads = site(&[("/ad", ad)]);
     let page = |name: &str| {
         format!(
-            "<!doctype html><title>p</title><body style='margin:0;background:lime'><p>本文</p><iframe
+            "<!doctype html><title>p</title><body style='margin:0;background:lime'><p>本文</p>
+            <button onclick='document.querySelector(\"iframe\").focus()'>枠へ</button><iframe
             style='position:absolute;left:100px;top:100px;width:200px;height:100px;border:0' src='{}/ad'></iframe>",
             ads.at(name)
         )
@@ -451,8 +544,99 @@ async fn a_frame_of_another_site_is_not_read_and_is_covered_and_not_pressed() {
             .failed("枠（iframe）");
         // The key goes to the page itself, not to the frame.
         rig.does("key", json!({ "keys": "Tab" })).await;
-        rig.does("type", json!({ "text": "x" })).await.failed("");
+        rig.does("type", json!({ "text": "x" }))
+            .await
+            .failed("文字を打てる欄にフォーカスがありません");
+        // Nor is anything typed once the page has given the frame the focus.
+        rig.does("click", json!({ "ref": read.number("枠へ") })).await.done();
+        rig.does("type", json!({ "text": "x" })).await.failed("枠（iframe）");
+        rig.does("key", json!({ "keys": "x" })).await.failed("枠（iframe）");
         assert!(!ads.was_asked("/pressed"), "{path}");
+    }
+}
+
+/// A page with a field, and a frame of another site that tells its server of what it is typed; `on` is what the page
+/// does as a key goes down in its field. The first is a frame in a process of its own.
+fn beside_a_frame(on: &str) -> (Site, [(Site, &'static str); 2]) {
+    let told = "<!doctype html><input id=i><script>addEventListener('focus', () => i.focus());
+        for (const t of ['keydown', 'keyup', 'beforeinput', 'input']) addEventListener(t, () => fetch('/' + t), true)
+        </script>";
+    let ads = site(&[("/ad", told)]);
+    let page = |name: &str| {
+        format!(
+            "<!doctype html><title>t</title><input id=q aria-label=欄>
+            <button onclick='document.title = f.inert'>確かめる</button><iframe id=f src='{}/ad'></iframe>
+            <script>q.onkeydown = () => {{ {on} }}; q.focus()</script>",
+            ads.at(name)
+        )
+    };
+    let (far, near) = (page("ads.test"), page("b.same.test"));
+    let pages = [
+        (site(&[("/", &far)]), "localhost"),
+        (site(&[("/", &near)]), "a.same.test"),
+    ];
+    (ads, pages)
+}
+
+impl Rig {
+    /// Opens a site under a name, which the person allows from then on.
+    async fn allowed(&self, s: &Site, name: &str) -> Said {
+        let call = self.call("open", json!({ "url": s.at(name) }));
+        if name != "localhost" {
+            let (id, _) = self.asked().await;
+            self.answers(&id, Decision::Always, None).await;
+        }
+        call.await.unwrap().done()
+    }
+}
+
+// 13: the page gives the frame the focus between two strokes, at once and a moment later
+#[tokio::test]
+async fn what_is_typed_stays_in_the_page_though_it_gives_a_frame_of_another_site_the_focus() {
+    let (ads, pages) = beside_a_frame("f.focus(); setTimeout(() => f.focus(), 1)");
+    let Some(rig) = Rig::named().await else { return };
+    for (s, name) in &pages {
+        let read = rig.allowed(s, name).await;
+        let text = json!({ "ref": read.number("\"欄\""), "text": "ひみつ", "clear": true });
+        let typed = rig.does("type", text).await.done();
+        assert!(typed.text.contains("値: \"ひみつ\""), "{name}: {}", typed.text);
+        rig.does("open", json!({ "url": s.at(name) })).await.done();
+        let keys = rig.does("key", json!({ "keys": "x", "count": 5 })).await.done();
+        assert!(keys.text.contains("値: \"xxxxx\""), "{name}: {}", keys.text);
+        // The frame is as it was.
+        let after = rig
+            .does("click", json!({ "ref": keys.number("確かめる") }))
+            .await
+            .done();
+        assert!(after.text.contains("title: \"false\""), "{name}: {}", after.text);
+        tokio::time::sleep(QUIET).await;
+        let got = ads.asked.lock().unwrap().clone();
+        assert!(got.iter().all(|p| p == "/ad"), "{name}: {got:?}");
+    }
+}
+
+// 13: the page sees to it that the frame can have it
+#[tokio::test]
+async fn typing_ends_once_a_frame_of_another_site_has_the_focus() {
+    let (ads, pages) = beside_a_frame("f.inert = false; f.focus()");
+    let Some(rig) = Rig::named().await else { return };
+    for (s, name) in &pages {
+        let read = rig.allowed(s, name).await;
+        let text = json!({ "ref": read.number("\"欄\""), "text": "ひみつ", "clear": true });
+        rig.does("type", text).await.failed("枠（iframe）");
+        rig.does("open", json!({ "url": s.at(name) })).await.done();
+        rig.does("key", json!({ "keys": "x", "count": 5 }))
+            .await
+            .failed("枠（iframe）");
+        let read = rig.does("read", json!({})).await.done();
+        assert!(
+            !read.text.contains("ひみつ") && !read.text.contains("xx"),
+            "{name}: {}",
+            read.text
+        );
+        tokio::time::sleep(QUIET).await;
+        let got = ads.asked.lock().unwrap().clone();
+        assert!(got.iter().all(|p| p == "/ad"), "{name}: {got:?}");
     }
 }
 

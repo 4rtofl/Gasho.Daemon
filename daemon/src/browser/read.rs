@@ -513,3 +513,6 @@ pub struct Trees {
     /// The fields of a password.
     pub secrets: HashSet<i64>,
 }
+
+#[cfg(test)]
+mod tests;

@@ -84,6 +84,11 @@ impl Fixture {
     }
 
     fn daemon(&self) -> (Arc<Daemon>, UnboundedReceiver<String>) {
+        self.daemon_with(None)
+    }
+
+    /// `mcp`: the program that serves Gasho's MCP server to the sessions.
+    fn daemon_with(&self, mcp: Option<&str>) -> (Arc<Daemon>, UnboundedReceiver<String>) {
         let dir = self.tmp.path();
         let cfg = DaemonConfig {
             hub_url: "ws://127.0.0.1:1".into(),
@@ -115,12 +120,13 @@ impl Fixture {
             hibernate_after_ms: None,
             mock_home: None,
         };
-        let launched = Launched::new(
+        let mut launched = Launched::new(
             Arc::new(NoTerminals),
             dir.join("managed.json"),
             "/x/gasho-terminal-host".into(),
             Some(dir.join("claude-plugin")),
         );
+        launched.mcp_program = mcp.map(PathBuf::from);
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(cfg, launched, hub);
         d.state.lock().unwrap().refreshed = true;
@@ -1673,6 +1679,35 @@ async fn with_the_setting_codex_acp_on_a_session_of_codex_runs_over_codex_acp_an
         .to_string();
     assert!(text.starts_with("<bash-input>echo ここ</bash-input>"), "{text}");
     assert!(text.ends_with("!ls"), "{text}");
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_session_over_codex_acp_that_was_given_the_browser_tools_may_call_them() {
+    for asked in [true, false] {
+        let mut f = Fixture::new();
+        let (acp, _) = with_codex_acp(&mut f);
+        codex_acp_on(&f);
+        let (d, mut sent) = f.daemon_with(Some("/opt/gasho/current/gasho-daemon"));
+        let mut seen = Vec::new();
+        let folder = f.folder.to_string_lossy().into_owned();
+        let mut launch = launch_codex(&folder, "launch", None);
+        if let HubToDaemon::SessionLaunch { browser, .. } = &mut launch {
+            *browser = Some(asked);
+        }
+        let r = ask(&d, &mut sent, &mut seen, launch).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let id = r["sessionId"].as_str().unwrap();
+        let servers = acp.params("session/new")[0]["mcpServers"].to_string();
+        assert_eq!(servers.contains("visuals,steps,browser"), asked, "{servers}");
+        assert_eq!(d.has_browser(id), asked);
+        // It is told what is wrong with the call, not that it has no such tools; no Chromium starts for that.
+        d.bind_screen_key("k", id);
+        let call = json!({ "op": "screen.call", "key": "k", "tool": "browser_open",
+            "arguments": { "url": "file:///etc/passwd" } });
+        let said = d.on_control(call).await["result"]["content"][0]["text"].to_string();
+        assert_eq!(said.contains("ブラウザーの道具がありません"), !asked, "{said}");
+    }
 }
 
 #[tokio::test]
