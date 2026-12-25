@@ -1210,6 +1210,7 @@ mod tests {
         "plain",
         "ask",
         "error",
+        "limit",
         "long",
         "images",
         "figures",
@@ -1231,7 +1232,6 @@ mod tests {
         "orchestrate-worktree",
         "orchestrate-ask",
         "orchestrate-limit",
-        "limit",
         "limit-near",
     ];
 
@@ -1272,9 +1272,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 23);
-        assert_eq!(all().offered(Agent::Codex).count(), 18);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 17);
+        assert_eq!(all().offered(Agent::Claude).count(), 26);
+        assert_eq!(all().offered(Agent::Codex).count(), 21);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 20);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
