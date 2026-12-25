@@ -93,7 +93,7 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 7] = [
+pub const LAUNCH_OPTIONS: [&str; 8] = [
     "effort",
     "antigravity",
     "account",
@@ -101,6 +101,8 @@ pub const LAUNCH_OPTIONS: [&str; 7] = [
     "model",
     "noScreen",
     "tables",
+    // `model` for Codex, Antigravity and Qwen Code too ("model" alone: Claude Code only).
+    "agentModel",
 ];
 
 /// The agent an option names.
@@ -138,18 +140,6 @@ fn effort_for(agent: Option<&str>, effort: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A model for `agent`: Claude Code's `--model` takes any (an alias such as sonnet, or a model's name) and checks it
-/// itself; Codex, Antigravity and Qwen Code have models of their own, which a launch does not choose.
-fn model_for(agent: Option<&str>, model: &str) -> Result<(), String> {
-    if model.is_empty() {
-        return Err("model must not be empty".into());
-    }
-    match agent {
-        None | Some("claude") => Ok(()),
-        Some(other) => Err(format!("model is for Claude Code only, not {other}")),
-    }
-}
-
 /// Checks a request's fields (it comes from another process), and keeps only those of its op.
 pub fn parse_request(v: &Value) -> Result<Value, String> {
     let r = v.as_object().cloned().unwrap_or_default();
@@ -177,8 +167,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
                 effort_for(agent.as_deref(), e)?;
             }
             let model = s("model", true)?;
-            if let Some(m) = &model {
-                model_for(agent.as_deref(), m)?;
+            // Claude Code checks its model itself; the launch checks one of the others against what the agent offers.
+            if model.as_deref() == Some("") {
+                return Err("model must not be empty".into());
             }
             let launched_by = s("launchedBy", true)?;
             let account = s("account", true)?;
@@ -441,10 +432,12 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    nearest thinking level its model has), Qwen Code the same or none
                                                    (thinking off). Any other level is an error, and
                                                    nothing starts (nor with a gasho-daemon too old to know --effort).
-                                                   --model starts Claude Code with that model (claude --model: an alias
-                                                   such as sonnet, or a model's name such as claude-sonnet-5-5), in
-                                                   place of the default chosen in Gasho. Claude Code only: with another
-                                                   agent, or a gasho-daemon too old to know --model, nothing starts.
+                                                   --model starts it with that model, in place of the default chosen in
+                                                   Gasho: for Claude Code an alias such as sonnet, or a model's name such
+                                                   as claude-sonnet-5-5 (claude --model); for Codex, Antigravity and Qwen
+                                                   Code the id of a model the agent offers here (with the account it
+                                                   starts with). With a model the agent does not offer, or a gasho-daemon
+                                                   too old to know it, nothing starts.
                                                    --chrome starts it with Claude in Chrome (claude --chrome): it can
                                                    drive the person's Chrome (on this machine, or on another computer
                                                    whose Claude extension is signed in to the same account)
@@ -712,9 +705,12 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             )?;
             // A daemon that does not know an option leaves it out of the request and starts the session anyway: one
             // that does not know Antigravity would start Claude Code.
+            let other = agent.filter(|a| *a != "claude");
+            let agent_model = format!("--model with --agent {}", other.unwrap_or_default());
             let needed: Vec<(&str, &str)> = [
                 (effort.is_some(), "effort", "--effort"),
                 (model.is_some(), "model", "--model"),
+                (model.is_some() && other.is_some(), "agentModel", &agent_model),
                 (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
                 (agent == Some("qwen"), "qwen", "--agent qwen"),
                 (account.is_some(), "account", "--account"),

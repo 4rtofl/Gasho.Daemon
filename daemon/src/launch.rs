@@ -619,7 +619,13 @@ impl Daemon {
                     .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
                     .as_ref()
                     .and_then(word);
-                let model = launch_model(model);
+                let model = if matches!(agent, None | Some(AgentKind::Claude)) {
+                    launch_model(model)
+                } else {
+                    // One of the agent's own models. An alias of Claude Code's names none of them, and is left as it was
+                    // before a launch took them (canLaunchAgentModel): a plugin may send one with any agent.
+                    model.filter(|m| crate::model_catalog::alias(m).is_none()).map(|m| m.0)
+                };
                 (
                     request_id,
                     Box::pin(async move {
@@ -811,7 +817,8 @@ impl Daemon {
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
+    /// its model. `model`: Claude Code's as its --model takes it (an alias such as sonnet, or a model's name), another
+    /// agent's by the id it lists it under: with one it does not list, nothing starts.
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     /// `tables`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`); one
@@ -860,6 +867,7 @@ impl Daemon {
                     cwd,
                     name,
                     effort,
+                    model,
                     defaults.as_ref(),
                     launched_by,
                     chat,
@@ -882,11 +890,21 @@ impl Daemon {
                     flavor.name
                 ))
             } else {
-                // Claude Code's models are not agy's (nor Qwen Code's): a launch's `model` is left, as Codex's is.
                 // Qwen Code has no accounts (account_to_start refuses one asked for).
                 let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
-                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, no_screen, tables, account)
-                    .await
+                self.launch_antigravity(
+                    flavor,
+                    cwd,
+                    name,
+                    effort,
+                    model,
+                    launched_by,
+                    chat,
+                    no_screen,
+                    tables,
+                    account,
+                )
+                .await
             };
         }
         // An agent this version does not know is not started as Claude Code.
@@ -3384,7 +3402,13 @@ impl Daemon {
                         .as_ref()
                         .and_then(word)
                 });
-                let model = s("model").or_else(|| default_model.as_ref().and_then(word));
+                // So is its default model.
+                let model = s("model").or_else(|| {
+                    default_model
+                        .filter(|_| matches!(agent, None | Some(AgentKind::Claude)))
+                        .as_ref()
+                        .and_then(word)
+                });
                 answer(
                     self.launch_with_profile(
                         &cwd,

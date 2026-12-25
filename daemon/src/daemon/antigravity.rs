@@ -689,11 +689,12 @@ impl Daemon {
             .flatten()
     }
 
-    /// Starts a session of Antigravity in `cwd`, on the model of `defaults` (agent.defaults) that agy offers, at the
-    /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
-    /// agy is not installed or not logged in, and how to mend it. `account`: the account of Antigravity to start with
-    /// (Daemon::account_to_start), kept with the session. `flavor`: Qwen Code's, for a session of it (never as a chat,
-    /// and with no account). `tables`: with the tables of a reply (Tools::table).
+    /// Starts a session of Antigravity in `cwd`, on `model` if given (refused when agy does not offer it), else on the
+    /// default one (agent.defaults) that agy offers, at the thinking level nearest to `effort` if given, else to the
+    /// default one (else agy's own). Says why it cannot when agy is not installed or not logged in, and how to mend it.
+    /// `account`: the account of Antigravity to start with (Daemon::account_to_start), kept with the session. `flavor`:
+    /// Qwen Code's, for a session of it (never as a chat, and with no account). `tables`: with the tables of a reply
+    /// (Tools::table).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
@@ -701,6 +702,7 @@ impl Daemon {
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         launched_by: Option<&str>,
         chat: bool,
         no_screen: bool,
@@ -760,6 +762,7 @@ impl Daemon {
                 &dir,
                 checked.as_deref(),
                 effort,
+                model,
                 defaults.as_ref(),
                 parent,
                 chat,

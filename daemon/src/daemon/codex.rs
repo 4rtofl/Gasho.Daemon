@@ -303,16 +303,17 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given, with the `defaults` of
-    /// agent.defaults that Codex offers (else Codex's own). `launched_by` is the session that runs the command
-    /// (control.rs: caller_session_id), remembered as its parent as a session of Claude Code's is. It runs with
-    /// `account`, else with the default.
+    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` and on `model` if given (refused
+    /// when Codex does not offer it), with the `defaults` of agent.defaults that Codex offers (else Codex's own).
+    /// `launched_by` is the session that runs the command (control.rs: caller_session_id), remembered as its parent as a
+    /// session of Claude Code's is. It runs with `account`, else with the default.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_codex(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
@@ -359,6 +360,7 @@ impl Daemon {
                             &dir,
                             checked.as_deref(),
                             effort,
+                            model,
                             defaults,
                             parent,
                             chat,
@@ -380,6 +382,7 @@ impl Daemon {
                 &dir,
                 checked.as_deref(),
                 effort,
+                model,
                 defaults,
                 parent,
                 chat,
@@ -419,6 +422,7 @@ impl Daemon {
         dir: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         parent: Option<gasho_protocol::SessionParent>,
         chat: bool,
@@ -433,6 +437,7 @@ impl Daemon {
                 dir,
                 name,
                 effort,
+                model,
                 defaults,
                 parent,
                 chat,

@@ -1136,6 +1136,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
             None,
             None,
             None,
+            None,
             false,
             false,
             false,
