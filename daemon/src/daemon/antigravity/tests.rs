@@ -869,3 +869,32 @@ async fn a_session_of_antigravity_is_not_switched_to_another_account() {
         "{r}"
     );
 }
+
+// 4rtofl/Gasho.Daemon#475, 14: a worktree is used while a session starts in it (worktrees.remove-unused).
+#[tokio::test]
+async fn the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session_starting() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.state.lock().unwrap().listed_last = true;
+    let top = std::fs::canonicalize(&f.folder).unwrap();
+    let starting = async || {
+        let why = d.worktree_in_use(&top, Duration::ZERO).await;
+        why.is_some_and(|w| w.contains("起動している途中"))
+    };
+    assert!(!starting().await);
+    let go = Arc::new(tokio::sync::Notify::new());
+    f.agy.world.lock().unwrap().hold.insert("session/new", go.clone());
+    let (at, cwd) = (d.clone(), f.folder.clone());
+    let started = tokio::spawn(async move {
+        let kind = AgentKind::Antigravity;
+        at.launch_agent(kind, &cwd, None, None, None, None, None, None, false, false)
+            .await
+    });
+    // Held: it is no longer among what is to be held.
+    until(|| !f.agy.world.lock().unwrap().hold.contains_key("session/new")).await;
+    assert!(starting().await);
+    go.notify_one();
+    let r = started.await.unwrap();
+    assert!(r.ok, "{r:?}");
+    assert!(!starting().await);
+}

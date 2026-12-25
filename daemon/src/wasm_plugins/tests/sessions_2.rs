@@ -5,7 +5,11 @@
 // The sessions and worktrees of plugin API 2.2, as gasho-daemon gives them (4rtofl/Gasho.Daemon#475; the numbers are of
 // its 完了の条件). What gasho-daemon does with a start and a removal: launch/tests.rs. The hub part's:
 // plugin-host/tests/host.rs.
+use gasho_wasm_host::bindings::import::sessions;
+use gasho_wasm_host::core::InputOptions;
+
 use super::*;
+use crate::wasm_plugins::imports::PartData;
 
 /// The tests' component of plugin API 2.2, running as "probe" with `permissions`.
 async fn running(permissions: &[&str]) -> Option<H> {
@@ -199,4 +203,70 @@ async fn remove_unused_says_what_a_worktree_is_used_by() {
     let r = h.call("probe", "remove-unused", p, true).await.unwrap();
     assert!(error_of(&r).contains("worktree.remove"), "{r}");
     assert!(h.host.removed.lock().unwrap().is_empty());
+}
+
+/// A store whose data is that of the running part "probe", with nothing in its table.
+fn store_of(h: &H) -> Store<PartState> {
+    let ctx = {
+        let inner = h.plugins.inner.lock().unwrap();
+        inner.slots["probe"].part.as_ref().unwrap().ctx.clone()
+    };
+    let wasi = gasho_wasm_host::sandbox::wasi(&ctx.data_dir, Arc::new(|_, _| {})).unwrap();
+    let engine = wasmtime::Engine::new(&gasho_wasm_host::engine::config()).unwrap();
+    Store::new(
+        &engine,
+        PartState {
+            core: Core::new(wasi),
+            ctx,
+        },
+    )
+}
+
+fn data(s: &mut PartState) -> &mut PartState {
+    s
+}
+
+// 15: the options a part gives a call are its own no more, and it does not drop them: they leave the host's table with
+// the call, answered or refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_options_a_part_gives_a_call_do_not_stay_in_the_hosts_table() {
+    for permitted in [true, false] {
+        let permissions: &[&str] = if permitted {
+            &["session.launch", "session.input"]
+        } else {
+            &[]
+        };
+        let Some(h) = running(permissions).await else { return };
+        *h.host.answer.lock().unwrap() = json!({"ok": true, "sessionId": "s9"});
+        let mut store = store_of(&h);
+        let calls = async |a: &Accessor<PartState>| {
+            let a = a.with_getter::<PartData>(data);
+            let left = || a.with(|mut a| a.get().core.table.len());
+            let launch = |name: String| {
+                let o = LaunchOptions {
+                    cwd: "/src/app".into(),
+                    name: Some(name),
+                    ..Default::default()
+                };
+                a.with(|mut a| a.get().core.table.push(o).unwrap())
+            };
+            let o = launch("#7".into());
+            assert_eq!(left(), 1);
+            let r = <PartData as sessions::HostWithStore<PartState>>::start(&a, o).await;
+            assert_eq!((r.unwrap().is_ok(), left()), (permitted, 0));
+            let o = launch("#8".into());
+            let r = <PartData as sessions::HostWithStore<PartState>>::launch(&a, o).await;
+            assert_eq!((r.unwrap().is_ok(), left()), (permitted, 0));
+            // Refused for what it is given.
+            let o = launch("n".repeat(5 << 20));
+            let r = <PartData as sessions::HostWithStore<PartState>>::start(&a, o).await;
+            assert_eq!((r.unwrap().is_ok(), left()), (false, 0));
+            for (text, taken) in [("続けて".to_string(), permitted), ("n".repeat(5 << 20), false)] {
+                let o = a.with(|mut a| a.get().core.table.push(InputOptions::default()).unwrap());
+                let r = <PartData as sessions::HostWithStore<PartState>>::send_input(&a, "s1".into(), text, o).await;
+                assert_eq!((r.unwrap().is_ok(), left()), (taken, 0));
+            }
+        };
+        store.run_concurrent(calls).await.unwrap();
+    }
 }

@@ -441,3 +441,6 @@ impl ui_host::Host for PartState {
         Ok(Some(self.core.table.push(screen)?))
     }
 }
+
+#[cfg(test)]
+mod tests;

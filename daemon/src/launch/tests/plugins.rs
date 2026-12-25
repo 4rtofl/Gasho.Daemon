@@ -215,7 +215,7 @@ fn a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sess
     });
 }
 
-fn unused(path: &str) -> RemoveUnused {
+pub(super) fn unused(path: &str) -> RemoveUnused {
     RemoveUnused {
         path: path.into(),
         branch: None,
@@ -223,6 +223,30 @@ fn unused(path: &str) -> RemoveUnused {
         pushed: Vec::new(),
         unused_for: Duration::ZERO,
     }
+}
+
+/// Has git wait as it counts the changes of the worktree "done", from when the first file is there until the second is:
+/// to count them, it reads a file whose time has changed through a filter, which waits.
+pub(super) fn counting(t: &crate::worktrees::tests::Repo) -> (PathBuf, PathBuf) {
+    let (counts, go) = (t.dir.join("counts"), t.dir.join("go"));
+    let filter = t.dir.join("filter");
+    let script = format!(
+        "#!/bin/sh\n: >'{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec cat\n",
+        counts.display(),
+        go.display()
+    );
+    crate::util::write_program(&filter, &script);
+    t.run(&t.repo, &["config", "filter.wait.clean", &filter.to_string_lossy()]);
+    let info = t.repo.join(".git/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "*.txt filter=wait\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(t.done.join("done-work.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    (counts, go)
 }
 
 // 9: without the Gasho server, no plugin knows which screens show a worktree: it stays, also when the connection is lost
@@ -239,25 +263,7 @@ fn a_worktree_is_not_removed_as_unused_without_the_gasho_server() {
         assert!(why.contains("Gasho サーバーとつながっていない"), "{why}");
         assert!(t.done.exists());
 
-        // To count them, git reads a file whose time has changed through this filter, which waits for `go`.
-        let (counts, go) = (t.dir.join("counts"), t.dir.join("go"));
-        let filter = t.dir.join("filter");
-        let script = format!(
-            "#!/bin/sh\n: >'{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec cat\n",
-            counts.display(),
-            go.display()
-        );
-        crate::util::write_program(&filter, &script);
-        t.run(&t.repo, &["config", "filter.wait.clean", &filter.to_string_lossy()]);
-        let info = t.repo.join(".git/info");
-        std::fs::create_dir_all(&info).unwrap();
-        std::fs::write(info.join("attributes"), "*.txt filter=wait\n").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(t.done.join("done-work.txt"))
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
-            .unwrap();
+        let (counts, go) = counting(&t);
         d.hub.set_connected_for_tests(Some(Duration::from_secs(31)));
         let lost = async {
             until("the changes to be counted", || counts.exists()).await;
