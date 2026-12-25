@@ -1065,6 +1065,13 @@ impl Daemon {
         if o.chrome {
             claude_args.push("--chrome".into());
         }
+        // A subtask goes no further than the session that gave it, whatever mode it was last in (resume_args).
+        if let Some(sub) = &o.options.subtask {
+            if let Some(at) = claude_args.iter().position(|a| a == "--permission-mode") {
+                claude_args.drain(at..(at + 2).min(claude_args.len()));
+            }
+            claude_args.extend(sub.claude_args());
+        }
         // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
         if let Some(at) = claude_args.iter().position(|a| a == "--resume")
             && let Some(id) = claude_args.get(at + 1)
@@ -1108,7 +1115,9 @@ impl Daemon {
             .clone();
         // Its status line reports the context window and the plan's usage limits to gasho-daemon. Work in a worktree
         // goes to a session of its own there, which Gasho shows.
-        let user = user_status_line(Path::new(dir), &self.cfg.claude_dir);
+        // A subtask of another agent's session runs none of the folder's commands (Subtask::claude_args).
+        let user = user_status_line(Path::new(dir), &self.cfg.claude_dir)
+            .filter(|_| !o.options.subtask.as_ref().is_some_and(|s| s.foreign));
         let mut more = Map::new();
         // A chat reads the files attached to it, which its hook alone holds it to: the person's `disableAllHooks` would
         // leave every file to Read.

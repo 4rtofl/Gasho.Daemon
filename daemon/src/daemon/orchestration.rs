@@ -17,6 +17,8 @@ use crate::orchestration::profiles::{self, ROLES, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
 
+pub(super) mod delegate;
+
 /// A model a subtask can be started on now.
 #[derive(Clone, Debug, PartialEq)]
 struct Offer {
@@ -39,6 +41,12 @@ fn candidates<'a>(role: &Role, offered: &'a [Offer]) -> Vec<&'a Offer> {
                 .find(|o| o.agent == *agent && o.model == *model && o.account.is_none())
         })
         .collect()
+}
+
+/// The arguments of a call, as its tool takes them.
+fn arguments<T: serde::de::DeserializeOwned>(req: &Value) -> Result<T, String> {
+    let given = req.get("arguments").cloned().unwrap_or(json!({}));
+    serde_json::from_value(given).map_err(|e| format!("引数を読めませんでした：{e}"))
 }
 
 /// orchestration_roster's answer.
@@ -86,8 +94,12 @@ impl Daemon {
         let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or_default();
         let answer = match self.session_of_key(s("key")).filter(|id| self.orchestrates(id)) {
             None => Err("Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。".into()),
-            Some(_) => match s("tool") {
+            Some(me) => match s("tool") {
                 tools::ROSTER => Ok(roster(&self.offered())),
+                tools::DELEGATE => match arguments(req) {
+                    Ok(call) => self.delegate(&me, call).await,
+                    Err(e) => Err(e),
+                },
                 other => Err(format!("この版の gasho-daemon には、{other} がありません。")),
             },
         };

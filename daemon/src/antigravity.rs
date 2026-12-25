@@ -48,6 +48,7 @@ use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_uuid;
 use crate::mcp::StartOptions;
+use crate::orchestration::access::{Access, Subtask, asks_about_each};
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -465,6 +466,9 @@ struct Saved {
     /// The tools of Gasho's MCP server it was started with (AgyOptions::mcp_tools): `visuals` and `steps`.
     #[serde(flatten)]
     tools: Tools,
+    /// It is a subtask that another session gave: what it is kept to, its mode for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subtask: Option<Subtask>,
     /// The account of Antigravity it runs with (4rtofl/Gasho.Daemon#231), while accounts of Antigravity are managed:
     /// that of its start, kept while it hibernates and wakes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2084,6 +2088,26 @@ impl AgySessions {
             .is_some_and(|s| s.saved.tools.orchestration)
     }
 
+    /// What the session `id` is kept to, as a subtask that another session gave.
+    pub fn subtask(&self, id: &str) -> Option<Subtask> {
+        self.lock().sessions.get(id)?.saved.subtask.clone()
+    }
+
+    /// Whether the session `id` is a subtask in a mode that may go further than what it is kept to, after its own
+    /// could not be set.
+    fn unkept(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| {
+            let asks = s.select("mode").is_some_and(|(current, _)| asks_about_each(&current));
+            s.saved.subtask.is_some() && !asks
+        })
+    }
+
+    /// How far the session `id` goes without asking the person, by the mode it is in.
+    pub fn access(&self, id: &str) -> Access {
+        let mode = self.lock().sessions.get(id).and_then(|s| s.select("mode"));
+        Access::of_acp(mode.as_ref().map(|(current, _)| current.as_str()))
+    }
+
     /// Whether the session `id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
@@ -2347,6 +2371,7 @@ impl AgySessions {
             launched_by: parent,
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             tools,
+            subtask: options.subtask.clone(),
             account,
             relay: RelayKept::named(relay),
             ..Saved::default()
@@ -2441,6 +2466,11 @@ impl AgySessions {
         // Told at the start only: one opened again is put in it again without a word (see open).
         if let Err(e) = self.set_mode(&id, serial).await {
             log!("could not set the mode of {}'s session {id} {e}", self.o.flavor.name);
+            // A subtask is not left in a mode that may go further than the session that gave it.
+            if self.unkept(&id) {
+                self.remove(&id).await;
+                return Err(format!("権限のモードを設定できませんでした：{e}"));
+            }
             why.push(format!(
                 "{} を {} のモードにできず、既定のモードのまま起動しました：{e}",
                 self.o.flavor.name,
@@ -2499,16 +2529,17 @@ impl AgySessions {
         Ok(())
     }
 
-    /// Puts the session in the flavor's mode (agy's "auto"), unless it is a chat (which keeps the web-only agent's) or
-    /// is in it already. Refused when agy offers no such mode, will not switch to it (agy's "auto" needs the sandbox of
+    /// Puts the session in the flavor's mode (agy's "auto"; a subtask, in the one it is kept to), unless it is a chat
+    /// (which keeps the web-only agent's) or is in it already. Refused when agy offers no such mode, will not switch to it (agy's "auto" needs the sandbox of
     /// its terminal), or says after the switch that it is in another one.
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
-        let Some(mode) = self.o.flavor.mode else {
-            return Ok(());
-        };
-        let (rpc, config_id) = {
+        let (rpc, config_id, mode) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+            let kept = s.saved.subtask.as_ref().map(|t| t.acp_mode(self.o.flavor.kind));
+            let Some(mode) = kept.or(self.o.flavor.mode) else {
+                return Ok(());
+            };
             if s.saved.profile.is_some() {
                 return Ok(());
             }
@@ -2529,7 +2560,7 @@ impl AgySessions {
                 .clone()
                 .filter(|r| r.open())
                 .ok_or_else(|| self.o.flavor.disconnected())?;
-            (rpc, s.config_id("mode").unwrap_or("mode".into()))
+            (rpc, s.config_id("mode").unwrap_or("mode".into()), mode)
         };
         let answer = rpc
             .request(
@@ -2862,6 +2893,12 @@ impl AgySessions {
                 "could not set the mode of {}'s session {id} again {e}",
                 self.o.flavor.name
             );
+            // Nor is a subtask gone on with then (see start).
+            if self.unkept(id) {
+                let failed = self.failed_to_open(id, serial, format!("権限のモードを設定できませんでした：{e}"));
+                self.let_go(id, rpc, true).await;
+                return failed;
+            }
         }
         log!("{}'s session {id} runs again", self.o.flavor.name);
         self.save().await;
@@ -4475,7 +4512,7 @@ impl AgySessions {
     /// kept of the conversation up to there, and goes on in the process of `account` (else the session's), in its
     /// folder, with its rule, its tools and its model; the session itself goes on as it was.
     pub async fn fork(self: &Arc<Self>, id: &str, name: &str, account: Option<String>) -> Result<String, String> {
-        let (cwd, chat, tools, own, cursor, entries, dropped, dropped_said, model, level, profile) = {
+        let (cwd, chat, tools, subtask, own, cursor, entries, dropped, dropped_said, model, level, profile) = {
             let inner = self.lock();
             let s = inner.sessions.get(id).ok_or(NO_SESSION)?;
             // While a turn runs, up to the end of the last one that ended; else all of it.
@@ -4489,6 +4526,7 @@ impl AgySessions {
                 s.info.cwd.clone(),
                 s.saved.profile.is_some(),
                 s.saved.tools,
+                s.saved.subtask.clone(),
                 s.saved.account.clone(),
                 s.saved.end_cursor.clone(),
                 s.saved.entries[..upto].to_vec(),
@@ -4545,6 +4583,7 @@ impl AgySessions {
             profile,
             entries,
             tools,
+            subtask,
             account,
             dropped,
             dropped_said,
@@ -4588,6 +4627,13 @@ impl AgySessions {
                 "could not set the fork {fork} of {}'s session {id} as it ran {e}",
                 self.o.flavor.name
             );
+        }
+        // A copy of a subtask is kept to what it was.
+        if let Err(e) = self.set_mode(&fork, serial).await
+            && self.unkept(&fork)
+        {
+            self.remove(&fork).await;
+            return Err(format!("権限のモードを設定できませんでした：{e}"));
         }
         self.describe(&fork, serial).await;
         self.save().await;

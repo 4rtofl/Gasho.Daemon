@@ -43,6 +43,7 @@ use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
 use crate::mcp::StartOptions;
+use crate::orchestration::access::{Access, Subtask};
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
@@ -225,6 +226,10 @@ struct Thread {
     /// The tools of Gasho's MCP server it was started with (CodexOptions::mcp_tools): it is given the server again when
     /// it is loaded again.
     tools: Tools,
+    /// It is a subtask that another session gave: what it is kept to, given again as its tools are.
+    subtask: Option<Subtask>,
+    /// How far it goes without asking the person, as Codex last told: Access::Read until it has.
+    access: Access,
     /// Codex keeps a conversation for it (it has had a message): only such a thread can be loaded again once the
     /// app-server has unloaded it.
     materialized: bool,
@@ -371,6 +376,7 @@ impl Thread {
         if let Some(e) = str_at(r, "reasoningEffort").filter(|e| !e.is_empty()) {
             self.info.agent_effort = Some(e.into());
         }
+        self.access = Access::of_codex(r);
         self.info.status = session_status_of(thread.get("status"));
     }
 }
@@ -717,6 +723,7 @@ impl CodexSessions {
                             orchestration: s.get("orchestration").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
                         };
+                        t.subtask = s.get("subtask").and_then(|s| serde_json::from_value(s.clone()).ok());
                         t.hibernated = s
                             .get("hibernated")
                             .and_then(|h| h.get("at"))
@@ -923,6 +930,9 @@ impl CodexSessions {
         } else {
             Some((self.o.instructions)(tools))
         };
+        if let Some(sub) = &options.subtask {
+            sub.codex_params(config.as_ref().map_err(String::clone)?, &mut params);
+        }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
         }
@@ -943,6 +953,7 @@ impl CodexSessions {
                 launched_by,
                 chat,
                 tools,
+                options.subtask.clone(),
                 &account,
             )
             .await?;
@@ -975,6 +986,7 @@ impl CodexSessions {
         if chat {
             crate::chat::codex_chat_params(&mut params);
         }
+        let subtask = self.keep_subtask(source, &rpc, &mut params).await?;
         let mcp = self.add_mcp(tools, None, &mut params);
         let r = match rpc.request("thread/fork", params).await {
             Ok(r) => r,
@@ -994,6 +1006,7 @@ impl CodexSessions {
             None,
             chat,
             tools,
+            subtask,
             &account,
         )
         .await
@@ -1065,6 +1078,7 @@ impl CodexSessions {
             None,
             chat,
             Tools::default(),
+            None,
             &account,
         )
         .await
@@ -1396,6 +1410,7 @@ impl CodexSessions {
         launched_by: Option<SessionParent>,
         chat: bool,
         tools: Tools,
+        subtask: Option<Subtask>,
         account: &str,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
@@ -1420,6 +1435,7 @@ impl CodexSessions {
                 t.info.launched_by = launched_by;
                 t.info.profile = chat.then_some(SessionProfile::Chat);
                 t.tools = tools;
+                t.subtask = subtask;
                 t.usage = Some(usage);
             }
             serial
@@ -1457,6 +1473,31 @@ impl CodexSessions {
         }
     }
 
+    /// What the thread is kept to, as a subtask that another session gave.
+    pub fn subtask(&self, session_id: &str) -> Option<Subtask> {
+        self.lock().threads.get(session_id)?.subtask.clone()
+    }
+
+    /// How far the thread goes without asking the person, as Codex last told.
+    pub fn access(&self, session_id: &str) -> Access {
+        self.lock().threads.get(session_id).map_or(Access::Read, |t| t.access)
+    }
+
+    /// Gives the params of thread/resume or thread/fork what the thread `id` is kept to, if it is a subtask, which it
+    /// would lose; that.
+    async fn keep_subtask(&self, id: &str, rpc: &CodexRpc, params: &mut Value) -> Result<Option<Subtask>, String> {
+        let Some((sub, cwd)) = self
+            .lock()
+            .threads
+            .get(id)
+            .and_then(|t| Some((t.subtask.clone()?, t.info.cwd.clone())))
+        else {
+            return Ok(None);
+        };
+        sub.codex_params(&read_config(rpc, &cwd).await?, params);
+        Ok(Some(sub))
+    }
+
     /// Gasho's MCP server for a start of a thread with `tools` (`session`: its id, when it is known).
     fn server(&self, tools: Tools, session: Option<&str>) -> Option<GashoMcp> {
         self.o
@@ -1487,6 +1528,7 @@ impl CodexSessions {
         launched_by: Option<SessionParent>,
         chat: bool,
         tools: Tools,
+        subtask: Option<Subtask>,
         account: &str,
     ) -> Result<String, String> {
         let id = self
@@ -1501,6 +1543,7 @@ impl CodexSessions {
                 launched_by,
                 chat,
                 tools,
+                subtask,
                 account,
             )
             .await?;
@@ -2269,6 +2312,7 @@ impl CodexSessions {
         if self.is_chat(id) {
             crate::chat::codex_chat_params(&mut params);
         }
+        self.keep_subtask(id, rpc, &mut params).await.map_err(RpcError::Other)?;
         self.add_mcp(self.tools_again(id), Some(id), &mut params);
         let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
@@ -2471,6 +2515,9 @@ impl CodexSessions {
                     }
                     t.set_name(name);
                     save = true;
+                }
+                "thread/settings/updated" => {
+                    t.access = Access::of_codex(params.get("threadSettings").unwrap_or(&Value::Null));
                 }
                 "thread/tokenUsage/updated" => {
                     let usage = params.get("tokenUsage").unwrap_or(&Value::Null);
@@ -3165,6 +3212,9 @@ impl CodexSessions {
                 if t.tools.orchestration {
                     o.insert("orchestration".into(), json!(true));
                 }
+                if let Some(s) = &t.subtask {
+                    o.insert("subtask".into(), json!(s));
+                }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));
                 }
@@ -3438,6 +3488,8 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         sending: false,
         auto_name: false,
         tools: Tools::default(),
+        subtask: None,
+        access: Access::Read,
         materialized: false,
         hibernated: None,
         leaving: false,

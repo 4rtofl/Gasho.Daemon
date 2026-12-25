@@ -18,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::log;
 use crate::mcp::StartOptions;
+use crate::orchestration::access::Subtask;
 use crate::util::{js_len, now_ms};
 
 /// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
@@ -161,6 +162,9 @@ pub struct ManagedSession {
     /// `tables` is (mcp::Tools::orchestration).
     #[serde(default, skip_serializing_if = "is_false")]
     pub orchestration: bool,
+    /// Started by orchestration_delegate: what it is kept to, also when it is woken or forked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtask: Option<Subtask>,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -270,6 +274,7 @@ impl ManagedSession {
             no_screen: false,
             tables: false,
             orchestration: false,
+            subtask: None,
             reaction_id: None,
             rest: Map::new(),
         }
@@ -281,6 +286,7 @@ impl ManagedSession {
             no_screen: self.no_screen,
             tables: self.tables,
             orchestration: self.orchestration,
+            subtask: self.subtask.clone(),
         }
     }
 
@@ -290,10 +296,12 @@ impl ManagedSession {
             no_screen,
             tables,
             orchestration,
+            subtask,
         } = o;
         self.no_screen = no_screen;
         self.tables = tables;
         self.orchestration = orchestration;
+        self.subtask = subtask;
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.

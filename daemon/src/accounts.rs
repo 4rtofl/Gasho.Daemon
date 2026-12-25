@@ -115,7 +115,7 @@ const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
 const CODEX_OWN: [&str; 2] = ["auth.json", "app-server-control"];
 /// Where agy keeps its login and state, under HOME.
-const AGY_DIR: &str = ".gemini/antigravity-cli";
+pub(crate) const AGY_DIR: &str = ".gemini/antigravity-cli";
 /// What agy's processes of an account keep apart from "home", at each level of its HOME: the home folder but .gemini,
 /// ~/.gemini but antigravity-cli, and of that its login and cache/.
 const AGY_LEVELS: [(&str, &[&str]); 3] = [
@@ -771,7 +771,7 @@ impl Accounts {
     }
 
     /// The folder of an account: that of "home", or its own.
-    fn home_dir(&self, agent: Agent) -> PathBuf {
+    pub(crate) fn home_dir(&self, agent: Agent) -> PathBuf {
         match agent {
             Agent::Claude => self.o.claude_home.clone(),
             Agent::Codex => self

@@ -8,9 +8,10 @@
 // by the key it was started with, as a screen tool's does (senju/tools.rs); gasho-daemon answers it
 // (daemon/orchestration.rs). Only a session whose start asked for them (session.launch's `orchestration`) has them.
 use gasho_protocol::AgentKind;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod access;
 pub mod profiles;
 
 /// The control socket's op that calls an orchestration tool.
@@ -28,12 +29,14 @@ pub const MAX_TASKS: usize = 8;
 /// tool: Claude Code moves a call on to the background after 2 minutes, agy gives one up after 3, and Codex is given
 /// senju::tools::TOOL_TIMEOUT.
 pub const MAX_WAIT_SECONDS: u64 = 100;
+/// The same in Codex over codex-acp, which gives a tool up after Codex's default, 60 seconds.
+pub const SHORT_WAIT_SECONDS: u64 = 45;
 
 /// The paragraph of the rule on the orchestration tools.
 pub const RULE_TEXT: &str = "このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。任せる前に orchestration_roster で、使える役割・モデル・特徴・Effort を見る。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
 
 /// How a subtask is kept apart from the session that gives it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Isolation {
     /// In the same folder, for work that changes no file.

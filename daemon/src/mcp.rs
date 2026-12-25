@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::daemon::DAEMON_VERSION;
+use crate::orchestration::access::Subtask;
 use crate::senju::tools as screen;
 use crate::{orchestration, steps, visuals};
 
@@ -66,6 +67,8 @@ pub struct StartOptions {
     pub tables: bool,
     /// The orchestration tools (Tools::orchestration).
     pub orchestration: bool,
+    /// It is a subtask that another session gave: what it is kept to.
+    pub subtask: Option<Subtask>,
 }
 
 impl Tools {
