@@ -5342,7 +5342,7 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "otherImage": {
-///      "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too: `binary` is true with it, so that a screen that does not know this field says so as before. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
+///      "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too. The other fields say of it what they say of any file (over 1 MB, `tooLarge` is true), for a screen that does not know this one. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
 ///      "type": "object",
 ///      "required": [
 ///        "data",
@@ -5448,13 +5448,13 @@ impl ::std::convert::From<&FileContentImage> for FileContentImage {
         value.clone()
     }
 }
-///An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too: `binary` is true with it, so that a screen that does not know this field says so as before. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.
+///An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too. The other fields say of it what they say of any file (over 1 MB, `tooLarge` is true), for a screen that does not know this one. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too: `binary` is true with it, so that a screen that does not know this field says so as before. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
+///  "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too. The other fields say of it what they say of any file (over 1 MB, `tooLarge` is true), for a screen that does not know this one. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
 ///  "type": "object",
 ///  "required": [
 ///    "data",

@@ -449,8 +449,11 @@ pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed>
             mime: mime.into(),
             data: data(),
         });
-        known.binary = Some(true);
-        return Ok(known);
+        // The rest is said as of any file, for a screen that does not know `other_image`.
+        if bytes.len() > MAX_TEXT_BYTES {
+            known.too_large = Some(true);
+            return Ok(known);
+        }
     }
     match decode_text(&bytes) {
         Some(text) => known.text = Some(text),
