@@ -404,7 +404,7 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
         (json!({ "agent": "claude", "model": "qwen" }), "qwen"),
         (json!({ "account": "api-2" }), "api-2"),
         (json!({ "agent": "codex", "account": "api-1" }), "api-1"),
-        (json!({ "role": "作文" }), "作文"),
+        (json!({ "role": "作文" }), "この役割はありません：作文"),
         // Also when it names its model: the role can fix its effort level.
         (json!({ "role": "作文", "agent": "claude", "model": "opus" }), "作文"),
         (json!({ "role": "軽量作業", "agent": "qwen" }), "軽量作業"),
@@ -413,6 +413,30 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
         let e = refused(more.clone());
         assert!(e.contains(why), "{more}: {e}");
     }
+}
+
+// 4rtofl/Gasho.Daemon#507: gasho-hub does not know the roles gasho-daemon has, so it passes one with no candidates on.
+#[test]
+fn a_role_without_candidates_is_told_as_one_that_no_model_can_be_used_for_and_the_others_go_on() {
+    let offered = [offer(AgentKind::Claude, "opus", &["low", "high"])];
+    let guide = guide(json!({ "roles": [
+        { "name": "翻訳", "effort": "high" },
+        { "name": "要約", "candidates": [] },
+        { "name": "レビュー・検証", "candidates": [] },
+    ] }));
+    let r = roster(&guide, &offered);
+    for name in ["翻訳", "要約", "レビュー・検証"] {
+        let role = r["roles"].as_array().unwrap().iter().find(|r| r["role"] == name);
+        assert_eq!(role.unwrap()["candidates"], json!([]), "{name}");
+        let e = pick(&task(json!({ "role": name })), &guide, &offered).unwrap_err();
+        assert!(e.contains(name) && e.contains("いま使えるモデルがありません"), "{e}");
+    }
+    let p = pick(&task(json!({ "role": "実装" })), &guide, &offered).unwrap();
+    assert_eq!(p.offer.model, "opus");
+    // The effort level of such a role holds for a model the call names itself.
+    let named = json!({ "role": "翻訳", "agent": "claude", "model": "opus", "effort": "low" });
+    let p = pick(&task(named), &guide, &offered).unwrap();
+    assert_eq!(p.effort.as_deref(), Some("high"));
 }
 
 // 4rtofl/Gasho.Daemon#507

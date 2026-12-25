@@ -32,22 +32,32 @@ fn every_candidate_of_a_role_has_a_note_and_is_there_once() {
 
 // 4rtofl/Gasho.Daemon#507: the settings are the same for every working server, whatever version each runs.
 #[test]
-fn what_another_version_knows_and_this_one_does_not_is_left_out_of_the_settings() {
-    let settings = json!({ "roles": [
-        // One of another version's own, of which only the effort level was changed.
-        { "name": "別の版の役割", "effort": "high" },
-        { "name": "実装", "effort": "ultra", "candidates": [
-            { "agent": "another", "model": "x" },
-            { "agent": "codex", "model": "gpt-6.2-sol", "effort": "ultra" },
-        ] },
-    ] });
+fn what_another_version_knows_and_this_one_does_not_leaves_the_rest_of_the_settings_as_they_are() {
+    let settings = json!({
+        "added": { "x": 1 },
+        "commander": { "agent": "claude", "added": 1 },
+        "models": [{ "agent": "claude", "model": "opus", "tags": ["設計"], "note": "", "added": 1 }],
+        "roles": [
+            // One of another version's own, of which only the effort level was changed.
+            { "name": "別の版の役割", "effort": "high" },
+            { "name": "実装", "effort": "ultra", "added": 1, "candidates": [
+                { "agent": "another", "model": "x" },
+                { "agent": "codex", "model": "gpt-6.2-sol", "effort": "ultra", "added": 1 },
+            ] },
+        ],
+    });
     let guide = Guide::new(serde_json::from_value(settings).unwrap());
-    assert!(guide.role("別の版の役割").is_none());
-    assert_eq!(guide.roles.len(), defaults().roles.len());
+    assert_eq!(guide.roles.len(), defaults().roles.len() + 1);
+    let role = guide.role("別の版の役割").unwrap();
+    assert_eq!((role.effort, role.candidates.len()), (OrchestrationEffort::High, 0));
     let role = guide.role("実装").unwrap();
-    assert_eq!(role.effort, OrchestrationEffort::Recommended);
-    let sol = role.candidates.last().unwrap();
+    assert_eq!(
+        (role.effort, role.candidates.len()),
+        (OrchestrationEffort::Recommended, 2)
+    );
+    let sol = &role.candidates[1];
     assert_eq!((sol.model.as_str(), sol.effort), ("gpt-6.2-sol", None));
+    assert_eq!(guide.profile(AgentKind::Claude, None, "opus").unwrap().tags, ["設計"]);
 }
 
 #[test]
