@@ -297,6 +297,7 @@ ael.Component("agent_tools") {
     parent = ref.component("daemon")
     uses = [
         ref.component("protocol")
+        ref.component("protocol_crate")
         ref.component("g2rusl")
         ref.component("daemon_core")
         ref.component("claude_sessions")
