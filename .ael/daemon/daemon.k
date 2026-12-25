@@ -71,6 +71,14 @@ ael.Invariant("browser_records_no_typed_text") {
     scope = [ref.component("integrated_browser"), ref.component("daemon_core")]
 }
 
+ael.Invariant("copies_leave_nothing") {
+    title = "写しに聞いた跡を残さない"
+    category = "safety"
+    statement = "写しに聞いても、元のセッションは止まらず、その記録も変わらない。写しの会話・記録へのリンク・写しのフォルダーは、答えたあとも、失敗・時間切れ・取りやめのあとも片付ける。片付ける前に gasho-daemon が終わったときは、次に動き始めたときに片付ける。"
+    description = "写しは、プラグインの sessions.ask-copy が、セッションの fork に 1 回だけ質問するもの（daemon/src/daemon/ask_copy.rs、4rtofl/Gasho.Daemon#461）。動き始めに片付けるのは、写しが作る形のものだけにする。"
+    scope = [ref.component("daemon_core")]
+}
+
 # ---- 境界 ----
 
 ael.Interface("acp_relay_socket") {
@@ -86,7 +94,11 @@ ael.Component("daemon_core") {
     parent = ref.component("daemon")
     consumes = [ref.interface("gasho_messages")]
     satisfies = [ref.requirement("connect_to_gasho")]
-    preserves = [ref.invariant("credentials_left_to_the_clis"), ref.invariant("browser_records_no_typed_text")]
+    preserves = [
+        ref.invariant("credentials_left_to_the_clis")
+        ref.invariant("browser_records_no_typed_text")
+        ref.invariant("copies_leave_nothing")
+    ]
     uses = [
         ref.component("protocol")
         ref.component("claude_sessions")
@@ -532,5 +544,24 @@ impl.Bind(ref.invariant("browser_checks_its_download")) {
     verified_by = [
         impl.symbol("a_chromium_that_does_not_match_its_hash_is_not_put_in_place", "daemon/src/browser/chromium/tests.rs", "SHA-256 と大きさの違うものを置かないことを確かめる。")
         impl.symbol("a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches", "daemon/src/browser/tests.rs", "頼むまで取ってこないことと、SHA-256 の違うものを動かさないことを確かめる。")
+    ]
+}
+
+impl.Bind(ref.invariant("copies_leave_nothing")) {
+    verified_by = [
+        impl.symbol("claude_code_forks_the_session_from_a_link_to_its_transcript_without_tools_or_a_saved_session", "daemon/src/daemon/ask_copy/tests.rs", "Claude Code の写しが、会話を保存しない引数で動き、答えたあとに写しのフォルダーと記録へのリンクが消え、元の記録が変わらないことを確かめる。")
+        impl.symbol("codex_forks_the_session_by_its_id_ephemeral_in_a_read_only_sandbox_and_without_tools", "daemon/src/daemon/ask_copy/tests.rs", "Codex の写しが、会話を残さない --ephemeral で動き、答えたあとに写しのフォルダーが消えることを確かめる。")
+        impl.symbol("antigravity_forks_the_session_over_acp_refuses_every_permission_and_goes_on", "daemon/src/daemon/ask_copy/tests.rs", "Antigravity の写しが答えたあとに、fork した会話を消し、写しのフォルダーも消えることを確かめる。")
+        impl.symbol("claude_code_says_why_it_gave_no_answer_and_leaves_nothing", "daemon/src/daemon/ask_copy/tests.rs", "Claude Code が答えずに失敗したあとも、何も残らないことを確かめる。")
+        impl.symbol("antigravity_says_why_it_gave_no_answer_and_leaves_nothing", "daemon/src/daemon/ask_copy/tests.rs", "Antigravity が答えずに失敗したあとも、何も残らないことを確かめる。")
+        impl.symbol("nothing_is_left_when_the_time_is_up", "daemon/src/daemon/ask_copy/tests.rs", "時間切れのあとに、プロセスも含めて何も残らないことを、Claude Code と Antigravity で確かめる。")
+        impl.symbol("nothing_is_left_when_it_is_stopped_or_no_longer_waited_for", "daemon/src/daemon/ask_copy/tests.rs", "取りやめたとき、答えを待つものがいなくなったとき、gasho-daemon が終わるときに、何も残らないことを確かめる。")
+        impl.symbol("what_a_gasho_daemon_that_ended_in_the_middle_left_is_removed_by_the_next", "daemon/src/daemon/ask_copy/tests.rs", "途中で終わった gasho-daemon が残したものを次の gasho-daemon が片付け、まだ動いている gasho-daemon の写しには触らないことを確かめる。")
+        impl.symbol("the_clean_up_at_the_start_removes_only_what_has_the_shape_of_a_copys", "daemon/src/daemon/ask_copy/tests.rs", "動き始めの片付けが、写しの形のものだけを消し、セッションの記録と会話を消さないことを確かめる。")
+        impl.symbol("a_copy_is_no_session_and_the_session_keeps_its_own_transcript", "daemon/src/daemon/ask_copy/tests.rs", "写しがセッションとして扱われず、写しのリンクが元の記録と取り違えられず、片付けのあとも元の記録が変わらないことを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "試験は claude・codex・agy を偽物にしている。本物の Claude Code・Codex・Antigravity が、写しの会話を別の場所に残すように変わっても、試験は落ちない。"}
+        impl.Gap {reason = "元のセッションが動いているところでは試していない。写しに聞くと元のセッションが止まるようになっても、試験は落ちない。"}
     ]
 }
