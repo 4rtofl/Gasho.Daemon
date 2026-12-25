@@ -10,7 +10,9 @@ use std::process::{Child, Command, Stdio};
 use super::*;
 use crate::config::DaemonConfig;
 use crate::screen::read_screen;
-use crate::screen::tests::{PARAGRAPH, chrome_screen, mcp_screen, repl_screen, trust_screen_in};
+use crate::screen::tests::{
+    PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
+};
 
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
@@ -211,6 +213,8 @@ struct FakeStart {
     /// The lines of the folder of the git repository the folder is part of, in the trust question's box; none when it
     /// is in none.
     repository: Vec<&'static str>,
+    /// The "Yes, …" of the trust question as Claude Code 2.1.358 asks it; none for the question as it was before.
+    yes_2_1_358: Option<&'static str>,
     agents: PathBuf,
     folder: String,
     /// The name `claude agents` lists the session under, if any.
@@ -245,6 +249,7 @@ impl FakeStart {
             chrome: false,
             warnings: Vec::new(),
             repository: Vec::new(),
+            yes_2_1_358: None,
             agents: f.agents.clone(),
             folder: folder_of(f),
             listed_as: None,
@@ -318,7 +323,13 @@ impl SessionTerminal for FakeStart {
         let blank = self.blank_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
         let text = match *self.shown.lock().unwrap() {
             _ if blank => String::new(),
-            Shown::Trust => trust_screen_in(*self.cursor.lock().unwrap() == 1, &self.warnings, &self.repository),
+            Shown::Trust => {
+                let on_yes = *self.cursor.lock().unwrap() == 1;
+                match self.yes_2_1_358 {
+                    Some(yes) => trust_screen_2_1_358(on_yes, yes),
+                    None => trust_screen_in(on_yes, &self.warnings, &self.repository),
+                }
+            }
             Shown::Mcp => mcp_screen(),
             Shown::Chrome => chrome_screen(),
             Shown::Repl if self.quiet => repl_screen(&[]).replace("◐ medium · /effort", ""),
@@ -420,6 +431,85 @@ fn with_trust_a_folder_in_a_git_repository_is_trusted_with_its_repository_and_th
         assert!(r.ok, "{:?}", r.error);
         assert_eq!(fake.keys(), ["Down", "Enter"]);
         assert!(fake.killed.lock().unwrap().is_empty());
+    });
+}
+
+/// Claude Code 2.1.358 in a git worktree it does not trust, with `yes` as the lower choice of its question.
+fn trust_question_of_2_1_358(f: &Fixture, yes: &'static str) -> Arc<FakeStart> {
+    let mut fake = FakeStart::new(f);
+    fake.yes_2_1_358 = Some(yes);
+    Arc::new(fake)
+}
+
+#[test]
+fn with_trust_the_question_of_claude_code_2_1_358_is_answered_with_one_yes_and_the_session_starts() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert_eq!(fake.keys(), ["Down", "Enter"]);
+        assert!(fake.killed.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn without_trust_the_launch_stops_at_the_question_of_claude_code_2_1_358_and_nothing_is_pressed() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), false, None, false, None, None, None)
+            .await;
+        assert!(!r.ok);
+        assert_eq!(r.needs_trust, Some(true));
+        assert!(r.error.unwrap().contains("まだ Claude Code に信頼されていません"));
+        assert_eq!(
+            r.trust_warnings.unwrap(),
+            [
+                "/home/u/src/Foo",
+                "Opened from /home/u/src/Foo-worktrees/79-x",
+                "Files here can run code without asking.",
+            ]
+        );
+        assert!(fake.keys().is_empty());
+        assert_eq!(fake.killed.lock().unwrap().len(), 1);
+        assert!(!d.managed().has(SID));
+    });
+}
+
+#[test]
+fn a_question_that_would_also_trust_the_home_folder_is_not_answered_even_with_trust_and_the_error_says_why() {
+    rt().block_on(async {
+        // The second as a pane too narrow for the choice wraps it.
+        for yes in [YES_AND_HOME, "Yes, I trust this repository\n   and my home folder"] {
+            for trust in [true, false] {
+                let f = fixture();
+                let fake = trust_question_of_2_1_358(&f, yes);
+                let (d, _) = f.daemon(fake.clone());
+                let r = d
+                    .launch(&folder_of(&f), Some("clone-test"), trust, None, false, None, None, None)
+                    .await;
+                assert!(!r.ok);
+                let error = r.error.unwrap();
+                if trust {
+                    assert_eq!(r.needs_trust, None);
+                    assert!(error.contains("ホームのフォルダー"), "{error}");
+                } else {
+                    assert_eq!(r.needs_trust, Some(true));
+                    assert!(error.contains("まだ Claude Code に信頼されていません"), "{error}");
+                    assert_eq!(r.trust_warnings.unwrap().len(), 3);
+                }
+                assert!(fake.keys().is_empty());
+                assert_eq!(fake.killed.lock().unwrap().len(), 1);
+                assert!(!d.managed().has(SID));
+            }
+        }
     });
 }
 
