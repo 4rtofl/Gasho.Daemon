@@ -851,7 +851,8 @@ impl CodexSessions {
     /// one, or Codex the other), and with the defaults of agent.defaults that Codex offers there. The others are left
     /// out, and the warning says why. `launched_by` is the session that started it, as its parent is remembered. A
     /// `chat` (chat.rs) has neither Gasho's rule (it has no tool to start a session with) nor the person's sandbox and
-    /// approvals. It runs with `account`, else with the default.
+    /// approvals. It runs with `account`, else with the default. A subtask (StartOptions::subtask) has none of the
+    /// person's defaults: without `effort`, it is at the level of its model's own.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -868,11 +869,13 @@ impl CodexSessions {
         let _hold = self.hold();
         let account = account.unwrap_or_else(|| (self.o.default_account)());
         let rpc = self.ensure(&account).await?;
+        let defaults = defaults.filter(|_| options.subtask.is_none());
         // A model and an effort level asked for go before the default ones.
         let asked = model;
         let mut model = asked.or_else(|| defaults.and_then(|d| d.model.as_deref()));
         let mut default_effort = defaults.and_then(|d| d.effort.as_deref()).filter(|_| effort.is_none());
         let mut warning = None;
+        let mut own_effort = None;
         // config/read is read once here; what else the thread starts with from the person's config takes this too.
         let config = read_config(&rpc, cwd).await;
         if effort.is_some() || model.is_some() || default_effort.is_some() {
@@ -896,6 +899,11 @@ impl CodexSessions {
                     if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
                         return Err(problem);
                     }
+                    // Without a level, Codex would take the one of the person's config.
+                    if options.subtask.is_some() {
+                        let on = models.into_iter().find(|m| Some(m.id.as_str()) == model);
+                        own_effort = on.and_then(|m| m.default_effort);
+                    }
                 }
                 Err(e) if effort.is_some() || asked.is_some() => {
                     return Err(match asked {
@@ -913,7 +921,7 @@ impl CodexSessions {
         if let Some(m) = model {
             params["model"] = json!(m);
         }
-        if let Some(e) = effort.or(default_effort) {
+        if let Some(e) = effort.or(default_effort).or(own_effort.as_deref()) {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.

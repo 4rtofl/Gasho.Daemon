@@ -2266,7 +2266,8 @@ impl AgySessions {
     /// Claude Code's), else to the default one. Returns the session's id, and a warning when a default was left out or the
     /// default model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web only and is
     /// started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
-    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
+    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept). A subtask
+    /// (StartOptions::subtask) has none of `defaults`, which are for the person's own sessions.
     #[allow(clippy::too_many_arguments)]
     pub async fn start(
         self: &Arc<Self>,
@@ -2280,6 +2281,7 @@ impl AgySessions {
         options: &StartOptions,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
+        let defaults = defaults.filter(|_| options.subtask.is_none());
         // An effort level of Claude Code's, or a level of the agent's by its name ("none", Codex's "minimal").
         if let Some(e) = effort
             && e.parse::<EffortLevel>().is_err()

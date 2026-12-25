@@ -17,8 +17,9 @@ use std::time::Duration;
 
 use base64::Engine;
 use gasho_protocol::{
-    AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int, SessionInfo,
-    SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField, WaitingInput,
+    AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int,
+    OrchestrationSettings, SessionInfo, SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField,
+    WaitingInput,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, oneshot};
@@ -594,6 +595,10 @@ impl Daemon {
                 *self.l().agent_defaults.lock().unwrap() = defaults;
                 return None;
             }
+            H::OrchestrationSettings { settings } => {
+                self.guide_by(settings);
+                return None;
+            }
             H::WorktreeNameResult { request_id, result } => {
                 if let Some(tx) = self.l().namings.lock().unwrap().remove(&request_id) {
                     let _ = tx.send(result);
@@ -784,6 +789,7 @@ impl Daemon {
     pub fn launch_on_ready(&self) {
         *self.l().launch_defaults.lock().unwrap() = (None, None);
         *self.l().agent_defaults.lock().unwrap() = AgentDefaults::default();
+        self.guide_by(OrchestrationSettings::default());
     }
 
     // ---- starting a session ----

@@ -62,6 +62,7 @@ use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
 use crate::managed::is_alive;
+use crate::orchestration::profiles::Guide;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
@@ -293,6 +294,8 @@ pub struct Daemon {
     pub(crate) screen: screen::ScreenTools,
     /// The subtasks being started for the sessions that give them (orchestration/delegate.rs).
     subtasks: orchestration::delegate::Subtasks,
+    /// What the orchestration tools go by (orchestration/profiles.rs).
+    guide: Mutex<Arc<Guide>>,
 }
 
 /// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
@@ -534,6 +537,7 @@ impl Daemon {
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
             subtasks: orchestration::delegate::Subtasks::default(),
+            guide: Mutex::default(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -1745,7 +1749,7 @@ impl Daemon {
             can_launch_tables: Some(true),
             can_launch_agent_model: Some(true),
             can_launch_orchestration: Some(true),
-            orchestration_defaults: None,
+            orchestration_defaults: Some(crate::orchestration::profiles::defaults()),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
@@ -1950,7 +1954,7 @@ impl Daemon {
             | H::PluginViewClose { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
-            // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
+            // launch.defaults, agent.defaults, orchestration.settings and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
             | H::AgentDefaults { .. }
