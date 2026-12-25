@@ -640,6 +640,107 @@ async fn typing_ends_once_a_frame_of_another_site_has_the_focus() {
     }
 }
 
+/// How long a request of a page takes to its server at most.
+const HEARD: Duration = Duration::from_millis(250);
+
+/// A page with a button in its corner, and a frame of another site that tells its server of each press on it; `on` is
+/// what the page does besides. `over()` puts the frame on the button. The page's title says how the button was pressed,
+/// and once a key was typed, what the frame's element has for a style. The first is a frame in a process of its own.
+fn a_frame_to_come_under_the_mouse(on: &str) -> (Site, [(Site, &'static str); 2]) {
+    let told = "<!doctype html><body style='margin:0;height:300px'><script>
+        for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick'])
+          addEventListener(t, () => fetch('/' + t), true)</script>";
+    let ads = site(&[("/ad", told)]);
+    let page = |name: &str| {
+        format!(
+            "<!doctype html><title>t</title><style>body {{ margin: 0 }} button, iframe {{ position: absolute; left: 0;
+            top: 0; width: 200px; height: 100px; border: 0 }} iframe {{ top: 300px }} iframe.over {{ top: 0 }}</style>
+            <button>押す</button><iframe id=f src='{}/ad'></iframe><script>
+            const over = () => {{ f.className = 'over' }}, bare = () => f.style.removeProperty('pointer-events');
+            const log = [];
+            for (const t of ['mousedown', 'mouseup', 'dblclick'])
+              addEventListener(t, () => {{ log.push(t); document.title = log.join(' ') }}, true);
+            addEventListener('keydown', () => {{ document.title = 'style ' + f.getAttribute('style') }});
+            {on}</script>",
+            ads.at(name)
+        )
+    };
+    let (far, near) = (page("ads.test"), page("b.same.test"));
+    let pages = [
+        (site(&[("/", &far)]), "localhost"),
+        (site(&[("/", &near)]), "a.same.test"),
+    ];
+    (ads, pages)
+}
+
+// 13: the page brings the frame under the mouse between two inputs of a press, and sees to it that it can be pressed
+#[tokio::test]
+async fn pressing_ends_once_a_frame_of_another_site_is_under_the_mouse_and_no_button_stays_down() {
+    let Some(rig) = Rig::named().await else { return };
+    for (on, count, pressed) in [
+        ("mousemove", 1, "t"),
+        ("mousemove", 2, "t"),
+        ("mousedown", 1, "mousedown mouseup"),
+        ("mousedown", 2, "mousedown mouseup"),
+        ("mouseup", 2, "mousedown mouseup"),
+    ] {
+        let act = format!("addEventListener('{on}', () => {{ bare(); over() }}, true)");
+        let (ads, pages) = a_frame_to_come_under_the_mouse(&act);
+        for (s, name) in &pages {
+            let of = format!("{on} {count} {name}");
+            rig.allowed(s, name).await;
+            rig.does("click", json!({ "x": 50, "y": 50, "count": count }))
+                .await
+                .failed("枠（iframe）");
+            let read = rig.does("read", json!({})).await.done();
+            assert!(
+                read.text.contains(&format!("title: \"{pressed}\"")),
+                "{of}: {}",
+                read.text
+            );
+            tokio::time::sleep(HEARD).await;
+            let got = ads.asked.lock().unwrap().clone();
+            assert!(got.iter().all(|p| p == "/ad"), "{of}: {got:?}");
+        }
+    }
+}
+
+// 13: the frame comes a moment later, whenever that is
+#[tokio::test]
+async fn a_frame_of_another_site_that_comes_under_the_mouse_meanwhile_is_not_pressed() {
+    let Some(rig) = Rig::named().await else { return };
+    for on in ["mousemove", "mousedown", "mouseup"] {
+        for wait in [0, 3, 10] {
+            let act = format!("addEventListener('{on}', () => setTimeout(over, {wait}), true)");
+            let (ads, pages) = a_frame_to_come_under_the_mouse(&act);
+            for (s, name) in &pages {
+                rig.allowed(s, name).await;
+                // It is pressed, or refused: that is as fast as the page was.
+                rig.does("click", json!({ "x": 50, "y": 50, "count": 2 })).await;
+                tokio::time::sleep(HEARD).await;
+                let got = ads.asked.lock().unwrap().clone();
+                assert!(got.iter().all(|p| p == "/ad"), "{on} {wait} {name}: {got:?}");
+            }
+        }
+    }
+}
+
+// 13: where no frame comes, a double click is what it was, and the frames are left as they were
+#[tokio::test]
+async fn a_double_click_beside_a_frame_of_another_site_is_whole_and_leaves_the_frame_as_it_was() {
+    let (_ads, pages) = a_frame_to_come_under_the_mouse("");
+    let Some(rig) = Rig::named().await else { return };
+    for (s, name) in &pages {
+        rig.allowed(s, name).await;
+        let at = json!({ "x": 50, "y": 50, "count": 2 });
+        let clicked = rig.does("click", at).await.done();
+        let whole = "title: \"mousedown mouseup mousedown mouseup dblclick\"";
+        assert!(clicked.text.contains(whole), "{name}: {}", clicked.text);
+        let typed = rig.does("key", json!({ "keys": "x" })).await.done();
+        assert!(typed.text.contains("title: \"style null\""), "{name}: {}", typed.text);
+    }
+}
+
 // 14
 #[tokio::test]
 async fn a_choice_of_a_select_is_read_and_chosen_without_its_list() {
