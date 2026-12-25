@@ -151,7 +151,12 @@ async fn an_agent_opens_a_page_reads_it_and_presses_what_it_read_and_the_person_
     // The turn is over: the tab is the person's.
     rig.browsers.turn_over("s");
     rig.state("v", "no agent", |s| s.agent.is_none()).await;
-    assert!(rig.picture("the page", |_| true).await.size.0 > 0);
+    // Its picture may have come before that state: the page stands still, and no other comes.
+    let shown = match rig.last.take() {
+        Some(p) => p,
+        None => rig.picture("the page", |_| true).await,
+    };
+    assert!(shown.size.0 > 0);
 }
 
 // 2
