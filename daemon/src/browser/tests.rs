@@ -321,6 +321,16 @@ impl Rig {
         out
     }
 
+    /// The last picture of the view `v`, once `f` has taken one, be it one that came already, and none has come for a
+    /// while.
+    async fn settled(&mut self, what: &str, f: impl Fn(&Picture) -> bool) -> Picture {
+        if !self.last.as_ref().is_some_and(&f) {
+            self.picture(what, f).await;
+        }
+        self.settle().await;
+        self.last.clone().unwrap()
+    }
+
     async fn element(&mut self, x: i32, y: i32) -> BrowserElement {
         let tab = self.states["v"].tab.clone();
         self.ask(
@@ -449,12 +459,12 @@ async fn a_page_is_shown_and_changes_as_it_is_clicked_and_typed_in() {
     let shown = rig.states["v"].shown().clone();
     assert_eq!((shown.url, shown.title.as_str()), (format!("{}/", s.url), "form"));
     rig.ask("v", "show", json!({ "shown": true }));
-    let before = rig.settle().await.pop().expect("no picture of the page");
+    rig.picture("the page", |_| true).await;
+    let before = rig.settled("the page", |_| true).await;
     rig.click(50, 20);
     rig.title("clicked").await;
     // It may come before the title does.
-    rig.settle().await;
-    let after = rig.last.clone().expect("no picture of the change");
+    let after = rig.settled("the change", |p| p.data != before.data).await;
     assert!(after.seq > before.seq && after.data != before.data);
 
     rig.click(50, 120);
@@ -523,10 +533,12 @@ async fn nothing_is_sent_while_nobody_watches_nor_while_nothing_changes() {
     assert_eq!(rig.settle().await, []);
     // Shown again: one picture, though the page did not change, and then nothing.
     rig.ask("v", "show", json!({ "shown": true }));
-    assert!(!rig.settle().await.is_empty());
+    rig.picture("the page shown again", |_| true).await;
+    rig.settle().await;
     assert_eq!(rig.settle().await, []);
     rig.ask("v", "show", json!({ "shown": true }));
-    assert_eq!(rig.settle().await.len(), 1);
+    rig.picture("the same once more", |_| true).await;
+    assert_eq!(rig.settle().await, []);
     // Closed: nothing more, not even the state.
     rig.ask("v", "close", json!({}));
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -551,17 +563,21 @@ async fn late_acknowledgements_thin_the_pictures_and_the_last_one_arrives() {
         rig.note(&m);
         pictures.extend(picture_of("v", &m));
     }
+    while pictures.len() < 3 {
+        pictures.push(rig.picture("three pictures", |_| true).await);
+    }
     pictures.extend(rig.settle().await);
     let seqs: Vec<i64> = pictures.iter().map(|p| p.seq).collect();
     assert_eq!(seqs, [1, 2, 3]);
     // Acknowledged at last: the page as it is now comes, once.
     rig.ask("v", "frame.ack", json!({ "seq": 3 }));
-    let last = rig.settle().await;
-    assert_eq!(last.len(), 1);
-    assert_ne!(last[0].data, pictures[2].data);
+    let last = rig.picture("the page as it is now", |_| true).await;
+    assert_eq!(rig.settle().await, []);
+    assert_ne!(last.data, pictures[2].data);
     rig.ask("v", "show", json!({ "shown": true }));
-    let again = rig.settle().await;
-    assert_eq!((again.len(), &again[0].data), (1, &last[0].data));
+    let again = rig.picture("the same once more", |_| true).await;
+    assert_eq!(rig.settle().await, []);
+    assert_eq!(again.data, last.data);
 }
 
 // 4
@@ -1216,8 +1232,7 @@ async fn the_pictures_go_on_when_the_data_is_cleared_while_marks_are_measured() 
     let Some(mut rig) = Rig::page(url.clone()).await else {
         return;
     };
-    rig.settle().await;
-    assert!(rig.last.is_some());
+    rig.settled("the page", |_| true).await;
     // The marks of the picture at hand begin to be measured, and Chromium is let go before it has answered.
     let tab = rig.states["v"].tab.clone();
     let marks = json!([{ "id": "a", "selector": [".go"], "url": url }]);
@@ -1353,20 +1368,22 @@ async fn the_marks_stay_on_their_elements_as_the_page_scrolls() {
     assert!(first[1].rect.is_none() && first[2].rect.is_none());
 
     rig.input("v", json!({ "type": "wheel", "x": 100, "y": 100, "dx": 0, "dy": 120 }));
-    let last = rig.settle().await.pop().expect("no picture of the scroll");
-    let marks = last.marks.unwrap();
-    assert_eq!(top(&marks), 180.0);
+    let at = |p: &Picture| p.marks.as_ref().and_then(|m| m[0].rect.as_ref()).map(|r| r.y);
+    let last = rig.settled("the scroll", |p| at(p) == Some(180.0)).await;
+    assert_eq!(at(&last), Some(180.0));
     // It is there that the element is.
     let e = rig.element(50, 190).await;
     assert_eq!((e.selector, e.rect.y), (vec!["#here".to_string()], 180.0));
 
     // Scrolled back into sight by its selector.
     rig.input("v", json!({ "type": "wheel", "x": 100, "y": 100, "dx": 0, "dy": 2000 }));
-    let marks = rig.settle().await.pop().unwrap().marks.unwrap();
-    assert!(top(&marks) < 0.0);
+    let above = |p: &Picture| at(p).is_some_and(|y| y < 0.0);
+    let last = rig.settled("the element out of sight", above).await;
+    assert!(above(&last), "{:?}", at(&last));
     rig.ask("v", "element.reveal", json!({ "tab": tab, "selector": ["#here"] }));
-    let marks = rig.settle().await.pop().unwrap().marks.unwrap();
-    assert!((0.0..=560.0).contains(&top(&marks)), "{}", top(&marks));
+    let seen = |p: &Picture| at(p).is_some_and(|y| (0.0..=560.0).contains(&y));
+    let last = rig.settled("the element in sight", seen).await;
+    assert!(seen(&last), "{:?}", at(&last));
 }
 
 // 17
