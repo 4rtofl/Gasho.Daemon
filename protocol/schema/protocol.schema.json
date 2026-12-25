@@ -1018,7 +1018,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
         },
         "skills": {
@@ -3943,6 +3943,34 @@
             }
           },
           "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "handoff": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/definitions/OrchestrationModel"
+            },
+            "type": {
+              "const": "session.handoff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handoff",
             "requestId",
             "sessionId",
             "type"
@@ -9447,6 +9475,32 @@
       ],
       "type": "object"
     },
+    "SessionHandoff": {
+      "additionalProperties": false,
+      "description": "Whether to hand the work of a session on to another model, as it is under `limit`.",
+      "properties": {
+        "candidates": {
+          "description": "The models that can take the work on now, the one to suggest first; none may be left.",
+          "items": {
+            "$ref": "#/definitions/OrchestrationModel"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.",
+          "type": "string"
+        },
+        "limit": {
+          "$ref": "#/definitions/OrchestrationLimit"
+        }
+      },
+      "required": [
+        "id",
+        "limit",
+        "candidates"
+      ],
+      "type": "object"
+    },
     "SessionInfo": {
       "additionalProperties": false,
       "properties": {
@@ -9512,6 +9566,10 @@
         },
         "github": {
           "$ref": "#/definitions/GitHubRepo"
+        },
+        "handoff": {
+          "$ref": "#/definitions/SessionHandoff",
+          "description": "A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset."
         },
         "hibernation": {
           "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
