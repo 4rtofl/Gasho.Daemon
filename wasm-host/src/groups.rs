@@ -6,8 +6,12 @@
 // group of wasmtime's (TaskGroupHook): the host marks the groups of the calls that may change things (a method of kind
 // "write"), and an import (github.write) asks whether the group running now is one of them. The guest cannot change
 // the group it runs in, so a read method cannot write by calling from a task of its own.
-use std::collections::HashSet;
+//
+// A group lives as long as the tasks it started, past the answer of its call and past the time the call had: so the
+// permission ends by itself, with the MayWrite of the call or at its deadline, whichever comes first.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use wasmtime::Result;
 use wasmtime::component::{TaskGroupHook, TaskGroupId};
@@ -15,7 +19,14 @@ use wasmtime::component::{TaskGroupHook, TaskGroupId};
 #[derive(Default)]
 struct State {
     current: Option<TaskGroupId>,
-    writes: HashSet<TaskGroupId>,
+    writes: HashMap<TaskGroupId, Write>,
+    serial: u64,
+}
+
+/// The permission of a group's call.
+struct Write {
+    serial: u64,
+    until: Instant,
 }
 
 /// The groups of a store (Groups::hook), and those that may write.
@@ -36,15 +47,44 @@ impl Groups {
         }
     }
 
-    /// The call of `group` may write, until it ends.
-    pub fn allow_write(&self, group: TaskGroupId) {
-        self.state.lock().unwrap().writes.insert(group);
+    /// The call of `group` may write until `until`, while the MayWrite is kept: drop it once the call has answered.
+    pub fn allow_write(&self, group: TaskGroupId, until: Instant) -> MayWrite {
+        let mut s = self.state.lock().unwrap();
+        s.serial += 1;
+        let serial = s.serial;
+        s.writes.insert(group, Write { serial, until });
+        MayWrite {
+            state: self.state.clone(),
+            group,
+            serial,
+        }
     }
 
-    /// Whether the code running now is of a call that may write: asked when an import is called, before it waits.
+    /// Whether the code running now is of a call that may write: asked when an import is called, before it waits. What
+    /// was begun then goes on when the permission ends.
     pub fn may_write(&self) -> bool {
         let s = self.state.lock().unwrap();
-        s.current.is_some_and(|g| s.writes.contains(&g))
+        s.current
+            .and_then(|g| s.writes.get(&g))
+            .is_some_and(|w| Instant::now() < w.until)
+    }
+}
+
+/// The permission of a call to write (Groups::allow_write): it ends when this is dropped.
+#[must_use]
+pub struct MayWrite {
+    state: Arc<Mutex<State>>,
+    group: TaskGroupId,
+    serial: u64,
+}
+
+impl Drop for MayWrite {
+    fn drop(&mut self) {
+        let mut s = self.state.lock().unwrap();
+        // The group may have ended, and its id be of another call by now: that one keeps its permission.
+        if s.writes.get(&self.group).is_some_and(|w| w.serial == self.serial) {
+            s.writes.remove(&self.group);
+        }
     }
 }
 

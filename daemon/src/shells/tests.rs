@@ -448,7 +448,6 @@ exec "$@"
 
 #[test]
 fn a_shell_in_a_scope_of_its_own_that_is_slow_to_answer_is_kept_too() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(host) = built_host() else { return };
     rt().block_on(async {
         let state = temp();
@@ -456,8 +455,7 @@ fn a_shell_in_a_scope_of_its_own_that_is_slow_to_answer_is_kept_too() {
         let bin = state.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let systemd_run = bin.join("systemd-run");
-        std::fs::write(&systemd_run, FAKE_SYSTEMD_RUN).unwrap();
-        std::fs::set_permissions(&systemd_run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&systemd_run, FAKE_SYSTEMD_RUN);
         let mut env = env(work.path());
         env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
         let f = Fixture::with(host, state.path().join("shells"), env, true);
@@ -500,6 +498,130 @@ fn a_shell_that_exited_is_started_again() {
         assert_ne!(f.open_shell("t2", &work).await, first);
         assert_eq!(f.sockets(), 1);
         f.end_all().await;
+    });
+}
+
+/// The two ways the Gasho server's side closes the terminal "closing" (terminal.close, and a new connection).
+const CLOSINGS: [fn(&Shells); 2] = [|s| s.close("closing"), |s| s.close_all()];
+
+// 4rtofl/Gasho.Daemon#445: the page is read again, or the connection lost, before the terminal has opened.
+#[test]
+fn a_terminal_closed_while_it_opens_gets_nothing_and_its_shell_runs_on() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(host, state.path().join("shells"), work.path());
+        let shell = f.open_shell("before", &work).await;
+        let host = parent_of(shell);
+        for (i, close) in CLOSINGS.into_iter().enumerate() {
+            // The shell's host is slow to answer: the terminal is still being opened when it is closed.
+            crate::managed::signal(host, libc::SIGSTOP);
+            let (shells, cwd) = (f.shells.clone(), folder(&work));
+            let opening = tokio::spawn(async move { shells.open("closing".into(), cwd, 100, 30).await });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            close(&f.shells);
+            crate::managed::signal(host, libc::SIGCONT);
+            opening.await.unwrap();
+            assert!(!f.shells.conns.lock().unwrap().contains_key("closing"));
+
+            // The same shell runs on, and what it says goes to the terminal that is open only.
+            let after = format!("after{i}");
+            assert_eq!(f.open_shell(&after, &work).await, shell);
+            f.shells.input(&after, format!("echo said-$((40+{i}))\r"));
+            f.until("the shell's answer", |f| {
+                f.screen_of(&after).contains(&format!("said-4{i}"))
+            })
+            .await;
+            assert_eq!(f.opened("closing"), None);
+            assert_eq!(f.screen_of("closing"), "");
+        }
+        f.end_all().await;
+    });
+}
+
+/// A stand-in for the host of a shell that runs: it says so, and takes a terminal (`attach`) once the sender it gives
+/// for it is used. How many of the terminals it took have gone is in `gone`.
+fn host_slow_to_attach(
+    socket: &std::path::Path,
+    gone: Arc<AtomicUsize>,
+) -> mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<()>> {
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    let (asked, asks) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((c, _)) = listener.accept().await {
+            let (asked, gone) = (asked.clone(), gone.clone());
+            tokio::spawn(async move {
+                let (read, mut write) = c.into_split();
+                let mut lines = BufReader::new(read).lines();
+                let Ok(Some(line)) = lines.next_line().await else {
+                    return;
+                };
+                let m: Value = serde_json::from_str(&line).unwrap();
+                if m["op"] == "hello" {
+                    let hello = json!({ "ok": true, "name": "shell", "pid": 1, "cwd": "/", "startedAt": 0 });
+                    let _ = write.write_all(format!("{hello}\n").as_bytes()).await;
+                    return;
+                }
+                let (answer, answered) = tokio::sync::oneshot::channel();
+                let _ = asked.send(answer);
+                let _ = answered.await;
+                let said = format!("{}\n{}\n", json!({ "ok": true }), json!({ "out": "the screen" }));
+                let _ = write.write_all(said.as_bytes()).await;
+                while let Ok(Some(_)) = lines.next_line().await {}
+                gone.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+    });
+    asks
+}
+
+#[test]
+fn a_terminal_closed_or_opened_again_while_its_shell_takes_it_is_let_go_of() {
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let dir = state.path().join("shells");
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join(format!("{}.sock", shell_name(&folder(&work).unwrap())));
+        let gone = Arc::new(AtomicUsize::new(0));
+        let mut asks = host_slow_to_attach(&socket, gone.clone());
+        let f = Fixture::new("/nonexistent".into(), dir, work.path());
+        let open = |terminal: &str| {
+            let (shells, terminal, cwd) = (f.shells.clone(), terminal.to_string(), folder(&work));
+            tokio::spawn(async move { shells.open(terminal, cwd, 80, 24).await })
+        };
+
+        for (i, close) in CLOSINGS.into_iter().enumerate() {
+            let opening = open("closing");
+            let answer = asks.recv().await.unwrap();
+            close(&f.shells);
+            answer.send(()).unwrap();
+            opening.await.unwrap();
+            assert!(f.shells.conns.lock().unwrap().is_empty());
+            f.until("the terminal let go of", |_| gone.load(Ordering::SeqCst) == i + 1)
+                .await;
+            assert!(f.sent().is_empty(), "{:?}", f.sent().len());
+        }
+
+        // The same id again: only the terminal opened last is answered, and gets the screen.
+        let first = open("again");
+        let first_answer = asks.recv().await.unwrap();
+        let second = open("again");
+        let second_answer = asks.recv().await.unwrap();
+        first_answer.send(()).unwrap();
+        first.await.unwrap();
+        f.until("the first let go of", |_| gone.load(Ordering::SeqCst) == 3)
+            .await;
+        assert!(f.sent().is_empty(), "{:?}", f.sent().len());
+        second_answer.send(()).unwrap();
+        second.await.unwrap();
+        f.until("the screen", |f| f.screen_of("again") == "the screen").await;
+        assert_eq!(f.opened("again"), Some(None));
+        assert_eq!(f.sent().len(), 2);
+        assert_eq!(f.shells.conns.lock().unwrap().len(), 1);
+        // Nothing for the fixture to end: this host is of this test.
+        std::fs::remove_file(&socket).unwrap();
     });
 }
 

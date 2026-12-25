@@ -8,26 +8,34 @@
 // - "echo": its params, the caller, the kind, the machine and the session of the call.
 // - "info": hub-host.id, version, api, settings, data-dir.
 // - "daemons": daemons.all (each machine, online, plugin-version), daemons.sessions and daemons.worktrees.
-// - "daemons-call": daemons.call(params.machine, params.method, params.params).
+// - "daemons-call": daemons.call(params.machine, params.method, params.params); params.raw, when given, is the JSON given
+//   as it is.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
 // - "spin": a loop that never ends; "panic": a panic (the part traps).
 // - "sleep": waits params.ms (in the host: its code does not run meanwhile), then answers.
-// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
+// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh; "redraw": params.times times, refresh
+//   and the invalidate of each of params.instances.
+// - "big": a string of params.mb MB.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
 // - "changed": what lifecycle.changed was told, in order; "inits": how many times init ran in this instance (1);
 //   "runs": how many times run began in it (1, once the host has called it).
+// - "waiting": how many handlers wait (action "wait"); "go": lets them end; "dropped": the instances of the views
+//   dropped, in order.
 // - "log": hub-host.log, and a line on stdout and stderr.
 // - "fail": a user error.
 //
+// Its init fails with a user error of settings.initErrorMb MB, when that is set.
+//
 // Its views draw by their id: "ok" a few nodes (with the instance, the slot and the clicks), "ahead" a part that names
-// a node after it. Their handle answers "toast" with screen.toast, "fail" with a user error. Its contributions to
-// "session-categories" are a group with an item for each session.
+// a node after it. Their handle answers "toast" with screen.toast, "fail" with a user error, and "wait" with screen.toast
+// once "go" was called. Its contributions to "session-categories" are a group with an item for each session. Its stop
+// leaves the file "stopped-<version>" in its data-dir.
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
@@ -51,6 +59,11 @@ struct Probe;
 static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static INITS: AtomicU32 = AtomicU32::new(0);
 static RUNS: AtomicU32 = AtomicU32::new(0);
+/// The handlers that wait (action "wait"), and whether they may end.
+static WAITING: AtomicU32 = AtomicU32::new(0);
+static GO: AtomicBool = AtomicBool::new(false);
+/// The instances of the views dropped, in order.
+static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -71,7 +84,11 @@ impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         INITS.fetch_add(1, Ordering::SeqCst);
         hub_host::log(LogLevel::Info, "probe: init");
-        Ok(())
+        let settings: Value = serde_json::from_str(&hub_host::settings()).unwrap_or(Value::Null);
+        match settings.get("initErrorMb").and_then(Value::as_u64) {
+            Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
+            None => Ok(()),
+        }
     }
 
     async fn run() -> Result<(), PluginError> {
@@ -79,7 +96,9 @@ impl lifecycle::Guest for Probe {
         Ok(())
     }
 
-    async fn stop() {}
+    async fn stop() {
+        let _ = std::fs::write(format!("{}/stopped-{}", hub_host::data_dir(), hub_host::version()), "");
+    }
 
     fn changed(what: String, key: Option<String>) {
         CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
@@ -117,7 +136,10 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             "worktrees": daemons::worktrees().iter().map(worktree_json).collect::<Vec<_>>(),
         }),
         "daemons-call" => {
-            let params = p.get("params").cloned().unwrap_or(Value::Null).to_string();
+            let params = match p.get("raw").and_then(Value::as_str) {
+                Some(raw) => raw.to_string(),
+                None => p.get("params").cloned().unwrap_or(Value::Null).to_string(),
+            };
             match daemons::call(s(&p, "machine"), s(&p, "method"), params).await {
                 Ok(v) => json!({"result": serde_json::from_str::<Value>(&v).unwrap_or(Value::Null)}),
                 Err(e) => plugin_error(e),
@@ -164,6 +186,19 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             ui_host::refresh();
             json!({})
         }
+        "redraw" => {
+            for _ in 0..p.get("times").and_then(Value::as_u64).unwrap_or(1) {
+                ui_host::refresh();
+                for i in p.get("instances").and_then(Value::as_array).into_iter().flatten() {
+                    ui_host::invalidate(i.as_str().unwrap_or_default());
+                }
+            }
+            json!({})
+        }
+        "big" => {
+            let mb = p.get("mb").and_then(Value::as_u64).unwrap_or(1) as usize;
+            Value::String("x".repeat(mb << 20))
+        }
         "shared-set" => {
             match shared::set(s(&p, "key"), p.get("value").cloned().unwrap_or(Value::Null).to_string()).await {
                 Ok(()) => json!({}),
@@ -177,6 +212,12 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
         "inits" => json!(INITS.load(Ordering::SeqCst)),
         "runs" => json!(RUNS.load(Ordering::SeqCst)),
+        "waiting" => json!(WAITING.load(Ordering::SeqCst)),
+        "go" => {
+            GO.store(true, Ordering::SeqCst);
+            json!({})
+        }
+        "dropped" => json!(DROPPED.lock().unwrap().clone()),
         "log" => {
             hub_host::log(LogLevel::Warn, "probe: hub-host.log");
             println!("probe: stdout");
@@ -239,6 +280,12 @@ struct View {
     clicks: RefCell<u32>,
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        DROPPED.lock().unwrap().push(self.instance.clone());
+    }
+}
+
 impl ui::GuestView for View {
     fn new(instance: String, context: ViewContext) -> Self {
         View {
@@ -267,6 +314,15 @@ impl ui::GuestView for View {
         match event.action.as_str() {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "fail" => return Err(user("probe: handle failed")),
+            "wait" => {
+                WAITING.fetch_add(1, Ordering::SeqCst);
+                while !GO.load(Ordering::SeqCst) {
+                    wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+                }
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+                // The view is still there, even when it was closed meanwhile.
+                screen.toast(&format!("waited: {}", self.instance));
+            }
             _ => {}
         }
         Ok(())

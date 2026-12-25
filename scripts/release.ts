@@ -48,7 +48,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DAEMON_RS, DAEMON_VERSION_RE, OUT, pack, readManifest, releaseFiles } from "./pack.ts";
-import { ROOT } from "./native.ts";
+import { ROOT, SOURCES as BUILT_FROM } from "./native.ts";
 
 export const TAG_PREFIX = "daemon-v";
 /** Where the series is read from, unless $GASHO_VERSIONS_URL says another. */
@@ -63,21 +63,14 @@ const RELEASE_TS = "scripts/release.ts";
 export const GITLINK_URL = `https://api.github.com/repos/${EPIC_REPO}/contents/${SUBMODULE}`;
 /** What goes into a release: a change under these paths releases it. */
 export const SOURCES = [
-  "daemon/src",
-  "daemon/Cargo.toml",
-  "terminal-host/src",
-  "terminal-host/Cargo.toml",
-  "protocol/src",
-  "protocol/Cargo.toml",
+  ...BUILT_FROM,
   "claude-plugin",
-  "scripts/pack.ts",
   "scripts/native.ts",
-  // How the programs of macOS are signed and notarized.
+  "scripts/pack.ts",
+  // How the programs of macOS are signed and notarized, and what gasho-daemon is allowed with.
   "scripts/sign.ts",
+  "scripts/gasho-daemon.entitlements",
   "scripts/install.sh",
-  "Cargo.toml",
-  "Cargo.lock",
-  "rust-toolchain.toml",
 ];
 
 /** series: x.y up to the series (<series>.0); patch: z up; first: the version in the source, as it is. */

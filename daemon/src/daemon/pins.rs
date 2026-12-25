@@ -5,7 +5,7 @@
 // The sessions whose tab is pinned (SessionInfo.pinned, session.pin; 4rtofl/Gasho.Epic#800). gasho-daemon keeps them in pinned-sessions.json beside managed.json, so that every screen shows the
 // same tabs pinned and they stay pinned when gasho-daemon restarts. Any session listed can be pinned, also one started
 // outside Gasho: they are kept by id, not with what is saved of the sessions started from Gasho.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use gasho_protocol::{CommandResult, SessionInfo};
@@ -13,6 +13,7 @@ use gasho_protocol::{CommandResult, SessionInfo};
 use super::Daemon;
 use crate::launch::{error, result};
 use crate::log;
+use crate::terminal::replace_private;
 
 /// At most this many ids are kept, the latest pinned last: a session that ended outside Gasho is not told of, so its
 /// id stays until it is pushed out.
@@ -22,6 +23,9 @@ const MAX_PINNED: usize = 200;
 pub(crate) struct Pins {
     file: PathBuf,
     ids: Mutex<Vec<String>>,
+    /// Held from a change of the list until the file has it, so that the file ends with the last list. Taken before
+    /// `ids`, which is free meanwhile: reading the list does not wait for the file.
+    saving: Mutex<()>,
 }
 
 impl Pins {
@@ -41,6 +45,7 @@ impl Pins {
         Pins {
             file,
             ids: Mutex::new(ids),
+            saving: Mutex::new(()),
         }
     }
 
@@ -79,7 +84,9 @@ impl Pins {
         });
     }
 
+    /// Changes the list with `f`, and saves it when `f` says it changed it. One change at a time, until it is saved.
     fn change(&self, f: impl FnOnce(&mut Vec<String>) -> bool) {
+        let _one = self.saving.lock().unwrap();
         let list = {
             let mut ids = self.ids.lock().unwrap();
             if !f(&mut ids) {
@@ -87,17 +94,10 @@ impl Pins {
             }
             ids.clone()
         };
-        if let Err(e) = write(&self.file, &format!("{}\n", serde_json::json!(list))) {
+        if let Err(e) = replace_private(&self.file, &format!("{}\n", serde_json::json!(list))) {
             log!("could not save {} {e}", self.file.display());
         }
     }
-}
-
-/// Writes `text` to `file` through a file renamed over it, so that a crash leaves the list as it was.
-fn write(file: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-    crate::terminal::write_private(&tmp, text)?;
-    std::fs::rename(&tmp, file)
 }
 
 impl Daemon {
@@ -128,6 +128,9 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::Barrier;
+
     use gasho_protocol::HubToDaemon;
     use serde_json::{Value, json};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -135,6 +138,7 @@ mod tests {
     use super::*;
     use crate::daemon::new_session_for_tests;
     use crate::daemon::trial::tests::{last_of, make};
+    use crate::util::LOGGED;
 
     /// A gasho-daemon in `dir` that lists the session s1, as after its first refresh.
     fn listing(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
@@ -248,5 +252,45 @@ mod tests {
             pins.set(&n.to_string(), true);
         }
         assert!(!pins.has("0") && pins.has("1") && pins.has(&MAX_PINNED.to_string()));
+    }
+
+    // 4rtofl/Gasho.Epic#1582
+    #[test]
+    fn tabs_pinned_and_unpinned_at_once_are_saved_as_they_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pinned-sessions.json");
+        let pins = Pins::load(file.clone());
+        // Saves overlap for a moment only: over this many rounds, some do.
+        for round in 1..=200 {
+            let (pins, at_once) = (&pins, &Barrier::new(4));
+            std::thread::scope(|threads| {
+                for n in 0..4 {
+                    threads.spawn(move || {
+                        at_once.wait();
+                        // Two are pinned while the two others are unpinned.
+                        pins.set(&format!("s{n}"), (round + n) % 2 == 0);
+                    });
+                }
+            });
+            let saved = Pins::load(file.clone());
+            assert_eq!(*saved.ids.lock().unwrap(), *pins.ids.lock().unwrap(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn pins_that_cannot_be_saved_are_logged_and_kept_and_are_saved_whole_at_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let file = missing.join("pinned-sessions.json");
+        let pins = Pins::load(file.clone());
+        pins.set("a", true);
+        let why = format!("could not save {} ", file.display());
+        let logged = LOGGED.lock().unwrap().iter().any(|line| line.starts_with(&why));
+        assert!(logged);
+        assert!(pins.has("a"));
+
+        std::fs::create_dir(&missing).unwrap();
+        pins.set("b", true);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[\"a\",\"b\"]\n");
     }
 }
