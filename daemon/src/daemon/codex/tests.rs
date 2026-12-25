@@ -2518,6 +2518,47 @@ async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_
     );
 }
 
+// 4rtofl/Gasho.Daemon#512
+#[tokio::test]
+async fn the_person_is_asked_about_a_session_of_codex_with_orchestration_that_stops_at_its_usage_limit() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    list_sol(&f);
+    let (d, mut sent) = f.daemon();
+    let launch = json!({ "type": "session.launch", "requestId": "on", "cwd": f.folder, "agent": "codex", "orchestration": true });
+    let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let asked = || d.plugin_sessions().remove(0).handoff;
+    let error = json!({ "message": "x", "codexErrorInfo": "usageLimitExceeded" });
+    let turn = json!({ "turn": { "id": "turn-1", "status": "failed", "error": error } });
+    f.server.notify("turn/completed", turn);
+    until("the question", 15_000, || asked().is_some()).await;
+    let h = asked().unwrap();
+    assert_eq!(
+        (h.limit.agent, h.limit.kind),
+        (AgentKind::Codex, gasho_protocol::OrchestrationLimitKind::Reached)
+    );
+    // All the models of Codex are under its limit, and no other agent is here.
+    assert!(h.candidates.is_empty(), "{h:?}");
+    assert_eq!(f.server.called("thread/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_of_codex_given_to_another_parent_keeps_it() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    launched(&f, &d, &mut sent, &mut Vec::new()).await;
+    let parent = SessionParent {
+        session_id: "next".into(),
+        cwd: "/w".into(),
+    };
+    d.codex.set_parent(&[THREAD.to_string()], &parent).await;
+    assert_eq!(d.codex.sessions()[0].launched_by.as_ref(), Some(&parent));
+    let kept = std::fs::read_to_string(f.tmp.path().join("codex-threads.json")).unwrap();
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept[0]["launchedBy"], json!({ "sessionId": "next", "cwd": "/w" }));
+}
+
 #[tokio::test]
 async fn the_models_of_codex_are_read_for_the_roster_before_any_session_of_codex_has_run() {
     let f = Fixture::new();

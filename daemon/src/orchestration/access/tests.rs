@@ -18,6 +18,7 @@ fn subtask(access: Access, isolation: Isolation, foreign: bool) -> Subtask {
         isolation,
         foreign,
         base: None,
+        commander: false,
     }
 }
 
@@ -122,6 +123,19 @@ fn a_subtask_of_claude_code_goes_no_further_than_the_mode_of_its_giver_and_reads
     }
     let args = subtask(Access::Edit, Isolation::Worktree, true).claude_args();
     assert!(args.iter().any(|a| a.ends_with(",Edit,Write,NotebookEdit")), "{args:?}");
+}
+
+// 4rtofl/Gasho.Daemon#512
+#[test]
+fn a_claude_code_that_goes_on_with_the_work_of_one_in_plan_mode_plans_too() {
+    let next = |access: Access, foreign: bool| Subtask {
+        commander: true,
+        ..subtask(access, Isolation::Worktree, foreign)
+    };
+    assert_eq!(next(Access::Read, false).claude_args(), ["--permission-mode", "plan"]);
+    assert_eq!(next(Access::Ask, false).claude_args(), ["--permission-mode", "manual"]);
+    // The tools it is held to have none to show a plan with.
+    assert_eq!(next(Access::Read, true).claude_args()[1], "manual");
 }
 
 #[test]

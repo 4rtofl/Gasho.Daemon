@@ -2492,6 +2492,7 @@ async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_and_when_it_i
         isolation: Isolation::Worktree,
         foreign: false,
         base: Some("c0ffee".into()),
+        commander: false,
     };
     let options = StartOptions {
         subtask: Some(kept.clone()),
@@ -2528,6 +2529,7 @@ async fn a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks() {
             isolation: Isolation::Worktree,
             foreign: false,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };

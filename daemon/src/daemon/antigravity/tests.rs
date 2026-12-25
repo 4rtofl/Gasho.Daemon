@@ -24,6 +24,8 @@ use crate::orchestration::access::Access;
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
+mod handoff;
+
 /// No terminal: a session of Antigravity has none.
 struct NoTerminals;
 
@@ -2007,6 +2009,27 @@ async fn the_mock_gives_work_that_stops_at_a_usage_limit_and_says_when_no_other_
     assert_eq!(started_by(&d, &parent).len(), 1);
 }
 
+// 4rtofl/Gasho.Daemon#512
+#[tokio::test]
+async fn the_mock_that_gives_work_and_stops_at_its_own_limit_has_the_person_asked_to_hand_it_on() {
+    let mut f = Fixture::new();
+    let (d, mut sent, parent) = mocked(&mut f, true).await;
+    said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-stop").await;
+    let handoff = || {
+        let all = d.plugin_sessions();
+        all.into_iter().find(|s| s.session_id == parent)?.handoff
+    };
+    until(|| handoff().is_some()).await;
+    let h = handoff().unwrap();
+    assert_eq!(
+        (h.limit.agent, h.limit.kind),
+        (AgentKind::Antigravity, gasho_protocol::OrchestrationLimitKind::Reached)
+    );
+    // The mock has one model, and no other agent is here.
+    assert!(h.candidates.is_empty(), "{h:?}");
+    assert_eq!(started_by(&d, &parent).len(), 1);
+}
+
 #[tokio::test]
 async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
     let mut f = Fixture::new();
@@ -2016,6 +2039,9 @@ async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
         "orchestrate-worktree",
         "orchestrate-ask",
         "orchestrate-limit",
+        "orchestrate-near",
+        "orchestrate-stop",
+        "handoff",
     ] {
         let last = said_to_mock(&d, &mut sent, &id, &format!("/mock:{scenario}")).await;
         assert!(

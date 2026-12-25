@@ -457,6 +457,33 @@ fn claude_waits_for_its_subagents_once_its_turn_has_ended() {
     ));
 }
 
+// 4rtofl/Gasho.Daemon#512: the lines as https://code.claude.com/docs/en/interactive-mode has them.
+#[test]
+fn claude_waits_for_its_usage_limit_to_be_reset_where_esc_cancels_that() {
+    const REACHED: &str = "  Usage limit reached · limit resets 3:45pm";
+    let r = rule();
+    let screen = |under: &[&str]| {
+        let said = "● Continuing automatically at 3:45pm · esc to cancel";
+        let mut lines = vec![said, r.as_str(), "❯ ", r.as_str()];
+        lines.extend(under);
+        lines.join("\n")
+    };
+    assert!(waits_for_reset(&screen(&[
+        REACHED,
+        "  Continuing automatically at 3:45pm · esc to cancel"
+    ])));
+    // Wrapped in a narrow terminal, and once the limit is reset.
+    assert!(waits_for_reset(&screen(&[
+        REACHED,
+        "  Continuing automatically at",
+        "  3:45pm · esc to cancel"
+    ])));
+    assert!(waits_for_reset(&screen(&["  Continuing shortly · esc to cancel"])));
+    // Cancelled; what the conversation says is no wait.
+    let below = ["  a", "  b", "  c", "  d", "  e"];
+    assert!(!waits_for_reset(&screen(&[&[REACHED][..], &below[..]].concat())));
+}
+
 // ---- the /model picker and its output (managed.test.ts) ----
 
 #[test]

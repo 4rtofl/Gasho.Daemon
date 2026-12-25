@@ -336,6 +336,16 @@ fn session_names_are_one_line_of_at_most_60_characters() {
     assert!(!is_rename("/renamed") && !is_rename("rename this") && !is_rename("/model"));
 }
 
+// 4rtofl/Gasho.Daemon#512
+#[test]
+fn the_session_that_goes_on_with_a_work_is_named_after_it_once() {
+    assert_eq!(handoff_name("調査"), "調査 の引き継ぎ");
+    assert_eq!(handoff_name(&handoff_name("調査")), "調査 の引き継ぎ");
+    let long = handoff_name(&"長".repeat(MAX_SESSION_NAME));
+    assert!(long.ends_with(" の引き継ぎ"));
+    assert_eq!(session_name(&long), Ok(long.clone()));
+}
+
 #[test]
 fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_are_kept_on_save() {
     let dir = tempfile::tempdir().unwrap();
