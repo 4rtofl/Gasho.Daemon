@@ -2735,7 +2735,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)), None);
         for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
             let r = answer(&d, "dialog:toolu_4", decision, None, None).await;
-            assert!(r.error.unwrap().contains("確かめられない"));
+            assert!(r.error.unwrap().contains("この確認は Gasho から答えられません。"));
         }
         assert!(c.0.lock().unwrap().keys.is_empty());
         // While the cursor moves, the first is answered in the terminal and the second's dialog opens: Enter is not
@@ -2743,7 +2743,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         d.note_dialog(SID, None, None);
         c.0.lock().unwrap().after_key = Some(SECOND);
         let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
-        assert!(r.error.unwrap().contains("確かめられない"));
+        assert!(r.error.unwrap().contains("この確認は Gasho から答えられません。"));
         assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up"]);
         assert_eq!(c.0.lock().unwrap().answered, None);
     });
