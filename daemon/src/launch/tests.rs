@@ -4206,6 +4206,42 @@ fn a_chat_and_a_session_of_qwen_code_are_not_started_with_the_orchestration_tool
     });
 }
 
+// 4rtofl/Gasho.Daemon#507: without `--effort`, Claude Code would take the level the person saved for their own sessions.
+#[test]
+fn a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            trusted: true,
+            ..FakeStart::new(&f)
+        });
+        // The screen of the session that gives the work: at its prompt.
+        *fake.shown.lock().unwrap() = Shown::Repl;
+        let (d, _sent) = f.daemon_with_mcp(fake.clone());
+        let reply = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": crate::model_catalog::REQUEST_ID, "response": { "models": [
+                { "value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6", "supportsEffort": true,
+                  "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] },
+            ] },
+        } });
+        let catalog = crate::model_catalog::catalog_of(&reply.to_string());
+        assert!(catalog.is_some());
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, catalog);
+        let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+        giver.orchestration = true;
+        d.managed().add(giver);
+        d.bind_screen_key("k", "giver");
+
+        let tasks = json!([{ "prompt": "調べる", "isolation": "read", "agent": "claude", "model": "opus" }]);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+        let r = d.on_control(call).await;
+        let args = fake.started.lock().unwrap().first().map(|s| s.args.clone());
+        let args = args.unwrap_or_else(|| panic!("{r}"));
+        let at = args.iter().position(|a| a == "--effort").unwrap_or_else(|| panic!("{args:?}"));
+        assert_eq!(args[at + 1], "medium");
+    });
+}
+
 // 4rtofl/Gasho.Daemon#507
 #[test]
 fn a_subtask_of_a_role_whose_first_model_here_is_an_api_connection_runs_with_its_account() {

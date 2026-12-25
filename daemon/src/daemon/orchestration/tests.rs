@@ -27,6 +27,7 @@ fn offer(agent: AgentKind, model: &str, efforts: &[&str]) -> Offer {
         model: model.into(),
         name: format!("The {model}"),
         efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        default_effort: None,
         account: None,
     }
 }
@@ -412,6 +413,26 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
     ] {
         let e = refused(more.clone());
         assert!(e.contains(why), "{more}: {e}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn without_an_effort_level_asked_for_or_fixed_a_model_is_given_the_one_known_as_its_own() {
+    let opus = Offer {
+        default_effort: Some("medium".into()),
+        ..offer(AgentKind::Claude, "opus", &["low", "medium", "high"])
+    };
+    let offered = [opus];
+    let guide = guide(json!({ "roles": [{ "name": "実装", "effort": "high" }] }));
+    for (args, effort) in [
+        (json!({ "agent": "claude", "model": "opus" }), "medium"),
+        (json!({ "role": "設計・調査" }), "medium"),
+        (json!({ "role": "設計・調査", "effort": "low" }), "low"),
+        (json!({ "role": "実装" }), "high"),
+    ] {
+        let p = pick(&task(args.clone()), &guide, &offered).unwrap();
+        assert_eq!(p.effort.as_deref(), Some(effort), "{args}");
     }
 }
 
