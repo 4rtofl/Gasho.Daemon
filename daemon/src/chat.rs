@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::log;
 use crate::session_args::GashoMcp;
+use crate::terminal::replace_private;
 
 /// The tools a chat of Claude Code has: web search and fetching, allowed without asking. The words are given with "=":
 /// these options take a list, and would take the next argument for one of their tools.
@@ -67,18 +68,17 @@ pub fn claude_chat_args(mcp: Option<&GashoMcp>, reads: bool) -> Vec<String> {
 }
 
 /// Why files sent to a chat of Claude Code that has no Read (ManagedSession::reads_attachments) are refused.
-pub const CANNOT_READ_FILES: &str =
-    "このチャットは、添付を読めるようになる前に始めたので、ファイルを送れません。新しいチャットで送ってください。";
+pub const CANNOT_READ_FILES: &str = "このチャットには、ファイルを送れません。新しいチャットで送ってください。";
 
 /// Why files other than images sent to a chat of Antigravity are refused: it would get a link to a file it has no tool
 /// to read.
 pub const AGY_IMAGES_ONLY: &str = "Antigravity のチャットに添付できるのは、画像（PNG・JPEG・GIF・WebP）だけです。";
 
-/// The text typed into a chat of Claude Code for a message (`body`, trimmed): one that starts with "!" is pasted after a
-/// space. A paste that starts with "!" puts Claude Code's prompt box in shell mode, and Enter runs the rest in the
-/// chat's folder; "!" alone leaves the box in shell mode, and the next input runs. After a space, Claude Code 2.1.339
-/// sends it as a message, as it does while Claude works, and records it with the space (" !ls"). Other texts are typed
-/// as they are.
+/// The text typed into a chat of Claude Code for a message (`body`, trimmed), and into any session of its for an
+/// automation's (InputFrom::Automation): one that starts with "!" is pasted after a space. A paste that starts with "!"
+/// puts Claude Code's prompt box in shell mode, and Enter runs the rest in the session's folder; "!" alone leaves the
+/// box in shell mode, and the next input runs. After a space, Claude Code 2.1.339 sends it as a message, as it does
+/// while Claude works, and records it with the space (" !ls"). Other texts are typed as they are.
 pub fn claude_chat_text(body: &str) -> String {
     if body.starts_with('!') {
         format!(" {body}")
@@ -167,9 +167,9 @@ pub fn agy_chat_hooks(program: &Path) -> Value {
 pub fn prepare_agy_chat(dir: &Path, program: &Path) -> std::io::Result<()> {
     let agents = dir.join(".agents").join("agents");
     std::fs::create_dir_all(&agents)?;
-    write_private(&agents.join(format!("{AGY_CHAT_AGENT}.md")), &agy_chat_agent())?;
+    replace_private(&agents.join(format!("{AGY_CHAT_AGENT}.md")), &agy_chat_agent())?;
     let hooks = serde_json::to_string_pretty(&agy_chat_hooks(program)).unwrap_or_default();
-    write_private(&dir.join(".agents").join("hooks.json"), &format!("{hooks}\n"))
+    replace_private(&dir.join(".agents").join("hooks.json"), &format!("{hooks}\n"))
 }
 
 /// The profile a saved record names. A profile this version does not know (saved by a newer one) is taken for a chat:
@@ -189,6 +189,9 @@ pub fn word_of(profile: &SessionProfile) -> &'static str {
 pub struct ChatFolders {
     file: PathBuf,
     folders: Mutex<BTreeSet<String>>,
+    /// Held from a change of the list until the file has it, so that the file ends with the last list. Taken before
+    /// `folders`, which is free meanwhile: reading the list does not wait for the file.
+    saving: Mutex<()>,
 }
 
 impl ChatFolders {
@@ -217,6 +220,7 @@ impl ChatFolders {
         ChatFolders {
             file,
             folders: Mutex::new(folders),
+            saving: Mutex::new(()),
         }
     }
 
@@ -228,9 +232,10 @@ impl ChatFolders {
     }
 
     /// Remembers `folder` as a chat's (also with its symbolic links followed), and saves the list. The folders that
-    /// are gone are left out then.
+    /// are gone are left out then. One change at a time, until it is saved.
     pub fn add(&self, folder: &str) {
         let names: Vec<String> = std::iter::once(folder.to_string()).chain(real(folder)).collect();
+        let _one = self.saving.lock().unwrap();
         let list: Vec<String> = {
             let mut folders = self.folders.lock().unwrap();
             if names.iter().all(|n| folders.contains(n)) {
@@ -240,7 +245,7 @@ impl ChatFolders {
             folders.retain(|f| names.contains(f) || Path::new(f).exists());
             folders.iter().cloned().collect()
         };
-        if let Err(e) = write_private(&self.file, &format!("{}\n", json!(list))) {
+        if let Err(e) = replace_private(&self.file, &format!("{}\n", json!(list))) {
             log!("could not save {} {e}", self.file.display());
         }
     }
@@ -252,26 +257,12 @@ fn real(folder: &str) -> Option<String> {
     (r != folder).then_some(r)
 }
 
-/// Writes `text` to `file` (only its owner can read it), through a file renamed over it.
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    f.flush()?;
-    drop(f);
-    std::fs::rename(&tmp, file)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use super::*;
+    use crate::util::LOGGED;
 
     #[test]
     fn a_chat_of_claude_code_has_web_search_and_fetching_only_and_no_mcp_server() {
@@ -477,5 +468,59 @@ mod tests {
         assert!(folders.contains(&real.to_string_lossy()));
         assert!(folders.contains(&chat.to_string_lossy()));
         assert!(!folders.contains(&target.to_string_lossy()));
+    }
+
+    /// `count` folders in `dir`, for chats.
+    fn chats_in(dir: &Path, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|n| {
+                let chat = dir.join(format!("chat-{n}"));
+                std::fs::create_dir(&chat).unwrap();
+                chat.to_string_lossy().into_owned()
+            })
+            .collect()
+    }
+
+    // 4rtofl/Gasho.Epic#1582
+    #[test]
+    fn the_folders_of_chats_started_at_once_are_all_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let chats = chats_in(dir.path(), 4);
+        // Saves overlap for a moment only: over this many rounds, some do.
+        for round in 1..=200 {
+            let file = dir.path().join(format!("chat-folders-{round}.json"));
+            let (folders, at_once) = (&ChatFolders::load(file.clone()), &Barrier::new(chats.len()));
+            std::thread::scope(|threads| {
+                for chat in &chats {
+                    threads.spawn(move || {
+                        at_once.wait();
+                        folders.add(chat);
+                    });
+                }
+            });
+            let saved = ChatFolders::load(file);
+            for chat in &chats {
+                assert!(saved.contains(chat), "round {round}: {chat}");
+            }
+        }
+    }
+
+    #[test]
+    fn folders_that_cannot_be_saved_are_logged_and_kept_and_are_saved_whole_at_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let chats = chats_in(dir.path(), 2);
+        let missing = dir.path().join("missing");
+        let file = missing.join("chat-folders.json");
+        let folders = ChatFolders::load(file.clone());
+        folders.add(&chats[0]);
+        let why = format!("could not save {} ", file.display());
+        let logged = LOGGED.lock().unwrap().iter().any(|line| line.starts_with(&why));
+        assert!(logged);
+        assert!(folders.contains(&chats[0]));
+
+        std::fs::create_dir(&missing).unwrap();
+        folders.add(&chats[1]);
+        let saved = ChatFolders::load(file);
+        assert!(saved.contains(&chats[0]) && saved.contains(&chats[1]));
     }
 }

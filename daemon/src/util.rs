@@ -50,14 +50,94 @@ macro_rules! log {
         let line = format!($($arg)*);
         #[cfg(test)]
         $crate::util::LOGGED.lock().unwrap().push(line.clone());
-        println!("{} [gasho-daemon] {}", $crate::util::iso_time($crate::util::now_ms()), line)
+        $crate::util::print_log(&line)
     }};
+}
+
+/// Prints a line of the log. One that cannot be written (the log is on a full disk) is dropped: println! panics then,
+/// and the release build aborts on a panic.
+pub fn print_log(line: &str) {
+    let line = format!("{} [gasho-daemon] {line}\n", iso_time(now_ms()));
+    // The test harness keeps what print! writes with the test, but not what is written to stdout itself.
+    #[cfg(test)]
+    print!("{line}");
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(line.as_bytes());
+    }
 }
 
 /// Every line logged so far by the tests running in this process (all of them, at once): for those that check that
 /// something is never logged.
 #[cfg(test)]
 pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
+/// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
+/// write ("Text file busy", 4rtofl/Gasho.Epic#1590).
+#[cfg(test)]
+pub fn write_program(file: &Path, text: &str) {
+    use std::io::Write;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(file)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "{}", file.display());
+}
+
+/// Runs the test `name` of `module` (module_path!()) again, in a process that writes at most `blocks` blocks of a file
+/// (ulimit -f; with 0 it makes files, but writes not one byte): the write past them fails, as on a full disk, or ends
+/// the process with `cut_short` (SIGXFSZ). `folder`, a variable and its value, tells the test that it is that process.
+#[cfg(test)]
+pub fn test_again_with_little_room(
+    module: &str,
+    name: &str,
+    blocks: u32,
+    cut_short: bool,
+    folder: (&str, &Path),
+) -> std::process::Output {
+    let trap = if cut_short { "" } else { "trap '' XFSZ; " };
+    let (_, module) = module.split_once("::").unwrap();
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{trap}ulimit -f {blocks}; exec \"$0\" \"$@\""))
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{name}")])
+        .env(folder.0, folder.1)
+        .output()
+        .unwrap()
+}
+
+/// Whether this is the process of the test `name` of `module` (module_path!()) alone: if not, runs it again in one, and
+/// fails as it does. What the other tests open and start then does not count.
+#[cfg(test)]
+pub fn test_is_alone(module: &str, name: &str) -> bool {
+    const ALONE: &str = "GASHO_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let (_, module) = module.split_once("::").unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{name}")])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}{err}");
+    false
+}
+
+/// For sh: a line for each descriptor it has besides its stdin, stdout and stderr, with its number and what it is (p: a
+/// pipe, t: a terminal, o: another).
+#[cfg(test)]
+pub const SAY_HELD: &str = "i=3; while [ $i -lt 100 ]; do if [ -e /dev/fd/$i ]; then \
+    if [ -p /dev/fd/$i ]; then echo $i p; elif [ -t $i ]; then echo $i t; else echo $i o; fi; \
+    fi; i=$((i+1)); done";
 
 /// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
 /// agents' commands started at once go past it now and then; setting it here raises it under a plist written before.
@@ -227,6 +307,8 @@ pub struct Run<'a> {
     pub own_group: bool,
     /// With `env` only, not this process's environment (execFile's `env`).
     pub clear_env: bool,
+    /// Written to its stdin, which is then closed; without it, its stdin is empty.
+    pub stdin: Option<&'a [u8]>,
 }
 
 impl Default for Run<'_> {
@@ -238,6 +320,7 @@ impl Default for Run<'_> {
             env: &[],
             own_group: false,
             clear_env: false,
+            stdin: None,
         }
     }
 }
@@ -260,7 +343,11 @@ pub async fn run(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<String, RunErr
 pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, String), RunError> {
     let mut c = Command::new(cmd);
     c.args(args)
-        .stdin(Stdio::null())
+        .stdin(if o.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -287,6 +374,14 @@ pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, 
         }
     };
     let pid = child.id();
+    // Written while its output is read, so that a command that answers before reading all of it does not stop both.
+    if let (Some(input), Some(mut stdin)) = (o.stdin, child.stdin.take()) {
+        let input = input.to_vec();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(&input).await;
+        });
+    }
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     let read = async {
         let (mut o_buf, mut e_buf) = (Vec::new(), Vec::new());
@@ -353,6 +448,122 @@ async fn wait_or_kill(child: &mut tokio::process::Child, pid: Option<u32>, group
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 4rtofl/Gasho.Epic#1590: what this process has open to write, a child that another thread starts has open too, until
+    // its exec; and Linux runs no program that is open to write (ETXTBSY, "Text file busy").
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_a_test_writes_runs_at_once_while_other_threads_start_processes() {
+        use std::os::unix::process::CommandExt;
+        const ALONE: &str = "GASHO_TEST_PROGRAMS_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            // In a process of its own: the children below would keep open what the other tests write, too.
+            let name = "util::tests::a_program_that_a_test_writes_runs_at_once_while_other_threads_start_processes";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let others: Vec<std::thread::JoinHandle<()>> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    loop {
+                        let mut c = std::process::Command::new("/bin/sh");
+                        c.args(["-c", ":"]);
+                        // Later to its exec than most, so that what happens now and then happens in each run.
+                        // SAFETY: only sleeps between fork and exec.
+                        unsafe {
+                            c.pre_exec(|| {
+                                std::thread::sleep(Duration::from_millis(5));
+                                Ok(())
+                            });
+                        }
+                        assert!(c.status().unwrap().success());
+                    }
+                })
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        // Long, so that it takes a while to write; sh reads no further than the exit.
+        let text = format!("#!/bin/sh\necho ran\nexit\n{}", "#".repeat(1 << 20));
+        let mut failed = Vec::new();
+        for i in 0..300 {
+            let program = dir.path().join(i.to_string());
+            write_program(&program, &text);
+            match std::process::Command::new(&program).output() {
+                Ok(o) => assert_eq!(String::from_utf8_lossy(&o.stdout), "ran\n"),
+                Err(e) => failed.push(e.to_string()),
+            }
+            std::fs::remove_file(&program).unwrap();
+        }
+        assert!(failed.is_empty(), "{} of 300: {failed:?}", failed.len());
+        assert!(
+            others.iter().all(|t| !t.is_finished()),
+            "they start processes to the end"
+        );
+    }
+
+    // 4rtofl/Gasho.Epic#1682: on macOS, std opens a pipe and only then marks it close-on-exec. What another thread starts
+    // in between has the pipe too, and while it runs, the command's output does not end. gasho-daemon starts all it runs
+    // on the one thread of its runtime, so nothing starts in between.
+    #[test]
+    fn commands_and_long_processes_started_at_once_have_no_pipe_of_one_another_and_each_command_returns_as_it_ends() {
+        if !test_is_alone(
+            module_path!(),
+            "commands_and_long_processes_started_at_once_have_no_pipe_of_one_another_and_each_command_returns_as_it_ends",
+        ) {
+            return;
+        }
+        let rt = crate::runtime().unwrap();
+        // The rounds below see a pipe that got away only now and then: with more threads, they could pass.
+        assert_eq!(
+            rt.handle().runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::CurrentThread,
+            "with more threads, what gasho-daemon starts must be kept from the others' pipes in another way (macOS)"
+        );
+        async fn held() -> Result<String, RunError> {
+            let o = Run {
+                timeout: Duration::from_secs(20),
+                ..Run::default()
+            };
+            run("/bin/sh", &["-c", SAY_HELD], &o).await
+        }
+        rt.block_on(async {
+            // What the one that started the tests left open to them.
+            let before = held().await.unwrap();
+            for _ in 0..10 {
+                let (mut commands, mut long) = (Vec::new(), Vec::new());
+                for i in 0..10 {
+                    if i % 5 == 2 {
+                        // As the terminals and the relays: it runs on while the commands do.
+                        long.push(tokio::spawn(async {
+                            let mut c = Command::new("/bin/sleep");
+                            c.arg("60")
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .kill_on_drop(true);
+                            c.spawn().unwrap()
+                        }));
+                    } else {
+                        commands.push(tokio::spawn(held()));
+                    }
+                }
+                for c in commands {
+                    // One whose output did not end would be killed at the timeout.
+                    assert_eq!(c.await.unwrap().unwrap(), before);
+                }
+                for l in long {
+                    let mut l = l.await.unwrap();
+                    assert!(l.try_wait().unwrap().is_none(), "it runs until the commands returned");
+                    l.kill().await.unwrap();
+                }
+            }
+        });
+    }
 
     #[test]
     fn iso_time_is_as_javascript_writes_it() {

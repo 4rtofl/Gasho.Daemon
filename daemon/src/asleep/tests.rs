@@ -308,7 +308,7 @@ fn make(
         s.models = Some(Models {
             at: Int(now_ms()),
             options: vec![ModelOption {
-                id: SessionModel::Haiku,
+                id: SessionModel("haiku".into()),
                 name: "Haiku 5.5".into(),
             }],
         });
@@ -345,8 +345,7 @@ async fn setup() -> Setup {
     let dir = std::fs::canonicalize(tmp.path()).unwrap();
     let agents = dir.join("agents.json");
     let claude = dir.join("claude");
-    std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", agents.display())).unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::util::write_program(&claude, &format!("#!/bin/sh\ncat '{}'\n", agents.display()));
     let folder = dir.join("work");
     std::fs::create_dir(&folder).unwrap();
     let folder = folder.to_string_lossy().into_owned();
@@ -2305,14 +2304,13 @@ fn a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session
 /// holds a file `logged-out`.
 fn switching(s: &Setup) {
     let agents = s.dir.join("agents.json");
-    std::fs::write(
-        &s.claude,
-        format!(
+    crate::util::write_program(
+        Path::new(&s.claude),
+        &format!(
             "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  if [ -e \"$CLAUDE_CONFIG_DIR/logged-out\" ]; then echo '{{\"loggedIn\":false}}'; exit 1; fi\n  echo '{{\"loggedIn\":true}}'; exit 0\nfi\ncat '{}'\n",
             agents.display()
         ),
-    )
-    .unwrap();
+    );
 }
 
 fn account_of(s: &Setup) -> Option<String> {
@@ -2517,5 +2515,46 @@ fn a_switch_is_told_always_and_answered_only_for_gashos_sessions() {
                 .await;
         assert_eq!(r.error.as_deref(), Some(switch::NOT_GASHOS));
         assert!(!signalled(&s.first.1));
+    });
+}
+
+/// The autoMemoryDirectory the `n`th Claude Code started was given, if any.
+fn memory_dir(s: &Setup, n: usize) -> Option<String> {
+    let args = s.term.t().started[n].args.clone();
+    let at = args.iter().position(|a| a == "--settings").unwrap();
+    let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+    settings["autoMemoryDirectory"].as_str().map(String::from)
+}
+
+// 4rtofl/Gasho.Epic#1744
+#[test]
+fn a_session_of_another_account_is_told_the_same_memory_folder_when_it_wakes_and_when_it_is_forked() {
+    rt().block_on(async {
+        let s = setup().await;
+        let name: String = s
+            .folder
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let want = s.claude_dir.join("projects").join(name).join("memory");
+        let want = Some(want.to_string_lossy().into_owned());
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert!(s.d.wake_asked(SID).ok);
+        waking(&s.d).await;
+        assert!(s.term.t().started[0].args.iter().any(|a| a == "--resume"));
+        assert_eq!(memory_dir(&s, 0), want);
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(memory_dir(&s, 1), want);
+        // One of "home" is told none.
+        *s.term.listed_as.lock().unwrap() = "44444444-2222-3333-4444-777777777777".into();
+        let r = s.d.fork(SID, Some("ほかで"), None, Some("home")).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(memory_dir(&s, 2), None);
     });
 }

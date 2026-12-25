@@ -24,8 +24,8 @@ use crate::log;
 pub use crate::mcp::Tools;
 use crate::util::{Run, run};
 
-/// The variables the relay reads: where to send, the hook server's secret, and the user's own status line command.
-pub const RELAY_URL_ENV: &str = "GASHO_STATUSLINE_URL";
+/// The variables the relay reads besides where to send (hooks::SOCKET_ENV): the hook server's secret, and the user's own
+/// status line command.
 pub const RELAY_SECRET_ENV: &str = "GASHO_STATUSLINE_SECRET";
 pub const RELAY_COMMAND_ENV: &str = "GASHO_STATUSLINE_COMMAND";
 
@@ -48,14 +48,19 @@ const WAIT_RULE: &str = "ターンを終えるときに、後で自分から作�
 /// it from reaching gasho-daemon, which reads the command itself.
 const WAIT_AS_IS: &str = "このコマンドは、承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する。失敗しても、実行したことは Gasho に伝わるので、やり直さない。ほかのコマンドと `&&`・`;`・`|` などでつながず、`cd` も前に付けず、それだけを 1 つのコマンドとして実行する。";
 
+/// How to write the number of an issue or a pull request of another repository: Gasho's screens link a bare "#123" to the
+/// session's own. The same words for every agent.
+const REF_RULE: &str = "返答で Issue・PR の番号を書くとき、セッションのリポジトリ以外のものは `owner/repo#番号` で書く（番号だけの `#123` は、画面でセッションのリポジトリのものとしてリンクになる）。";
+
 /// The rule of the sessions of Claude Code that Gasho starts, appended to the system prompt: what to do instead of a
-/// subagent in a worktree, when to run `gasho-daemon session wait`, and the paragraphs on the tools of Gasho's MCP
-/// server it is given (`tools`): when to put a figure in a reply, and when to write the steps.
+/// subagent in a worktree, when to run `gasho-daemon session wait`, how to write the issues and pull requests of other
+/// repositories, and the paragraphs on the tools of Gasho's MCP server it is given (`tools`): when to put a figure in a
+/// reply, and when to write the steps.
 pub fn system_prompt(tools: Tools) -> String {
     let instead = format!("{LAUNCH_INSTEAD}手順はスキル {LAUNCH_SKILL} にある（{LAUNCH_STEPS}）。");
     let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{WAIT_RULE}{tools}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{WAIT_RULE}{REF_RULE}{tools}"
     )
 }
 
@@ -78,7 +83,7 @@ pub fn codex_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
     };
     let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{tools}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{REF_RULE}{tools}"
     )
 }
 
@@ -109,7 +114,7 @@ fn acp_instructions(agent: &str, plugin_dir: Option<&Path>, tools: Tools) -> Str
     };
     let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{tools}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{REF_RULE}{tools}"
     )
 }
 
@@ -213,9 +218,10 @@ pub fn user_status_line(cwd: &Path, claude_dir: &Path) -> Option<StatusLineSetti
 
 /// The arguments and the environment that make a session's status line command the relay. The user's own status
 /// line keeps its padding and its interval, and the relay runs its command, so that the terminal shows what it showed.
-/// `more`: more settings to pass in the same `--settings` (the hooks).
+/// `socket`: the hook socket, which the hooks of the person's settings take from the environment too. `more`: more
+/// settings to pass in the same `--settings` (the hooks).
 pub fn status_line_launch(
-    port: u16,
+    socket: &Path,
     secret: Option<&str>,
     user: Option<&StatusLineSetting>,
     relay: &[String],
@@ -238,7 +244,10 @@ pub fn status_line_launch(
     let mut settings = more;
     settings.insert("statusLine".into(), Value::Object(status_line));
     let mut env = IndexMap::new();
-    env.insert(RELAY_URL_ENV.to_string(), format!("http://127.0.0.1:{port}/statusline"));
+    env.insert(
+        crate::hooks::SOCKET_ENV.to_string(),
+        socket.to_string_lossy().into_owned(),
+    );
     if let Some(s) = secret {
         env.insert(RELAY_SECRET_ENV.to_string(), s.to_string());
     }
@@ -280,12 +289,12 @@ pub fn chat_read_hooks(command: &[String], attachments: &Path) -> Map<String, Va
 pub const PERMISSION_TIMEOUT_S: u64 = 3600;
 
 /// The PermissionRequest hook to put in the `--settings` of the sessions Gasho starts, so that Claude's questions reach
-/// Gasho without "hooks install": `command` (its words) with the hook server's URL. The transcript cannot stand in for
-/// it: a question's dialog may open before Claude's reply has ended, and the transcript then has no record of the
-/// question until it is answered (2.1.332).
-pub fn question_hooks(command: &[String], port: u16) -> Map<String, Value> {
+/// Gasho without "hooks install": `command` (its words) with the hook socket. The transcript cannot stand in for it: a
+/// question's dialog may open before Claude's reply has ended, and the transcript then has no record of the question
+/// until it is answered (2.1.332).
+pub fn question_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     let mut words = command.to_vec();
-    words.push(crate::hooks::hook_url(port));
+    words.push(socket.to_string_lossy().into_owned());
     let mut hooks = Map::new();
     hooks.insert(
         "PermissionRequest".into(),
@@ -576,7 +585,8 @@ mod tests {
             "/opt/node 24/bin/node".to_string(),
             "/lib/statusline-relay.js".to_string(),
         ];
-        let (args, env) = status_line_launch(7741, Some("s3cret"), Some(&user), &relay, Map::new());
+        let socket = Path::new("/state/hooks-7741.sock");
+        let (args, env) = status_line_launch(socket, Some("s3cret"), Some(&user), &relay, Map::new());
         assert_eq!(args[0], "--settings");
         assert_eq!(
             serde_json::from_str::<Value>(&args[1]).unwrap(),
@@ -586,14 +596,14 @@ mod tests {
         assert_eq!(
             env,
             [
-                ("GASHO_STATUSLINE_URL", "http://127.0.0.1:7741/statusline"),
+                ("GASHO_HOOK_SOCKET", "/state/hooks-7741.sock"),
                 ("GASHO_STATUSLINE_SECRET", "s3cret"),
                 ("GASHO_STATUSLINE_COMMAND", "~/bin/line --short"),
             ]
         );
         // Without a status line of the user's, and without a secret.
         let relay = ["node".to_string(), "/r.js".to_string()];
-        let (args, env) = status_line_launch(7741, None, None, &relay, Map::new());
+        let (args, env) = status_line_launch(socket, None, None, &relay, Map::new());
         assert_eq!(
             serde_json::from_str::<Value>(&args[1]).unwrap(),
             json!({ "statusLine": { "type": "command", "command": "'node' '/r.js'" } })
@@ -602,7 +612,7 @@ mod tests {
         // Other settings go in the same --settings, before the status line.
         let mut more = Map::new();
         more.insert("hooks".into(), json!({ "Stop": [] }));
-        let (args, _) = status_line_launch(7741, None, None, &relay, more);
+        let (args, _) = status_line_launch(socket, None, None, &relay, more);
         assert_eq!(
             args[1],
             r#"{"hooks":{"Stop":[]},"statusLine":{"type":"command","command":"'node' '/r.js'"}}"#
@@ -624,9 +634,9 @@ mod tests {
         assert_eq!(
             Value::Object(question_hooks(
                 &["/x/gasho-terminal-host".into(), "question-hook".into()],
-                7741
+                Path::new("/state/hooks-7741.sock")
             )),
-            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'question-hook' 'http://127.0.0.1:7741/hooks'", "timeout": 3600 }] }] })
+            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'question-hook' '/state/hooks-7741.sock'", "timeout": 3600 }] }] })
         );
         let hooks = guard_hooks(&["/x/gasho-terminal-host".into(), "worktree-guard-hook".into()]);
         assert_eq!(
@@ -672,6 +682,25 @@ mod tests {
         for other in [codex_instructions(plugin, NONE), antigravity_instructions(plugin, NONE)] {
             assert!(other.contains(wait));
             assert!(other.contains("承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する"));
+        }
+    }
+
+    // A bare "#123" becomes a link to the session's own repository in Gasho's screens, so every agent is told, once and in
+    // the same words, to write the others' as `owner/repo#番号` (4rtofl/Gasho.Epic#1775).
+    #[test]
+    fn every_agent_is_told_once_how_to_write_the_issues_and_prs_of_other_repositories() {
+        let rule = "返答で Issue・PR の番号を書くとき、セッションのリポジトリ以外のものは `owner/repo#番号` で書く";
+        let plugin = Some(Path::new("/pkg/claude-plugin"));
+        for tools in [NONE, BOTH] {
+            for (agent, told) in [
+                ("Claude Code", system_prompt(tools)),
+                ("Codex", codex_instructions(plugin, tools)),
+                ("Antigravity", antigravity_instructions(plugin, tools)),
+                ("Qwen Code", qwen_instructions(plugin, tools)),
+            ] {
+                assert_eq!(told.matches(rule).count(), 1, "{agent}: {told}");
+                assert_eq!(told.matches("owner/repo#").count(), 1, "{agent}: {told}");
+            }
         }
     }
 

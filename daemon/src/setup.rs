@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::config::{NoNewUrl, NotFollowed};
 use crate::install::{Layout, SERVICE_SCRIPT, TS_SERVICE_SCRIPT, cli_in, copy_argv, managed_argv, ts_package_in};
 use crate::util::{Run, home_dir};
 
@@ -75,14 +76,10 @@ async fn probe(cmd: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-/// Whether something listens on 127.0.0.1:`port` (the daemon's hook server, so the daemon is running).
-async fn listening(port: u16) -> bool {
+/// Whether something listens on `socket` (the daemon's hook server, so the daemon is running).
+async fn listening(socket: &Path) -> bool {
     matches!(
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            tokio::net::TcpStream::connect(("127.0.0.1", port))
-        )
-        .await,
+        tokio::time::timeout(Duration::from_secs(2), tokio::net::UnixStream::connect(socket)).await,
         Ok(Ok(_))
     )
 }
@@ -97,10 +94,56 @@ fn server_status(server: &str) -> Option<u16> {
     agent.get(server).call().ok().map(|r| r.status().as_u16())
 }
 
+/// The URL that `server` names as the Gasho server and gasho-daemon does not go to by itself (config::may_follow): this
+/// machine is to be registered again. None while `server` opens the WebSocket, and when GASHO_HUB_URL names the
+/// connection.
+async fn elsewhere_check(server: &str, daemon: &str) -> Option<Check> {
+    if std::env::var_os("GASHO_HUB_URL").is_some() {
+        return None;
+    }
+    let asked = server.to_string();
+    let found = tokio::task::spawn_blocking(move || crate::config::discover_hub(&asked)).await;
+    let Ok(Err(NoNewUrl::NotFollowed { to, why })) = found else {
+        return None;
+    };
+    if crate::hub_client::opens(server).await {
+        return None;
+    }
+    let why = match why {
+        NotFollowed::Invalid => "URL が正しくない",
+        NotFollowed::UserName => "ユーザー名の入った URL",
+        NotFollowed::OtherHost => "別のホスト",
+        NotFollowed::Http => "https から http への変更",
+    };
+    Some(check(
+        Level::Fail,
+        "Gasho サーバー",
+        format!("{server} は、Gasho サーバーの URL として {to} を案内していますが、自動では移りません（{why}）"),
+        Some(format!(
+            "Gasho サーバーの URL を確かめて、登録し直してください: {daemon} register --server <URL> --code <コード>"
+        )),
+    ))
+}
+
+/// The registration's http URL, which `register` and the log tell of too (config::http_notice).
+fn http_check(server: &str) -> Option<Check> {
+    crate::config::http_notice(server)?;
+    Some(check(
+        Level::Warn,
+        "http の登録",
+        format!("{server} との通信は暗号化されません"),
+        Some("信頼できるネットワークの中だけで使ってください。持ち出すマシンは、Tailscale のアドレスか https の URL で登録し直してください".into()),
+    ))
+}
+
 pub struct DoctorInput<'a> {
     pub claude_bin: &'a str,
     pub gh_bin: &'a str,
     pub hook_port: u16,
+    /// The socket the hooks arrive on (hook_socket_of).
+    pub hook_socket: &'a Path,
+    /// What gasho-daemon says of itself on its control socket (daemon.status), when it runs.
+    pub status: Option<&'a serde_json::Value>,
     pub settings_file: &'a Path,
     /// The service's file (service_file), for the Node.js it runs.
     pub service_file: Option<&'a Path>,
@@ -142,7 +185,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
             "登録",
             format!("{} がありません", file.display()),
             Some(format!(
-                "Gasho サーバーで登録コードを出し、{daemon} register --server http://<Gasho サーバー>:7740 --code <コード>"
+                "Gasho サーバーで登録コードを出し、{daemon} register --server http://<Gasho サーバー>:7742 --code <コード>"
             )),
         )),
         Ok(creds) => {
@@ -157,12 +200,13 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
                 format!("「{name}」として {} に登録済み", creds.server),
                 None,
             ));
+            checks.extend(http_check(&creds.server));
             let server = creds.server.clone();
-            let status = tokio::task::spawn_blocking(move || server_status(&server))
-                .await
-                .ok()
-                .flatten();
-            checks.push(match status {
+            let (status, elsewhere) = tokio::join!(
+                tokio::task::spawn_blocking(move || server_status(&server)),
+                elsewhere_check(&creds.server, daemon)
+            );
+            checks.push(elsewhere.unwrap_or_else(|| match status.ok().flatten() {
                 None => check(
                     Level::Fail,
                     "Gasho サーバー",
@@ -176,7 +220,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
                     Some("Gasho サーバーの GASHO_ALLOW_NETS に、このマシンのネットワークを入れてください".into()),
                 ),
                 Some(_) => check(Level::Ok, "Gasho サーバー", "つながります", None),
-            });
+            }));
         }
     }
 
@@ -252,12 +296,36 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     let settings = std::fs::read_to_string(o.settings_file).unwrap_or_default();
     checks.push(hooks_check(&settings, o.settings_file, o.hook_port, o.hooks_program));
 
-    checks.push(if listening(o.hook_port).await {
+    let answers = listening(o.hook_socket).await;
+    checks.extend(daemon_checks(daemon, o.hook_port, o.hook_socket, answers, o.status));
+    checks.push(chrome_host_check(&native_host_dirs(&home_dir())));
+    let service = o.service_file.and_then(|f| std::fs::read_to_string(f).ok());
+    if let Some(c) = service.and_then(|t| service_node_check(&t, daemon, &|n| stable_node(n, &realpath))) {
+        checks.push(c);
+    }
+    checks
+}
+
+/// Whether gasho-daemon runs and the hooks reach it: `answers`, its hook socket takes connections; `status`, what it
+/// says of itself on its control socket (daemon.status, with where it could not listen for the hooks).
+fn daemon_checks(
+    daemon: &str,
+    port: u16,
+    socket: &Path,
+    answers: bool,
+    status: Option<&serde_json::Value>,
+) -> Vec<Check> {
+    let said = |k: &str| status.and_then(|s| s[k].as_str());
+    let socket = socket.display();
+    let mut checks = vec![if answers {
+        check(Level::Ok, "daemon", format!("動いています（{socket}）"), None)
+    } else if status.is_some() {
+        let why = said("hookSocketError").map_or(String::new(), |e| format!(": {e}"));
         check(
-            Level::Ok,
+            Level::Warn,
             "daemon",
-            format!("動いています（127.0.0.1:{}）", o.hook_port),
-            None,
+            format!("動いていますが、hook を受けられません（{socket}{why}）"),
+            Some("通知と、Gasho からの権限の確認や質問への回答が使えません。gasho-daemon のログを見て、起動し直してください".into()),
         )
     } else {
         check(
@@ -268,11 +336,14 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
                 "{daemon} run で動かすか、常駐させてください（{daemon} service install）"
             )),
         )
-    });
-    checks.push(chrome_host_check(&native_host_dirs(&home_dir())));
-    let service = o.service_file.and_then(|f| std::fs::read_to_string(f).ok());
-    if let Some(c) = service.and_then(|t| service_node_check(&t, daemon, &|n| stable_node(n, &realpath))) {
-        checks.push(c);
+    }];
+    if let Some(e) = said("hookPortError") {
+        checks.push(check(
+            Level::Warn,
+            "hooks の番号",
+            format!("127.0.0.1:{port} が使えません（{e}）"),
+            Some("前の版の gasho-daemon で始めたセッションの、質問と状態行だけが届きません（休止して再開すると届きます）。ほかの hook は届きます".into()),
+        ));
     }
     checks
 }
@@ -308,9 +379,9 @@ pub fn modes_check(state_dir: &Path) -> Check {
     )
 }
 
-/// Whether Claude Code's settings (the text of `file`) send its hooks to the hook server on `port`, in the form that
-/// reaches it from a session with Claude Code's sandbox on, and by a program that is there: `program`, the one `hooks
-/// install` would write now. One that is gone (a build removed, a clone moved) fails every hook, unseen.
+/// Whether Claude Code's settings (the text of `file`) send its hooks to the gasho-daemon of `port`, in the form that
+/// reaches it (its socket), and by a program that is there: `program`, the one `hooks install` would write now. One
+/// that is gone (a build removed, a clone moved) fails every hook, unseen.
 pub fn hooks_check(settings: &str, file: &Path, port: u16, program: &Path) -> Check {
     use crate::hooks::{HookForm, installed_hook_events, relay_programs};
     let relayed = installed_hook_events(settings, port, HookForm::Command);
@@ -340,7 +411,7 @@ pub fn hooks_check(settings: &str, file: &Path, port: u16, program: &Path) -> Ch
             Level::Warn,
             "hooks",
             "古い形（HTTP）です",
-            Some("Claude Code のサンドボックスが有効なセッションからは届きません。hooks install をもう一度実行してください".into()),
+            Some("この形の hook は、gasho-daemon に届きません。hooks install をもう一度実行してください".into()),
         )
     } else if relayed.is_empty() {
         check(

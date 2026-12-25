@@ -637,6 +637,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gasho-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "gasho-protocol",
+ "gasho-wasm-host",
+ "indexmap",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "gasho-protocol"
 version = "0.1.0"
 dependencies = [

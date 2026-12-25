@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: MPL-2.0
 
 [workspace]
-members = ["daemon", "protocol", "protogen", "terminal-host", "wasm-host"]
-# The tests' component, built for wasm32-wasip3 apart (wasm-host/probe/README.md).
-exclude = ["wasm-host/probe"]
+members = ["daemon", "plugin-host", "protocol", "protogen", "terminal-host", "wasm-host"]
+# The tests' components, built for wasm32-wasip3 apart (wasm-host/README.md, plugin-host/README.md).
+exclude = ["plugin-host/probe", "wasm-host/probe"]
 resolver = "3"
 
 # The binaries go into the npm package, and gasho-terminal-host runs once per session: small over fast.

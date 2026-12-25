@@ -141,13 +141,18 @@ jobs:
           path: native
           merge-multiple: true
       - run: node scripts/release.ts apply
-      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
-      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+      # The tests' components of the plugins of plugin API 2, for wasm32-wasip3, as CI builds them (ci.yml): a daemon
+      # part (wasm-host/probe, GASHO_WASM_PROBE, and GASHO_WASM_PROBE_2_0 for plugin API 2.0) and a hub part (plugin-host/probe, GASHO_HUB_PROBE). The tests of
+      # wasm_plugins.rs and of gasho-plugin-host run them, and fail without them in CI.
       - if: needs.plan.outputs.release == 'true'
-        name: the tests' component
+        name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_WASM_PROBE_2_0=$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       - if: needs.plan.outputs.release == 'true'
         run: cargo test --workspace --locked
       # The tarballs and manifest.json in dist/release, checked as install.sh and an update read them.

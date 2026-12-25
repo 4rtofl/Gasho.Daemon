@@ -157,6 +157,17 @@ impl.Bind(ref.component("wasm_host_crate")) {
     packages = ["gasho_wasm_host"]
 }
 
+ael.Component("plugin_host") {
+    title = "gasho-plugin-host"
+    statement = "gasho-hub が子のプロセスとして起動し、fd 3 の Unix socket で話して、plugin API 2 のプラグインの hub part（WebAssembly の component、world gasho:plugin/hub-plugin）を動かすバイナリ（4rtofl/Gasho.Epic#1176）。"
+    description = "囲いと上限は wasm_host（gasho-wasm-host）を使い、gasho-hub と話すメッセージは protocol の HubToPluginHost・PluginHostToHub。配るのは Gasho.Hub のリリース（docs/plugin-host.md）。plugin-host/probe は試験に使う hub part で、ワークスペースの外で wasm32-wasip3 向けにビルドする。"
+    satisfies = [ref.requirement("host_plugins_and_automations")]
+}
+
+impl.Bind(ref.component("plugin_host")) {
+    owns = [impl.glob("plugin-host/**")]
+}
+
 ael.Component("protogen") {
     title = "protocol の型を作る道具"
     statement = "protocol の JSON Schema から Rust の型を作る道具で、protocol/generate.sh だけが動かす。"

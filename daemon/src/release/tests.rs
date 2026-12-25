@@ -88,6 +88,13 @@ fn a_manifest_is_read_with_the_tarball_of_each_machine_and_one_that_is_not_belie
 
 #[test]
 fn a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256",
+    ) {
+        return;
+    }
     let s = Server::start();
     let r = release("1.2.3", Contents::default());
     let m = s.release(&r);
