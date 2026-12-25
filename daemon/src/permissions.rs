@@ -236,6 +236,7 @@ pub const OPEN_QUESTION: &str = "question:";
 pub fn open_question_request(q: &Question) -> Option<PermissionRequestInfo> {
     let questions = asked_questions(&q.input)?;
     Some(PermissionRequestInfo {
+        browser: None,
         id: format!("{OPEN_QUESTION}{}", q.tool_use_id),
         tool_name: "AskUserQuestion".into(),
         input: clip(&js::stringify_pretty(&Value::Object(q.input.clone())), MAX_INPUT),
@@ -510,6 +511,7 @@ pub fn dialog_call<'a>(calls: Option<&'a [OpenCall]>, d: Option<&DialogText>) ->
 pub fn open_permission_request(c: &OpenCall) -> PermissionRequestInfo {
     let input = Value::Object(c.input.clone());
     PermissionRequestInfo {
+        browser: None,
         id: format!("{OPEN_DIALOG}{}", c.tool_use_id),
         tool_name: c.name.clone(),
         input: clip(&js::stringify_pretty(&input), MAX_INPUT),
@@ -609,6 +611,7 @@ impl PermissionRequests {
             (None, None) => input_summary(Some(&raw), 200),
         };
         let info = PermissionRequestInfo {
+            browser: None,
             id: id.clone(),
             tool_name: tool_name.into(),
             input: clip(&js::stringify_pretty(&raw), MAX_INPUT),

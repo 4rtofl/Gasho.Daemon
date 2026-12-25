@@ -16,7 +16,7 @@ use std::time::Duration;
 use gasho_protocol::{
     BrowserInput, BrowserInputAction, BrowserInstall, BrowserMarkRect, BrowserPageErrorKind as Kind, BrowserRect,
     BrowserRefusalReason as Reason, BrowserSelectList, BrowserStatus, DaemonToHub, DaemonToHubMime, HubToDaemon,
-    HubToDaemonAction, Int,
+    HubToDaemonAction, Int, PermissionDecision, SessionBrowser,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -25,12 +25,18 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::cdp::Event;
+use super::input::Step;
+use super::leave::Leave;
 use super::page::{Page, TELL, WORLD, rect};
 use super::process::{self, Chromium};
 use super::tab::{self, List, Tab};
 use super::view::{Frame, Size, View, jpeg_size};
 use super::{Ctx, address, chromium};
 use crate::log;
+
+pub mod agent;
+
+use agent::{Agent, AnswerReply, Ask};
 
 /// How long changes of the state are gathered.
 const STATE_GATHER: Duration = Duration::from_millis(50);
@@ -74,6 +80,17 @@ pub enum Msg {
     Done(u64, Done),
     Progress(u64),
     Installed(Result<(), String>),
+    /// A step of the agent's tools.
+    Agent(Ask),
+    /// The person's answer to a question about a site.
+    Answer {
+        id: String,
+        decision: PermissionDecision,
+        message: Option<String>,
+        reply: AnswerReply,
+    },
+    /// The agent's turn is over.
+    TurnOver,
 }
 
 pub enum Done {
@@ -122,7 +139,16 @@ struct Running {
     /// The targets that are no tab: the page it was started with, which keeps it running without a tab, and those that
     /// were closed.
     others: HashSet<String>,
+    /// It holds every document (Run::hold_documents).
+    holds: bool,
     _hold: OwnedMutexGuard<()>,
+}
+
+/// A target whose tab is not known yet.
+struct Unclaimed {
+    session: String,
+    /// The document that it is held at (Fetch.requestPaused).
+    paused: Option<Value>,
 }
 
 enum Status {
@@ -153,14 +179,20 @@ pub struct Run {
     tabs: Vec<Tab>,
     tab_ids: u64,
     last_tab: Option<String>,
-    /// Targets that came before the answer to who asked for them, with their sessions.
-    unclaimed: HashMap<String, String>,
+    /// Targets that came before the answer to who asked for them.
+    unclaimed: HashMap<String, Unclaimed>,
     views: IndexMap<String, View>,
     frames: u64,
     lists: u64,
     state_due: Option<Instant>,
     frames_due: Option<Instant>,
     unused_since: Option<Instant>,
+    agent: Option<Agent>,
+    /// The tab that the agent was in last.
+    last_led: Option<String>,
+    /// Where the agent last pressed something, and when: it outlives the agent.
+    pressed: Option<(String, Instant)>,
+    leave: Leave,
 }
 
 impl Run {
@@ -193,6 +225,10 @@ impl Run {
             state_due: None,
             frames_due: None,
             unused_since: None,
+            agent: None,
+            last_led: None,
+            pressed: None,
+            leave: Leave::default(),
         }
     }
 
@@ -200,7 +236,8 @@ impl Run {
         loop {
             let idle = self.unused_since.filter(|_| self.running.is_some()).map(|t| t + IDLE);
             let recasts = self.tabs.iter().filter_map(|t| t.target.as_ref()?.recast);
-            let due = [self.state_due, self.frames_due, idle].into_iter().flatten();
+            let lapse = self.agent_due();
+            let due = [self.state_due, self.frames_due, idle, lapse].into_iter().flatten();
             let due = due.chain(recasts).min();
             tokio::select! {
                 m = self.rx.recv() => match m {
@@ -220,6 +257,10 @@ impl Run {
             }
             let now = Instant::now();
             let is_due = |t: Option<Instant>| t.is_some_and(|t| t <= now);
+            // Not of one that a message just now took the place of.
+            if is_due(lapse) && is_due(self.agent_due()) {
+                self.agent_lapses();
+            }
             if is_due(self.state_due) {
                 self.send_states();
             }
@@ -258,8 +299,17 @@ impl Run {
         match m {
             Msg::Open { view, size, url } => self.open(view, size, url),
             Msg::Hub(m) => self.on_hub(*m),
+            Msg::Agent(ask) => self.on_ask(ask),
+            Msg::Answer {
+                id,
+                decision,
+                message,
+                reply,
+            } => self.on_answer(&id, decision, message, reply),
+            Msg::TurnOver => self.turn_over(),
             Msg::Unwatched => {
                 self.views.clear();
+                self.hold_loses(None);
                 self.close_lists(|_, _| true);
                 self.tend_all();
             }
@@ -392,6 +442,9 @@ impl Run {
                 self.running = Some(s.running);
                 self.events = Some(s.events);
                 self.status = Status::Ready;
+                if self.agent.is_some() {
+                    self.hold_documents();
+                }
                 self.tend_all();
             }
             // Said before the download, which would be of no use.
@@ -443,9 +496,9 @@ impl Run {
     // --- The state ---
 
     /// Whether it is being used, so that it is let go neither after a while nor for the room of another: an app shows
-    /// it. (An agent that operates it without a view is to count here: 4rtofl/Gasho.Daemon#430.)
+    /// it, or an agent operates it, with or without a view.
     fn in_use(&self) -> bool {
-        self.views.values().any(|v| v.shown)
+        self.agent.is_some() || self.views.values().any(|v| v.shown)
     }
 
     /// Tells the others of gasho-daemon what they see of it (Ctx::slots).
@@ -457,9 +510,13 @@ impl Run {
             self.unused_since.get_or_insert_with(Instant::now);
         }
         let live = matches!(self.status, Status::Ready | Status::Starting);
-        let told = matches!(self.status, Status::Ready).then_some(self.tabs.len());
+        let info = matches!(self.status, Status::Ready).then(|| SessionBrowser {
+            agent: self.agent_state().map(|a| a.state),
+            tabs: Int(i64::try_from(self.tabs.len()).unwrap_or(i64::MAX)),
+        });
         let group = self.running.as_ref().map(|r| r.chromium.group());
-        self.ctx.publish(self.key, live, in_use, told, group);
+        self.ctx
+            .publish(self.key, live, in_use, group, info, self.leave.questions());
     }
 
     /// The state is sent soon, with what else changes meanwhile.
@@ -486,10 +543,11 @@ impl Run {
                 )
             }
         };
+        let agent = self.agent_state();
         for (id, v) in &mut self.views {
             v.told_tab = v.tab.clone();
             (self.ctx.send)(DaemonToHub::BrowserState {
-                agent: None,
+                agent: agent.clone(),
                 error: error.clone(),
                 install: install.clone(),
                 status,
@@ -532,7 +590,10 @@ impl Run {
             }
             id
         } else {
-            let last = self.last_tab.clone().filter(|l| self.tab(l).is_some());
+            // The one that the agent operates, else the one that was looked at last.
+            let led = self.agent.as_ref().map(|a| a.tab.clone());
+            let last = led.or_else(|| self.last_tab.clone());
+            let last = last.filter(|l| self.tab(l).is_some());
             last.unwrap_or_else(|| self.tabs[0].id.clone())
         };
         self.send(DaemonToHub::BrowserOpened {
@@ -543,6 +604,7 @@ impl Run {
         self.views.insert(view.clone(), View::new(size));
         self.look(&view, &tab);
         self.send_states();
+        self.recall_cursor(&view);
         self.deliver(&view);
     }
 
@@ -734,8 +796,7 @@ impl Run {
         });
     }
 
-    /// Closes the open lists that `which` (of the tab's ID and the list) takes, in the page and in the app. (An agent
-    /// that begins to operate a tab closes its list: 4rtofl/Gasho.Daemon#430.)
+    /// Closes the open lists that `which` (of the tab's ID and the list) takes, in the page and in the app.
     fn close_lists(&mut self, which: impl Fn(&str, &List) -> bool) {
         for t in &mut self.tabs {
             let id = &t.id;
@@ -809,6 +870,7 @@ impl Run {
             return;
         };
         self.close_lists(|t, _| t == id);
+        self.agent_loses(id);
         self.tabs.remove(at);
         let next = self.tabs.get(at).or(self.tabs.last()).map(|t| t.id.clone());
         if self.last_tab.as_deref() == Some(id) {
@@ -829,6 +891,17 @@ impl Run {
             }
         }
         self.changed();
+    }
+
+    fn close_tab(&mut self, id: &str) {
+        let target = self.tab(id).and_then(|t| match &t.target {
+            Some(target) => Some(target.id.clone()),
+            None => t.made.clone(),
+        });
+        if let Some(target) = target {
+            self.close_target(target);
+        }
+        self.drop_tab(id);
     }
 
     /// Tells the tab to go to `url` (address::to_open's), now or once it has a target.
@@ -866,10 +939,11 @@ impl Run {
         }
     }
 
-    /// Gives the tab a target once somebody looks at it or it is to go somewhere, and has its pictures taken while
-    /// somebody looks.
+    /// Gives the tab a target once somebody looks at it or operates it, or it is to go somewhere, and has its pictures
+    /// taken while somebody looks.
     fn tend(&mut self, id: &str) {
         let watched = self.views.values().any(|v| v.shown && v.tab.as_deref() == Some(id));
+        let led = self.agent.as_ref().is_some_and(|a| a.tab == id);
         let Some(cdp) = self.running.as_ref().map(|r| r.chromium.cdp.clone()) else {
             return;
         };
@@ -878,7 +952,7 @@ impl Run {
         if t.target.is_some() {
             return t.cast(watched);
         }
-        if t.creating || !(watched || t.going.is_some()) {
+        if t.creating || !(watched || led || t.going.is_some()) {
             return;
         }
         t.creating = true;
@@ -923,6 +997,7 @@ impl Run {
     /// A page opened a window: it becomes a tab beside the page's.
     fn on_window(&mut self, opener: Option<&str>, target: String, session: String) {
         let from = opener.and_then(|o| self.tabs.iter().find(|t| t.target.as_ref().is_some_and(|t| t.id == o)));
+        let from = from.or_else(|| self.agents_window());
         let from = from.map(|t| (t.id.clone(), t.size, t.touched.clone()));
         if self.tabs.len() >= TABS {
             self.close_target(target);
@@ -941,6 +1016,9 @@ impl Run {
         let id = self.add_tab(size, from.as_ref().map(|f| f.0.as_str()));
         if let Some(t) = self.tab_mut(&id) {
             t.loading = true;
+        }
+        if let Some((opener, ..)) = &from {
+            self.agent_opens(opener, &id);
         }
         self.take_target(&id, target, session);
         // Who pressed the link looks at where it leads.
@@ -963,7 +1041,7 @@ impl Run {
                         self.close_target(target);
                     }
                     Ok(target) => match self.unclaimed.remove(&target) {
-                        Some(session) => self.take_target(&tab, target, session),
+                        Some(u) => self.take_target(&tab, target, u.session),
                         None => {
                             if let Some(t) = self.tab_mut(&tab) {
                                 t.made = Some(target);
@@ -980,8 +1058,11 @@ impl Run {
                 }
                 // Whatever no tab asked for, a page opened.
                 if !self.tabs.iter().any(|t| t.creating && t.made.is_none()) {
-                    for (target, session) in std::mem::take(&mut self.unclaimed) {
-                        self.on_window(None, target, session);
+                    for (target, u) in std::mem::take(&mut self.unclaimed) {
+                        self.on_window(None, target, u.session);
+                        if let Some(p) = u.paused {
+                            self.on_document(&p);
+                        }
                     }
                 }
                 self.changed();
@@ -1053,7 +1134,7 @@ impl Run {
                 }
                 let opener = p["targetInfo"]["openerId"].as_str();
                 if opener.is_none() && self.tabs.iter().any(|t| t.creating && t.made.is_none()) {
-                    self.unclaimed.insert(target, session);
+                    self.unclaimed.insert(target, Unclaimed { session, paused: None });
                 } else {
                     self.on_window(opener, target, session);
                 }
@@ -1065,6 +1146,7 @@ impl Run {
                     self.drop_tab(&id);
                 }
             }
+            "Fetch.requestPaused" if e.session.is_none() => self.on_document(p),
             method => {
                 let Some(session) = e.session.as_deref() else { return };
                 if method == "Page.javascriptDialogOpening" {
@@ -1126,6 +1208,8 @@ impl Run {
             "Page.frameStoppedLoading" if main(&p["frameId"]) => t.loading = false,
             "Page.frameNavigated" if main(&p["frame"]["id"]) => {
                 t.arrived(&p["frame"]);
+                let sites = t.sites();
+                self.leave.moved(id, &sites);
                 self.read_history(id);
                 self.tend(id);
             }
@@ -1137,7 +1221,9 @@ impl Run {
                 }
                 self.read_history(id);
             }
+            "Network.requestWillBeSent" | "Network.loadingFinished" => return t.on_flight(method, p),
             "Network.loadingFailed" => {
+                t.on_flight(method, p);
                 if p["type"] == "Document"
                     && let (Some(loader), Some(why)) = (p["requestId"].as_str(), p["errorText"].as_str())
                 {
@@ -1145,9 +1231,12 @@ impl Run {
                 }
                 return;
             }
-            "Fetch.requestPaused" => {
-                let refused = json!({ "requestId": p["requestId"], "errorReason": "BlockedByClient" });
-                t.tell("Fetch.failRequest", refused);
+            "Fetch.requestPaused" => return self.on_paused(id, p, false),
+            // Before the window's target, which does not always say whose it is.
+            "Page.frameRequestedNavigation" => {
+                if matches!(p["disposition"].as_str(), Some("newTab" | "newWindow")) {
+                    self.asks_window(id);
+                }
                 return;
             }
             "Inspector.targetCrashed" => {
@@ -1160,7 +1249,10 @@ impl Run {
             }
             "Runtime.executionContextCreated" => {
                 let c = &p["context"];
-                if c["name"] != WORLD || !main(&c["auxData"]["frameId"]) {
+                let is_main = main(&c["auxData"]["frameId"]);
+                t.on_world(c);
+                let Some(target) = &mut t.target else { return };
+                if c["name"] != WORLD || !is_main {
                     return;
                 }
                 target.world = c["id"].as_i64();
@@ -1172,12 +1264,16 @@ impl Run {
             }
             "Runtime.executionContextsCleared" => {
                 target.world = None;
+                t.world_ends(None);
                 return self.close_lists(|t, _| t == id);
             }
             "Runtime.executionContextDestroyed" => {
                 let gone = p["executionContextId"].as_i64();
                 if target.world == gone {
                     target.world = None;
+                }
+                if gone.is_some() {
+                    t.world_ends(gone);
                 }
                 return self.close_lists(|t, l| t == id && Some(l.page.world) == gone);
             }
@@ -1202,7 +1298,8 @@ impl Run {
             "Page.javascriptDialogOpening" => {
                 let said = p["message"].as_str().filter(|m| !m.is_empty());
                 if let Some(said) = said {
-                    t.log(gasho_protocol::BrowserConsoleEntryLevel::Info, said, None);
+                    let of = p["url"].as_str().and_then(address::site);
+                    t.log_of(of, gasho_protocol::BrowserConsoleEntryLevel::Info, said, None);
                 }
                 return;
             }
@@ -1237,6 +1334,12 @@ impl Run {
         if !self.views.contains_key(&view) {
             return;
         }
+        if self.kept_from(&view, &m) {
+            return;
+        }
+        if let H::BrowserInput { tab, .. } | H::BrowserNavigate { tab, .. } | H::BrowserHistory { tab, .. } = &m {
+            self.person_drives(tab);
+        }
         // Asked for while it rests: it starts again.
         let passive = matches!(
             m,
@@ -1249,6 +1352,7 @@ impl Run {
             H::BrowserClose { .. } => {
                 if let Some(tab) = self.views.shift_remove(&view).and_then(|v| v.tab) {
                     self.close_lists(|_, l| l.view == view);
+                    self.hold_loses(Some(&view));
                     self.tend(&tab);
                 }
             }
@@ -1310,14 +1414,7 @@ impl Run {
                 self.look(&view, &id);
             }
             H::BrowserTabClose { tab, .. } => {
-                let target = self.tab(&tab).and_then(|t| match &t.target {
-                    Some(target) => Some(target.id.clone()),
-                    None => t.made.clone(),
-                });
-                if let Some(target) = target {
-                    self.close_target(target);
-                }
-                self.drop_tab(&tab);
+                self.close_tab(&tab);
             }
             H::BrowserTabSelect { tab, .. } => {
                 if self.tab(&tab).is_none() {
@@ -1345,12 +1442,20 @@ impl Run {
                         ..
                     } | BrowserInput::Key { .. }
                 );
+                let idle = match &input {
+                    BrowserInput::Mouse { action, .. } => *action != down,
+                    BrowserInput::Unrecognized => true,
+                    _ => false,
+                };
                 if let Some(t) = self.tab_mut(&tab) {
+                    if !idle {
+                        t.used = Some(Instant::now());
+                    }
                     if pressed {
                         t.touched = Some((view, Instant::now()));
                     }
                     if let Some(target) = &t.target {
-                        let _ = target.input.send(input);
+                        let _ = target.input.send(Step::Input(input));
                     }
                 }
             }
@@ -1435,7 +1540,7 @@ impl Run {
                 }
             }
             H::BrowserInstall { .. } => self.install(),
-            // No agent operates it yet (4rtofl/Gasho.Daemon#430).
+            H::BrowserControl { to, .. } => self.control(view, to),
             _ => {}
         }
     }
@@ -1458,6 +1563,10 @@ impl Run {
             }
             HubToDaemonAction::Stop => {
                 t.tell("Page.stopLoading", json!({}));
+                if let Some(p) = t.paused.take() {
+                    self.leave.withdraw(&p.question);
+                }
+                let Some(t) = self.tab_mut(tab) else { return };
                 if !t.ready() {
                     (t.going, t.loading) = (None, false);
                 }
@@ -1520,6 +1629,7 @@ async fn launch(ctx: &Arc<Ctx>, folder: &Path, hold: OwnedMutexGuard<()>) -> Res
     let running = Running {
         chromium,
         others: HashSet::new(),
+        holds: false,
         _hold: hold,
     };
     let cdp = running.chromium.cdp.clone();

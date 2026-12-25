@@ -29,6 +29,76 @@ pub fn is_web(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+/// What a page never opens, though something in it asks: failed as it is asked for. Chromium itself refuses a page's
+/// links and redirects to these; this holds whatever way they are asked for.
+pub const BLOCKED: &[&str] = &[
+    "file:",
+    "chrome:",
+    "chrome-untrusted:",
+    "chrome-extension:",
+    "devtools:",
+    "ftp:",
+];
+
+pub fn is_blocked(url: &str) -> bool {
+    BLOCKED
+        .iter()
+        .any(|b| url.get(..b.len()).is_some_and(|s| s.eq_ignore_ascii_case(b)))
+}
+
+/// The site of an address: its scheme, host and port, and nothing else ("https://docs.example.com"). What the person
+/// allows is told apart by it, so it is taken from the address as it is read, never from how its text begins.
+pub fn site(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    let web = matches!(u.scheme(), "http" | "https") && u.has_host();
+    web.then(|| u.origin().ascii_serialization())
+}
+
+/// Whether a site is this working server itself, by the names that nobody else can have.
+pub fn is_local(site: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let Ok(u) = url::Url::parse(site) else { return false };
+    match u.host() {
+        Some(url::Host::Domain(d)) => d == "localhost",
+        Some(url::Host::Ipv4(a)) => a == Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(a)) => a == Ipv6Addr::LOCALHOST,
+        None => false,
+    }
+}
+
+/// The text, each address in it that is not of a site that is `open` as `for_record` has it.
+pub fn hush(text: &str, open: impl Fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let scheme = rest[..at].rfind(|c: char| !c.is_ascii_alphanumeric());
+        let from = scheme.map_or(0, |i| i + rest[i..].chars().next().map_or(1, char::len_utf8));
+        let ends = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '`');
+        let to = rest[at..].find(ends).map_or(rest.len(), |i| at + i);
+        let url = &rest[from..to];
+        out.push_str(&rest[..from]);
+        if site(url).is_some_and(|s| open(&s)) {
+            out.push_str(url);
+        } else {
+            out.push_str(&for_record(url));
+        }
+        rest = &rest[to..];
+    }
+    out + rest
+}
+
+/// An address as it may be kept in a record: without what follows `?` and `#`, and without a user's name and password.
+pub fn for_record(url: &str) -> String {
+    let Ok(mut u) = url::Url::parse(url) else {
+        return String::new();
+    };
+    u.set_query(None);
+    u.set_fragment(None);
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.into()
+}
+
 /// `url` as the apps are told it: a page may give itself an address of 2 MB. "…" at its end: there was more.
 pub fn told(url: &str) -> String {
     let mut bytes = 0;

@@ -9,14 +9,16 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 
 use gasho_protocol::{
-    BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind, BrowserPort,
-    BrowserSelectList, BrowserStatus as Status, BrowserTab,
+    BrowserAgent, BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind,
+    BrowserPort, BrowserSelectList, BrowserStatus as Status, BrowserTab, Int,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
 use crate::util::write_program;
+
+mod agent;
 
 /// How long anything may take on a busy machine.
 const WAIT: Duration = Duration::from_secs(60);
@@ -63,7 +65,7 @@ fn site(pages: &[(&str, &str)]) -> Site {
 }
 
 /// The Chromium of this machine; None, outside CI, when there is none.
-fn program() -> Option<PathBuf> {
+pub fn program() -> Option<PathBuf> {
     let found = chromium::find(Path::new("/nonexistent"));
     if found.is_none() {
         assert!(std::env::var_os("CI").is_none(), "CI has no Chromium to test with");
@@ -88,6 +90,7 @@ struct State {
     tabs: Vec<BrowserTab>,
     tab: Option<String>,
     error: Option<String>,
+    agent: Option<BrowserAgent>,
 }
 
 impl State {
@@ -99,7 +102,7 @@ impl State {
 
 /// The browsers, and an app that opens views on them. It acknowledges each picture unless told not to.
 struct Rig {
-    browsers: Browsers,
+    browsers: Arc<Browsers>,
     got: UnboundedReceiver<DaemonToHub>,
     acks: bool,
     /// The last state of each view.
@@ -148,7 +151,7 @@ impl Rig {
             Arc::new(|| {}),
         );
         Rig {
-            browsers,
+            browsers: Arc::new(browsers),
             got,
             acks: true,
             states: HashMap::new(),
@@ -237,6 +240,7 @@ impl Rig {
                 self.ask(view, "frame.ack", json!({ "seq": seq.0 }));
             }
             DaemonToHub::BrowserState {
+                agent,
                 error,
                 status,
                 tab,
@@ -250,6 +254,7 @@ impl Rig {
                     tabs: tabs.clone(),
                     tab: tab.clone(),
                     error: error.clone(),
+                    agent: agent.clone(),
                 };
                 self.states.insert(view.clone(), state);
             }
@@ -303,10 +308,13 @@ impl Rig {
         self.until(what, |m| picture_of("v", m).filter(|p| f(p))).await
     }
 
-    /// The pictures of the view that come until none has for a while.
+    /// The pictures of the view that come until none has for a while. (One comes at each blink of a caret: never while
+    /// a field has the focus.)
     async fn settle(&mut self) -> Vec<Picture> {
         let mut out = Vec::new();
+        let end = Instant::now() + WAIT;
         while let Ok(Some(m)) = tokio::time::timeout(QUIET, self.got.recv()).await {
+            assert!(Instant::now() < end, "it never settles; the last: {m:?}");
             self.note(&m);
             out.extend(picture_of("v", &m));
         }
@@ -1682,7 +1690,8 @@ async fn the_browser_unused_for_the_longest_makes_room() {
             live,
             in_use,
             used: Instant::now() - Duration::from_millis(ago),
-            tabs: None,
+            info: None,
+            questions: Vec::new(),
             group: None,
         };
         ctx.slots.lock().unwrap().insert(key, slot);

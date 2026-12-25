@@ -31,10 +31,17 @@ fn moves_and_scrolls_in_a_row_become_one_and_nothing_passes_another() {
         mouse("move", 5),
         wheel(1, 7),
     ] {
-        add(&mut q, i);
+        add(&mut q, Step::Input(i));
     }
+    let q: Vec<_> = q
+        .into_iter()
+        .map(|s| match s {
+            Step::Input(i) => i,
+            other => panic!("{other:?}"),
+        })
+        .collect();
     assert_eq!(
-        Vec::from(q),
+        q,
         [
             mouse("move", 2),
             mouse("down", 2),
@@ -61,6 +68,35 @@ fn the_button_that_is_down_is_told_while_it_drags() {
     assert_eq!(one(&mut hand, mouse("up"))["buttons"], 0);
     let left = one(&mut hand, mouse("leave"));
     assert_eq!((&left["x"], &left["button"]), (&json!(-1.0), &json!("none")));
+}
+
+// 4rtofl/Gasho.Daemon#430: an agent takes a tab over while its person drags
+#[test]
+fn buttons_that_are_down_are_let_go_where_the_mouse_is() {
+    let mut hand = Hand::default();
+    assert!(hand.release().is_empty());
+    for (action, button) in [("down", "left"), ("down", "right")] {
+        one(
+            &mut hand,
+            json!({ "type": "mouse", "action": action, "x": 5, "y": 6, "button": button }),
+        );
+    }
+    one(&mut hand, json!({ "type": "mouse", "action": "move", "x": 7, "y": 8 }));
+    let let_go: Vec<_> = hand
+        .release()
+        .into_iter()
+        .map(|(_, v)| {
+            (
+                v["type"].clone(),
+                v["button"].clone(),
+                v["x"].clone(),
+                v["buttons"].clone(),
+            )
+        })
+        .collect();
+    let of = |button: &str, left: u8| (json!("mouseReleased"), json!(button), json!(7.0), json!(left));
+    assert_eq!(let_go, [of("left", 2), of("right", 0)]);
+    assert!(hand.release().is_empty());
 }
 
 #[test]

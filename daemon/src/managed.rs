@@ -156,6 +156,10 @@ pub struct ManagedSession {
     /// (mcp::Tools::table).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tables: bool,
+    /// Started with the browser tools (session.launch's `browser`; 4rtofl/Gasho.Daemon#430): kept when it is woken,
+    /// opened again or forked (mcp::Tools::browser).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub browser: bool,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -208,6 +212,14 @@ impl ManagedSession {
     /// The profile it was started with (see chat::profile_of).
     pub fn profile(&self) -> Option<gasho_protocol::SessionProfile> {
         crate::chat::profile_of(self.profile.as_deref())
+    }
+
+    /// What its start asked for (session_args::Asks).
+    pub fn asks(&self) -> crate::session_args::Asks {
+        crate::session_args::Asks {
+            tables: self.tables,
+            browser: self.browser,
+        }
     }
 
     pub fn is_chat(&self) -> bool {
@@ -264,6 +276,7 @@ impl ManagedSession {
             woken_from: None,
             no_screen: false,
             tables: false,
+            browser: false,
             reaction_id: None,
             rest: Map::new(),
         }

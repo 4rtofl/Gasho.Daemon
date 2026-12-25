@@ -318,3 +318,28 @@ fn the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone() {
     assert_eq!(off["ok"], false);
     assert_eq!(off["errors"][0]["path"], "component");
 }
+
+// 4rtofl/Gasho.Daemon#430, 10: with "browser" alone, and none of them by itself
+#[test]
+fn the_browser_tools_are_served_with_browser_alone() {
+    use crate::browser::tools as browser;
+    let on = Tools {
+        browser: true,
+        ..VISUALS
+    };
+    assert_eq!(on.words(), "visuals,browser");
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    assert!(on.rule().ends_with(browser::RULE_TEXT) && !VISUALS.rule().contains(browser::RULE_TEXT));
+    let served = |tools: Tools| {
+        let a = ask_of(tools, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        let list = a["result"]["tools"].as_array().unwrap().clone();
+        list.iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let has = |tools: Tools| browser::NAMES.iter().all(|n| served(tools).iter().any(|s| s == n));
+    assert!(has(on));
+    assert!(!served(Tools::ALL).iter().any(|n| n.starts_with("browser_")));
+    // Started again: its own, whatever one started now has.
+    assert!(on.again(Tools::ALL).browser && !Tools::ALL.again(on).browser);
+}

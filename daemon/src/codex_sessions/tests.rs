@@ -179,7 +179,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
             screen: None,
         }),
         mcp_tools: Arc::new(Tools::default),
-        screen_keys: None,
+        screen_keys: Some(Arc::new(crate::session_args::FakeKeys)),
         start_server: Arc::new(move |_| {
             let socket = socket.clone();
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
@@ -3375,4 +3375,41 @@ async fn a_chat_has_set_steps_and_its_paragraph_alone() {
     let mut expected = with_gasho_tools(with_chat(json!({ "cwd": "/chat" })), "steps");
     expected["developerInstructions"] = json!(format!("日本語で答える。\n\n{}", crate::steps::RULE_TEXT));
     assert_eq!(t.server.called("thread/start")[0], expected);
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_thread_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
+    let asked = |browser| crate::mcp::Asks { tables: false, browser };
+    for (chat, browser, given) in [(false, true, true), (false, false, false), (true, true, false)] {
+        let t = Setup::new();
+        let launched = t
+            .sessions
+            .launch("/work", None, None, None, None, chat, false, asked(browser), None)
+            .await;
+        assert!(launched.is_ok());
+        let start = t.server.called("thread/start")[0].clone();
+        let words = &start["config"]["mcp_servers.gasho"]["args"][2];
+        assert_eq!(*words == json!("browser"), given, "{start}");
+        assert_eq!(t.sessions.has_browser(THREAD), given);
+        if chat {
+            continue;
+        }
+        t.sessions.input(THREAD, said("最初の発言")).await;
+        finish_turn(&t, "turn-1").await;
+        t.sessions.hibernate_idle(0).await;
+        t.server.drop_clients();
+        let again = t.make();
+        again.load().await;
+        assert_eq!(again.has_browser(THREAD), given);
+        assert_eq!(again.input(THREAD, said("続き")).await.queued, Some(true));
+        until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+        assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
+        assert_eq!(again.has_browser("fork-1"), given);
+        for call in ["thread/resume", "thread/fork"] {
+            let params = t.server.called(call)[0].clone();
+            let words = &params["config"]["mcp_servers.gasho"]["args"][2];
+            assert_eq!(*words == json!("browser"), given, "{call}: {params}");
+        }
+    }
 }

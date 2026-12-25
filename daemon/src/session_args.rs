@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::log;
-pub use crate::mcp::Tools;
+pub use crate::mcp::{Asks, Tools};
 use crate::util::{Run, run};
 
 /// The variables the relay reads besides where to send (hooks::SOCKET_ENV): the hook server's secret, and the user's own
@@ -367,7 +367,7 @@ pub fn reaction_args(plugin_dir: Option<&Path>, mcp: Option<&GashoMcp>, reaction
 pub struct GashoMcp {
     pub program: PathBuf,
     pub tools: Tools,
-    /// With the screen tools: the key that names the session to gasho-daemon (made anew at each start; see
+    /// With the screen or the browser tools: the key that names the session to gasho-daemon (made anew at each start; see
     /// Daemon::screen_key), and its control socket, which the server is given in its environment (senju::tools).
     pub screen: Option<ScreenEnv>,
 }
@@ -386,6 +386,22 @@ pub trait ScreenKeys: Send + Sync {
     fn bind(&self, key: &str, session: &str);
 }
 
+/// Keys that are bound to nothing, for the tests of the agents' sessions.
+#[cfg(test)]
+pub(crate) struct FakeKeys;
+
+#[cfg(test)]
+impl ScreenKeys for FakeKeys {
+    fn make(&self, _: Option<&str>) -> Option<ScreenEnv> {
+        Some(ScreenEnv {
+            key: "k".into(),
+            socket: "/s".into(),
+        })
+    }
+
+    fn bind(&self, _: &str, _: &str) {}
+}
+
 impl GashoMcp {
     /// The server with `tools`: none when there is no tool to give. The key of the screen tools is not kept: each start
     /// is given one of its own (with_screen).
@@ -397,20 +413,21 @@ impl GashoMcp {
         })
     }
 
-    /// The same with the screen tools' key and socket (when it has the screen tools).
+    /// The same with the key and socket of the screen and the browser tools (when it has any of them).
     pub fn with_screen(mut self, key: String, socket: PathBuf) -> GashoMcp {
-        if self.tools.screen {
+        if self.tools.reach_out() {
             self.screen = Some(ScreenEnv { key, socket });
         }
         self
     }
 
-    /// The server for a start of an agent with `tools` (none without any): with the screen tools, a key made for this
-    /// start by `keys` (bound to `session` when it is known; see key). Without `keys`, the screen tools are left out.
+    /// The server for a start of an agent with `tools` (none without any): with the screen or the browser tools, a key
+    /// made for this start by `keys` (bound to `session` when it is known; see key). Without `keys`, they are left out.
     pub fn for_start(&self, tools: Tools, keys: Option<&dyn ScreenKeys>, session: Option<&str>) -> Option<GashoMcp> {
-        let env = tools.screen.then(|| keys.and_then(|k| k.make(session))).flatten();
+        let env = tools.reach_out().then(|| keys.and_then(|k| k.make(session))).flatten();
         let tools = Tools {
-            screen: env.is_some(),
+            screen: tools.screen && env.is_some(),
+            browser: tools.browser && env.is_some(),
             ..tools
         };
         let m = self.with(tools)?;
@@ -478,9 +495,10 @@ impl GashoMcp {
             params["config"] = json!({});
         }
         let mut server = self.stdio();
-        if self.tools.screen {
-            // The screen tools are not asked for in Codex: gasho-daemon asks the person (senju.rs). Their calls wait for
-            // the person's answer and for the Senju: longer than Codex waits for a tool by default.
+        if self.tools.reach_out() {
+            // The screen and the browser tools are not asked for in Codex: gasho-daemon asks the person (senju.rs,
+            // browser/leave.rs). Their calls wait for the person's answer, and for the Senju or the page: longer than
+            // Codex waits for a tool by default.
             server["default_tools_approval_mode"] = json!("approve");
             server["tool_timeout_sec"] = json!(crate::senju::tools::TOOL_TIMEOUT.as_secs());
         }

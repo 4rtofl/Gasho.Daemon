@@ -45,7 +45,7 @@ use crate::screen::{
     screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
-    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
+    Asks, SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
     status_line_launch, user_status_line,
 };
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
@@ -354,8 +354,8 @@ pub struct ClaudeStart {
     pub account: Option<String>,
     /// Never with the screen tools (`--no-screen`; ManagedSession::no_screen).
     pub no_screen: bool,
-    /// With the tables of a reply (session.launch's `tables`; ManagedSession::tables).
-    pub tables: bool,
+    /// What its start asked for (session.launch's `tables` and `browser`; ManagedSession::asks).
+    pub asks: Asks,
 }
 
 async fn sleep(d: Duration) {
@@ -610,6 +610,7 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                browser,
             } => {
                 let d = self.clone();
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -633,7 +634,10 @@ impl Daemon {
                             profile,
                             account.as_deref(),
                             false,
-                            tables == Some(true),
+                            Asks {
+                                tables: tables == Some(true),
+                                browser: browser == Some(true),
+                            },
                             None,
                         )
                         .await
@@ -802,7 +806,7 @@ impl Daemon {
             None,
             None,
             false,
-            false,
+            Asks::default(),
             None,
         )
         .await
@@ -812,8 +816,9 @@ impl Daemon {
     /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
-    /// `tables`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`); one
-    /// launched from a session that has them (`launched_by`) has them too. Kept with the session.
+    /// `asks`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`), which
+    /// one launched from a session that has them (`launched_by`) has too; and the browser tools (session.launch's
+    /// `browser` alone). Kept with the session.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -829,14 +834,14 @@ impl Daemon {
         profile: Option<SessionProfile>,
         account: Option<&str>,
         no_screen: bool,
-        tables: bool,
+        mut asks: Asks,
         reaction: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
             return error("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。");
         }
-        let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
+        asks.tables |= launched_by.is_some_and(|id| self.has_tables(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -862,7 +867,7 @@ impl Daemon {
                     launched_by,
                     chat,
                     no_screen,
-                    tables,
+                    asks,
                     Some(account),
                 )
                 .await
@@ -883,7 +888,7 @@ impl Daemon {
                 // Claude Code's models are not agy's (nor Qwen Code's): a launch's `model` is left, as Codex's is.
                 // Qwen Code has no accounts (account_to_start refuses one asked for).
                 let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
-                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, no_screen, tables, account)
+                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, no_screen, asks, account)
                     .await
             };
         }
@@ -928,7 +933,7 @@ impl Daemon {
                     chat,
                     account: Some(account.clone()),
                     no_screen,
-                    tables,
+                    asks,
                     ..ClaudeStart::default()
                 },
                 None,
@@ -951,7 +956,9 @@ impl Daemon {
         m.launched_by = parent;
         m.account = Some(account);
         m.no_screen = no_screen;
-        m.tables = tables;
+        m.tables = asks.tables;
+        // Not a chat's, as start_claude gave it.
+        m.browser = asks.browser && !chat;
         m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
@@ -990,9 +997,18 @@ impl Daemon {
             || self.qwen.has_tables(id)
     }
 
+    /// Whether the session `id` (one Gasho started, of any agent) was started with the browser tools.
+    pub(crate) fn has_browser(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.browser)
+            || self.codex.has_browser(id)
+            || self.antigravity.has_browser(id)
+            || self.qwen.has_browser(id)
+            || self.codex_acp.has_browser(id)
+    }
+
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply: only a start that asks for them gives
-    /// them (Tools::table).
+    /// tools while there is a Senju (screen_ready). Never the tables of a reply nor the browser tools: only a start
+    /// that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1129,8 +1145,8 @@ impl Daemon {
         // now (unless it was started without them), and not to a chat nor a Reaction's conversation; their key is made
         // for this start, and bound to the session once its id is known.
         let reaction = if o.chat { None } else { self.reaction_rule(dir) };
-        let mut tools = self.mcp_tools();
-        tools.table = o.tables;
+        let mut tools = self.mcp_tools().asked(o.asks);
+        tools.browser &= !o.chat && reaction.is_none();
         if o.no_screen || o.chat || reaction.is_some() {
             tools = tools.without_screen();
         }
@@ -3401,7 +3417,7 @@ impl Daemon {
                         None,
                         s("account").as_deref(),
                         flag("noScreen"),
-                        flag("tables"),
+                        flag("tables").into(),
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
                         // the requests of `gasho-daemon session launch`.
                         s("reactionId").as_deref(),

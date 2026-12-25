@@ -86,6 +86,13 @@ impl Hub {
                     None => DaemonToHub::CommandResult { request_id, result },
                 }
             }
+            // What an agent types in its browser is told to nobody, nor kept.
+            DaemonToHub::Hook { mut event } => {
+                if crate::browser::tools::is_named(event.tool_name.as_deref()) {
+                    event.summary = None;
+                }
+                DaemonToHub::Hook { event }
+            }
             m => m,
         };
         if self.connected() {
@@ -611,6 +618,22 @@ mod tests {
         let event = serde_json::json!({ "at": 1, "event": "Stop", "sessionId": "s1", "summary": summary });
         DaemonToHub::Hook {
             event: serde_json::from_value(event).unwrap(),
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#430, 9: the hooks of an agent tell what its tools were given
+    #[test]
+    fn what_an_agent_gave_a_browser_tool_is_not_sent_on() {
+        let (hub, mut sent) = connected();
+        for (tool, kept) in [("mcp__gasho__browser_type", false), ("Bash", true)] {
+            let event = serde_json::json!({ "at": 1, "event": "PreToolUse", "sessionId": "s1", "toolName": tool,
+                "summary": "himitsu" });
+            hub.send(DaemonToHub::Hook {
+                event: serde_json::from_value(event).unwrap(),
+            });
+            let said = sent.try_recv().unwrap();
+            assert!(said.contains(tool));
+            assert_eq!(said.contains("himitsu"), kept, "{said}");
         }
     }
 

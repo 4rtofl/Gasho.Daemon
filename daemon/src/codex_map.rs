@@ -843,6 +843,7 @@ pub fn request_of(
         Value::Object(o)
     };
     let info = |tool_name: &str, input: Value, summary: Option<String>| PermissionRequestInfo {
+        browser: None,
         always: None,
         answer_as_message: None,
         unanswerable: None,

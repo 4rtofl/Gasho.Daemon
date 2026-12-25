@@ -871,7 +871,7 @@ impl Daemon {
             chrome: m.chrome,
             chat: m.is_chat(),
             no_screen: m.no_screen,
-            tables: m.tables,
+            asks: m.asks(),
             account: account.clone(),
             accept: Some({
                 let id = id.clone();
@@ -1156,7 +1156,7 @@ impl Daemon {
                     resuming: true,
                     account: Some(account.clone()),
                     no_screen: source.no_screen,
-                    tables: source.tables,
+                    asks: source.asks(),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1228,6 +1228,7 @@ impl Daemon {
             copy.account = Some(account);
             copy.no_screen = source.no_screen;
             copy.tables = source.tables;
+            copy.browser = source.browser;
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {

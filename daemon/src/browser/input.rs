@@ -7,19 +7,92 @@
 // page is slow, the moves of the mouse and the scrolls that wait in a row become one.
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gasho_protocol::{BrowserInput, BrowserInputAction as Action, BrowserModifier as Modifier, MouseButton};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::cdp::Cdp;
+use super::read::{Barred, Doc};
 
 /// How long a page may take over one input before the next is sent after it all the same.
 const WAIT: Duration = Duration::from_secs(1);
 
+/// What goes through a tab's queue.
+#[derive(Debug)]
+pub enum Step {
+    Input(BrowserInput),
+    /// Lets go of the buttons that are down: whoever held them can no more.
+    Release,
+    /// Told once all that was before it has reached the page.
+    Reached(oneshot::Sender<()>),
+    Type(Box<Typing>),
+}
+
+/// What an agent types, or presses in one place. The keys go wherever the focus is, and a press to whatever is under the
+/// mouse, and a page may change either as each input comes: to a frame that the agent may not see, too. So such frames
+/// are kept from having them meanwhile (Doc::bar), and before each input it is looked at anew where it goes. What is
+/// left is a frame that takes the focus by itself, or one that the page lets have them again, in the moment between that
+/// look and the input.
+pub struct Typing {
+    pub doc: Doc,
+    pub inputs: Vec<BrowserInput>,
+    pub goes_on: Arc<AtomicBool>,
+    pub done: oneshot::Sender<Typed>,
+}
+
+/// How far the typing came.
+pub struct Typed {
+    /// How many of the inputs were sent.
+    pub sent: usize,
+    /// It ended as such a frame had the focus, or was under the mouse.
+    pub shut: bool,
+}
+
+impl std::fmt::Debug for Typing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Typing")
+    }
+}
+
+impl Typing {
+    async fn go(self, cdp: &Cdp, session: &str, hand: &mut Hand) {
+        let (mut barred, mut typed) = (Barred::default(), Typed { sent: 0, shut: false });
+        for mut i in self.inputs {
+            let at = match i {
+                BrowserInput::Mouse { x, y, .. } => Some((x, y)),
+                _ => None,
+            };
+            let open = self.doc.bar(&mut barred, at).await;
+            // A button that is down is let go of whatever comes: out of the page, if not where it was pressed.
+            let lets_go = matches!(&i, BrowserInput::Mouse { action, .. } if *action == Action::Up);
+            let stops = open != Ok(true) || (!lets_go && !self.goes_on.load(Ordering::Relaxed));
+            if stops {
+                typed.shut = open == Ok(false);
+                if !lets_go {
+                    break;
+                }
+                if let BrowserInput::Mouse { x, y, .. } = &mut i {
+                    (*x, *y) = (-1.0, -1.0);
+                }
+            }
+            for (method, params) in hand.commands(i) {
+                let _ = cdp.call_within(WAIT, Some(session), method, params).await;
+            }
+            if stops {
+                break;
+            }
+            typed.sent += 1;
+        }
+        self.doc.unbar(barred).await;
+        let _ = self.done.send(typed);
+    }
+}
+
 /// The queue of the tab whose session is `session`. It ends when the sender is dropped.
-pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<BrowserInput> {
+pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<Step> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut hand = Hand::default();
@@ -34,8 +107,20 @@ pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<BrowserInp
             while let Ok(i) = rx.try_recv() {
                 add(&mut waiting, i);
             }
-            let Some(next) = waiting.pop_front() else { continue };
-            for (method, params) in hand.commands(next) {
+            let commands = match waiting.pop_front() {
+                None => continue,
+                Some(Step::Input(i)) => hand.commands(i),
+                Some(Step::Release) => hand.release(),
+                Some(Step::Reached(tell)) => {
+                    let _ = tell.send(());
+                    continue;
+                }
+                Some(Step::Type(t)) => {
+                    t.go(&cdp, &session, &mut hand).await;
+                    continue;
+                }
+            };
+            for (method, params) in commands {
                 let _ = cdp.call_within(WAIT, Some(&session), method, params).await;
             }
         }
@@ -44,10 +129,10 @@ pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<BrowserInp
 }
 
 /// Puts `new` at the end of the queue, as one with a move or a scroll that already waits there.
-fn add(waiting: &mut VecDeque<BrowserInput>, new: BrowserInput) {
+fn add(waiting: &mut VecDeque<Step>, new: Step) {
     use BrowserInput as I;
-    if let Some(last) = waiting.back_mut() {
-        match (&mut *last, &new) {
+    if let (Some(Step::Input(last)), Step::Input(new)) = (waiting.back_mut(), &new) {
+        match (&mut *last, new) {
             (
                 I::Mouse {
                     action: Action::Move, ..
@@ -56,7 +141,7 @@ fn add(waiting: &mut VecDeque<BrowserInput>, new: BrowserInput) {
                     action: Action::Move, ..
                 },
             ) => {
-                *last = new;
+                *last = new.clone();
                 return;
             }
             (
@@ -103,11 +188,24 @@ fn bits(held: Option<&[Modifier]>) -> u8 {
 #[derive(Default)]
 struct Hand {
     down: u8,
+    /// Where the mouse is.
+    at: (f64, f64),
 }
 
 type Command = (&'static str, Value);
 
 impl Hand {
+    fn release(&mut self) -> Vec<Command> {
+        [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+            .into_iter()
+            .zip([1, 2, 4])
+            .filter(|(_, bit)| self.down & bit != 0)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|(button, _)| self.mouse(Action::Up, Some(button), 1, 0, self.at))
+            .collect()
+    }
+
     fn commands(&mut self, input: BrowserInput) -> Vec<Command> {
         match input {
             BrowserInput::Mouse {
@@ -171,6 +269,7 @@ impl Hand {
         held: u8,
         (x, y): (f64, f64),
     ) -> Vec<Command> {
+        self.at = (x, y);
         let (name, bit) = match button {
             Some(MouseButton::Right) => ("right", 2),
             Some(MouseButton::Middle) => ("middle", 4),

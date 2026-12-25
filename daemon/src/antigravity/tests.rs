@@ -161,7 +161,7 @@ impl Setup {
                 steps: steps.load(Ordering::SeqCst),
                 ..Tools::default()
             }),
-            screen_keys: None,
+            screen_keys: Some(Arc::new(crate::session_args::FakeKeys)),
             start: Arc::new(move |cwd, chat, _account, instructions, handler| {
                 if missing.load(Ordering::SeqCst) {
                     return Err("command not found".into());
@@ -2331,4 +2331,36 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     until(|| s.running_relays().len() == 1).await;
     assert!(!s.running_relays().contains(&orphan));
     assert!(s.info(&id).hibernation.is_none());
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
+    let mut s = Setup::new();
+    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser"],
+        "env": [{ "name": "GASHO_SCREEN_KEY", "value": "k" }, { "name": "GASHO_SCREEN_SOCKET", "value": "/s" }] }]);
+    let mut ids = Vec::new();
+    for (at, (chat, browser)) in [(false, true), (false, false), (true, true)].into_iter().enumerate() {
+        let asks = crate::mcp::Asks { tables: false, browser };
+        let started = s
+            .sessions
+            .start(&s.cwd, None, None, None, None, chat, false, asks, None)
+            .await;
+        let (id, _) = started.unwrap();
+        let given = browser && !chat;
+        let want = if given { server.clone() } else { json!([]) };
+        assert_eq!(s.agy.received("session/new")[at]["params"]["mcpServers"], want);
+        assert_eq!(s.sessions.has_browser(&id), given);
+        ids.push((id, want));
+    }
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.start_again().await;
+    for (id, want) in &ids[..2] {
+        s.sessions.wake(id);
+        until(|| s.info(id).hibernation.is_none()).await;
+        let opened = s.agy.received("session/load");
+        let opened = opened.iter().find(|m| m["params"]["sessionId"] == *id).unwrap();
+        assert_eq!(opened["params"]["mcpServers"], *want);
+    }
 }

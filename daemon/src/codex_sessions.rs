@@ -42,7 +42,7 @@ use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
-use crate::session_args::{GashoMcp, Tools};
+use crate::session_args::{Asks, GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
 use crate::turns::{begun_by, turns_of};
@@ -713,6 +713,7 @@ impl CodexSessions {
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
                             table: s.get("tables").and_then(Value::as_bool) == Some(true),
+                            browser: s.get("browser").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
                         };
                         t.hibernated = s
@@ -793,6 +794,11 @@ impl CodexSessions {
         self.tools_of(session_id).table
     }
 
+    /// Whether the thread `session_id` was started with the browser tools (Tools::browser).
+    pub fn has_browser(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).browser
+    }
+
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let now = now_ms();
         let inner = self.lock();
@@ -848,11 +854,12 @@ impl CodexSessions {
         launched_by: Option<SessionParent>,
         chat: bool,
         no_screen: bool,
-        tables: bool,
+        asks: impl Into<Asks>,
         account: Option<String>,
     ) -> Result<ThreadStarted, String> {
         let _hold = self.hold();
         let account = account.unwrap_or_else(|| (self.o.default_account)());
+        let asks: Asks = asks.into();
         let rpc = self.ensure(&account).await?;
         let mut model = defaults.and_then(|d| d.model.as_deref());
         // An effort level asked for goes before the default one.
@@ -892,9 +899,9 @@ impl CodexSessions {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
-        // A chat has the web only: no screen tools either.
-        let mut tools = (self.o.mcp_tools)();
-        tools.table = tables;
+        // A chat has the web only: no screen nor browser tools either.
+        let mut tools = (self.o.mcp_tools)().asked(asks);
+        tools.browser &= !chat;
         if no_screen || chat {
             tools = tools.without_screen();
         }
@@ -3144,6 +3151,9 @@ impl CodexSessions {
                 }
                 if t.tools.table {
                     o.insert("tables".into(), json!(true));
+                }
+                if t.tools.browser {
+                    o.insert("browser".into(), json!(true));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));

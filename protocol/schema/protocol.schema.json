@@ -835,6 +835,20 @@
       ],
       "type": "string"
     },
+    "BrowserAsk": {
+      "additionalProperties": false,
+      "description": "What a question with `browser` asks for (PermissionRequestInfo.browser).",
+      "properties": {
+        "site": {
+          "description": "Scheme, host (Punycode) and port only: \"https://docs.example.com\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site"
+      ],
+      "type": "object"
+    },
     "BrowserConsoleEntry": {
       "additionalProperties": false,
       "properties": {
@@ -2860,6 +2874,10 @@
               "type": "boolean"
             },
             "canLaunch": {
+              "type": "boolean"
+            },
+            "canLaunchBrowser": {
+              "description": "Takes session.launch's `browser`: the browser tools of a session's agent.",
               "type": "boolean"
             },
             "canLaunchTables": {
@@ -5009,6 +5027,9 @@
             },
             "agent": {
               "$ref": "#/definitions/AgentKind"
+            },
+            "browser": {
+              "type": "boolean"
             },
             "cwd": {
               "type": "string"
@@ -7335,7 +7356,7 @@
       "description": "A permission Claude Code asks for before using a tool.",
       "properties": {
         "always": {
-          "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
+          "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
           "type": "string"
         },
         "answerAsMessage": {
@@ -7344,6 +7365,10 @@
         },
         "at": {
           "$ref": "#/definitions/Int"
+        },
+        "browser": {
+          "$ref": "#/definitions/BrowserAsk",
+          "description": "A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The answers are \"allow\" (while the tab is at the site), \"always\" (this session) and \"deny\"."
         },
         "id": {
           "description": "Given by gasho-daemon; answers name it.",
