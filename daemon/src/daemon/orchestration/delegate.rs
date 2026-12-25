@@ -29,6 +29,7 @@ use crate::orchestration::limits::{called, local_time, reason_of};
 use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
 use crate::util::js_len;
+use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
 use crate::worktrees::{add_worktree, remove_worktree};
 
 /// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
@@ -318,7 +319,11 @@ impl Daemon {
         if let Some(acp) = self.acp_of(id) {
             return acp.access(id);
         }
-        let Some(terminal) = self.managed().find(id).map(|m| m.terminal.clone()) else {
+        let found = self
+            .managed()
+            .find(id)
+            .map(|m| (m.terminal.clone(), m.session_id.clone()));
+        let Some((terminal, now)) = found else {
             return Access::Read;
         };
         for _ in 0..MODE_TRIES {
@@ -329,7 +334,16 @@ impl Daemon {
             }
             tokio::time::sleep(MODE_STEP).await;
         }
-        log!("the screen of {id} does not show its permission mode; it is taken for one that changes nothing");
+        // One that stopped at its usage limit may show that, or a list of what to do about it, in the place of its mode.
+        if let Some(file) = self.transcript_file(&now).await
+            && let Ok(Ok(text)) = tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES)).await
+            && let Some(access) = Access::noted_by_claude(&text)
+        {
+            return access;
+        }
+        log!(
+            "neither the screen nor the transcript of {id} tells its permission mode; it is taken for one that changes nothing"
+        );
         Access::Read
     }
 

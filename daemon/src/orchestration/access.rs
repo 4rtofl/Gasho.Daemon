@@ -33,11 +33,22 @@ impl Access {
     /// Of a session of Claude Code, by its permission mode (screen::mode_shown).
     pub fn of_claude(mode: Option<&str>) -> Access {
         match mode {
-            Some("manual" | "dontAsk") => Access::Ask,
+            // The manual mode is "default" where Claude Code notes it itself.
+            Some("manual" | "default" | "dontAsk") => Access::Ask,
             Some("acceptEdits") => Access::Edit,
             Some("auto" | "bypassPermissions") => Access::Auto,
             _ => Access::Read,
         }
+    }
+
+    /// Of a session of Claude Code, by the mode it noted last in its `transcript`: in lines of their own and with each
+    /// message of the person's (2.1.337 to 2.1.354).
+    pub fn noted_by_claude(transcript: &str) -> Option<Access> {
+        let mut lines = transcript.lines().rev().filter(|l| l.contains("\"permissionMode\""));
+        lines.find_map(|l| {
+            let line: Value = serde_json::from_str(l).ok()?;
+            Some(Access::of_claude(Some(line.get("permissionMode")?.as_str()?)))
+        })
     }
 
     /// Of a thread of Codex's app-server, by its sandbox (`sandbox` of the answer to thread/start, `sandboxPolicy` of
