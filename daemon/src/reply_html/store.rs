@@ -408,7 +408,7 @@ fn read(folder: &Path, asked: &str) -> Result<Found, String> {
     })
 }
 
-/// The way from `folder` to `asked` (from there, or a whole path), without looking at any file; None: it leads out.
+/// The way from `folder` to `asked` (from there, or a whole path), without opening what is in it; None: it leads out.
 fn steps_to(folder: &Path, asked: &str) -> Option<Vec<OsString>> {
     let asked = asked.trim();
     if asked.is_empty() || asked.contains('\0') {
@@ -429,10 +429,15 @@ fn steps_to(folder: &Path, asked: &str) -> Option<Vec<OsString>> {
     };
     let whole = clean(&folder.join(asked));
     let real = folder.canonicalize().ok();
-    let inside = [Some(clean(folder)), real]
-        .into_iter()
-        .flatten()
-        .find_map(|f| whole.strip_prefix(f).ok().map(Path::to_path_buf))?;
+    let within = |f: &Path| whole.strip_prefix(f).ok().map(Path::to_path_buf);
+    let inside = within(&clean(folder)).or_else(|| {
+        let real = real?;
+        // Or by another name of the folder: in macOS /tmp is a link to /private/tmp.
+        within(&real).or_else(|| {
+            let same = |f: &&Path| f.canonicalize().is_ok_and(|f| f == real);
+            within(whole.ancestors().find(same)?)
+        })
+    })?;
     Some(inside.iter().map(OsStr::to_os_string).collect())
 }
 
