@@ -103,6 +103,22 @@ fn a_session_a_plugin_starts_with_tables_has_the_guide_to_them() {
     });
 }
 
+// 4rtofl/Gasho.Daemon#500: only the person's screen gives the orchestration tools.
+#[test]
+fn a_session_a_plugin_starts_has_no_orchestration_tools() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let r = d.launch_for_plugin(options(&f)).await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+        let started = d.managed().get(SID).unwrap().start_options();
+        assert!(!started.orchestration && started.subtask.is_none());
+    });
+}
+
 // 5: each thing that keeps a worktree from being removed.
 #[test]
 fn a_session_uses_its_worktree_while_it_works_waits_or_was_used_a_short_while_ago() {

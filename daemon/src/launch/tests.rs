@@ -4694,6 +4694,10 @@ fn memory_of(f: &Fixture, of: &Path) -> String {
 
 /// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
 async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<String> {
+    memory_given_with(f, folder, account, StartOptions::default()).await
+}
+
+async fn memory_given_with(f: &Fixture, folder: &Path, account: &str, options: StartOptions) -> Option<String> {
     saved_account(f);
     let folder = folder.to_string_lossy().into_owned();
     let mut fake = FakeStart::new(f);
@@ -4712,7 +4716,7 @@ async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<Strin
             None,
             None,
             Some(account),
-            StartOptions::default(),
+            options,
             None,
         )
         .await;
@@ -4757,6 +4761,37 @@ fn a_session_of_home_is_not_told_where_its_memory_is() {
         let f = fixture();
         let repo = repository(&f, "Foo.Bar");
         assert_eq!(memory_given(&f, &repo, "home").await, None);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#500: told the folder, Claude Code writes there without asking, which the session that gave it could
+// not have done.
+#[test]
+fn a_subtask_that_another_agents_session_gave_is_told_the_memory_only_when_that_session_could_write_there() {
+    use crate::orchestration::Isolation;
+    use crate::orchestration::access::{Access, Subtask};
+    rt().block_on(async {
+        for (access, foreign, told) in [
+            (Access::Ask, true, false),
+            (Access::Edit, true, false),
+            (Access::Auto, true, true),
+            // Claude Code's own session is told the folder too.
+            (Access::Edit, false, true),
+        ] {
+            let f = fixture();
+            let repo = repository(&f, "Foo.Bar");
+            let options = StartOptions {
+                subtask: Some(Subtask {
+                    access,
+                    isolation: Isolation::Worktree,
+                    foreign,
+                    base: None,
+                }),
+                ..StartOptions::default()
+            };
+            let given = memory_given_with(&f, &repo, ACCOUNT, options).await;
+            assert_eq!(given, told.then(|| memory_of(&f, &repo)), "{access:?} {foreign}");
+        }
     });
 }
 
