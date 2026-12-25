@@ -1540,6 +1540,7 @@ mod tests {
                 input,
                 may_refuse,
             } => json!({ "screen": tool, "input": input, "may_refuse": may_refuse }),
+            Step::Html(p) => json!({ "html": p.path, "files": p.files, "hold": p.hold, "lose": p.lose }),
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
             Step::Automation(args) => json!({ "automation": args }),
             Step::Question(q) => json!({ "question": q }),

@@ -79,7 +79,8 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    pub fn has(&self, file: &str) -> bool {
+    #[cfg(test)]
+    fn has(&self, file: &str) -> bool {
         self.files.contains_key(file)
     }
 
