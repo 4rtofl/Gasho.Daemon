@@ -133,6 +133,9 @@ async fn compiled_code_is_loaded_without_a_turn() {
     let mut again = pin!(load(&before));
     assert!(tokio::time::timeout(SHORT, again.as_mut()).await.is_err());
     drop(held);
-    assert!(waiting.await.unwrap().unwrap().compiled);
-    assert!(again.await.unwrap().unwrap().compiled);
+    // Together: the smaller of the two has the turn first, and gives it back only when it is polled.
+    let both = async { tokio::join!(waiting, again) };
+    let (new, before) = tokio::time::timeout(LONG, both).await.unwrap();
+    assert!(new.unwrap().unwrap().compiled);
+    assert!(before.unwrap().unwrap().compiled);
 }
