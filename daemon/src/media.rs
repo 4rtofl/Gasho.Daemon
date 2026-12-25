@@ -151,7 +151,7 @@ fn failed_by(e: &std::io::Error) -> MediaFailed {
 /// A file in one of the folders `dirs` a session shows the files of: its attachment folders, where gasho-daemon saved
 /// what the user attached (save_attachments), and its own folder. None when `file` is not in one of them, also when a
 /// link there points out of it. Else the file it names with the links followed, to read, or why it cannot be.
-pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<String, MediaFailed>> {
+pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<PathBuf, MediaFailed>> {
     if !file.starts_with('/') {
         return None;
     }
@@ -159,15 +159,15 @@ pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<String, Medi
     let mut failed = None;
     // One of the folders may be in another: a file is read when any of them holds it.
     for dir in dirs.iter().map(|d| resolve(d)) {
-        if !asked.starts_with(&dir) || asked == dir {
+        if asked == dir {
             continue;
         }
         match tokio::try_join!(tokio::fs::canonicalize(&dir), tokio::fs::canonicalize(&asked)) {
-            Ok((real_dir, real)) if real.starts_with(&real_dir) => {
-                return Some(Ok(real.to_string_lossy().into_owned()));
-            }
-            Ok(_) => {}
-            Err(e) => failed = Some(Err(failed_by(&e))),
+            // Also by another path of the folder: one through a link to it, or one of other letters macOS takes for it.
+            Ok((real_dir, real)) if real.starts_with(&real_dir) => return Some(Ok(real)),
+            // Whether a file is there is told of one in the folder alone.
+            Err(e) if asked.starts_with(&dir) => failed = Some(Err(failed_by(&e))),
+            _ => {}
         }
     }
     failed
@@ -176,7 +176,7 @@ pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<String, Medi
 /// The file `file` opened to read, and what it is, when it is a plain file. One may be put in its place after it was
 /// known to be one: O_NONBLOCK keeps the open of a FIFO from waiting for a writer, and what was opened is known again.
 /// On a plain file the flag changes nothing (Linux and macOS alike).
-async fn open_plain(file: &str) -> Result<(tokio::fs::File, std::fs::Metadata), MediaFailed> {
+async fn open_plain(file: &Path) -> Result<(tokio::fs::File, std::fs::Metadata), MediaFailed> {
     let fh = tokio::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -192,8 +192,9 @@ async fn open_plain(file: &str) -> Result<(tokio::fs::File, std::fs::Metadata), 
 
 /// `length` bytes (at most MAX_MEDIA_PART; 0 for only what the file is) from `offset` of the file `file`, an absolute
 /// path. Fewer at the end of the file; none from beyond it.
-pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
-    if !file.starts_with('/') {
+pub async fn read_media_part(file: impl AsRef<Path>, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
+    let file = file.as_ref();
+    if !file.is_absolute() {
         return Err(failed("パスの指定が正しくありません。"));
     }
     const SAFE: i64 = (1 << 53) - 1;
@@ -225,7 +226,7 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
         }
     }
     Ok(MediaPart {
-        mime: mime_of(file).into(),
+        mime: mime_of(&file.to_string_lossy()).into(),
         size: Int(size),
         mtime: Int(mtime_ms(&st)),
         offset: Int(offset),
@@ -343,7 +344,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(e.error, "ふつうのファイルではありません。", "{name}");
             // As when one is put in the place of a plain file after it was known to be one: still not waited for.
-            let e = tokio::time::timeout(std::time::Duration::from_secs(5), open_plain(fifo))
+            let e = tokio::time::timeout(std::time::Duration::from_secs(5), open_plain(Path::new(fifo)))
                 .await
                 .expect("not waiting for a writer")
                 .unwrap_err();

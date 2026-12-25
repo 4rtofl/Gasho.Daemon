@@ -274,20 +274,22 @@ impl Daemon {
     /// The file at `path` that media.get asks for, to read, or why it is not read. Only one in the session's folder, whose
     /// files the screen reads by file.get too, one the user attached to it, in its attachment folders, or one that its
     /// conversation sent, wherever it is (Claude sends screenshots from its scratchpad, outside the session's folder).
-    async fn media_file(&self, session_id: &str, path: &str) -> Result<String, MediaFailed> {
-        // First what is known without a wait: sent_file waits for the first refresh and for the first read of the
-        // conversation, and the Gasho server asks for a file part by part.
+    async fn media_file(&self, session_id: &str, path: &str) -> Result<PathBuf, MediaFailed> {
+        // First what is known without a wait: the Gasho server asks for a file part by part.
+        if let Some(file) = self.file_in_folders(session_id, path).await {
+            return file;
+        }
+        // As send_transcript_page: what the conversation sent is known once it is followed. The folder of a session of
+        // Claude Code is known then too, and before its transcript is read, which sent_file waits for.
+        if self.reading.get(session_id).is_none() {
+            self.first_refresh().await;
+        }
         if let Some(file) = self.file_in_folders(session_id, path).await {
             return file;
         }
         let sent = self.sent_file(session_id, path).await;
         if sent == Some(true) {
             return Ok(path.into());
-        }
-        // The folder of a session of Claude Code is known once the first refresh has ended. It is waited for once: the
-        // Gasho server gives up before a second wait ends.
-        if let Some(file) = self.file_in_folders(session_id, path).await {
-            return file;
         }
         let known = sent.is_some() || self.known_folder(session_id).is_some();
         Err(MediaFailed {
@@ -297,7 +299,7 @@ impl Daemon {
     }
 
     /// As media_file, of the attachment folders and the folder of the session, as far as they are known now.
-    async fn file_in_folders(&self, session_id: &str, path: &str) -> Option<Result<String, MediaFailed>> {
+    async fn file_in_folders(&self, session_id: &str, path: &str) -> Option<Result<PathBuf, MediaFailed>> {
         let mut dirs = self.attachment_dirs(session_id);
         dirs.extend(self.known_folder(session_id));
         file_in(&dirs, path).await

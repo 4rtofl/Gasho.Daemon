@@ -1094,12 +1094,8 @@ impl Daemon {
     }
 
     /// The files Claude sent in a session's conversation that the screen may read (media.get), or None for a session
-    /// this daemon does not follow.
+    /// this daemon does not follow, or not yet: the caller waits for the first refresh.
     pub(super) async fn sent_file(&self, session_id: &str, path: &str) -> Option<bool> {
-        // As send_transcript_page: what the conversation sent is known once it is followed.
-        if self.reading.get(session_id).is_none() {
-            self.first_refresh().await;
-        }
         if !self.state.lock().unwrap().tracked.contains_key(session_id) {
             return None;
         }
