@@ -234,10 +234,11 @@ fn decode(bytes: &[u8], encoding: Option<&'static Encoding>) -> Option<Decoded> 
     let is_text = if has_only_text(text.as_bytes()) {
         sure || !broken
     } else {
-        // A text may hold other control characters, as one in UTF-8 may: it is in the encoding, but for a few places,
-        // as its ends cut within a character.
-        let not_in_it = text.chars().filter(|&c| c == char::REPLACEMENT_CHARACTER).count();
-        sure && !has_nul(text.as_bytes()) && not_in_it <= 2 + text.chars().count() / 100
+        // A text may hold other control characters, as one in UTF-8 may: it is in the encoding, but for its ends, which
+        // may be cut within a character, and a few places.
+        let within = text.trim_matches(char::REPLACEMENT_CHARACTER);
+        let not_in_it = within.matches(char::REPLACEMENT_CHARACTER).count();
+        sure && !has_nul(text.as_bytes()) && not_in_it * 100 <= text.chars().count()
     };
     is_text.then(|| Decoded {
         text: text.into_owned(),
