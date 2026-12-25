@@ -3849,4 +3849,22 @@ mod tests {
         );
         assert!(results(dir.path()).last().unwrap().1);
     }
+
+    // 4rtofl/Gasho.Daemon#501
+    #[test]
+    fn the_orchestration_tools_go_to_the_control_socket_and_a_session_without_them_gives_nothing() {
+        use super::super::orchestration::{NO_TOOLS_TEXT, testing};
+        let d = testing::daemon();
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Session {
+            screen: Some(d.env.clone()),
+            ..Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap()
+        });
+        s.run_turn("/mock:orchestrate-ask");
+        testing::check_turn(&d, &said(dir.path()).pop().unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        session_in(dir.path(), None).run_turn("/mock:orchestrate-ask");
+        assert_eq!(said(dir.path()).pop().unwrap(), NO_TOOLS_TEXT);
+    }
 }

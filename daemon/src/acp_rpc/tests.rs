@@ -124,6 +124,9 @@ pub(crate) struct World {
     pub asked: usize,
     /// Where a turn whose prompt says "区切り" waits, once it has begun to write (release).
     pub gate: Arc<Notify>,
+    /// The processes are the mock of agy's (mock_agents/agy.rs), which keeps its conversations in this folder, and not
+    /// the stand-in's.
+    pub mock: Option<std::path::PathBuf>,
     /// The output of each process started, the latest last (say, end).
     outs: Vec<mpsc::UnboundedSender<String>>,
     next: u64,
@@ -191,6 +194,12 @@ impl FakeAgy {
         let (client, agent) = tokio::io::duplex(1 << 20);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
+        let mock = self.world.lock().unwrap().mock.clone();
+        if let Some(dir) = mock {
+            use crate::mock_agents::agy::{serve, store_in};
+            tokio::spawn(serve(agent_read, agent_write, store_in(dir), false));
+            return (client_read, client_write);
+        }
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let (end_tx, mut end_rx) = oneshot::channel::<()>();
         {

@@ -1813,4 +1813,39 @@ mod tests {
                 .contains("Gasho の画面の道具がありません")
         );
     }
+
+    // 4rtofl/Gasho.Daemon#501
+    #[tokio::test]
+    async fn the_orchestration_tools_go_to_the_control_socket_and_a_thread_without_them_gives_nothing() {
+        use super::super::orchestration::{NO_TOOLS_TEXT, testing};
+        use crate::orchestration::access::Access;
+        let d = testing::daemon();
+        let mcp = crate::session_args::GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: crate::mcp::Tools {
+                orchestration: true,
+                ..crate::mcp::Tools::ALL
+            },
+            screen: None,
+        }
+        .with_screen(d.env.key.clone(), d.env.socket.clone().into());
+        let (_dir, rpc, heard) = connected(true).await;
+        let mut start = json!({ "cwd": "/w" });
+        mcp.add_to_codex(&mut start);
+        let t = rpc.request("thread/start", start).await.unwrap();
+        // It may give work that changes files.
+        assert_eq!(Access::of_codex(&t), Access::Edit);
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": t["thread"]["id"], "input": [{ "type": "text", "text": "/mock:orchestrate-ask" }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(&heard, 1).await;
+        testing::check_turn(&d, texts(&heard).last().unwrap());
+
+        let (_dir, rpc, heard) = connected(true).await;
+        turn_of(&rpc, &heard, "/mock:orchestrate-ask").await;
+        assert_eq!(texts(&heard).last().unwrap(), NO_TOOLS_TEXT);
+    }
 }

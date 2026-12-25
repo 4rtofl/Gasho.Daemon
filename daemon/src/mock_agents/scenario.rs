@@ -1161,7 +1161,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 20] = [
+    const IDS: [&str; 23] = [
         "plain",
         "ask",
         "error",
@@ -1182,6 +1182,9 @@ mod tests {
         "screen-operate",
         "screen-refused",
         "older-page-error",
+        "orchestrate-read",
+        "orchestrate-worktree",
+        "orchestrate-ask",
     ];
 
     fn figures() -> &'static str {
@@ -1221,9 +1224,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 20);
-        assert_eq!(all().offered(Agent::Codex).count(), 15);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 14);
+        assert_eq!(all().offered(Agent::Claude).count(), 23);
+        assert_eq!(all().offered(Agent::Codex).count(), 18);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 17);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
@@ -1266,6 +1269,13 @@ mod tests {
             (one("x", r#", "steps": [{ "question": "?", "options": [] }]"#), "header"),
             (one("x", &format!(r#", "steps": [{{ "text": "{{answer}}" }}, {Q2}]"#)), "{answer}"),
             (one("x", r#", "steps": [{ "text": "{answer}" }]"#), "{answer}"),
+            (one("x", r#", "steps": [{ "text": "{subtasks}" }, { "orchestration": "orchestration_collect" }]"#), "{subtasks}"),
+            (one("x", r#", "steps": [{ "orchestration": "orchestration_nope" }]"#), "orchestration_nope"),
+            (one("x", r#", "steps": [{ "orchestration": "orchestration_delegate" }]"#), "tasks"),
+            (
+                one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "orchestration": "orchestration_roster" }]"#),
+                "sample",
+            ),
             (one("x", r#", "steps": [{ "plan": "" }]"#), "plan"),
             (one("x", r#", "steps": [{ "automation": "--on" }]"#), "引数"),
             (one("x", r#", "steps": [{ "automation": [] }]"#), "引数"),
@@ -1489,11 +1499,11 @@ mod tests {
             Step::Text(t) => json!({ "text": t }),
             Step::Command { command, output, ask } => json!({ "command": command, "output": output, "ask": ask }),
             Step::Tool { name, input, output } => json!({ "tool": name, "input": input, "output": output }),
-            Step::Screen {
+            Step::Call {
                 tool,
                 input,
                 may_refuse,
-            } => json!({ "screen": tool, "input": input, "may_refuse": may_refuse }),
+            } => json!({ "call": tool, "input": input, "may_refuse": may_refuse }),
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
             Step::Automation(args) => json!({ "automation": args }),
             Step::Question(q) => json!({ "question": q }),

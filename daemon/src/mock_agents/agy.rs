@@ -1328,7 +1328,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 14);
+        assert_eq!(names.len(), 1 + 17);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
