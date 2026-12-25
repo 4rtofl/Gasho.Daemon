@@ -173,3 +173,16 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。
 
 その後、`ContextWindow.percent` は Claude Code の `used_percentage`（自動 compact の窓に対する割合）ではなく、gasho-daemon が `used / size × 100` を整数に四捨五入して 0〜100 に収めた値になった（Gasho.Daemon#102）。値は整数だが、型は `UsageWindow.percent` などと揃えて f64 のままにしている。
+
+## 返答の HTML（4rtofl/Gasho.Epic#1787）
+
+Gasho.Hub の docs/reply-html.md の「型」と同じにする。
+
+| フィールド | 根拠 | 出どころ |
+|---|---|---|
+| html.open・html.layout の layout・width・height、html.frame.ack の seq、html.select.choose の selected、html.source.get の offset | アプリの値。gasho-hub が整数か確かめる | Gasho.Hub の docs/reply-html.md |
+| html.frame の layout・seq・width・height | アプリの番号と、数え上げと、JPEG の頭に書かれた大きさ | daemon/src/reply_html/run.rs |
+| html.blocked の count | 数え上げ | daemon/src/reply_html/blocked.rs |
+| html.source の offset・size・next | UTF-8 のバイトの数 | daemon/src/reply_html/store.rs |
+
+`scale`、範囲（HtmlRange）、ページの `height`、`top`・`cssWidth`・`cssHeight` は小数になるので、印を付けない。

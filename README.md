@@ -154,6 +154,10 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 起動を頼んだ側が `session.launch` に `browser: true` を付けたセッションには、同じタブを操作する道具（`browser_*`、#430）を渡します。capabilities に `canLaunchBrowser: true` を言います。
 
+### 返答の中の HTML（#521）
+
+エージェントが作った HTML を写し、アプリの返答の中のカードに、外への通信を止めた Chromium で描いて送ります（4rtofl/Gasho.Epic#1787）。capabilities に `canHtml: true` と `canLaunchHtml: true` を言い、起動を頼んだ側が `session.launch` に `html: true` を付けたセッションには、HTML を置く道具（`html_show`）を渡します。通信の止め方・データの分け方・上限は [docs/reply-html.md](docs/reply-html.md) にあります。
+
 ### 返答の中の図の MCP のサーバー（#201）
 
 Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の MCP のサーバー `gasho-daemon mcp`（stdio）をつなぎ、決まりの文に段落（`visuals.rs` の `RULE_TEXT`）を足します。エージェントは、返答の文中に `gasho-ui` のコードブロック（中身は JSON）を置き、Gasho の画面がそれを図にします。

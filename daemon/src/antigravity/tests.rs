@@ -235,7 +235,7 @@ impl Setup {
             .flat_map(|e| {
                 let role = e.role;
                 e.blocks.into_iter().filter_map(move |b| match b {
-                    TranscriptBlock::Text { text } => Some((role, text)),
+                    TranscriptBlock::Text { text, .. } => Some((role, text)),
                     TranscriptBlock::ToolUse { name, .. } => Some((role, format!("tool_use {name}"))),
                     TranscriptBlock::ToolResult { content, is_error, .. } => {
                         Some((role, format!("tool_result {is_error} {content}")))
@@ -2333,15 +2333,19 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     assert!(s.info(&id).hibernation.is_none());
 }
 
-// 4rtofl/Gasho.Daemon#430, 10
+// 4rtofl/Gasho.Daemon#430, 10, and #521, 16: html_show is given as they are
 #[tokio::test]
 async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
     let mut s = Setup::new();
-    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser"],
+    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser,html"],
         "env": [{ "name": "GASHO_SCREEN_KEY", "value": "k" }, { "name": "GASHO_SCREEN_SOCKET", "value": "/s" }] }]);
     let mut ids = Vec::new();
     for (at, (chat, browser)) in [(false, true), (false, false), (true, true)].into_iter().enumerate() {
-        let asks = crate::mcp::Asks { tables: false, browser };
+        let asks = crate::mcp::Asks {
+            browser,
+            html: browser,
+            ..Default::default()
+        };
         let started = s
             .sessions
             .start(&s.cwd, None, None, None, None, chat, false, asks, None)
@@ -2351,6 +2355,7 @@ async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_
         let want = if given { server.clone() } else { json!([]) };
         assert_eq!(s.agy.received("session/new")[at]["params"]["mcpServers"], want);
         assert_eq!(s.sessions.has_browser(&id), given);
+        assert_eq!(s.sessions.has_html(&id), given);
         ids.push((id, want));
     }
     s.sessions.hibernate_idle(0).await;

@@ -166,8 +166,8 @@ jobs:
             run: cargo clippy --workspace --all-targets --locked -- -D warnings
           - command: test
             run: |
-              cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
-              cargo test --workspace --locked browser::tests:: -- --test-threads=4
+              cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip reply_html::tests::
+              cargo test --workspace --locked -- --test-threads=4 browser::tests:: reply_html::tests::
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -238,8 +238,8 @@ jobs:
       # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
       - name: test
         run: |
-          cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
-          cargo test --workspace --locked browser::tests:: -- --test-threads=4
+          cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip reply_html::tests::
+          cargo test --workspace --locked -- --test-threads=4 browser::tests:: reply_html::tests::
       # Node.js only for the scripts: native.ts, next-release.ts, sign.ts, pack.ts and the checks.
       - if: env.PR == 'true'
         uses: actions/setup-node@v4

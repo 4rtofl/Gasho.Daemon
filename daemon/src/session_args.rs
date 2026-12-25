@@ -367,7 +367,7 @@ pub fn reaction_args(plugin_dir: Option<&Path>, mcp: Option<&GashoMcp>, reaction
 pub struct GashoMcp {
     pub program: PathBuf,
     pub tools: Tools,
-    /// With the screen or the browser tools: the key that names the session to gasho-daemon (made anew at each start; see
+    /// With the screen, the browser or the HTML tools: the key that names the session to gasho-daemon (made anew at each start; see
     /// Daemon::screen_key), and its control socket, which the server is given in its environment (senju::tools).
     pub screen: Option<ScreenEnv>,
 }
@@ -413,7 +413,7 @@ impl GashoMcp {
         })
     }
 
-    /// The same with the key and socket of the screen and the browser tools (when it has any of them).
+    /// The same with the key and socket of the screen, the browser and the HTML tools (when it has any of them).
     pub fn with_screen(mut self, key: String, socket: PathBuf) -> GashoMcp {
         if self.tools.reach_out() {
             self.screen = Some(ScreenEnv { key, socket });
@@ -421,13 +421,14 @@ impl GashoMcp {
         self
     }
 
-    /// The server for a start of an agent with `tools` (none without any): with the screen or the browser tools, a key
+    /// The server for a start of an agent with `tools` (none without any): with those that reach out, a key
     /// made for this start by `keys` (bound to `session` when it is known; see key). Without `keys`, they are left out.
     pub fn for_start(&self, tools: Tools, keys: Option<&dyn ScreenKeys>, session: Option<&str>) -> Option<GashoMcp> {
         let env = tools.reach_out().then(|| keys.and_then(|k| k.make(session))).flatten();
         let tools = Tools {
             screen: tools.screen && env.is_some(),
             browser: tools.browser && env.is_some(),
+            html: tools.html && env.is_some(),
             ..tools
         };
         let m = self.with(tools)?;

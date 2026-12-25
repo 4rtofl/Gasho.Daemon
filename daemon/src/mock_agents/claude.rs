@@ -24,6 +24,7 @@ use super::login::{self, Account, Cli};
 use super::scenario::{self, Agent, Step, Usage};
 use crate::history::project_dir_name;
 use crate::managed::random_uuid;
+use crate::reply_html::tools::HTML_SHOW;
 use crate::util::{iso_time, now_ms};
 
 pub const VERSION: &str = "2.1.345";
@@ -1464,6 +1465,8 @@ impl Session {
         let pace = scenario::pace();
         let mut last_text = String::new();
         let mut answer: Option<String> = None;
+        // The line of the HTML that was put out last.
+        let mut html: Option<String> = None;
         let mut ended = Ended::Done;
         // The work this turn leaves running in the background.
         let mut started: Vec<Left> = Vec::new();
@@ -1486,7 +1489,7 @@ impl Session {
             let tool_id = format!("toolu_mock_{}", random_uuid()[..12].replace('-', ""));
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = scenario::answered(&text, answer.as_deref(), html.as_deref());
                     self.ui.say("⏺ ");
                     for piece in scenario::pieces(&text) {
                         self.ui.add(&piece);
@@ -1753,11 +1756,16 @@ impl Session {
                                 "tool_response": [{ "type": "text", "text": output }] }),
                     );
                 }
-                Step::Screen {
-                    tool,
-                    input,
-                    may_refuse,
-                } => {
+                step @ (Step::Screen { .. } | Step::Html(_)) => {
+                    let (tool, input, may_refuse, pages) = match step {
+                        Step::Screen {
+                            tool,
+                            input,
+                            may_refuse,
+                        } => (tool, input, may_refuse, None),
+                        Step::Html(p) => (HTML_SHOW.to_string(), p.input(), false, Some(p)),
+                        _ => unreachable!("one of the two"),
+                    };
                     let tool_name = mcp_name(&tool);
                     self.transcript.lock().unwrap().assistant(
                         &message_id,
@@ -1769,7 +1777,9 @@ impl Session {
                     let call = json!({ "tool_name": tool_name, "tool_input": input, "tool_use_id": tool_id });
                     self.hook("PreToolUse", Some(&tool_name), call);
                     // As Claude Code calls it: the session waits for its answer (the person's, too).
-                    let Some(called) = super::screen::call(self.screen.as_ref(), &tool, &input) else {
+                    let Some(called) =
+                        super::html::call(self.screen.as_ref(), pages.as_ref(), &self.cwd, pace, &tool, &input)
+                    else {
                         // Claude Code has no such tool: it was not given to the session.
                         let said = format!("Error: No such tool available: {tool_name}");
                         self.transcript
@@ -1778,11 +1788,12 @@ impl Session {
                             .tool_result(&tool_id, &said, true, now_ms());
                         self.ui.say(format!("  ⎿  {said}"));
                         say(
-                            &super::screen::no_tools_text(super::mock_home().as_deref()),
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
                             &mut last_text,
                         );
                         break;
                     };
+                    html = super::html::line_of(&called).or(html);
                     let content = called.claude_content();
                     self.transcript
                         .lock()
@@ -2963,6 +2974,11 @@ mod tests {
                 "error.md",
                 "figures.md",
                 "files.md",
+                "html-blocked.md",
+                "html-lost.md",
+                "html-making.md",
+                "html-plan.md",
+                "html.md",
                 "images.md",
                 "long.md",
                 "older-page-error.md",
@@ -3561,7 +3577,7 @@ mod tests {
             .iter()
             .filter(|e| e.role == gasho_protocol::TranscriptEntryRole::System)
             .filter_map(|e| match e.blocks.first() {
-                Some(gasho_protocol::TranscriptBlock::Text { text }) => Some(text.clone()),
+                Some(gasho_protocol::TranscriptBlock::Text { text, .. }) => Some(text.clone()),
                 _ => None,
             })
             .collect();
@@ -3848,5 +3864,57 @@ mod tests {
                 .contains("Gasho の画面の道具がありません")
         );
         assert!(results(dir.path()).last().unwrap().1);
+    }
+
+    // ---- HTML in a reply (the Beta feature reply-html) ----
+
+    // 4rtofl/Gasho.Daemon#521, 17: the pages are written in the session's folder and handed over, and what gasho-daemon
+    // gives for them stands alone on a line of the reply.
+    #[test]
+    fn the_html_scenarios_hand_pages_over_and_put_the_line_in_the_reply() {
+        use super::super::screen::testing::{fake_daemon, refused_answer};
+        let line = "[html:k3v9x0q27mwd]";
+        let gave = json!({ "content": [{ "type": "text", "text": format!("写しました。\n\n{line}\n\nページ：") }] });
+        for (id, path) in [
+            ("html", "gasho-mock-html/explain"),
+            ("html-plan", "gasho-mock-html/plan.html"),
+            ("html-blocked", "gasho-mock-html/blocked.html"),
+            ("html-making", "gasho-mock-html/making.html"),
+            ("html-lost", "gasho-mock-html/lost.html"),
+        ] {
+            let d = fake_daemon(vec![gave.clone()]);
+            let dir = tempfile::tempdir().unwrap();
+            let s = Arc::new(Session {
+                screen: Some(d.env.clone()),
+                ..Arc::try_unwrap(session_at(dir.path(), None, dir.path().to_str().unwrap()))
+                    .ok()
+                    .unwrap()
+            });
+            s.run_turn(&format!("/mock:{id}"));
+            let asked = d.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 1, "{id}");
+            assert_eq!(
+                (&asked[0]["tool"], &asked[0]["arguments"]["path"]),
+                (&json!("html_show"), &json!(path))
+            );
+            assert!(Path::new(&s.cwd).join(path).exists(), "{id}");
+            let last = said(dir.path()).pop().unwrap();
+            assert!(last.lines().any(|l| l == line), "{id}: {last}");
+        }
+
+        let d = fake_daemon(vec![refused_answer("出せません。")]);
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Session {
+            screen: Some(d.env.clone()),
+            ..Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap()
+        });
+        s.run_turn("/mock:html");
+        assert_eq!(said(dir.path()).pop().unwrap(), super::super::screen::REFUSED_TEXT);
+
+        // Not asked for by the app.
+        let dir = tempfile::tempdir().unwrap();
+        session_in(dir.path(), None).run_turn("/mock:html");
+        let last = said(dir.path()).pop().unwrap();
+        assert!(last.contains("HTML を置く道具がありません"), "{last}");
     }
 }

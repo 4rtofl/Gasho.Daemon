@@ -585,7 +585,11 @@ export interface SentFiles {
 }
 
 export type TranscriptBlock =
-  | { type: "text"; text: string }
+  /**
+   * `html`: the HTML whose tickets stand in an agent's text (`[html:<ticket>]`, alone on its line and outside fenced
+   * code), in their order, 8 at most: only what its own session put in a reply.
+   */
+  | { type: "text"; text: string; html?: ReplyHtml[] }
   /**
    * `sent`: the call sent files to the person (SendUserFile), which the screen shows instead of the call's fold (an
    * older screen shows the fold, as for any call; an older gasho-daemon does not say). The files are read from the working
@@ -1045,6 +1049,13 @@ export interface MachineInfo {
    * refuses a session.launch that carries it.
    */
   canLaunchBrowser?: boolean;
+  /** Its gasho-daemon answers html.open and the messages of its views (HTML in a reply). */
+  canHtml?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `html`. Send `html` only when it is true: an older gasho-daemon refuses
+   * a session.launch that carries it.
+   */
+  canLaunchHtml?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -3140,6 +3151,202 @@ export type BrowserViewEvent =
   | { type: "browser.closed"; view: string; error: string }
   | BrowserRefused;
 
+/*
+ * HTML in a reply (4rtofl/Gasho.Epic#1787): pages an agent made, drawn by a Chromium without a window that gasho-daemon
+ * keeps from every other address, and shown in the reply's card or in an app's panel. Gasho.Hub's docs/reply-html.md
+ * says how the messages go; these types are its.
+ */
+
+/**
+ * HTML an agent put in its reply (4rtofl/Gasho.Epic#1787): the reply has the line `[html:<ticket>]`, alone on it and
+ * outside fenced code, where the screen draws the card.
+ */
+export interface ReplyHtml {
+  /** The 12 letters and digits of the ticket ("k3v9x0q27mwd"), without its brackets. */
+  ticket: string;
+  /** Where it came from, from the session's folder: a file ("docs/loan.html"), or a folder, ending in "/". */
+  path: string;
+  /** Its pages, one at least. */
+  pages: { id: string; title: string }[];
+}
+
+/** Where a view is shown: in the reply, whole and moved by the conversation, or in the panel, which scrolls it. */
+export type HtmlPlace = "card" | "panel";
+
+export type HtmlTheme = "dark" | "light";
+
+/**
+ * What of a page in a card is seen, in CSS px from the top of the whole page. Not of a panel.
+ */
+export interface HtmlRange {
+  top: number;
+  height: number;
+}
+
+export type HtmlPageErrorKind = "tooLarge" | "crashed" | "hung" | "failed";
+
+export interface HtmlPage {
+  id: string;
+  title: string;
+  /** Its place in the folder ("views/02-quiz.html"); absent for HTML of a single file. */
+  file?: string;
+  /** The height of the whole page in a card, in CSS px; absent until it is measured. 20,000 at most. */
+  height?: number;
+  /** It is taller than `height` tells. */
+  cut?: true;
+  /** It answers a change of the theme. */
+  themed?: true;
+  loading?: true;
+  /** Why this page is not shown; the others go on. */
+  error?: { kind: HtmlPageErrorKind; text: string };
+}
+
+export type HtmlBlockedKind = "load" | "connect" | "navigate" | "form" | "other";
+
+/** An address a page was kept from: one for each `kind` and address without its query and fragment. */
+export interface HtmlBlocked {
+  kind: HtmlBlockedKind;
+  /** As it was first asked for, its query too. To be shown as text, never opened. */
+  url: string;
+}
+
+/** Why HTML is not open (html.opened), or not any more (html.closed). */
+export type HtmlEndReason =
+  | "invalid"
+  | "offline"
+  | "unsupported"
+  | "limit"
+  | "timeout"
+  | "noSession"
+  | "noTicket"
+  | "gone"
+  | "tooLarge"
+  | "missing"
+  | "idle"
+  | "failed";
+
+/** Where and how large a view is drawn. */
+export interface HtmlLayout {
+  /** The app's number of it: 1 as the view is opened, one more with each html.layout. A frame tells its own. */
+  layout: Int;
+  place: HtmlPlace;
+  /** In CSS px. `height`: the viewport's in a panel; in a card, the viewport's the page is first measured in. */
+  width: Int;
+  height: Int;
+  /** Pixels of the image for a CSS px. */
+  scale: number;
+  /** In a card, what is seen: absent, nothing is. */
+  range?: HtmlRange;
+}
+
+/**
+ * The messages of a view that the Gasho server passes on as they are (an app's, once checked). Coordinates: CSS px from
+ * the top left of the whole page in a card, and of the viewport in a panel.
+ */
+export type HtmlViewCommand =
+  | { type: "html.close"; view: string }
+  /** `range`, as in HtmlLayout, takes the place of the one before. */
+  | { type: "html.show"; view: string; shown: boolean; range?: HtmlRange }
+  /** The pages go on as they are, what was typed in them too: only the size changes. */
+  | ({ type: "html.layout"; view: string } & HtmlLayout)
+  | { type: "html.page.select"; view: string; page: string }
+  | { type: "html.reload"; view: string; page: string }
+  | { type: "html.theme"; view: string; theme: HtmlTheme }
+  /** A wheel is taken in a panel only. */
+  | { type: "html.input"; view: string; page: string; input: BrowserInput }
+  /** Every frame up to `seq` was taken. */
+  | { type: "html.frame.ack"; view: string; seq: Int }
+  | { type: "html.selection.get"; view: string; requestId: string; page: string }
+  /** The options chosen, all of them; without `selected`, the list was given up. */
+  | { type: "html.select.choose"; view: string; page: string; id: string; selected?: Int[] }
+  /** `offset`: 0, or the `next` of the part before. */
+  | { type: "html.source.get"; view: string; requestId: string; page: string; offset: Int };
+
+/** A message refused; the view goes on. `message`: its type. */
+export interface HtmlRefused {
+  type: "html.refused";
+  view?: string;
+  message: string;
+  requestId?: string;
+  seq?: Int;
+  error: string;
+}
+
+/** What gasho-daemon tells of a view, which the Gasho server passes on to the app that opened it. */
+export type HtmlViewEvent =
+  | {
+      type: "html.state";
+      view: string;
+      status: "starting" | "ready";
+      /** As ReplyHtml.path. */
+      path: string;
+      pages: HtmlPage[];
+      /** The page this view shows: the one selected last, by the app or by a link the person followed in a page. */
+      page: string;
+    }
+  | {
+      type: "html.frame";
+      view: string;
+      page: string;
+      /** The number of the layout it was drawn in. */
+      layout: Int;
+      seq: Int;
+      mime: "image/jpeg" | "image/webp" | "image/png";
+      /** The size of the image, in its pixels. */
+      width: Int;
+      height: Int;
+      /** What it shows, in CSS px: the whole width, from `top` of the page (a card), or of the viewport (0, a panel). */
+      top: number;
+      cssWidth: number;
+      cssHeight: number;
+      /** The image, base64. */
+      data: string;
+    }
+  /** Everything the page was kept from, in place of what was told before. */
+  | {
+      type: "html.blocked";
+      view: string;
+      page: string;
+      /** How many, those not in `targets` too; 10,000: that many or more. */
+      count: Int;
+      /** The first 50. */
+      targets: HtmlBlocked[];
+    }
+  /** What has the focus in the page: where its caret is, or itself. Without `rect`, nothing has. */
+  | { type: "html.focus"; view: string; page: string; editable: boolean; rect?: BrowserRect }
+  /** The page in a card went to show this, at the person's input: the app moves the conversation. */
+  | { type: "html.reveal"; view: string; page: string; rect: BrowserRect }
+  | {
+      type: "html.selection";
+      view: string;
+      requestId: string;
+      page: string;
+      /** "": nothing is selected, or in a password field. */
+      text: string;
+      /** More was selected: `text` is its start. */
+      truncated?: true;
+      error?: string;
+    }
+  /** The list of a <select> opened; without `list`, it closed. */
+  | { type: "html.select"; view: string; page: string; id: string; list?: BrowserSelectList }
+  /** Part of the page's HTML as it was put in the reply. Offsets and sizes in bytes of its UTF-8. */
+  | {
+      type: "html.source";
+      view: string;
+      requestId: string;
+      page: string;
+      offset: Int;
+      /** Of the whole. */
+      size: Int;
+      /** 256 KB at most. */
+      text: string;
+      /** Where the next part starts; absent, this is the last. */
+      next?: Int;
+      error?: string;
+    }
+  | { type: "html.closed"; view: string; reason: HtmlEndReason; error: string }
+  | HtmlRefused;
+
 // gasho-daemon -> gasho-hub
 export type DaemonToHub =
   | { type: "hello"; machineId: string; token: string; daemonVersion: string }
@@ -3251,6 +3458,10 @@ export type DaemonToHub =
       canBrowser?: boolean;
       /** Takes session.launch's `browser`: the browser tools of a session's agent. */
       canLaunchBrowser?: boolean;
+      /** Answers html.open and the messages of its views (HTML in a reply). */
+      canHtml?: boolean;
+      /** Takes session.launch's `html`: the tool of a session's agent that puts HTML in its reply. */
+      canLaunchHtml?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -3364,7 +3575,10 @@ export type DaemonToHub =
     }
   /** The answer to browser.open: the view is open (browser.state follows), or why not. */
   | { type: "browser.opened"; view: string; error?: string; reason?: BrowserRefusalReason }
-  | BrowserViewEvent;
+  | BrowserViewEvent
+  /** The answer to html.open: the view is open (html.state follows), or why not. */
+  | { type: "html.opened"; view: string; error?: string; reason?: HtmlEndReason }
+  | HtmlViewEvent;
 
 // gasho-hub -> gasho-daemon
 export type HubToDaemon =
@@ -3488,7 +3702,21 @@ export type HubToDaemon =
       url?: string;
     }
   | BrowserViewCommand
-  | BrowserRefused;
+  | BrowserRefused
+  /**
+   * Opens a view (an id the Gasho server made) of the HTML of a ticket, on the page `page` or the first. Sent to a
+   * gasho-daemon that says canHtml. Answered with html.opened, without waiting for a Chromium.
+   */
+  | ({
+      type: "html.open";
+      view: string;
+      sessionId: string;
+      ticket: string;
+      page?: string;
+      theme: HtmlTheme;
+    } & HtmlLayout)
+  | HtmlViewCommand
+  | HtmlRefused;
 
 // gasho-hub -> browser
 export type HubToClient =
@@ -3502,6 +3730,16 @@ export type HubToClient =
       reason?: BrowserRefusalReason;
     }
   | BrowserViewEvent
+  /** The answer to html.open: `view` when it opened, else why not. */
+  | {
+      type: "html.opened";
+      requestId: string;
+      machine: string;
+      view?: string;
+      error?: string;
+      reason?: HtmlEndReason;
+    }
+  | HtmlViewEvent
   | {
       type: "snapshot";
       machines: MachineInfo[];
@@ -3620,6 +3858,17 @@ export type ClientToHub =
       url?: string;
     }
   | BrowserViewCommand
+  /** Opens a view of the HTML of a ticket (MachineInfo.canHtml). Answered with html.opened. */
+  | ({
+      type: "html.open";
+      requestId: string;
+      machine: string;
+      sessionId: string;
+      ticket: string;
+      page?: string;
+      theme: HtmlTheme;
+    } & HtmlLayout)
+  | HtmlViewCommand
   | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
@@ -3827,7 +4076,8 @@ export type SessionCommand =
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
    * canLaunchTables: an older one refuses a session.launch with it. `browser`: give the session's agent the browser
    * tools (IntegratedBrowser), kept as `tables` is. Absent, it is not given them. Only to a gasho-daemon that says
-   * canLaunchBrowser.
+   * canLaunchBrowser. `html`: give the session's agent the tool that puts HTML in its reply, kept as `tables` is.
+   * Absent, it is not given it. Only to a gasho-daemon that says canLaunchHtml.
    */
   | {
       type: "session.launch";
@@ -3841,6 +4091,7 @@ export type SessionCommand =
       account?: string;
       tables?: boolean;
       browser?: boolean;
+      html?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }

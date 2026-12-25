@@ -787,7 +787,7 @@ impl Session {
         if role == TranscriptEntryRole::Assistant {
             self.last_said = Some(text.clone());
         }
-        self.record(role, vec![TranscriptBlock::Text { text }], false)
+        self.record(role, vec![TranscriptBlock::Text { html: None, text }], false)
     }
 
     /// Takes configOptions: the model (its id), and the thinking level, also as Gasho's effort level. `remember`: the
@@ -818,6 +818,7 @@ impl Session {
         if let Some(mut e) = self.record(
             TranscriptEntryRole::System,
             vec![TranscriptBlock::Text {
+                html: None,
                 text: "Conversation compacted".into(),
             }],
             false,
@@ -1108,7 +1109,7 @@ pub(crate) fn said_by_person(e: &TranscriptEntry) -> bool {
     if e.role != TranscriptEntryRole::User || e.compaction.is_some() {
         return false;
     }
-    let Some(TranscriptBlock::Text { text }) = e.blocks.first() else {
+    let Some(TranscriptBlock::Text { text, .. }) = e.blocks.first() else {
         return false;
     };
     if e.blocks.iter().any(|b| matches!(b, TranscriptBlock::ToolResult { .. })) {
@@ -1931,7 +1932,10 @@ impl AgySessions {
                     let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
-                        vec![TranscriptBlock::Text { text: RELAY_GAP.into() }],
+                        vec![TranscriptBlock::Text {
+                            html: None,
+                            text: RELAY_GAP.into(),
+                        }],
                         false,
                     ));
                     gaps.push((id.clone(), appended));
@@ -1986,6 +1990,7 @@ impl AgySessions {
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
+                            html: None,
                             text: RELAY_READ_AGAIN.into(),
                         }],
                         false,
@@ -2007,7 +2012,10 @@ impl AgySessions {
                     );
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
-                        vec![TranscriptBlock::Text { text: RELAY_GAP.into() }],
+                        vec![TranscriptBlock::Text {
+                            html: None,
+                            text: RELAY_GAP.into(),
+                        }],
                         false,
                     ));
                 }
@@ -2066,6 +2074,11 @@ impl AgySessions {
     /// Whether the session `id` was started with the browser tools (Tools::browser).
     pub fn has_browser(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.browser)
+    }
+
+    /// Whether the session `id` was started with the tool for the HTML in a reply (Tools::html).
+    pub fn has_html(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.html)
     }
 
     /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
@@ -2219,6 +2232,7 @@ impl AgySessions {
         let tools = Tools {
             table: asks.tables && tools.visuals,
             browser: asks.browser && !chat,
+            html: asks.html && !chat,
             ..tools
         };
         // The key of the screen tools of this start: bound to the session once agy names it.
@@ -2973,6 +2987,7 @@ impl AgySessions {
             appended.extend(s.record(
                 TranscriptEntryRole::User,
                 vec![TranscriptBlock::Text {
+                    html: None,
                     text: format!("<bash-input>{command}</bash-input>"),
                 }],
                 false,
@@ -3009,7 +3024,10 @@ impl AgySessions {
                 let appended: Vec<TranscriptEntry> = s
                     .record(
                         TranscriptEntryRole::User,
-                        vec![TranscriptBlock::Text { text: said.clone() }],
+                        vec![TranscriptBlock::Text {
+                            html: None,
+                            text: said.clone(),
+                        }],
                         stopped,
                     )
                     .into_iter()
@@ -3075,7 +3093,10 @@ impl AgySessions {
             let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
             appended.extend(s.record(
                 TranscriptEntryRole::System,
-                vec![TranscriptBlock::Text { text: why.into() }],
+                vec![TranscriptBlock::Text {
+                    html: None,
+                    text: why.into(),
+                }],
                 false,
             ));
             appended
@@ -3115,7 +3136,7 @@ impl AgySessions {
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        shown.insert(0, TranscriptBlock::Text { text });
+        shown.insert(0, TranscriptBlock::Text { html: None, text });
         let (appended, cwd, named, ran) = {
             let mut inner = self.lock();
             let Some(s) = inner.session(id, serial) else {
@@ -3200,6 +3221,7 @@ impl AgySessions {
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
+                            html: None,
                             text: "割り込まれました".into(),
                         }],
                         true,
@@ -3214,7 +3236,10 @@ impl AgySessions {
                     let m = message_of(self.o.flavor, e);
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
-                        vec![TranscriptBlock::Text { text: m.clone() }],
+                        vec![TranscriptBlock::Text {
+                            html: None,
+                            text: m.clone(),
+                        }],
                         false,
                     ));
                     events.push(("StopFailure", Some(clip(&m, MAX_SUMMARY))));
@@ -3766,6 +3791,7 @@ impl AgySessions {
                         appended.extend(s.record(
                             TranscriptEntryRole::System,
                             vec![TranscriptBlock::Text {
+                                html: None,
                                 text: self.o.flavor.disconnected(),
                             }],
                             false,

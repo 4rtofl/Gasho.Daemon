@@ -9,7 +9,7 @@
 // gasho-senju answers (screen.result). The Gasho server tells the Senjus (senju) and relays the person's operations:
 // answers to the questions asked here (permission.answer), screen.grant and screen.revoke. Every call is recorded as
 // an operation (a hook event Gasho:screen.<command>), which Gasho shows with the others. The browser tools
-// (browser_*) come the same way, by the same keys and records, and go on in browser.rs.
+// (browser_*) come the same way, by the same keys and records, and go on in browser.rs, and html_show in reply_html.rs.
 //
 // The control socket only calls the tools: nothing there makes a grant or changes a Senju's policy.
 use std::collections::{HashMap, HashSet};
@@ -30,6 +30,7 @@ use crate::browser::tools as browser;
 use crate::launch::{InputFrom, Switches, result};
 use crate::log;
 use crate::managed::random_uuid;
+use crate::reply_html::tools as html;
 use crate::senju::tools::{self, ANSWER_WAIT, CALL_OP, DEVICES, MAX_WAIT_SECONDS, RESULT_WAIT, WAIT};
 use crate::senju::{self, Access, Answer, Decision, level_of, level_words, refusal};
 use crate::session_args::{ScreenEnv, ScreenKeys};
@@ -339,9 +340,9 @@ impl Daemon {
         });
     }
 
-    // ---- a call of a screen or browser tool (the control socket's screen.call) ----
+    // ---- a call of a screen, browser or HTML tool (the control socket's screen.call) ----
 
-    /// A call of a screen or browser tool from `gasho-daemon mcp`: the answer to tools/call, as `{ok: true, result}`.
+    /// A call of a screen, browser or HTML tool from `gasho-daemon mcp`: the answer to tools/call, as `{ok: true, result}`.
     pub(crate) async fn screen_call(self: &Arc<Self>, req: &Value) -> Value {
         let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or_default();
         let tool = s("tool").to_string();
@@ -352,6 +353,7 @@ impl Daemon {
                 true,
             ),
             Some(session) if browser::NAMES.contains(&tool.as_str()) => self.browser_tool(&session, &tool, &args).await,
+            Some(session) if html::NAMES.contains(&tool.as_str()) => self.html_tool(&session, &args).await,
             Some(session) => self.screen_tool(&session, &tool, &args).await,
         };
         json!({ "ok": true, "result": answer })
@@ -588,11 +590,12 @@ fn refused(r: gasho_protocol::ScreenRefusal) -> ScreenResult {
     }
 }
 
-/// The op of the control socket that calls a screen or browser tool: its fields checked (it comes from another process).
+/// The op of the control socket that calls a screen, browser or HTML tool: its fields checked (it comes from another process).
 pub(crate) fn parse_call(r: &serde_json::Map<String, Value>) -> Result<Value, String> {
     let key = r.get("key").and_then(Value::as_str).ok_or("key must be a string")?;
     let tool = r.get("tool").and_then(Value::as_str).ok_or("tool must be a string")?;
-    if !tools::NAMES.contains(&tool) && !browser::NAMES.contains(&tool) {
+    let known = |names: &[&str]| names.contains(&tool);
+    if !known(&tools::NAMES) && !known(&browser::NAMES) && !known(&html::NAMES) {
         return Err(format!("unknown tool: {tool}"));
     }
     let arguments = match r.get("arguments") {

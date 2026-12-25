@@ -24,6 +24,7 @@ pub(crate) mod conversation;
 pub(crate) mod pins;
 mod reactions;
 mod reads;
+mod reply_html;
 mod said;
 pub(crate) mod scheduled;
 pub(crate) mod screen;
@@ -282,6 +283,8 @@ pub struct Daemon {
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
     pub(crate) shells: Arc<crate::shells::Shells>,
     pub(crate) browsers: Arc<crate::browser::Browsers>,
+    /// The HTML in the sessions' replies (reply_html.rs, 4rtofl/Gasho.Epic#1787).
+    pub(crate) reply_htmls: Arc<crate::reply_html::ReplyHtmls>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
@@ -496,6 +499,7 @@ impl Daemon {
             },
         );
         let browsers = browser::browsers(&cfg, &hub, &me);
+        let reply_htmls = reply_html::reply_htmls(&cfg, &hub);
         // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
         trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
@@ -530,6 +534,7 @@ impl Daemon {
             exiting: AtomicBool::new(false),
             shells,
             browsers,
+            reply_htmls,
             accounts,
             github_refs: crate::github_refs::GitHubRefs::default(),
             awaiting: awaiting::Awaiting::default(),
@@ -599,6 +604,11 @@ impl Daemon {
         d.refresh_folders().await;
         every(&d, FOLDERS_REFRESH, |d| async move { d.refresh_folders().await });
         every(&d, browser::BROWSERS_SWEEP, |d| async move { d.sweep_browsers().await });
+        every(
+            &d,
+            browser::BROWSERS_SWEEP,
+            |d| async move { d.sweep_reply_htmls().await },
+        );
         d.registered.lock().await.load().await;
         d.refresh_repos().await;
         every(&d, REGISTERED_REFRESH, |d| async move {
@@ -783,7 +793,11 @@ impl Daemon {
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
         // Together: launchd kills what has not ended 20 s after it was asked to.
-        tokio::join!(self.codex.stop_all(), self.browsers.stop_all());
+        tokio::join!(
+            self.codex.stop_all(),
+            self.browsers.stop_all(),
+            self.reply_htmls.stop_all()
+        );
         // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
         tokio::join!(
             self.antigravity.detach_all(),
@@ -871,6 +885,7 @@ impl Daemon {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
         self.browsers.close_views();
+        self.reply_htmls.close_views();
         self.launch_on_ready();
         self.automations_on_ready();
         self.scheduled_on_ready();
@@ -1745,6 +1760,8 @@ impl Daemon {
             can_switch_account: Some(true),
             can_browser: Some(true),
             can_launch_browser: Some(true),
+            can_html: Some(true),
+            can_launch_html: Some(true),
             can_launch_tables: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
@@ -1777,6 +1794,7 @@ impl Daemon {
         // session runs.
         let Some(m) = self.on_screen_message(m) else { return };
         let Some(m) = self.on_browser_message(m) else { return };
+        let Some(m) = self.on_html_message(m) else { return };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
@@ -1967,6 +1985,20 @@ impl Daemon {
             | H::BrowserControl { .. }
             | H::BrowserInstall { .. }
             | H::BrowserRefused { .. } => return,
+            // Answered by on_html_message.
+            H::HtmlOpen { .. }
+            | H::HtmlClose { .. }
+            | H::HtmlShow { .. }
+            | H::HtmlLayout { .. }
+            | H::HtmlPageSelect { .. }
+            | H::HtmlReload { .. }
+            | H::HtmlTheme { .. }
+            | H::HtmlInput { .. }
+            | H::HtmlFrameAck { .. }
+            | H::HtmlSelectionGet { .. }
+            | H::HtmlSelectChoose { .. }
+            | H::HtmlSourceGet { .. }
+            | H::HtmlRefused { .. } => return,
             // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }

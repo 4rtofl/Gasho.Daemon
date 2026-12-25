@@ -2873,11 +2873,19 @@
               "description": "Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and keeps the new URL (4rtofl/Gasho.Epic#4).",
               "type": "boolean"
             },
+            "canHtml": {
+              "description": "Answers html.open and the messages of its views (HTML in a reply).",
+              "type": "boolean"
+            },
             "canLaunch": {
               "type": "boolean"
             },
             "canLaunchBrowser": {
               "description": "Takes session.launch's `browser`: the browser tools of a session's agent.",
+              "type": "boolean"
+            },
+            "canLaunchHtml": {
+              "description": "Takes session.launch's `html`: the tool of a session's agent that puts HTML in its reply.",
               "type": "boolean"
             },
             "canLaunchTables": {
@@ -3698,6 +3706,32 @@
         },
         {
           "$ref": "#/definitions/BrowserViewEvent"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/definitions/HtmlEndReason"
+            },
+            "type": {
+              "const": "html.opened",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/HtmlViewEvent"
         }
       ]
     },
@@ -4654,6 +4688,803 @@
       ],
       "type": "object"
     },
+    "HtmlBlocked": {
+      "additionalProperties": false,
+      "description": "An address a page was kept from: one for each `kind` and address without its query and fragment.",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/HtmlBlockedKind"
+        },
+        "url": {
+          "description": "As it was first asked for, its query too. To be shown as text, never opened.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "url"
+      ],
+      "type": "object"
+    },
+    "HtmlBlockedKind": {
+      "enum": [
+        "load",
+        "connect",
+        "navigate",
+        "form",
+        "other"
+      ],
+      "type": "string"
+    },
+    "HtmlEndReason": {
+      "description": "Why HTML is not open (html.opened), or not any more (html.closed).",
+      "enum": [
+        "invalid",
+        "offline",
+        "unsupported",
+        "limit",
+        "timeout",
+        "noSession",
+        "noTicket",
+        "gone",
+        "tooLarge",
+        "missing",
+        "idle",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "HtmlPage": {
+      "additionalProperties": false,
+      "properties": {
+        "cut": {
+          "const": true,
+          "description": "It is taller than `height` tells.",
+          "type": "boolean"
+        },
+        "error": {
+          "additionalProperties": false,
+          "description": "Why this page is not shown; the others go on.",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/HtmlPageErrorKind"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        "file": {
+          "description": "Its place in the folder (\"views/02-quiz.html\"); absent for HTML of a single file.",
+          "type": "string"
+        },
+        "height": {
+          "description": "The height of the whole page in a card, in CSS px; absent until it is measured. 20,000 at most.",
+          "type": "number"
+        },
+        "id": {
+          "type": "string"
+        },
+        "loading": {
+          "const": true,
+          "type": "boolean"
+        },
+        "themed": {
+          "const": true,
+          "description": "It answers a change of the theme.",
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "HtmlPageErrorKind": {
+      "enum": [
+        "tooLarge",
+        "crashed",
+        "hung",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "HtmlPlace": {
+      "description": "Where a view is shown: in the reply, whole and moved by the conversation, or in the panel, which scrolls it.",
+      "enum": [
+        "card",
+        "panel"
+      ],
+      "type": "string"
+    },
+    "HtmlRange": {
+      "additionalProperties": false,
+      "description": "What of a page in a card is seen, in CSS px from the top of the whole page. Not of a panel.",
+      "properties": {
+        "height": {
+          "type": "number"
+        },
+        "top": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "top",
+        "height"
+      ],
+      "type": "object"
+    },
+    "HtmlRefused": {
+      "additionalProperties": false,
+      "description": "A message refused; the view goes on. `message`: its type.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "seq": {
+          "$ref": "#/definitions/Int"
+        },
+        "type": {
+          "const": "html.refused",
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message",
+        "error"
+      ],
+      "type": "object"
+    },
+    "HtmlTheme": {
+      "enum": [
+        "dark",
+        "light"
+      ],
+      "type": "string"
+    },
+    "HtmlViewCommand": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "html.close",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "range": {
+              "$ref": "#/definitions/HtmlRange"
+            },
+            "shown": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "html.show",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "shown"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "layout": {
+              "$ref": "#/definitions/Int",
+              "description": "The app's number of it: 1 as the view is opened, one more with each html.layout. A frame tells its own."
+            },
+            "place": {
+              "$ref": "#/definitions/HtmlPlace"
+            },
+            "range": {
+              "$ref": "#/definitions/HtmlRange",
+              "description": "In a card, what is seen: absent, nothing is."
+            },
+            "scale": {
+              "description": "Pixels of the image for a CSS px.",
+              "type": "number"
+            },
+            "type": {
+              "const": "html.layout",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int",
+              "description": "In CSS px. `height`: the viewport's in a panel; in a card, the viewport's the page is first measured in."
+            }
+          },
+          "required": [
+            "height",
+            "layout",
+            "place",
+            "scale",
+            "type",
+            "view",
+            "width"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "page": {
+              "type": "string"
+            },
+            "type": {
+              "const": "html.page.select",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "page": {
+              "type": "string"
+            },
+            "type": {
+              "const": "html.reload",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "theme": {
+              "$ref": "#/definitions/HtmlTheme"
+            },
+            "type": {
+              "const": "html.theme",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "theme"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/definitions/BrowserInput"
+            },
+            "page": {
+              "type": "string"
+            },
+            "type": {
+              "const": "html.input",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "seq": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "html.frame.ack",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "seq"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "page": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "html.selection.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "page": {
+              "type": "string"
+            },
+            "selected": {
+              "items": {
+                "$ref": "#/definitions/Int"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "html.select.choose",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "$ref": "#/definitions/Int"
+            },
+            "page": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "html.source.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "page",
+            "offset"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The messages of a view that the Gasho server passes on as they are (an app's, once checked). Coordinates: CSS px from the top left of the whole page in a card, and of the viewport in a panel."
+    },
+    "HtmlViewEvent": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "page": {
+              "description": "The page this view shows: the one selected last, by the app or by a link the person followed in a page.",
+              "type": "string"
+            },
+            "pages": {
+              "items": {
+                "$ref": "#/definitions/HtmlPage"
+              },
+              "type": "array"
+            },
+            "path": {
+              "description": "As ReplyHtml.path.",
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "starting",
+                "ready"
+              ],
+              "type": "string"
+            },
+            "type": {
+              "const": "html.state",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "status",
+            "path",
+            "pages",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cssHeight": {
+              "type": "number"
+            },
+            "cssWidth": {
+              "type": "number"
+            },
+            "data": {
+              "description": "The image, base64.",
+              "type": "string"
+            },
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "layout": {
+              "$ref": "#/definitions/Int",
+              "description": "The number of the layout it was drawn in."
+            },
+            "mime": {
+              "enum": [
+                "image/jpeg",
+                "image/webp",
+                "image/png"
+              ],
+              "type": "string"
+            },
+            "page": {
+              "type": "string"
+            },
+            "seq": {
+              "$ref": "#/definitions/Int"
+            },
+            "top": {
+              "description": "What it shows, in CSS px: the whole width, from `top` of the page (a card), or of the viewport (0, a panel).",
+              "type": "number"
+            },
+            "type": {
+              "const": "html.frame",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int",
+              "description": "The size of the image, in its pixels."
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page",
+            "layout",
+            "seq",
+            "mime",
+            "width",
+            "height",
+            "top",
+            "cssWidth",
+            "cssHeight",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "$ref": "#/definitions/Int",
+              "description": "How many, those not in `targets` too; 10,000: that many or more."
+            },
+            "page": {
+              "type": "string"
+            },
+            "targets": {
+              "description": "The first 50.",
+              "items": {
+                "$ref": "#/definitions/HtmlBlocked"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "html.blocked",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page",
+            "count",
+            "targets"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "editable": {
+              "type": "boolean"
+            },
+            "page": {
+              "type": "string"
+            },
+            "rect": {
+              "$ref": "#/definitions/BrowserRect"
+            },
+            "type": {
+              "const": "html.focus",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page",
+            "editable"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "page": {
+              "type": "string"
+            },
+            "rect": {
+              "$ref": "#/definitions/BrowserRect"
+            },
+            "type": {
+              "const": "html.reveal",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page",
+            "rect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "page": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "text": {
+              "description": "\"\": nothing is selected, or in a password field.",
+              "type": "string"
+            },
+            "truncated": {
+              "const": true,
+              "description": "More was selected: `text` is its start.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "html.selection",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "page",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/definitions/BrowserSelectList"
+            },
+            "page": {
+              "type": "string"
+            },
+            "type": {
+              "const": "html.select",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "page",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "next": {
+              "$ref": "#/definitions/Int",
+              "description": "Where the next part starts; absent, this is the last."
+            },
+            "offset": {
+              "$ref": "#/definitions/Int"
+            },
+            "page": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "size": {
+              "$ref": "#/definitions/Int",
+              "description": "Of the whole."
+            },
+            "text": {
+              "description": "256 KB at most.",
+              "type": "string"
+            },
+            "type": {
+              "const": "html.source",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "page",
+            "offset",
+            "size",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/definitions/HtmlEndReason"
+            },
+            "type": {
+              "const": "html.closed",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "reason",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/HtmlRefused"
+        }
+      ],
+      "description": "What gasho-daemon tells of a view, which the Gasho server passes on to the app that opened it."
+    },
     "HubFeature": {
       "description": "What a Gasho server takes beyond what every one does (hub.features).",
       "enum": [
@@ -5036,6 +5867,9 @@
             },
             "effort": {
               "$ref": "#/definitions/EffortLevel"
+            },
+            "html": {
+              "type": "boolean"
             },
             "model": {
               "$ref": "#/definitions/SessionModel"
@@ -6675,6 +7509,71 @@
         },
         {
           "$ref": "#/definitions/BrowserRefused"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "layout": {
+              "$ref": "#/definitions/Int",
+              "description": "The app's number of it: 1 as the view is opened, one more with each html.layout. A frame tells its own."
+            },
+            "page": {
+              "type": "string"
+            },
+            "place": {
+              "$ref": "#/definitions/HtmlPlace"
+            },
+            "range": {
+              "$ref": "#/definitions/HtmlRange",
+              "description": "In a card, what is seen: absent, nothing is."
+            },
+            "scale": {
+              "description": "Pixels of the image for a CSS px.",
+              "type": "number"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "theme": {
+              "$ref": "#/definitions/HtmlTheme"
+            },
+            "ticket": {
+              "type": "string"
+            },
+            "type": {
+              "const": "html.open",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int",
+              "description": "In CSS px. `height`: the viewport's in a panel; in a card, the viewport's the page is first measured in."
+            }
+          },
+          "required": [
+            "height",
+            "layout",
+            "place",
+            "scale",
+            "sessionId",
+            "theme",
+            "ticket",
+            "type",
+            "view",
+            "width"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/HtmlViewCommand"
+        },
+        {
+          "$ref": "#/definitions/HtmlRefused"
         }
       ]
     },
@@ -9815,6 +10714,46 @@
       ],
       "type": "object"
     },
+    "ReplyHtml": {
+      "additionalProperties": false,
+      "description": "HTML an agent put in its reply (4rtofl/Gasho.Epic#1787): the reply has the line `[html:<ticket>]`, alone on it and outside fenced code, where the screen draws the card.",
+      "properties": {
+        "pages": {
+          "description": "Its pages, one at least.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Where it came from, from the session's folder: a file (\"docs/loan.html\"), or a folder, ending in \"/\".",
+          "type": "string"
+        },
+        "ticket": {
+          "description": "The 12 letters and digits of the ticket (\"k3v9x0q27mwd\"), without its brackets.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "path",
+        "pages"
+      ],
+      "type": "object"
+    },
     "RepoWorktree": {
       "additionalProperties": false,
       "properties": {
@@ -11420,6 +12359,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "html": {
+              "items": {
+                "$ref": "#/definitions/ReplyHtml"
+              },
+              "type": "array"
+            },
             "text": {
               "type": "string"
             },

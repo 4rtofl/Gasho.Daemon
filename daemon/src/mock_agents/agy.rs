@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::login::{self, Account, Cli};
 use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
 use crate::managed::random_uuid;
+use crate::reply_html::tools::HTML_SHOW;
 use crate::util::{iso_time, now_ms};
 
 pub const VERSION: &str = "1.5.26";
@@ -663,6 +664,8 @@ impl Agent {
         let stopped = || run.load(Ordering::SeqCst) != RUN;
         let mut failure = None;
         let mut answer: Option<String> = None;
+        // The line of the HTML that was put out last.
+        let mut html: Option<String> = None;
         let declined = |turn: &mut Turn, text: &str| {
             let id = format!("{}-{}", turn.id, turn.events.len());
             self.update(
@@ -679,7 +682,7 @@ impl Agent {
             let id = format!("{}-{}", turn.id, turn.events.len());
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = scenario::answered(&text, answer.as_deref(), html.as_deref());
                     for piece in scenario::pieces(&text) {
                         self.update(
                             session,
@@ -777,20 +780,29 @@ impl Agent {
                         error: false,
                     });
                 }
-                Step::Screen {
-                    tool,
-                    input,
-                    may_refuse,
-                } => {
+                step @ (Step::Screen { .. } | Step::Html(_)) => {
+                    let (tool, input, may_refuse, pages) = match step {
+                        Step::Screen {
+                            tool,
+                            input,
+                            may_refuse,
+                        } => (tool, input, may_refuse, None),
+                        Step::Html(p) => (HTML_SHOW.to_string(), p.input(), false, Some(p)),
+                        _ => unreachable!("one of the two"),
+                    };
                     let env = self
                         .sessions
                         .lock()
                         .unwrap()
                         .get(session)
-                        .and_then(|s| s.screen.clone());
+                        .and_then(|s| s.screen.clone())
+                        .filter(|e| e.gives(&tool));
                     if env.is_none() {
                         // agy has no such tool: the session was not given it.
-                        declined(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        declined(
+                            &mut turn,
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
+                        );
                         break;
                     }
                     let call = screen_call(&id, &tool, &input, None);
@@ -827,11 +839,11 @@ impl Agent {
                         break;
                     }
                     let (t, i) = (tool.clone(), input.clone());
-                    let called = tokio::task::spawn_blocking(move || super::screen::call(env.as_ref(), &t, &i))
-                        .await
-                        .ok()
-                        .flatten();
+                    let at = self.store.load(session).map(|c| c.cwd).unwrap_or_default();
+                    let call = move || super::html::call(env.as_ref(), pages.as_ref(), &at, pace, &t, &i);
+                    let called = tokio::task::spawn_blocking(call).await.ok().flatten();
                     let Some(called) = called else { break };
+                    html = super::html::line_of(&called).or(html);
                     let mut done = screen_call(&id, &tool, &input, Some(&called.text()));
                     if called.error() {
                         done["status"] = json!("failed");
@@ -1328,7 +1340,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 14);
+        assert_eq!(names.len(), 1 + 19);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.

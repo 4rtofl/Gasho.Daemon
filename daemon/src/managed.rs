@@ -160,6 +160,10 @@ pub struct ManagedSession {
     /// opened again or forked (mcp::Tools::browser).
     #[serde(default, skip_serializing_if = "is_false")]
     pub browser: bool,
+    /// Started with the tool for the HTML in a reply (session.launch's `html`; 4rtofl/Gasho.Daemon#521): kept as the
+    /// browser tools are (mcp::Tools::html).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub html: bool,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -219,6 +223,7 @@ impl ManagedSession {
         crate::session_args::Asks {
             tables: self.tables,
             browser: self.browser,
+            html: self.html,
         }
     }
 
@@ -277,6 +282,7 @@ impl ManagedSession {
             no_screen: false,
             tables: false,
             browser: false,
+            html: false,
             reaction_id: None,
             rest: Map::new(),
         }

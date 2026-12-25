@@ -1174,6 +1174,7 @@ impl Daemon {
         };
         let (fork_id, terminal, pid) = (started.session_id.clone(), started.terminal.clone(), started.pid);
         self.remember_fork(&fork_id, forked_at);
+        self.reply_htmls.fork(session_id, &fork_id);
         self.save_token_days();
         let mut warnings: Vec<String> = Vec::new();
         if started.mcp_declined {
@@ -1229,6 +1230,7 @@ impl Daemon {
             copy.no_screen = source.no_screen;
             copy.tables = source.tables;
             copy.browser = source.browser;
+            copy.html = source.html;
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {

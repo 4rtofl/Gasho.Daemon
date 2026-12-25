@@ -217,6 +217,78 @@
         }
       }
     },
+    "invariant.reply_html_is_read_from_its_copy": {
+      "verifier_symbols": {
+        "daemon::src::reply_html::store::tests::a_link_is_followed_nowhere": {
+          "file": "daemon/src/reply_html/store/tests.rs",
+          "signature_hash": "640a32c433a8d625e2f2e1984252e5f8f7f1c2190418a8b762cf5755ad5a9d7f",
+          "body_hash": "4898942284f0b5d2b5ad4be18b2ef2e0417c7f13e63a52c317611eb85ae18959"
+        },
+        "daemon::src::reply_html::store::tests::a_list_names_no_file_outside_of_its_folder": {
+          "file": "daemon/src/reply_html/store/tests.rs",
+          "signature_hash": "fb5bd09cea03ca3b40039802e83328ee7efc620ac7e5e77971f6f397ac42fd78",
+          "body_hash": "3736b658a4b6ec58adfc49b063db099e3bf9446fb207a3c4cfcd3f20248cd0df"
+        },
+        "daemon::src::reply_html::store::tests::a_ticket_is_its_sessions_and_goes_with_the_last_that_has_it": {
+          "file": "daemon/src/reply_html/store/tests.rs",
+          "signature_hash": "c3a957b3e1b2e1ca006c63cdd80a376bfcc522893ebb05bae2354ac397c1ceb8",
+          "body_hash": "2101948d0a786277e48e5bdac0ffd571508a57fa588779a967324baa8dcac247"
+        },
+        "daemon::src::reply_html::store::tests::what_is_outside_of_the_sessions_folder_is_refused": {
+          "file": "daemon/src/reply_html/store/tests.rs",
+          "signature_hash": "ba43e6dbde8614edf147687ed2731e88dd9c1e5294a2456217640593772fc99b",
+          "body_hash": "d5995fe7cf7f5e187899bf3072926d7ccd7480c74bc73e454236274bd957c8b2"
+        },
+        "daemon::src::reply_html::wall::tests::an_address_names_a_file_of_its_ticket_alone": {
+          "file": "daemon/src/reply_html/wall.rs",
+          "signature_hash": "e446dee5916d26c92f272ad72f45816eea3d90063db82ed8baf1ebe7f533a278",
+          "body_hash": "49267a777b1e3489a61601bf25f857ab0ae2a08385c130c24d41347563615b9b"
+        }
+      }
+    },
+    "invariant.reply_html_keeps_nothing_between_views": {
+      "verifier_symbols": {
+        "daemon::src::reply_html::tests::leaks::what_a_page_keeps_is_its_views_alone": {
+          "file": "daemon/src/reply_html/tests/leaks.rs",
+          "signature_hash": "aeb4ba13bb7df72a3ad1a96235ef0814540190cff749f3b320b7a21e65d75a5b",
+          "body_hash": "2d70e6eb41793ae62eac6550dc4405d7008cc050e463c7ed2b0090d112942ad1"
+        },
+        "daemon::src::reply_html::tests::lives::a_session_that_is_over_takes_its_html_and_its_chromium_with_it": {
+          "file": "daemon/src/reply_html/tests/lives.rs",
+          "signature_hash": "447ea7c847e165e1fc5c7fec96536bf592437015ac07816d92994e69bdcb2633",
+          "body_hash": "3b53818996de3c75e098af9e7fe5a65d79811d88d66509e841281c9513b71ced"
+        }
+      }
+    },
+    "invariant.reply_html_reaches_nothing": {
+      "verifier_symbols": {
+        "daemon::src::reply_html::tests::leaks::a_page_that_goes_elsewhere_stays_as_it_was": {
+          "file": "daemon/src/reply_html/tests/leaks.rs",
+          "signature_hash": "094e34ee1eb81c11556f7bf6f6321570f65426e144da78507fc7a3796ca989c2",
+          "body_hash": "c1e44ff9118e37509f9e0e2a8b878cca451c12cfa738161318cd0e2ed6bc1815"
+        },
+        "daemon::src::reply_html::tests::leaks::a_policy_of_the_machine_lets_nothing_out": {
+          "file": "daemon/src/reply_html/tests/leaks.rs",
+          "signature_hash": "621d3ed73b8db69f656c21fb23c3f0982c890743ad84f0f99411e9e2249b95df",
+          "body_hash": "b2cd04e3885f1ab6457eb06591f05ee2540fc4c1832e78dc592e7d5adad3e52a"
+        },
+        "daemon::src::reply_html::tests::leaks::chromium_alone_keeps_a_page_without_the_headers_in": {
+          "file": "daemon/src/reply_html/tests/leaks.rs",
+          "signature_hash": "0a5de4da686bc374a3404cf330509b824f25ba6d6787d42f2d241337007e200e",
+          "body_hash": "6902cbb09324af4185854f505024bb53fed9e8795d173ea8f0b026802ca5400d"
+        },
+        "daemon::src::reply_html::tests::leaks::nothing_of_a_page_goes_out": {
+          "file": "daemon/src/reply_html/tests/leaks.rs",
+          "signature_hash": "72ceb0eacec7334a5054e343f46a094b3e9f454d9218b04eacd3e4327d33fa0f",
+          "body_hash": "d80ac2875885ace3536eca66798f5cd3faf6c9377a888051384f3639e4e62290"
+        },
+        "daemon::src::reply_html::tests::leaks::without_the_wall_the_same_pages_reach_the_listeners": {
+          "file": "daemon/src/reply_html/tests/leaks.rs",
+          "signature_hash": "3f15b0cf3d922162eb9b9477ed9784be796afcdf84ae9fb9d165516c63eaf1a3",
+          "body_hash": "2949fa2794313972fe3aa65dd5e033ce81ee7a4432102f60938e4aae5e12e634"
+        }
+      }
+    },
     "invariant.sessions_outlive_daemon": {
       "verifier_symbols": {
         "daemon::src::terminal::tests::a_terminal_outlives_the_daemon_that_started_it_a_new_one_finds_it_and_closing_it_ends_its_program": {

@@ -1,0 +1,25 @@
+{
+  "id": "html-plan",
+  "name": "返答の HTML（画面の案）",
+  "description": "画面の案の HTML を 1 枚、返答の中に置く。案の切り替え・絞り込み・選ぶ欄を試せる",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 171,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。貸し出しの一覧の案を 2 つ作ります。"
+    },
+    {
+      "html": "gasho-mock-html/plan.html",
+      "files": [
+        "html-plan.html"
+      ]
+    },
+    {
+      "text": "案 A は表、案 B はカードです。上のボタンで切り替えて見比べてください。\n\n{html}\n\n狭い画面では、案 B のほうが読みやすくなります。"
+    }
+  ]
+}

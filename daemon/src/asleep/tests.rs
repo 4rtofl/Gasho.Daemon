@@ -876,13 +876,27 @@ const FORK: &str = "33333333-2222-3333-4444-777777777777";
 fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
     rt().block_on(async {
         let s = setup().await;
-        s.d.managed().get_mut(SID).unwrap().browser = true;
+        {
+            let mut managed = s.d.managed();
+            let source = managed.get_mut(SID).unwrap();
+            (source.browser, source.html) = (true, true);
+        }
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("a.html"), "<p>").unwrap();
+        s.d.reply_htmls.put(SID, work.path(), "a.html").unwrap();
         *s.term.listed_as.lock().unwrap() = FORK.into();
         let r = s.d.fork(SID, None, None, None).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(r.session_id.as_deref(), Some(FORK));
         // 4rtofl/Gasho.Daemon#430: what its start asked for goes with it.
         assert!(s.d.has_browser(FORK));
+        // 4rtofl/Gasho.Daemon#521, 16, and the HTML in the conversation it took over.
+        assert!(s.d.has_html(FORK));
+        let mut have = s.d.reply_htmls.sessions();
+        have.sort();
+        let mut both = vec![SID.to_string(), FORK.to_string()];
+        both.sort();
+        assert_eq!(have, both);
         let args = s.term.t().started[0].args.clone();
         assert_eq!(
             args[..4],

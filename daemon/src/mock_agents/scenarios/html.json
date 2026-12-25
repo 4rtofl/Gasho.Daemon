@@ -1,0 +1,27 @@
+{
+  "id": "html",
+  "name": "返答の HTML（解説）",
+  "description": "3 ページの解説の HTML を返答の中に置く。ページの切り替え・計算・クイズを、その場で操作できる（Beta の画面から起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 170,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。貸し出しの流れを、操作できるページにします。"
+    },
+    {
+      "html": "gasho-mock-html/explain",
+      "files": [
+        "html-explain-1.html",
+        "html-explain-2.html",
+        "html-explain-3.html"
+      ]
+    },
+    {
+      "text": "貸し出しから返却までを、3 ページにまとめました。\n\n{html}\n\n「延滞の計算」は、冊数と日数を変えると料金が変わります（モックなので、内容は作り物です）。"
+    }
+  ]
+}

@@ -39,7 +39,7 @@ fn message_of(e: &TranscriptEntry) -> Option<Message> {
         .blocks
         .iter()
         .filter_map(|b| match b {
-            TranscriptBlock::Text { text } => Some(text.as_str()),
+            TranscriptBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();

@@ -714,6 +714,7 @@ impl CodexSessions {
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
                             table: s.get("tables").and_then(Value::as_bool) == Some(true),
                             browser: s.get("browser").and_then(Value::as_bool) == Some(true),
+                            html: s.get("html").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
                         };
                         t.hibernated = s
@@ -797,6 +798,11 @@ impl CodexSessions {
     /// Whether the thread `session_id` was started with the browser tools (Tools::browser).
     pub fn has_browser(&self, session_id: &str) -> bool {
         self.tools_of(session_id).browser
+    }
+
+    /// Whether the thread `session_id` was started with the tool for the HTML in a reply (Tools::html).
+    pub fn has_html(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).html
     }
 
     pub fn sessions(&self) -> Vec<SessionInfo> {
@@ -899,9 +905,10 @@ impl CodexSessions {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
-        // A chat has the web only: no screen nor browser tools either.
+        // A chat has the web only: no screen, browser nor HTML tools either.
         let mut tools = (self.o.mcp_tools)().asked(asks);
         tools.browser &= !chat;
+        tools.html &= !chat;
         if no_screen || chat {
             tools = tools.without_screen();
         }
@@ -3064,7 +3071,7 @@ impl CodexSessions {
                 e.role == TranscriptEntryRole::Assistant
                     && matches!(e.blocks.first(), Some(TranscriptBlock::Text { .. }))
             });
-            if let Some(TranscriptBlock::Text { text }) = said.and_then(|e| e.blocks.first()) {
+            if let Some(TranscriptBlock::Text { text, .. }) = said.and_then(|e| e.blocks.first()) {
                 t.said = Some(text.clone());
             }
             t.transcript = Some(Known::new(entries));
@@ -3154,6 +3161,9 @@ impl CodexSessions {
                 }
                 if t.tools.browser {
                     o.insert("browser".into(), json!(true));
+                }
+                if t.tools.html {
+                    o.insert("html".into(), json!(true));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));

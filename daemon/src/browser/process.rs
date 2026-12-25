@@ -76,6 +76,17 @@ pub async fn start(
     shim: &Path,
     env: &IndexMap<String, String>,
 ) -> Result<(Chromium, mpsc::UnboundedReceiver<Event>), String> {
+    start_with(program, data, shim, env, &[]).await
+}
+
+/// The same, with more flags. Of one that both have, theirs counts.
+pub async fn start_with(
+    program: &Path,
+    data: &Path,
+    shim: &Path,
+    env: &IndexMap<String, String>,
+    flags: &[String],
+) -> Result<(Chromium, mpsc::UnboundedReceiver<Event>), String> {
     let failed = |e: std::io::Error| format!("Chromium を起動できませんでした：{e}");
     std::fs::create_dir_all(data).map_err(failed)?;
     let path = with_shim(shim, env.get("PATH").map_or("", String::as_str)).map_err(failed)?;
@@ -89,6 +100,7 @@ pub async fn start(
     data_arg.push(data);
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(ARGS)
+        .args(flags)
         .arg(data_arg)
         .arg("about:blank")
         .env_clear()

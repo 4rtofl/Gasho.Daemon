@@ -208,7 +208,7 @@ impl Setup {
             .flat_map(|e| {
                 let role = e.role;
                 e.blocks.into_iter().filter_map(move |b| match b {
-                    TranscriptBlock::Text { text } => Some((role, text)),
+                    TranscriptBlock::Text { text, .. } => Some((role, text)),
                     TranscriptBlock::ToolUse { name, input, .. } => Some((role, format!("tool_use {name} {input}"))),
                     TranscriptBlock::ToolResult { content, is_error, .. } => {
                         Some((role, format!("tool_result {is_error} {content}")))
@@ -1106,7 +1106,10 @@ const INSIDE: &str = "019a0000-0000-7000-8000-000000000003";
 
 fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
     TranscriptEntry {
-        blocks: vec![TranscriptBlock::Text { text: text.into() }],
+        blocks: vec![TranscriptBlock::Text {
+            html: None,
+            text: text.into(),
+        }],
         compaction: None,
         interrupted: None,
         is_sidechain: None,
@@ -1364,6 +1367,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         page[0].blocks,
         vec![TranscriptBlock::Text {
+            html: None,
             text: "一つめ".into()
         }]
     );
@@ -1385,6 +1389,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         latest.last().unwrap().blocks,
         vec![TranscriptBlock::Text {
+            html: None,
             text: format!("答え{}", max - 1)
         }]
     );
@@ -1394,8 +1399,14 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         texts,
         vec![
-            TranscriptBlock::Text { text: "質問0".into() },
-            TranscriptBlock::Text { text: "答え0".into() },
+            TranscriptBlock::Text {
+                html: None,
+                text: "質問0".into()
+            },
+            TranscriptBlock::Text {
+                html: None,
+                text: "答え0".into()
+            },
         ]
     );
     // Read without opening it (in a process of its own), and once.
@@ -1427,12 +1438,14 @@ async fn a_conversation_is_read_with_session_read_as_its_entries_without_opening
             (
                 TranscriptEntryRole::User,
                 vec![TranscriptBlock::Text {
+                    html: None,
                     text: "一つめ".into()
                 }]
             ),
             (
                 TranscriptEntryRole::Assistant,
                 vec![TranscriptBlock::Text {
+                    html: None,
                     text: "応答：一つめ（text）".into()
                 }]
             ),

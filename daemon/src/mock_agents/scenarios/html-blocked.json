@@ -1,0 +1,25 @@
+{
+  "id": "html-blocked",
+  "name": "返答の HTML（通信を止めた例）",
+  "description": "外の画像・スタイル・データを使う HTML を返答の中に置く。通信が止まり、件数と宛先が出る",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 172,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。外のものを使うページを置きます。"
+    },
+    {
+      "html": "gasho-mock-html/blocked.html",
+      "files": [
+        "html-blocked.html"
+      ]
+    },
+    {
+      "text": "外から読む画像とスタイルを使っているので、通信が止まります。\n\n{html}\n\nボタンを押すと、止まった通信が増えます。"
+    }
+  ]
+}
