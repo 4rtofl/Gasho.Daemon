@@ -974,8 +974,8 @@ fn a_plan_is_read_again_only_after_a_while_also_when_it_did_not_answer() {
     assert!(due(start + MIN).is_empty());
     // The screen read one of them meanwhile.
     known.told(claude.clone(), Vec::new(), start + 4 * MIN);
-    assert_eq!(due(start + 5 * MIN), [agy.clone()]);
-    assert_eq!(due(start + 9 * MIN), [claude.clone()]);
+    assert_eq!(due(start + 5 * MIN), std::slice::from_ref(&agy));
+    assert_eq!(due(start + 9 * MIN), std::slice::from_ref(&claude));
 }
 
 #[tokio::test]
