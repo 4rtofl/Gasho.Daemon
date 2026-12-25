@@ -60,3 +60,71 @@ fn a_tab_that_arrives_at_another_kind_of_address_is_put_back() {
     assert!(!t.arrived(&json!({ "url": "http://localhost/" })));
     assert_eq!(t.info().error, None);
 }
+
+/// The bytes of `v` in the JSON that the Gasho server writes: Go writes these two as six characters.
+fn passed_on(v: &impl serde::Serialize) -> usize {
+    let text = serde_json::to_string(v).unwrap();
+    text.len() + 3 * text.matches(['\u{2028}', '\u{2029}']).count()
+}
+
+/// The Gasho server passes on no message of more than 1 MB (docs/browser.md there); this leaves room for the rest of it.
+const PASSES: usize = (1 << 20) - 10_000;
+
+#[test]
+fn a_console_too_large_to_be_passed_on_loses_its_oldest_and_says_so() {
+    for c in ["a", "世", "😀", "\u{1}", "\u{2028}", "\"\\"] {
+        let mut t = tab();
+        for n in 0..CONSOLE {
+            t.log(
+                Level::Error,
+                &format!("{n} {}", c.repeat(CONSOLE_TEXT)),
+                Some(c.repeat(CONSOLE_SOURCE)),
+            );
+        }
+        let told = t.console();
+        assert!(passed_on(&told) <= PASSES, "{c:?}: {}", passed_on(&told));
+        assert!(told.last().unwrap().text.starts_with("199 "), "{c:?}");
+        // All of it fits, or the first says how many do not.
+        let first = &told[0];
+        if c == "a" {
+            assert_eq!((told.len(), first.text.starts_with("0 ")), (CONSOLE, true));
+        } else {
+            let left_out = CONSOLE - (told.len() - 1);
+            assert_eq!(
+                first.text,
+                format!("これより古い {left_out} 件は、長すぎるため省きました。")
+            );
+            assert_eq!(first.level, Level::Info);
+            assert!(told[1].text.starts_with(&format!("{left_out} ")), "{c:?}");
+            // Not many more than need be.
+            assert!(passed_on(&told) > PASSES / 2, "{c:?}: {}", passed_on(&told));
+        }
+        assert_eq!(t.info().errors, Int(CONSOLE as i64));
+    }
+}
+
+#[test]
+fn addresses_too_long_to_be_passed_on_are_cut_and_say_so() {
+    let at = |url: &str| {
+        let mut t = tab();
+        assert!(!t.arrived(&json!({ "url": url })));
+        t.set_title(&"\u{1}".repeat(TITLE));
+        t
+    };
+    // As many as a session may have (run.rs).
+    for c in ["a", "\\", "世"] {
+        let url = format!("http://localhost/?{}", c.repeat(1_200_000));
+        let t = at(&url);
+        let tabs = vec![t.info(); 20];
+        assert!(passed_on(&tabs) <= PASSES, "{c:?}: {}", passed_on(&tabs));
+        let told = &tabs[0].url;
+        let start = told.strip_suffix('…').expect("does not say that it is cut");
+        assert!(url.starts_with(start));
+        // Too long for the Gasho server to take it back: it is never opened in place of the whole.
+        assert!(told.encode_utf16().count() > 8192, "{c:?}");
+        // The tab itself has the whole.
+        assert_eq!(t.address(), url);
+    }
+    let url = format!("http://localhost/?{}", "a".repeat(20_000));
+    assert_eq!(at(&url).info().url, url);
+}

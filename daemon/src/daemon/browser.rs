@@ -109,4 +109,32 @@ mod tests {
         // Nothing was made for it.
         assert!(!dir.path().join("browser").exists());
     }
+    // A view that ends while its session is still looked for is not opened: it would keep a Chromium running with nobody
+    // to close it.
+    #[tokio::test]
+    async fn a_view_closed_while_its_session_is_looked_for_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let session = crate::daemon::new_session_for_tests("s", &dir.path().to_string_lossy());
+        {
+            let mut state = d.state.lock().unwrap();
+            state.refreshed = true;
+            state.tracked.insert("s".into(), session);
+        }
+        assert!(d.plugin_session("s").await.is_some());
+        let open = |view: &str| {
+            let m = json!({ "type": "browser.open", "view": view, "sessionId": "s", "width": 800, "height": 600,
+                "scale": 1 });
+            d.on_hub_message(serde_json::from_value(m).unwrap());
+        };
+        open("v");
+        d.on_hub_message(serde_json::from_value(json!({ "type": "browser.close", "view": "v" })).unwrap());
+        // The connection to the Gasho server ends, and the view with it.
+        open("w");
+        d.browsers.close_views();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(last_of(&mut sent, "browser.opened"), serde_json::Value::Null);
+        assert_eq!(d.browsers.sessions(), Vec::<String>::new());
+        assert!(!dir.path().join("browser").exists());
+    }
 }
