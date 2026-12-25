@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 use serde::Serialize;
 
-use crate::limits::DIAGNOSTICS;
+use crate::limits::{DIAGNOSTICS, PROBLEMS};
 use crate::program::Program;
 use crate::syntax::Span;
 
@@ -139,6 +139,11 @@ impl Problem {
         }
     }
 
+    /// Whether it says the same of the same place.
+    fn is(&self, other: &Problem) -> bool {
+        self.code == other.code && self.span.at == other.span.at && self.message == other.message
+    }
+
     /// With its place in `source`. A place outside of it is its end.
     pub fn locate(&self, source: &str) -> Diagnostic {
         // Up to this many characters of a line, from a little before the place.
@@ -175,6 +180,18 @@ impl Problem {
     }
 }
 
+/// Adds a problem, once: a text wrong all over has more than anyone reads. The warnings leave room for the errors, so that
+/// a text with an error always has one.
+pub(crate) fn add(problems: &mut Vec<Problem>, problem: Problem) {
+    let most = match problem.level {
+        Level::Error => 2 * PROBLEMS,
+        Level::Warning => PROBLEMS,
+    };
+    if problems.len() < most && !problems.iter().any(|p| p.is(&problem)) {
+        problems.push(problem);
+    }
+}
+
 /// The diagnostics of a text's problems: each once, the errors first, and no more than DIAGNOSTICS.
 pub(crate) fn locate_all(source: &str, mut problems: Vec<Problem>) -> Vec<Diagnostic> {
     problems.sort_by_key(|p| (p.level, p.span.at));
@@ -183,10 +200,7 @@ pub(crate) fn locate_all(source: &str, mut problems: Vec<Problem>) -> Vec<Diagno
         if kept.len() >= DIAGNOSTICS {
             break;
         }
-        if !kept
-            .iter()
-            .any(|k| k.code == p.code && k.span.at == p.span.at && k.message == p.message)
-        {
+        if !kept.iter().any(|k| k.is(&p)) {
             kept.push(p);
         }
     }

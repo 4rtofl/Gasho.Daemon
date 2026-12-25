@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::catalog::{self, Function, Group, Holds, Part, Takes, Within};
-use crate::diagnostic::{Problem, perhaps};
+use crate::diagnostic::{self, Problem, perhaps};
 use crate::limits;
 use crate::syntax::*;
 use crate::value::Value;
@@ -17,7 +17,7 @@ use crate::value::Value;
 mod rules;
 mod uses;
 
-pub(crate) use rules::is_path;
+pub(crate) use rules::{SHELL, SHELL_HINT, is_path};
 
 /// What the checks learned of a text without errors.
 #[derive(Debug, Default)]
@@ -251,11 +251,11 @@ struct Checker<'a, 'p> {
 
 impl<'a> Checker<'a, '_> {
     fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>, hint: impl Into<String>) {
-        self.problems.push(Problem::error(code, span, message, hint));
+        diagnostic::add(self.problems, Problem::error(code, span, message, hint));
     }
 
     fn warn(&mut self, code: &'static str, span: Span, message: impl Into<String>, hint: impl Into<String>) {
-        self.problems.push(Problem::warning(code, span, message, hint));
+        diagnostic::add(self.problems, Problem::warning(code, span, message, hint));
     }
 
     fn text(&self, name: Name) -> &'a str {

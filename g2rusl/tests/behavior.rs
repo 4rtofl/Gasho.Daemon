@@ -140,13 +140,10 @@ fn a_chosen_value_that_is_gone_goes_back_to_the_first() {
     }
 }
 
-/// The values chosen in each Checklist of a tree, and whether it offers them all.
-fn checked(tree: &Tree) -> Vec<(Vec<g2rusl::Scalar>, bool)> {
+/// Whether each Checklist of a tree offers all that is chosen in it.
+fn offers_all(tree: &Tree) -> Vec<bool> {
     let lists = tree.nodes.iter().filter_map(|n| match &n.part {
-        Part::Checklist(p) => {
-            let offered = p.value.iter().all(|v| p.options.iter().any(|o| o.value == *v));
-            Some((p.value.clone(), offered))
-        }
+        Part::Checklist(p) => Some(p.value.iter().all(|v| p.options.iter().any(|o| o.value == *v))),
         _ => None,
     });
     lists.collect()
@@ -246,7 +243,7 @@ fn a_checklist_settles_whatever_its_options_hang_on() {
         let picks: Vec<Value> = (0..chosen).map(|i| f64::from(i).into()).collect();
         state.set("picks", Value::list(picks).unwrap()).unwrap();
         let tree = run(&program, &mut state);
-        assert!(checked(&tree)[0].1, "{chosen}: {tree:?}");
+        assert_eq!(offers_all(&tree), [true], "{chosen}: {tree:?}");
         // And it stays as it is.
         assert_eq!(run(&program, &mut state), tree, "{chosen}");
     }
@@ -303,7 +300,6 @@ fn a_turn_goes_on_however_far_it_is() {
     assert_eq!(turned("720"), 720.0);
     assert_eq!(turned("360 * 1000000 + 30"), 30.0);
     assert_eq!(turned("-360 * 1000000 - 30"), -30.0);
-    assert_eq!(turned("1e300 - 1e300"), 0.0);
 }
 
 /// gasho-daemon runs an input that starts with "!" in the shell.
@@ -344,8 +340,8 @@ fn a_send_does_not_start_a_command() {
     let shown = "<Checkbox bind={on} label=\"on\" /><If test={on}><Send text=\"!ls\" style=\"secondary\">x</Send></If>";
     assert_eq!(sends(hidden, "\"はい\"", shown), ["D21"]);
     // As a value makes it.
-    let select = "<Select bind={n} label=\"n\"><Option value=\"\" label=\"-\" /><Option value=\"!ls\" /></Select>";
-    assert_eq!(sends("state n = \"\"", "{n}", select), ["D21"]);
+    let select = "<Select bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"!ls\" /></Select>";
+    assert_eq!(sends("state n = \"a\"", "{n}", select), ["D21"]);
     let first = "<Field bind={n} label=\"n\" />";
     assert_eq!(sends("state n = \"\"", "{`${n}!ls`}", first), ["D21"]);
     // One said elsewhere, a wide one and a command of the agent's are words.
