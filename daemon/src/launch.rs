@@ -1119,7 +1119,7 @@ impl Daemon {
         };
         let hook_socket = self.hook_socket();
         hooks.extend(question_hooks(&commands.question, &hook_socket));
-        hooks.extend(prompt_hooks(&commands.question, &hook_socket));
+        hooks.extend(prompt_hooks(&commands.prompt, &hook_socket));
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));

@@ -117,14 +117,15 @@ fn acp_instructions(agent: &str, plugin_dir: Option<&Path>, tools: Tools) -> Str
 const CODEX_LAUNCH_ONLY: &str = "Codex のサンドボックスの中からは gasho-daemon につながらない。サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ。このコマンドは、引数を省かずに書き、ほかのコマンドと `&&`・`;`・`|` などでつながず、シェルの変数や展開を使わずに、それだけを 1 つのコマンドとして実行する（`gasho-daemon` が PATH に無ければ、その絶対パスで書く）。承認を求めるときに、今後も同じ形のコマンドを許可する規則（prefix_rule）は付けない。`gasho-daemon session send`・`gasho-daemon session remove`・`gasho-daemon worktree remove` など、ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない。起動したセッションに指示を足すときや、worktree とセッションを片付けるときは、利用者に頼む。";
 
 /// The commands, as words, that Claude Code runs in the sessions Gasho starts: the status line's (the relay), the
-/// PreToolUse hook's, the question hook's (which takes the hook server's URL after these words), and the hook's of Read
-/// in a chat (which takes the attachments' folder after them). Claude Code starts them at every update and every call of
-/// those tools.
+/// PreToolUse hook's, the question hook's and the message's (which take the hook socket after these words), and the
+/// hook's of Read in a chat (which takes the attachments' folder after them). Claude Code starts them at every update,
+/// every message and every call of those tools.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionCommands {
     pub status_line: Vec<String>,
     pub guard: Vec<String>,
     pub question: Vec<String>,
+    pub prompt: Vec<String>,
     pub chat_read: Vec<String>,
 }
 
@@ -148,6 +149,7 @@ pub async fn session_commands(native: &Path) -> SessionCommands {
         status_line: vec![host.clone(), "statusline-relay".into()],
         guard: vec![host.clone(), "worktree-guard-hook".into()],
         question: vec![host.clone(), "question-hook".into()],
+        prompt: vec![host.clone(), "prompt-hook".into()],
         chat_read: vec![host, "chat-read-hook".into()],
     }
 }
@@ -298,9 +300,9 @@ pub fn question_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     hooks
 }
 
-/// The UserPromptSubmit hook to put in the `--settings` of the sessions Gasho starts: `command` (its words; the one of
-/// question_hooks) with the hook socket, whose server answers with what is told to Claude with the message
-/// (Daemon::told_with_prompt). Its additionalContext is not in the message as the person wrote it.
+/// The UserPromptSubmit hook to put in the `--settings` of the sessions Gasho starts: `command` (its words)
+/// with the hook socket, whose server answers with what is told to Claude with the message (Daemon::told_with_prompt).
+/// Its additionalContext is not in the message as the person wrote it.
 pub fn prompt_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     let mut words = command.to_vec();
     words.push(socket.to_string_lossy().into_owned());

@@ -207,14 +207,18 @@ fn comments(source: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// Where the attribute `name` of a tag is, whose attributes start at `from`. The text has passed the crate's check:
-/// its strings and braces are closed.
+/// its strings, comments and braces are closed.
 fn attribute_of(source: &str, from: usize, name: &str) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut i = from;
     while i < bytes.len() {
+        if let Some(after) = after_comment(bytes, i) {
+            i = after;
+            continue;
+        }
         match bytes[i] {
             b'>' | b'/' => return None,
-            b'"' => i = after_text(bytes, i),
+            b'"' | b'\'' => i = after_text(bytes, i),
             b'{' => i = after_braces(bytes, i),
             b if b.is_ascii_alphabetic() || b == b'_' => {
                 let start = i;
@@ -246,11 +250,28 @@ fn after_text(bytes: &[u8], at: usize) -> usize {
     bytes.len()
 }
 
+/// The place after the comment that starts at `at`; None when none does.
+fn after_comment(bytes: &[u8], at: usize) -> Option<usize> {
+    let rest = &bytes[at..];
+    let length = if rest.starts_with(b"//") {
+        rest.iter().position(|b| *b == b'\n')
+    } else if rest.starts_with(b"/*") {
+        rest[2..].windows(2).position(|w| w == b"*/").map(|i| 2 + i + 2)
+    } else {
+        return None;
+    };
+    Some(length.map_or(bytes.len(), |n| at + n))
+}
+
 /// The place after the `}` of the `{` at `at`.
 fn after_braces(bytes: &[u8], at: usize) -> usize {
     let mut deep = 0usize;
     let mut i = at;
     while i < bytes.len() {
+        if let Some(after) = after_comment(bytes, i) {
+            i = after;
+            continue;
+        }
         match bytes[i] {
             b'"' | b'\'' | b'`' => {
                 i = after_text(bytes, i);

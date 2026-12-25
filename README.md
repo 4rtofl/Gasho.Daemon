@@ -122,7 +122,7 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 - `hooks relay <url>`（`~/.claude/settings.json` の hook）は、URL の番号から socket を決めてつなぐ。Gasho が始めたセッションでは、環境変数 `GASHO_HOOK_SOCKET` の socket につなぐ。設定の書き方は変わらないので、`hooks install` のやり直しは要らない
 - 前の形の HTTP の hook（`"type": "http"`）は `127.0.0.1` の番号に送るので、質問のほかは届かない。gasho-daemon は、起動して socket を開いたあと、`~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）に自分の番号の HTTP の hook があれば、`hooks install` と同じ形に置き換え、置き換える前の写し（`settings.json.gasho-backup-<時刻>`）のパスをログに出す（`hooks.rs` の `replace_http_hooks`、4rtofl/Gasho.Epic#1555）。無ければ何も書かない。読めない・書けないときも起動は続け、わけをログに出す。`hooks install --settings` で入れた別のファイルは置き換えないので、`hooks install --settings <ファイル>` をやり直す
-- `question-hook`・`statusline-relay` も同じ socket につなぐ。`question-hook` は、送った質問への答えだけを Claude Code に渡す
+- `question-hook`・`prompt-hook`・`statusline-relay` も同じ socket につなぐ。`question-hook` は、送った質問への答えだけを Claude Code に渡す。`prompt-hook` は、発言と一緒に伝える文（「回答を簡略化」）だけを渡し、5 秒待っても答えが無ければ何も渡さない
 - socket につながらないときは、何も出力せずに終わる。`127.0.0.1` の番号には送らない
 - `127.0.0.1` の番号では、前の版の gasho-daemon で始めたセッションの質問と status line だけを受ける。ほかのプログラムがその番号を使っていても gasho-daemon は起動し、ログと `doctor` に出す
 - socket のパスは 103 バイトまで。それより長いところには作れず、ログと `doctor` に出す
@@ -175,7 +175,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の M
 
 `session.input` の `simplify`（true・false）で、そのセッションのオンとオフを替えます。替えるまで続き、休止しても残ります（フォークと新しいセッションはオフ）。オンのあいだ、発言ごとに「動くカードを置かず、文を短くする」（`g2/simplify.rs` の `TOLD`）をエージェントに伝えます。図（`gasho-ui`）は変えません。伝えた文は、利用者の発言として画面に出しません。画面は、`inputFeatures`（Claude Code）と `agents.*.operations` の `simplify` を見て送ります。
 
-- Claude Code：起動するときの `--settings` に入れた UserPromptSubmit の hook（`question-hook http://127.0.0.1:<port>/prompt`）に、`additionalContext` で答える。前の版の gasho-daemon が起動したままのセッションにはこの hook が無いので、画面にそう伝える
+- Claude Code：起動するときの `--settings` に入れた UserPromptSubmit の hook（`gasho-terminal-host prompt-hook <socket>`。上の「hook の受け口」の socket の `/prompt` に聞く）に、`additionalContext` で答える。前の版の gasho-daemon が起動したままのセッションにはこの hook が無いので、画面にそう伝える
 - Codex（app-server）：`turn/start` の前に `thread/inject_items` で、developer の発言として渡す
 - ACP（Antigravity・Qwen Code・codex-acp）：発言の後ろに、目印（`<gasho-note kind="simplify">`）で囲んだ block を足す。会話を読み直すと発言に混ざるので、目印で外す。`/` で始まる発言（エージェントのコマンド）には足さない
 

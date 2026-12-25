@@ -12,6 +12,7 @@
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
@@ -25,17 +26,19 @@ pub fn run(socket: String) {
     };
     let secret = env::var("GASHO_STATUSLINE_SECRET").ok().filter(|s| !s.is_empty());
     let body = String::from_utf8_lossy(&input);
-    if let Some(answer) = ask(Path::new(&socket), &body, secret.as_deref()).and_then(|r| answer_to(&question, &r)) {
+    if let Some(answer) =
+        ask(Path::new(&socket), "/hooks", &body, secret.as_deref(), None).and_then(|r| answer_to(&question, &r))
+    {
         let mut out = io::stdout();
         let _ = out.write_all(answer.to_string().as_bytes());
         let _ = out.flush();
     }
 }
 
-/// The body of the hook server's answer when it is a 200, else None. No time limit: Claude Code ends the hook at its
-/// timeout.
-fn ask(socket: &Path, body: &str, secret: Option<&str>) -> Option<Vec<u8>> {
-    let mut stream = send_request(socket, "/hooks", body, secret, None).ok()?;
+/// The body of the hook server's answer to `body` at `path` when it is a 200, else None. With no `deadline`, it waits
+/// until Claude Code ends the hook at its timeout.
+pub fn ask(socket: &Path, path: &str, body: &str, secret: Option<&str>, deadline: Option<Instant>) -> Option<Vec<u8>> {
+    let mut stream = send_request(socket, path, body, secret, deadline).ok()?;
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).ok()?;
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;

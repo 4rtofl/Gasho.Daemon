@@ -618,8 +618,7 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            // A thread that ran over codex-acp has what was told with a message in it.
-            let text = crate::g2::simplify::without_note(&texts_of(&content)).into_owned();
+            let text = texts_of(&content);
             // An image sent from Gasho is also mentioned in the text, which shows it as Claude Code's attachments show;
             // one sent otherwise (from Codex's own screen) shows as an image.
             let images = content
@@ -736,14 +735,16 @@ pub fn whole_text(item: &Value) -> Option<String> {
     }
 }
 
-/// The texts of a userMessage's content.
+/// The texts of a userMessage's content, as the person wrote them: one of a thread that ran over codex-acp has what was
+/// told with the message in it.
 fn texts_of(content: &[Value]) -> String {
-    content
+    let texts = content
         .iter()
         .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|c| c.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    crate::g2::simplify::without_note(&texts).into_owned()
 }
 
 /// The last thing the agent said in a turn.
