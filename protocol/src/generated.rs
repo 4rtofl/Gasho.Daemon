@@ -10954,12 +10954,11 @@ impl ::std::convert::TryFrom<::std::string::String> for MouseButton {
 ///      "type": "string"
 ///    }
 ///  },
-///  "additionalProperties": false
+///  "additionalProperties": true
 ///}
 /// ```
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct OrchestrationCandidate {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub account: ::std::option::Option<::std::string::String>,
@@ -11182,12 +11181,11 @@ impl ::std::convert::TryFrom<::std::string::String> for OrchestrationEffort {
 ///      "type": "string"
 ///    }
 ///  },
-///  "additionalProperties": false
+///  "additionalProperties": true
 ///}
 /// ```
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct OrchestrationModel {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub account: ::std::option::Option<::std::string::String>,
@@ -11233,12 +11231,11 @@ impl ::std::convert::From<&OrchestrationModel> for OrchestrationModel {
 ///      }
 ///    }
 ///  },
-///  "additionalProperties": false
+///  "additionalProperties": true
 ///}
 /// ```
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct OrchestrationProfile {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub account: ::std::option::Option<::std::string::String>,
@@ -11277,12 +11274,11 @@ impl ::std::convert::From<&OrchestrationProfile> for OrchestrationProfile {
 ///      "type": "string"
 ///    }
 ///  },
-///  "additionalProperties": false
+///  "additionalProperties": true
 ///}
 /// ```
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct OrchestrationRole {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub candidates: ::std::option::Option<::std::vec::Vec<OrchestrationCandidate>>,
@@ -11295,13 +11291,13 @@ impl ::std::convert::From<&OrchestrationRole> for OrchestrationRole {
         value.clone()
     }
 }
-///What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models.
+///What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models.",
+///  "description": "What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.",
 ///  "type": "object",
 ///  "properties": {
 ///    "commander": {
@@ -11320,7 +11316,7 @@ impl ::std::convert::From<&OrchestrationRole> for OrchestrationRole {
 ///          "type": "string"
 ///        }
 ///      },
-///      "additionalProperties": false
+///      "additionalProperties": true
 ///    },
 ///    "models": {
 ///      "type": "array",
@@ -11335,12 +11331,11 @@ impl ::std::convert::From<&OrchestrationRole> for OrchestrationRole {
 ///      }
 ///    }
 ///  },
-///  "additionalProperties": false
+///  "additionalProperties": true
 ///}
 /// ```
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct OrchestrationSettings {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub commander: ::std::option::Option<OrchestrationSettingsCommander>,
@@ -11384,12 +11379,11 @@ impl ::std::default::Default for OrchestrationSettings {
 ///      "type": "string"
 ///    }
 ///  },
-///  "additionalProperties": false
+///  "additionalProperties": true
 ///}
 /// ```
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct OrchestrationSettingsCommander {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub account: ::std::option::Option<::std::string::String>,

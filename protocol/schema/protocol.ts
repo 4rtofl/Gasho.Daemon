@@ -862,6 +862,8 @@ export type OrchestrationEffort = "recommended" | "none" | "low" | "medium" | "h
 /**
  * A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with
  * another account than the agent's default, as an API connection's does.
+ *
+ * @additionalProperties true
  */
 export interface OrchestrationModel {
   agent: AgentKind;
@@ -869,13 +871,21 @@ export interface OrchestrationModel {
   model: string;
 }
 
-/** What a model is good at, as the session that gives subtasks is told of it. */
+/**
+ * What a model is good at, as the session that gives subtasks is told of it.
+ *
+ * @additionalProperties true
+ */
 export interface OrchestrationProfile extends OrchestrationModel {
   tags: string[];
   note: string;
 }
 
-/** A model to give the work of a role to. `effort`: before that of the role. */
+/**
+ * A model to give the work of a role to. `effort`: before that of the role.
+ *
+ * @additionalProperties true
+ */
 export interface OrchestrationCandidate extends OrchestrationModel {
   effort?: OrchestrationEffort;
 }
@@ -885,6 +895,8 @@ export interface OrchestrationCandidate extends OrchestrationModel {
  * replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs
  * `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else
  * the role's, else "recommended".
+ *
+ * @additionalProperties true
  */
 export interface OrchestrationRole {
   name: string;
@@ -896,9 +908,13 @@ export interface OrchestrationRole {
  * What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is
  * absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session
  * with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces
- * what gasho-daemon says of each of these models.
+ * what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold,
+ * is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
+ *
+ * @additionalProperties true
  */
 export interface OrchestrationSettings {
+  /** @additionalProperties true */
   commander?: { agent: AgentKind; account?: string; model?: string };
   models?: OrchestrationProfile[];
   roles?: OrchestrationRole[];
