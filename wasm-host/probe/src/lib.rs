@@ -31,6 +31,16 @@
 //
 // Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any.
 //
+// And what plugin API 2.1 added (not with the feature api-2-0, which builds the same part against plugin API 2.0's WIT,
+// wit-2.0/, as the plugins released for it are):
+//
+// - "attachment": github.read-attachment of params.url: its media type and its bytes, or null when anyone may read it.
+// - "stat", "read-folder", "read-text", "real-path": files, of params.path.
+// - "messages": sessions.messages of params.id (params.max).
+// - "can-ask": sessions.can-ask-copy of params.id.
+// - "ask": sessions.ask-copy of params.id with params.prompt (params.model, params.effort, params.timeoutMs), and its
+//   answer; "ask-drop": the same, dropped without waiting for the answer.
+//
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
 // handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
@@ -43,8 +53,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
+#[cfg(not(feature = "api-2-0"))]
 wit_bindgen::generate!({
     path: "../wit",
+    world: "gasho:plugin/daemon-plugin",
+    generate_all,
+});
+#[cfg(feature = "api-2-0")]
+wit_bindgen::generate!({
+    path: "wit-2.0",
     world: "gasho:plugin/daemon-plugin",
     generate_all,
 });
@@ -54,6 +71,8 @@ use exports::gasho::plugin::{hooks, lifecycle, methods, ui};
 use gasho::plugin::parts::{Align, Direction, Gap, Node, Part, Stack, Text, TextStyle, Tone, Tree, UiEvent};
 use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session, Worktree};
 use gasho::plugin::ui_types::{Screen, ViewContext};
+#[cfg(not(feature = "api-2-0"))]
+use gasho::plugin::{files, sessions};
 use gasho::plugin::{github, host, hub, process, shared, ui_host};
 
 struct Probe;
@@ -358,6 +377,93 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             json!({})
         }
         "fail" => return Err(user("probe: failed")),
+        _ => return call_2_1(method, p).await,
+    })
+}
+
+#[cfg(feature = "api-2-0")]
+async fn call_2_1(method: &str, _p: Value) -> Result<Value, PluginError> {
+    Err(user(format!("no method {method}")))
+}
+
+#[cfg(not(feature = "api-2-0"))]
+fn kind(k: files::FileKind) -> &'static str {
+    match k {
+        files::FileKind::File => "file",
+        files::FileKind::Folder => "folder",
+        files::FileKind::Link => "link",
+        files::FileKind::Other => "other",
+    }
+}
+
+#[cfg(not(feature = "api-2-0"))]
+fn ask(p: &Value) -> Result<sessions::Asked, PluginError> {
+    let options = sessions::AskOptions::new();
+    if let Some(m) = p.get("model").and_then(Value::as_str) {
+        options.set_model(m);
+    }
+    if let Some(e) = p.get("effort").and_then(Value::as_str) {
+        options.set_effort(e);
+    }
+    if let Some(ms) = p.get("timeoutMs").and_then(Value::as_u64) {
+        options.set_timeout_ms(ms as u32);
+    }
+    sessions::ask_copy(&s(p, "id"), &s(p, "prompt"), options)
+}
+
+#[cfg(not(feature = "api-2-0"))]
+async fn call_2_1(method: &str, p: Value) -> Result<Value, PluginError> {
+    Ok(match method {
+        "attachment" => match github::read_attachment(s(&p, "url")).await {
+            Ok(Some(a)) => json!({"mediaType": a.media_type(), "data": a.data()}),
+            Ok(None) => Value::Null,
+            Err(e) => exec_error(e),
+        },
+        "stat" => match files::stat(s(&p, "path")).await {
+            Ok(Some(i)) => json!({"kind": kind(i.kind), "size": i.size, "modified": i.modified, "stamp": i.stamp}),
+            Ok(None) => Value::Null,
+            Err(e) => plugin_error(e),
+        },
+        "read-folder" => match files::read_folder(s(&p, "path")).await {
+            Ok(l) => l.into_iter().map(|e| json!([e.name, kind(e.kind)])).collect(),
+            Err(e) => plugin_error(e),
+        },
+        "read-text" => match files::read_text(s(&p, "path")).await {
+            Ok(t) => json!({"text": t}),
+            Err(e) => plugin_error(e),
+        },
+        "real-path" => match files::real_path(s(&p, "path")).await {
+            Ok(t) => json!({"path": t}),
+            Err(e) => plugin_error(e),
+        },
+        "messages" => {
+            let max = p.get("max").and_then(Value::as_u64).unwrap_or(50) as u32;
+            match sessions::messages(s(&p, "id"), max).await {
+                Ok(l) => l
+                    .iter()
+                    .map(|m| json!({"id": m.id(), "role": m.role(), "text": m.text(), "at": m.at()}))
+                    .collect(),
+                Err(e) => plugin_error(e),
+            }
+        }
+        "can-ask" => match sessions::can_ask_copy(&s(&p, "id")) {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => json!({"ok": false, "why": e}),
+        },
+        "ask" => match ask(&p) {
+            Ok(asked) => match asked.answer().await {
+                Ok(a) => json!({"answer": a}),
+                Err(e) => plugin_error(e),
+            },
+            Err(e) => plugin_error(e),
+        },
+        "ask-drop" => match ask(&p) {
+            Ok(asked) => {
+                drop(asked);
+                json!({})
+            }
+            Err(e) => plugin_error(e),
+        },
         _ => return Err(user(format!("no method {method}"))),
     })
 }

@@ -13,10 +13,14 @@
 // takes the calls once it is; the one before ends when the calls it took have. Calls come as plugin.request
 // (methods.call, with the caller "app"), as the hook of a session that stopped (hooks.session-stopped), and as the
 // views' messages (plugin.view.*: ui).
+mod ask;
+mod attachments;
 mod commands;
 mod data_files;
+mod files;
 mod gh_args;
 mod imports;
+pub(crate) mod messages;
 mod redraws;
 mod run_rules;
 
@@ -37,7 +41,7 @@ use gasho_wasm_host::bindings::DaemonPlugin;
 use gasho_wasm_host::bindings::import::parts::{Tree, UiEvent};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
-use gasho_wasm_host::core::{AppInfo, CallContext, Core, Screen, Session, ViewContext, Worktree};
+use gasho_wasm_host::core::{AppInfo, AskOptions, CallContext, Core, Message, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::errors::cut;
 use gasho_wasm_host::groups::Groups;
@@ -48,13 +52,14 @@ use gasho_wasm_host::watch::{
     COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
 };
 use indexmap::IndexMap;
-use serde_json::{Value, json};
-use tokio::sync::{OnceCell, mpsc, oneshot};
+use serde_json::{Map, Value, json};
+use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 
 use crate::github::GitHubProxy;
 use crate::log;
 use crate::plugin_host::DRAIN;
 use crate::plugins::NO_ANSWER;
+pub use attachments::Attachments;
 use commands::Commands;
 #[cfg(test)]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
@@ -80,6 +85,7 @@ const STOP_BODY_MAX: usize = 300;
 pub const NO_COMPONENT: &str = "このプラグインには、working server で動く component（daemon）がありません。";
 pub const NOT_RUNNING: &str = "このプラグインは、この working server で動いていません。";
 pub const NO_VIEW: &str = "この view はありません。開き直してください。";
+pub const NO_SESSION: &str = "このセッションは見つかりません。";
 pub const STOPPED: &str = "プラグインが止まりました。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
@@ -105,6 +111,26 @@ pub trait PartHost: Send + Sync + 'static {
     fn program(&self, name: &str) -> String;
     /// Runs a command of the screens (a HubToDaemon as JSON, without its requestId) as they run it.
     fn command(&self, m: Value) -> BoxFuture<'static, CommandResult>;
+    /// The end of what the person and the agent said in a session, whole, the oldest first (messages.rs): `max`
+    /// messages, or more; none before its first. Why it cannot be read, for the person.
+    fn messages(&self, _id: &str, _max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
+        Box::pin(async { Err(NO_SESSION.into()) })
+    }
+    /// Whether a copy of the session can be asked, or why not, for the person.
+    fn can_ask_copy(&self, _id: &str) -> Result<(), String> {
+        Err(NO_SESSION.into())
+    }
+    /// Asks a copy of the session, and gives its answer. Stopped once `stop` is true or its sender is gone; ends once
+    /// what the copy left is removed.
+    fn ask_copy(
+        &self,
+        _id: &str,
+        _prompt: String,
+        _options: AskOptions,
+        _stop: watch::Receiver<bool>,
+    ) -> BoxFuture<'static, Result<String, PluginError>> {
+        Box::pin(async { Err(PluginError::User(NO_SESSION.into())) })
+    }
 }
 
 /// Gets a component from the Gasho server: (plugin, sha256) -> its bytes.
@@ -120,6 +146,8 @@ pub struct WasmOptions {
     pub fetch: Fetch,
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
+    /// The images attached on GitHub, read with that gh's token.
+    pub attachments: Arc<Attachments>,
     /// What runs changed: plugins.rs tells the Gasho server (plugin.status).
     pub changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -235,6 +263,8 @@ impl Waiting {
 #[derive(Clone, Debug, PartialEq)]
 struct Version {
     sha256: String,
+    /// wasm.api.
+    api: String,
     /// gasho-plugin.json `permissions` and wasm.permissions.
     permissions: Vec<String>,
     /// wasm.commands.
@@ -248,6 +278,7 @@ impl Version {
         let wasm = entry.wasm.as_ref()?;
         Some(Version {
             sha256: daemon_component(entry)?.sha256.clone(),
+            api: wasm.api.clone(),
             permissions: wasm
                 .permissions
                 .iter()
@@ -265,6 +296,9 @@ struct Part {
     version: Version,
     tx: mpsc::UnboundedSender<Req>,
     ctx: Arc<PartCtx>,
+    /// The settings and the shared values of the entry it was last told of. Not those of `ctx`: what the part sets itself
+    /// is there before the Gasho server gives it to every part, and it is told of that too.
+    told: Mutex<(Map<String, Value>, Map<String, Value>)>,
     /// Why it ended, once it has.
     ended: tokio::sync::watch::Receiver<Option<String>>,
 }
@@ -526,8 +560,11 @@ impl WasmPlugins {
                     slot.crashes.clear();
                     slot.backoff = BACKOFF;
                 }
-                if let Some(p) = slot.part.as_ref().filter(|_| slot.runs_wanted()) {
-                    Self::tell(p, &was, &slot.entry);
+                // Also when another version is wanted: until that one runs, this one goes on answering.
+                if let Some(p) = &slot.part {
+                    Self::tell(p, &slot.entry);
+                }
+                if slot.runs_wanted() {
                     // Another version was asked for meanwhile, and is not any more.
                     slot.give_up_start();
                     continue;
@@ -552,22 +589,24 @@ impl WasmPlugins {
         (self.opts.changed)();
     }
 
-    /// Tells a part what changed in its entry: its settings, its shared values.
-    fn tell(p: &Part, was: &DaemonPluginEntry, now: &DaemonPluginEntry) {
-        if was.settings != now.settings {
+    /// Tells a part what changed in its entry since it was last told: its settings, its shared values.
+    fn tell(p: &Part, now: &DaemonPluginEntry) {
+        let mut told = p.told.lock().unwrap();
+        let (settings, shared) = std::mem::replace(&mut *told, (now.settings.clone(), now.shared.clone()));
+        if settings != now.settings {
             *p.ctx.settings.lock().unwrap() = now.settings.clone();
             let _ = p.tx.send(Req::Changed {
                 what: "settings".into(),
                 key: None,
             });
         }
-        if was.shared != now.shared {
+        if shared != now.shared {
             let mut keys: Vec<&String> = now
                 .shared
                 .keys()
-                .filter(|k| was.shared.get(*k) != now.shared.get(*k))
+                .filter(|k| shared.get(*k) != now.shared.get(*k))
                 .collect();
-            keys.extend(was.shared.keys().filter(|k| !now.shared.contains_key(*k)));
+            keys.extend(shared.keys().filter(|k| !now.shared.contains_key(*k)));
             *p.ctx.shared.lock().unwrap() = now.shared.clone();
             for k in keys {
                 let _ = p.tx.send(Req::Changed {
@@ -650,7 +689,7 @@ impl WasmPlugins {
             slot.starting = None;
             // What `update` changed while it was starting is only in the slot: told in the same lock, so that none is
             // missed.
-            Self::tell(&part, &entry, &slot.entry);
+            Self::tell(&part, &slot.entry);
             for w in slot.waiting.drain(..) {
                 w.give(&part);
             }
@@ -735,6 +774,7 @@ impl WasmPlugins {
         let ctx = Arc::new(PartCtx {
             id: entry.id.clone(),
             version: version.sha256.clone(),
+            api: version.api.clone(),
             machine: self.opts.machine.clone(),
             settings: Mutex::new(entry.settings.clone()),
             shared: Mutex::new(entry.shared.clone()),
@@ -747,6 +787,7 @@ impl WasmPlugins {
             redraws: redraws::of(entry.id.clone(), self.opts.send.clone()),
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
+            attachments: self.opts.attachments.clone(),
             send: self.opts.send.clone(),
             plugins: self.me.clone(),
         });
@@ -803,6 +844,7 @@ impl WasmPlugins {
             version: version.clone(),
             tx,
             ctx,
+            told: Mutex::new((entry.settings.clone(), entry.shared.clone())),
             ended,
         };
         Ok((
@@ -1247,7 +1289,7 @@ type CallFn = TypedFunc<(String, String, Resource<CallContext>), (Result<String,
 /// methods.call, called directly: its task group is marked when the method may write (groups.rs).
 fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::Instance) -> Result<CallFn, String> {
     let iface = instance
-        .get_export_index(&mut *store, None, "gasho:plugin/methods@2.0.0")
+        .get_export_index(&mut *store, None, "gasho:plugin/methods@2.1.0")
         .ok_or("component に gasho:plugin/methods がありません。")?;
     let f = instance
         .get_export_index(&mut *store, Some(&iface), "call")
@@ -1650,6 +1692,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
     let before = max_rss();
     let r = rt.block_on(async {
         let bytes = Arc::new(bytes);
+        let github = Arc::new(GitHubProxy::new("gh".into()));
         let plugins = WasmPlugins::new(WasmOptions {
             cache_dir: dir.join("cache"),
             data_dir: dir.join("data"),
@@ -1663,7 +1706,8 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
                 Box::pin(async move { Ok(bytes.to_vec()) })
             }),
             host: Arc::new(CheckHost),
-            github: Arc::new(GitHubProxy::new("gh".into())),
+            attachments: Attachments::new(github.clone()),
+            github,
             changed: Arc::new(|| {}),
         });
         let entry = |n: usize| DaemonPluginEntry {

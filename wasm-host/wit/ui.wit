@@ -1,4 +1,4 @@
-package gasho:plugin@2.0.0;
+package gasho:plugin@2.1.0;
 
 /// What the host gives the plugin's views: gasho-daemon to its daemon part, gasho-plugin-host to its hub part,
 /// Gasho.GPUI to its app part.

@@ -618,18 +618,12 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let of_type = |t: &'static str| {
-                content
-                    .iter()
-                    .filter(move |c| c.get("type").and_then(Value::as_str) == Some(t))
-            };
-            let text = of_type("text")
-                .filter_map(|c| c.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = texts_of(&content);
             // An image sent from Gasho is also mentioned in the text, which shows it as Claude Code's attachments show;
             // one sent otherwise (from Codex's own screen) shows as an image.
-            let images = of_type("localImage")
+            let images = content
+                .iter()
+                .filter(|c| c.get("type").and_then(Value::as_str) == Some("localImage"))
                 .filter_map(|c| c.get("path").and_then(Value::as_str))
                 .filter(|path| !text.lines().any(|l| l.trim() == format!("@{path}")))
                 .map(|_| TranscriptBlock::Image);
@@ -722,6 +716,33 @@ pub fn transcript_of(turns: &[Value], items: &[(String, Value)]) -> Vec<Transcri
         entries.extend(entries_of_turn_end(turn));
     }
     entries
+}
+
+/// Whether the text of a message's entry (entries_of_item) is not the whole message.
+pub fn was_cut(text: &str) -> bool {
+    js_len(text) > MAX_TEXT
+}
+
+/// The whole text of an item that is a message, the person's or the agent's.
+pub fn whole_text(item: &Value) -> Option<String> {
+    match item.get("type").and_then(Value::as_str)? {
+        "userMessage" => {
+            let content = item.get("content").and_then(Value::as_array)?;
+            Some(texts_of(content))
+        }
+        "agentMessage" => item.get("text").and_then(Value::as_str).map(String::from),
+        _ => None,
+    }
+}
+
+/// The texts of a userMessage's content.
+fn texts_of(content: &[Value]) -> String {
+    content
+        .iter()
+        .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|c| c.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The last thing the agent said in a turn.
