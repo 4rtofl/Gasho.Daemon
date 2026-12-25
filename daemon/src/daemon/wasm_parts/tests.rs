@@ -18,6 +18,8 @@ use crate::wasm_plugins::{NO_VIEW, VIEW_WAIT};
 struct Fixture {
     d: Arc<Daemon>,
     sent: UnboundedReceiver<String>,
+    /// The answers that came while another one was waited for.
+    kept: Vec<Value>,
     asked: usize,
     _dir: tempfile::TempDir,
 }
@@ -53,6 +55,7 @@ impl Fixture {
         Some(Fixture {
             d,
             sent,
+            kept: Vec::new(),
             asked: 0,
             _dir: dir,
         })
@@ -77,12 +80,16 @@ impl Fixture {
     }
 
     async fn answer(&mut self, id: &str) -> Value {
+        if let Some(i) = self.kept.iter().position(|m| m["requestId"] == id) {
+            return self.kept.remove(i);
+        }
         let answer = async {
             loop {
                 let m: Value = serde_json::from_str(&self.sent.recv().await.unwrap()).unwrap();
                 if m["requestId"] == id {
                     return m;
                 }
+                self.kept.push(m);
             }
         };
         tokio::time::timeout(Duration::from_secs(30), answer).await.unwrap()
