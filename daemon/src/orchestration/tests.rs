@@ -4,27 +4,50 @@
 
 use std::collections::HashSet;
 
-use gasho_protocol::AgentKind;
+use gasho_protocol::{AgentKind, OrchestrationEffort};
 use serde_json::json;
 
-use super::profiles::{ROLES, profile, role};
-use super::{Collect, Delegate, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, NAMES, list};
+use super::profiles::{Guide, defaults};
+use super::{Collect, Delegate, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, NAMES, RULE_TEXT, list};
 
 #[test]
 fn every_candidate_of_a_role_has_a_note_and_is_there_once() {
-    for r in ROLES {
+    let guide = Guide::default();
+    for r in defaults().roles {
         assert!(!r.candidates.is_empty(), "{}", r.name);
-        let once: HashSet<_> = r.candidates.iter().collect();
+        let once: HashSet<_> = r.candidates.iter().map(|c| (c.agent, &c.model)).collect();
         assert_eq!(once.len(), r.candidates.len(), "{}", r.name);
-        for (agent, model) in r.candidates {
-            let p = profile(*agent, model).unwrap_or_else(|| panic!("no profile of {model}"));
-            assert!(!p.tags.is_empty() && !p.note.is_empty(), "{model}");
+        for c in &r.candidates {
+            let p = guide
+                .profile(c.agent, None, &c.model)
+                .unwrap_or_else(|| panic!("no profile of {}", c.model));
+            assert!(!p.tags.is_empty() && !p.note.is_empty(), "{}", c.model);
         }
     }
     // A model whose makers say nothing of it that Gasho knows has none, and Qwen Code's are the person's own.
-    assert!(profile(AgentKind::Claude, "claude-mythos-5-2").is_none());
-    assert!(profile(AgentKind::Qwen, "qwen4-coder").is_none());
-    assert!(role("設計・調査").is_some() && role("設計").is_none());
+    assert!(guide.profile(AgentKind::Claude, None, "claude-mythos-5-2").is_none());
+    assert!(guide.profile(AgentKind::Qwen, None, "qwen4-coder").is_none());
+    assert!(guide.role("設計・調査").is_some() && guide.role("設計").is_none());
+}
+
+// 4rtofl/Gasho.Daemon#507: the settings are the same for every working server, whatever version each runs.
+#[test]
+fn what_another_version_knows_and_this_one_does_not_is_left_out_of_the_settings() {
+    let settings = json!({ "roles": [
+        // One of another version's own, of which only the effort level was changed.
+        { "name": "別の版の役割", "effort": "high" },
+        { "name": "実装", "effort": "ultra", "candidates": [
+            { "agent": "another", "model": "x" },
+            { "agent": "codex", "model": "gpt-6.2-sol", "effort": "ultra" },
+        ] },
+    ] });
+    let guide = Guide::new(serde_json::from_value(settings).unwrap());
+    assert!(guide.role("別の版の役割").is_none());
+    assert_eq!(guide.roles.len(), defaults().roles.len());
+    let role = guide.role("実装").unwrap();
+    assert_eq!(role.effort, OrchestrationEffort::Recommended);
+    let sol = role.candidates.last().unwrap();
+    assert_eq!((sol.model.as_str(), sol.effort), ("gpt-6.2-sol", None));
 }
 
 #[test]
@@ -34,8 +57,9 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     assert_eq!(names, NAMES);
     let tasks = &tools[1]["inputSchema"]["properties"]["tasks"];
     assert_eq!(tasks["maxItems"], json!(MAX_TASKS));
-    let roles: Vec<&str> = ROLES.iter().map(|r| r.name).collect();
-    assert_eq!(tasks["items"]["properties"]["role"]["enum"], json!(roles));
+    // The person can add roles while a session runs: what they are now, orchestration_roster says.
+    let role = &tasks["items"]["properties"]["role"];
+    assert_eq!((&role["type"], role.get("enum")), (&json!("string"), None));
     let wait = &tools[2]["inputSchema"]["properties"]["waitSeconds"];
     assert_eq!(wait["maximum"], json!(MAX_WAIT_SECONDS));
 
@@ -61,4 +85,14 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     let c: Collect = serde_json::from_value(json!({ "sessions": ["s"], "waitSeconds": 5 })).unwrap();
     assert_eq!((c.sessions.unwrap().len(), c.wait_seconds), (1, Some(5)));
     assert!(serde_json::from_value::<Collect>(json!({})).unwrap().sessions.is_none());
+}
+
+#[test]
+fn a_session_is_told_when_the_effort_level_is_its_own_to_choose() {
+    let tools = list();
+    let effort = &tools[1]["inputSchema"]["properties"]["tasks"]["items"]["properties"]["effort"];
+    for said in [&tools[0]["description"], &effort["description"], &json!(RULE_TEXT)] {
+        let said = said.as_str().unwrap();
+        assert!(said.contains("recommended") && said.contains("固定"), "{said}");
+    }
 }

@@ -4206,6 +4206,54 @@ fn a_chat_and_a_session_of_qwen_code_are_not_started_with_the_orchestration_tool
     });
 }
 
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn a_subtask_of_a_role_whose_first_model_here_is_an_api_connection_runs_with_its_account() {
+    rt().block_on(async {
+        const URL: &str = "https://api.example.com/anthropic";
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            trusted: true,
+            ..FakeStart::new(&f)
+        });
+        // The screen of the session that gives the work: at its prompt.
+        *fake.shown.lock().unwrap() = Shown::Repl;
+        let (d, _sent) = f.daemon_with_mcp(fake.clone());
+        // Logged out of its own account: an API connection needs none.
+        d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+            status: gasho_protocol::AgentStatus::LoginRequired,
+            subscription_type: None,
+            version: None,
+        });
+        let conn = crate::accounts::ApiConn::checked("Local", URL, "qwen", None).unwrap();
+        let account = d.accounts.add_api(conn, "sk-gasho-test-key-not-real").await.unwrap();
+        let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+        giver.orchestration = true;
+        d.managed().add(giver);
+        d.bind_screen_key("k", "giver");
+        let settings = json!({ "roles": [{ "name": "翻訳", "candidates": [
+            { "agent": "claude", "model": "opus" },
+            { "agent": "claude", "account": account, "model": "qwen" },
+        ] }] });
+        let m = json!({ "type": "orchestration.settings", "settings": settings });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+
+        let tasks = json!([{ "prompt": "訳す", "isolation": "read", "role": "翻訳", "effort": "high" }]);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+        let r = d.on_control(call).await;
+        let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let t = &told["tasks"][0];
+        assert_eq!(
+            (&t["status"], &t["session"], &t["model"], &t["account"]),
+            (&json!("started"), &json!(SID), &json!("qwen"), &json!(account)),
+            "{told}"
+        );
+        let started = fake.started.lock().unwrap()[0].clone();
+        assert_eq!(started.env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some(URL));
+        assert_eq!(d.claude_account_of(SID).as_deref(), Some(account.as_str()));
+    });
+}
+
 // 4rtofl/Gasho.Epic#715
 #[test]
 fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used() {

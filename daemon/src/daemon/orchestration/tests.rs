@@ -16,7 +16,7 @@ use super::{Offer, candidates, roster};
 use crate::accounts::{ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
 use crate::managed::ManagedSession;
-use crate::orchestration::profiles::role;
+use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Collect, Task};
 
 const SID: &str = "s-1";
@@ -39,6 +39,11 @@ fn api(model: &str) -> Offer {
     }
 }
 
+/// What the tools go by with these orchestration.settings.
+fn guide(settings: Value) -> Guide {
+    Guide::new(serde_json::from_value(settings).unwrap())
+}
+
 #[test]
 fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
     let offered = [
@@ -47,15 +52,29 @@ fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
         // Its model has the name of a candidate, but it is another's API.
         api("fable"),
     ];
-    let models = |r: &str| -> Vec<String> {
-        candidates(role(r).unwrap(), &offered)
+    let models = |guide: &Guide, r: &str| -> Vec<String> {
+        candidates(guide.role(r).unwrap(), &offered)
             .into_iter()
             .map(|o| o.model.clone())
             .collect()
     };
-    assert_eq!(models("設計・調査"), ["gemini-4-carbon", "opus"]);
-    assert_eq!(models("実装"), ["opus", "gemini-4-carbon"]);
-    assert!(models("軽量作業").is_empty());
+    let own = Guide::default();
+    assert_eq!(models(&own, "設計・調査"), ["gemini-4-carbon", "opus"]);
+    assert_eq!(models(&own, "実装"), ["opus", "gemini-4-carbon"]);
+    assert!(models(&own, "軽量作業").is_empty());
+
+    // In the order the person set: past an agent not logged in and an account that is gone, and an API connection only
+    // by its account and the model it runs.
+    let set = guide(json!({ "roles": [{ "name": "実装", "candidates": [
+        { "agent": "codex", "model": "gpt-6.3-astra" },
+        { "agent": "claude", "account": "gone", "model": "fable" },
+        { "agent": "claude", "model": "fable" },
+        { "agent": "claude", "account": "api-1", "model": "fable" },
+        { "agent": "antigravity", "model": "gemini-4-carbon" },
+    ] }] }));
+    let first = candidates(set.role("実装").unwrap(), &offered);
+    assert_eq!(first, [&offered[2], &offered[0]]);
+    assert_eq!(models(&set, "設計・調査"), models(&own, "設計・調査"));
 }
 
 #[test]
@@ -66,7 +85,7 @@ fn the_roster_has_the_offered_models_with_what_they_are_good_at_their_effort_lev
         offer(AgentKind::Qwen, "qwen4-coder", &["low"]),
         api("haiku"),
     ];
-    let r = roster(&offered);
+    let r = roster(&Guide::default(), &offered);
     let models = r["models"].as_array().unwrap();
     assert_eq!(models.len(), 4);
     assert_eq!(
@@ -109,6 +128,78 @@ fn the_roster_has_the_offered_models_with_what_they_are_good_at_their_effort_lev
         .find(|r| r["role"] == "UI・フロントエンド")
         .unwrap();
     assert_eq!(ui["candidates"], json!([]));
+    // Until the person fixes one, the effort level is the session's to choose.
+    let efforts: Vec<&Value> = r["roles"].as_array().unwrap().iter().map(|r| &r["effort"]).collect();
+    assert_eq!(efforts, [&json!("recommended"); 5]);
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn the_roster_has_what_the_person_changed_and_the_rest_as_gasho_has_it() {
+    let offered = [
+        offer(AgentKind::Claude, "haiku", &[]),
+        offer(AgentKind::Claude, "opus", &["low", "high"]),
+        offer(AgentKind::Codex, "gpt-6.2-sol", &["low", "high"]),
+        api("qwen"),
+    ];
+    let own = roster(&Guide::default(), &offered);
+    let set = roster(
+        &guide(json!({
+            "models": [
+                { "agent": "claude", "model": "haiku", "tags": ["下調べ"], "note": "うちでは下調べに使う" },
+                { "agent": "claude", "account": "api-1", "model": "qwen", "tags": ["社内"], "note": "社内のモデル" },
+            ],
+            "roles": [
+                { "name": "軽量作業", "candidates": [
+                    { "agent": "claude", "account": "api-1", "model": "qwen" },
+                    { "agent": "codex", "model": "gpt-6.2-sol", "effort": "low" },
+                ] },
+                { "name": "実装", "effort": "xhigh" },
+                { "name": "翻訳", "effort": "high", "candidates": [
+                    { "agent": "antigravity", "model": "gemini-4-carbon" },
+                    { "agent": "claude", "model": "opus", "effort": "recommended" },
+                ] },
+            ],
+        })),
+        &offered,
+    );
+    let role = |r: &Value, name: &str| -> Value {
+        let roles = r["roles"].as_array().unwrap();
+        roles.iter().find(|r| r["role"] == name).unwrap().clone()
+    };
+    assert_eq!(
+        role(&set, "軽量作業"),
+        json!({ "role": "軽量作業", "effort": "recommended", "candidates": [
+            { "agent": "claude", "account": "api-1", "model": "qwen" },
+            { "agent": "codex", "model": "gpt-6.2-sol", "effort": "low" },
+        ] })
+    );
+    // Only its effort level was changed: its models are Gasho's.
+    assert_eq!(role(&set, "実装")["effort"], "xhigh");
+    assert_eq!(role(&set, "実装")["candidates"], role(&own, "実装")["candidates"]);
+    // One of the person's own.
+    assert_eq!(
+        role(&set, "翻訳"),
+        json!({ "role": "翻訳", "effort": "high", "candidates": [
+            { "agent": "claude", "model": "opus", "effort": "recommended" },
+        ] })
+    );
+    for name in ["設計・調査", "UI・フロントエンド", "レビュー・検証"] {
+        assert_eq!(role(&set, name), role(&own, name));
+    }
+
+    let (own, set) = (&own["models"], &set["models"]);
+    assert_eq!(
+        (&set[0]["tags"], &set[0]["note"]),
+        (&json!(["下調べ"]), &json!("うちでは下調べに使う"))
+    );
+    for i in [1, 2] {
+        assert_eq!((&set[i]["tags"], &set[i]["note"]), (&own[i]["tags"], &own[i]["note"]));
+    }
+    assert_eq!(
+        (&set[3]["account"], &set[3]["note"], &set[3]["roles"]),
+        (&json!("api-1"), &json!("社内のモデル"), &json!(["軽量作業"]))
+    );
 }
 
 /// The answer to a call of `tool` with the key "k": its text, and whether it is an error.
@@ -267,7 +358,8 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
         api("qwen"),
     ];
     let picked = |more: Value| {
-        let p = pick(&task(more.clone()), &offered).unwrap_or_else(|e| panic!("{more}: {e}"));
+        let p = pick(&task(more.clone()), &Guide::default(), &offered).unwrap_or_else(|e| panic!("{more}: {e}"));
+        assert_eq!(p.fixed, None, "{more}");
         (p.offer.model, p.effort)
     };
     let e = |s: &str| Some(s.to_string());
@@ -302,7 +394,7 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
         ("qwen".into(), None)
     );
 
-    let refused = |more: Value| pick(&task(more.clone()), &offered).expect_err(&more.to_string());
+    let refused = |more: Value| pick(&task(more.clone()), &Guide::default(), &offered).expect_err(&more.to_string());
     for (more, why) in [
         (json!({}), "role か"),
         (json!({ "agent": "claude" }), "role か"),
@@ -313,12 +405,123 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
         (json!({ "account": "api-2" }), "api-2"),
         (json!({ "agent": "codex", "account": "api-1" }), "api-1"),
         (json!({ "role": "作文" }), "作文"),
+        // Also when it names its model: the role can fix its effort level.
+        (json!({ "role": "作文", "agent": "claude", "model": "opus" }), "作文"),
         (json!({ "role": "軽量作業", "agent": "qwen" }), "軽量作業"),
         (json!({ "role": "実装", "effort": "ultra" }), "ultra"),
     ] {
         let e = refused(more.clone());
         assert!(e.contains(why), "{more}: {e}");
     }
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn an_effort_level_the_person_fixed_goes_before_the_one_asked_for_and_recommended_leaves_it_to_the_call() {
+    let offered = [
+        offer(AgentKind::Claude, "opus", &["low", "medium", "high", "xhigh", "max"]),
+        offer(AgentKind::Claude, "haiku", &[]),
+        offer(AgentKind::Codex, "gpt-6.2-sol", &["low", "medium", "high"]),
+        offer(AgentKind::Antigravity, "gemini-4-carbon", &["low", "medium", "high"]),
+        offer(AgentKind::Qwen, "qwen4-coder", &["none", "low", "high"]),
+    ];
+    let guide = guide(json!({ "roles": [
+        { "name": "実装", "effort": "xhigh" },
+        { "name": "レビュー・検証", "effort": "high", "candidates": [
+            { "agent": "claude", "model": "opus", "effort": "recommended" },
+            { "agent": "codex", "model": "gpt-6.2-sol", "effort": "max" },
+            { "agent": "antigravity", "model": "gemini-4-carbon" },
+        ] },
+        { "name": "軽量作業", "effort": "none", "candidates": [
+            { "agent": "codex", "model": "gpt-6.2-sol" },
+            { "agent": "qwen", "model": "qwen4-coder" },
+            { "agent": "claude", "model": "haiku" },
+        ] },
+    ] }));
+    // What is asked for; the level it starts at, and the one the person fixed.
+    for (more, effort, fixed) in [
+        (json!({ "role": "実装" }), Some("xhigh"), Some("xhigh")),
+        (json!({ "role": "実装", "effort": "low" }), Some("xhigh"), Some("xhigh")),
+        // The nearest its model has.
+        (
+            json!({ "role": "実装", "agent": "antigravity", "effort": "low" }),
+            Some("high"),
+            Some("xhigh"),
+        ),
+        // The role's also on a model the call names itself, and none without the role.
+        (
+            json!({ "role": "実装", "agent": "claude", "model": "opus", "effort": "low" }),
+            Some("xhigh"),
+            Some("xhigh"),
+        ),
+        (
+            json!({ "agent": "claude", "model": "opus", "effort": "low" }),
+            Some("low"),
+            None,
+        ),
+        // The candidate's goes before the role's, "recommended" too.
+        (json!({ "role": "レビュー・検証", "effort": "low" }), Some("low"), None),
+        (json!({ "role": "レビュー・検証" }), None, None),
+        (
+            json!({ "role": "レビュー・検証", "agent": "codex", "effort": "low" }),
+            Some("high"),
+            Some("max"),
+        ),
+        (
+            json!({ "role": "レビュー・検証", "agent": "antigravity", "effort": "low" }),
+            Some("high"),
+            Some("high"),
+        ),
+        // Thinking off, on a model that has it, on one that can only think little, and on one without levels.
+        (
+            json!({ "role": "軽量作業", "agent": "qwen", "effort": "max" }),
+            Some("none"),
+            Some("none"),
+        ),
+        (
+            json!({ "role": "軽量作業", "effort": "max" }),
+            Some("low"),
+            Some("none"),
+        ),
+        (json!({ "role": "軽量作業", "agent": "claude" }), None, Some("none")),
+    ] {
+        let p = pick(&task(more.clone()), &guide, &offered).unwrap_or_else(|e| panic!("{more}: {e}"));
+        assert_eq!(
+            (p.effort.as_deref(), p.fixed.map(|e| e.to_string()).as_deref()),
+            (effort, fixed),
+            "{more}"
+        );
+    }
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[tokio::test]
+async fn the_roster_goes_by_the_settings_sent_last_until_the_gasho_server_connects_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let roles = async || -> Vec<String> {
+        let (text, failed) = call(&d, "orchestration_roster").await;
+        assert!(!failed, "{text}");
+        let r: Value = serde_json::from_str(&text).unwrap();
+        let roles = r["roles"].as_array().unwrap();
+        roles.iter().map(|r| r["role"].as_str().unwrap().to_string()).collect()
+    };
+    let set = |settings: Value| {
+        let m = json!({ "type": "orchestration.settings", "settings": settings });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+    };
+    // None sent yet.
+    let own = roles().await;
+    assert_eq!(own.len(), 5);
+    let more = json!({ "roles": [{ "name": "翻訳", "candidates": [{ "agent": "claude", "model": "opus" }] }] });
+    set(more.clone());
+    assert_eq!(roles().await, [own.clone(), vec!["翻訳".to_string()]].concat());
+    set(json!({}));
+    assert_eq!(roles().await, own);
+    set(more);
+    d.launch_on_ready();
+    assert_eq!(roles().await, own);
 }
 
 #[test]

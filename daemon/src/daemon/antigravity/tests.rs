@@ -1131,6 +1131,69 @@ async fn a_subtask_is_given_to_a_role_before_any_session_of_its_models_agent_has
     );
 }
 
+// 4rtofl/Gasho.Daemon#507
+#[tokio::test]
+async fn a_subtask_starts_at_the_level_the_person_fixed_else_at_the_one_asked_for_else_at_its_models_own() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let key = claude_giver(&f, &d);
+    // What the person's own sessions start with is not a subtask's.
+    d.on_hub_message(HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            antigravity: Some(AgentDefault {
+                model: Some("claude-sonnet-5-5".into()),
+                effort: Some("low".into()),
+            }),
+            claude: None,
+            codex: None,
+            qwen: None,
+        },
+    });
+    // Codex is not here, and the agent does not list the second: each role goes on to the third.
+    let candidates = json!([
+        { "agent": "codex", "model": "gpt-6.3-astra" },
+        { "agent": "antigravity", "model": "gemini-gone" },
+        { "agent": "antigravity", "model": "gemini-4-carbon" },
+    ]);
+    let settings = json!({ "roles": [
+        { "name": "設計・調査", "candidates": candidates },
+        { "name": "読み合わせ", "effort": "xhigh", "candidates": candidates },
+    ] });
+    let m = json!({ "type": "orchestration.settings", "settings": settings });
+    d.on_hub_message(serde_json::from_value(m).unwrap());
+    let task = |role: &str, effort: Option<&str>| {
+        let mut t = json!({ "prompt": "調べる", "isolation": "read", "role": role });
+        if let Some(e) = effort {
+            t["effort"] = json!(e);
+        }
+        t
+    };
+    let tasks = json!([
+        task("設計・調査", Some("medium")),
+        // Carbon has no "xhigh" nor "max": its highest.
+        task("設計・調査", Some("max")),
+        task("設計・調査", None),
+        task("読み合わせ", Some("low")),
+    ]);
+    let told = delegated(&d, &key, tasks).await;
+    for (t, level, effort, fixed) in [
+        (&told[0], "medium", json!("medium"), Value::Null),
+        (&told[1], "high", json!("high"), Value::Null),
+        (&told[2], "high", Value::Null, Value::Null),
+        (&told[3], "high", json!("high"), json!("xhigh")),
+    ] {
+        assert_eq!(
+            (&t["status"], &t["model"]),
+            (&json!("started"), &json!("gemini-4-carbon")),
+            "{t}"
+        );
+        assert_eq!((&t["effort"], &t["fixedEffort"]), (&effort, &fixed), "{t}");
+        assert!(t.get("warning").is_none(), "{t}");
+        let c = f.agy.conversation(t["session"].as_str().unwrap()).unwrap();
+        assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-carbon", level), "{t}");
+    }
+}
+
 /// Makes the fixture's folder a git repository with one commit.
 fn repository(f: &Fixture) {
     for args in [

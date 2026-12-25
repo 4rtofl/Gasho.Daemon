@@ -436,6 +436,26 @@ mod tests {
 
     type Log = Arc<Mutex<Vec<String>>>;
 
+    // 4rtofl/Gasho.Daemon#507
+    #[test]
+    fn settings_of_the_orchestration_that_cannot_be_read_stand_for_none_and_any_other_message_is_left_alone() {
+        let of = |settings: &str| read(&format!(r#"{{"type":"orchestration.settings","settings":{settings}}}"#));
+        let none = of("{}");
+        assert!(matches!(none, Some(HubToDaemon::OrchestrationSettings { .. })));
+        assert_ne!(of(r#"{"roles":[{"name":"実装","effort":"high"}]}"#), none);
+        for wrong in [
+            r#"{"roles":[{"effort":"high"}]}"#,
+            r#"{"roles":"実装"}"#,
+            r#"{"added":1}"#,
+            "null",
+        ] {
+            assert_eq!(of(wrong), none, "{wrong}");
+        }
+        for other in ["", "{", r#"{"type":"agent.defaults","defaults":1}"#] {
+            assert_eq!(read(other), None, "{other}");
+        }
+    }
+
     /// A fake gasho-web: `/.well-known/gasho-hub` answers `well_known` (404 when None), and every other path, the
     /// WebSocket of the Gasho server included, 404 with JSON (as 4rtofl/Gasho.Web#8 answers). Records the paths asked.
     async fn fake_web(well_known: Option<String>) -> (String, Log) {

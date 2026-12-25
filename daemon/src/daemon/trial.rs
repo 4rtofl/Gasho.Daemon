@@ -457,6 +457,36 @@ pub(super) mod tests {
         assert!(!d.mcp_tools().orchestration);
     }
 
+    // 4rtofl/Gasho.Daemon#507: the screen shows them as what the person can change, and goes back to.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_the_models_and_the_roles_gasho_has_whatever_the_person_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let settings = serde_json::json!({ "roles": [{ "name": "実装", "candidates": [] }, { "name": "翻訳", "candidates": [] }] });
+        let m = serde_json::json!({ "type": "orchestration.settings", "settings": settings });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+        d.emit_capabilities();
+        let own = last_of(&mut sent, "capabilities")["orchestrationDefaults"].clone();
+        let roles = own["roles"].as_array().unwrap();
+        let names: Vec<&str> = roles.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["設計・調査", "実装", "UI・フロントエンド", "レビュー・検証", "軽量作業"]
+        );
+        let models = own["models"].as_array().unwrap();
+        for r in roles {
+            let candidates = r["candidates"].as_array().unwrap();
+            assert!(!candidates.is_empty(), "{r}");
+            for c in candidates {
+                let known = models
+                    .iter()
+                    .find(|m| m["agent"] == c["agent"] && m["model"] == c["model"]);
+                let known = known.unwrap_or_else(|| panic!("{c}"));
+                assert!(!known["tags"].as_array().unwrap().is_empty() && known["note"].is_string());
+            }
+        }
+    }
+
     // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
     // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
     // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.
