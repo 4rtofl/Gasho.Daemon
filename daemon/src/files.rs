@@ -182,9 +182,14 @@ async fn read_up_to(file: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Whether the start of `bytes` holds a NUL byte (SNIFF_BYTES).
+fn has_nul(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0)
+}
+
 /// The text of a UTF-8 file, its byte order mark kept; None for a binary file or one in another encoding (decode).
 pub fn decode_text(bytes: &[u8]) -> Option<String> {
-    if bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0) {
+    if has_nul(bytes) {
         return None;
     }
     String::from_utf8(bytes.to_vec()).ok()
@@ -226,7 +231,13 @@ fn decode(bytes: &[u8], encoding: Option<&'static Encoding>) -> Option<Decoded> 
         None => detect(bytes)?,
     };
     let (text, broken) = encoding.decode_without_bom_handling(bytes);
-    (is_text(&text) && (sure || !broken)).then(|| Decoded {
+    let is_text = match (sure, broken) {
+        // All of it is in the encoding: a text as one in UTF-8 is, whatever other control characters it holds.
+        (true, false) => !has_nul(text.as_bytes()),
+        (false, true) => false,
+        _ => has_only_text(text.as_bytes()),
+    };
+    is_text.then(|| Decoded {
         text: text.into_owned(),
         encoding,
         utf_8: false,
@@ -240,26 +251,29 @@ fn detect(bytes: &[u8]) -> Option<(&'static Encoding, bool)> {
     if let Some((encoding, _)) = Encoding::for_bom(bytes).filter(|(e, _)| *e != UTF_8) {
         return Some((encoding, true));
     }
+    // The others have the control characters as the same bytes. The guess is slow: a binary file is told without it.
+    if !has_only_text(bytes) {
+        return None;
+    }
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(bytes, true);
     let guess = detector.guess(Some(b"jp"), Utf8Detection::Deny);
     ENCODINGS.contains(&guess).then_some((guess, false))
 }
 
-/// Whether what was read in an encoding is a text: a binary file read so holds control characters that texts do not
-/// have (but for the Ctrl+Z that DOS ended a text with).
-fn is_text(text: &str) -> bool {
-    let text = text.strip_suffix('\u{1a}').unwrap_or(text);
+/// Whether `text` holds none of the control characters that a binary file does and few texts have (but for the Ctrl+Z
+/// that DOS ended a text with).
+fn has_only_text(text: &[u8]) -> bool {
+    let text = text.strip_suffix(b"\x1a").unwrap_or(text);
     !text
-        .bytes()
-        .any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r' | b'\x0c' | b'\x1b'))
+        .iter()
+        .any(|&b| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r' | b'\x0c' | b'\x1b'))
 }
 
 /// Whether a file that starts with `bytes` is a UTF-8 text as far as they go; `cut`: it goes on after them, maybe within
 /// a character.
 fn is_utf_8(bytes: &[u8], cut: bool) -> bool {
-    !bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0)
-        && std::str::from_utf8(bytes).map_or_else(|e| cut && e.error_len().is_none(), |_| true)
+    !has_nul(bytes) && std::str::from_utf8(bytes).map_or_else(|e| cut && e.error_len().is_none(), |_| true)
 }
 
 // ---- names in the order of `localeCompare(b, "en", { numeric: true })` ----
@@ -517,7 +531,11 @@ pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Res
         }
         return Ok(known);
     };
-    match decode(&bytes, asked) {
+    // Not on the one thread of gasho-daemon, which the guess at the encoding of a large text would hold up.
+    let read = tokio::task::spawn_blocking(move || decode(&bytes, asked))
+        .await
+        .map_err(|e| fail(format!("読めませんでした：{e}")))?;
+    match read {
         Some(read) => {
             known.text = Some(read.text);
             known.encoding = Some(read.encoding.name().into());
