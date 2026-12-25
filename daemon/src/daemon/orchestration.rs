@@ -89,15 +89,6 @@ fn roster(offered: &[Offer]) -> Value {
     json!({ "roles": roles, "models": models, "maxTasks": MAX_TASKS })
 }
 
-async fn read_unknown_acp_models(sessions: &AgySessions, available: bool, folder: &str) {
-    if available
-        && sessions.models().is_none()
-        && let Err(e) = sessions.read_models(folder, None).await
-    {
-        log!("could not read the models of {} {e}", sessions.flavor().name);
-    }
-}
-
 impl Daemon {
     /// Whether the session `id` was started with the orchestration tools.
     fn orchestrates(&self, id: &str) -> bool {
@@ -113,7 +104,7 @@ impl Daemon {
             None => Err("Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。".into()),
             Some(me) => match s("tool") {
                 tools::ROSTER => {
-                    self.read_unknown_models(&me).await;
+                    self.read_unknown_models().await;
                     Ok(roster(&self.offered()))
                 }
                 tools::DELEGATE => match arguments(req) {
@@ -143,8 +134,7 @@ impl Daemon {
     /// Has the agents available here asked for the models they offer when those are not known yet: most say them only
     /// once a session of theirs runs, and none may have. One that does not say them in MODELS_WAIT is left out of
     /// `offered`, until it has.
-    async fn read_unknown_models(self: &Arc<Self>, me: &str) {
-        let Some(at) = self.parent_at(me) else { return };
+    async fn read_unknown_models(self: &Arc<Self>) {
         let d = self.clone();
         // Of its own: what is read after the call is answered is there for the next one.
         let reading = tokio::spawn(async move {
@@ -152,8 +142,8 @@ impl Daemon {
             tokio::join!(
                 d.read_unknown_claude_models(),
                 d.read_unknown_codex_models(codex),
-                read_unknown_acp_models(&d.antigravity, agy, &at.cwd),
-                read_unknown_acp_models(&d.qwen, qwen, &at.cwd),
+                d.read_unknown_acp_models(&d.antigravity, agy),
+                d.read_unknown_acp_models(&d.qwen, qwen),
             );
         });
         if tokio::time::timeout(MODELS_WAIT, reading).await.is_err() {
@@ -181,6 +171,21 @@ impl Daemon {
             && let Err(e) = self.codex.read_models_now().await
         {
             log!("could not read Codex's models {e}");
+        }
+    }
+
+    /// In a folder of gasho-daemon's own: the conversation opened for it is not one of a folder the person works in.
+    async fn read_unknown_acp_models(&self, sessions: &AgySessions, available: bool) {
+        if !available || sessions.models().is_some() {
+            return;
+        }
+        let folder = self.cfg.state_dir.join(crate::accounts::CATALOG_DIR);
+        let read = match crate::model_catalog::make_folder(&folder) {
+            Ok(()) => sessions.read_models(&folder.to_string_lossy(), None).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = read {
+            log!("could not read the models of {} {e}", sessions.flavor().name);
         }
     }
 

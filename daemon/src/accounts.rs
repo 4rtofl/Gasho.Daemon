@@ -132,8 +132,8 @@ pub(crate) const CLAUDE_ASKS: &str = "Paste code";
 
 /// Where Accounts::api_conversations is kept, in the state folder.
 const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
-/// The empty folder, in the state folder, where Claude Code is asked for the models it offers (model_catalog.rs).
-const CATALOG_DIR: &str = "model-catalog";
+/// The empty folder, in the state folder, where an agent is asked for the models it offers (model_catalog.rs).
+pub const CATALOG_DIR: &str = "model-catalog";
 /// How long the models Claude Code offers an account are kept before they are asked again.
 const CATALOG_MAX_AGE_MS: i64 = 24 * 3_600_000;
 /// After an account's models could not be read, how long until they are asked again.
