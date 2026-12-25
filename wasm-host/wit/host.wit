@@ -25,7 +25,8 @@ interface host {
 
 /// gh of the working server, run by gasho-daemon for every plugin. It keeps what gh said for the same arguments, and
 /// drops that when a write changes the repository. There is no folder of the plugin's own: name the repository with
-/// --repo.
+/// --repo. A plugin whose wasm.api is 2.1 or later needs the permission "github.read" to read, and "github.write" to
+/// write.
 ///
 /// Only the subcommands listed at `read` and `write` run, with the flags listed for each in docs/wasm-plugins.md of
 /// Gasho.Daemon; anything else is an exec-error that says which argument is refused and why, and gh is not started:

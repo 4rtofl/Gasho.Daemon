@@ -125,7 +125,9 @@ interface sessions {
     answer: async func() -> result<string, plugin-error>;
   }
   /// Puts one question to a copy (a fork) of a session (needs "session.ask"): its agent runs once, with the session's
-  /// account and connection and without tools, and what it leaves is removed. The session itself does not see it.
+  /// account and connection, and what it leaves is removed. The session itself does not see it. The copy has no tools: it
+  /// runs no command, reads no file, and reaches no MCP server and no Web page. (Some models of Codex are still shown
+  /// `apply_patch`; its patches are refused.)
   @since(version = 2.1.0)
   ask-copy: func(id: string, prompt: string, options: ask-options) -> result<asked, plugin-error>;
 }
