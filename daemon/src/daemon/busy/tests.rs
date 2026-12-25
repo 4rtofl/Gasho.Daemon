@@ -2255,7 +2255,7 @@ fn declining_only_closes_the_dialog_a_wrong_answer_another_question_or_a_screen_
         c.0.lock().unwrap().no_question_on_screen = true;
         assert!(
             err(answer(&d, "question:toolu_1", PermissionDecision::Allow, picked(&[1]), None).await)
-                .contains("質問の画面が見当たらない")
+                .contains("この質問は Gasho から答えられません。ターミナルか公式アプリで")
         );
         assert!(c.0.lock().unwrap().keys.is_empty());
         c.0.lock().unwrap().no_question_on_screen = false;
@@ -2297,7 +2297,7 @@ fn a_question_whose_hook_expired_is_answered_on_its_dialog_in_the_terminal() {
         c.0.lock().unwrap().no_question_on_screen = true;
         c.0.lock().unwrap().v339 = false;
         let r = answer(&d, &id, PermissionDecision::Allow, picked(&[1]), None).await;
-        assert!(err(r).contains("端末で答えてください"));
+        assert!(err(r).contains("ターミナルで答えてください"));
         assert!(c.0.lock().unwrap().keys.is_empty());
         let r = requests(&d).unwrap().remove(0);
         assert_eq!(r.answer_as_message, None);
@@ -2705,7 +2705,7 @@ fn denying_presses_esc_and_sends_a_message_given_as_the_next_message_other_answe
         c.0.lock().unwrap().not_a_dialog = true;
         assert!(
             err(answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await)
-                .contains("確認の画面が見当たらない")
+                .contains("この確認は Gasho から答えられません。ターミナルか公式アプリで")
         );
         c.0.lock().unwrap().not_a_dialog = false;
         assert!(c.0.lock().unwrap().keys.is_empty());
@@ -3725,6 +3725,16 @@ fn stopping_claude_one_esc_and_a_second_stop_right_after_sends_none() {
         // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
         assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);
     });
+}
+
+// 4rtofl/Gasho.Epic#1749: the reasons are in the source as they are said, one to a line.
+#[test]
+fn every_reason_an_answer_is_refused_for_is_two_sentences_at_most_and_does_not_call_the_terminal_a_device() {
+    let source = include_str!("../answering.rs");
+    for line in source.lines().filter(|l| !l.trim_start().starts_with("//")) {
+        assert!(!line.contains("端末"), "{line}");
+        assert!(line.matches('。').count() <= 2, "{line}");
+    }
 }
 
 // 4rtofl/Gasho.Daemon#445: a stop that failed is not one just made.
