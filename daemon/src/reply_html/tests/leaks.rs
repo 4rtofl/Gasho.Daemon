@@ -92,13 +92,20 @@ fn look_up_at(data: &Path, port: u16) {
 const OPEN: &str = "--disable-features=MediaRouter,Translate,OptimizationHints,LocalNetworkAccessChecks,\
 LocalNetworkAccessChecksWebRTC,LocalNetworkAccessChecksWebSockets,LocalNetworkAccessChecksWebTransport";
 
-fn walled(wall: Wall, names: u16) -> With {
+/// The flags that a policy of who manages the machine goes before: ProxySettings, WebRtcIPHandling.
+const TAKEN: &[&str] = &["--proxy-", "--webrtc-ip-", "--force-webrtc-ip-"];
+
+fn walled(wall: Wall, managed: bool, names: u16) -> With {
     With {
         flags: Box::new(move |data| {
             look_up_at(data, names);
             let mut flags = vec![OPEN.to_string()];
             if wall.chromium {
                 flags.extend(wall::FLAGS.iter().map(|f| f.to_string()));
+            }
+            if managed {
+                flags.retain(|f| !TAKEN.iter().any(|t| f.starts_with(t)));
+                assert_eq!(flags.len(), 2, "{flags:?}");
             }
             flags
         }),
@@ -111,9 +118,9 @@ fn walled(wall: Wall, names: u16) -> With {
     }
 }
 
-async fn try_all(wall: Wall) -> Option<Tried> {
+async fn try_all(wall: Wall, managed: bool) -> Option<Tried> {
     let names = Ear::new();
-    let mut rig = Rig::with(walled(wall, names.port)).await?;
+    let mut rig = Rig::with(walled(wall, managed, names.port)).await?;
     let mut heard = HashMap::new();
     let mut told = HashMap::new();
     for ways in WAYS.chunks(12) {
@@ -181,14 +188,11 @@ fn nothing_came(t: &Tried) {
 // 3 to 6: the listeners, the pages and the ways to them work. Without this the two tests below would say nothing.
 #[tokio::test]
 async fn without_the_wall_the_same_pages_reach_the_listeners() {
-    let Some(t) = try_all(Wall {
-        csp: false,
+    let wall = Wall {
+        headers: false,
         chromium: false,
-    })
-    .await
-    else {
-        return;
     };
+    let Some(t) = try_all(wall, false).await else { return };
     let silent: Vec<&str> = WAYS
         .iter()
         .filter(|w| w.reaches && t.heard[w.name].is_empty())
@@ -203,7 +207,7 @@ async fn without_the_wall_the_same_pages_reach_the_listeners() {
 // 3 to 6, as it is shipped, and 8: the person is told of it
 #[tokio::test]
 async fn nothing_of_a_page_goes_out() {
-    let Some(t) = try_all(Wall::default()).await else {
+    let Some(t) = try_all(Wall::default(), false).await else {
         return;
     };
     nothing_came(&t);
@@ -218,12 +222,21 @@ async fn nothing_of_a_page_goes_out() {
 
 // 7
 #[tokio::test]
-async fn chromium_alone_keeps_a_page_without_the_csp_in() {
+async fn chromium_alone_keeps_a_page_without_the_headers_in() {
     let wall = Wall {
-        csp: false,
+        headers: false,
         chromium: true,
     };
-    let Some(t) = try_all(wall).await else { return };
+    let Some(t) = try_all(wall, false).await else { return };
+    nothing_came(&t);
+}
+
+// As where a policy of the machine goes before the flags
+#[tokio::test]
+async fn a_policy_of_the_machine_lets_nothing_out() {
+    let Some(t) = try_all(Wall::default(), true).await else {
+        return;
+    };
     nothing_came(&t);
 }
 

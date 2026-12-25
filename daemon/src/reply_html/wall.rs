@@ -5,14 +5,18 @@
 // What keeps the HTML in a reply from every other address, in two layers, each enough without the other but for what
 // is said below (4rtofl/Gasho.Daemon#521; tests/leaks.rs holds both to it with listeners on this machine):
 //
-// 1. The CSP that each file is given with: nothing is read, connected to or sent but the ticket's own files, `data:`
-//    and `blob:`. It stops no name from being resolved beforehand, no WebRTC (Chromium has no directive for it) and no
-//    page from going elsewhere.
+// 1. The headers that each file is given with. By the CSP nothing is read, connected to or sent but the ticket's own
+//    files, `data:` and `blob:`. The CSP stops no name from being resolved beforehand, no page from going elsewhere and
+//    no WebRTC (Chromium has no directive for it): that is what the Connection-Allowlist is for.
 // 2. Chromium itself. Its flags (FLAGS) leave it no way out: everything goes to a proxy that is not there, this
 //    machine's own addresses too; no name is resolved, not even by the parts that ask no proxy; and WebRTC may use
 //    nothing but the proxy. And every request is held (Fetch.enable for the whole browser) and answered here, with a
 //    file of the ticket or with a refusal, so that a page that goes elsewhere stays as it was. A window that a page
 //    opens is closed before it runs.
+//
+// A policy of who manages the machine goes before the flags, and may take away the proxy and the bounds of WebRTC, but
+// not the rule for names, which holds for addresses in numbers too, but not for the UDP of WebRTC. There the headers
+// alone stop WebRTC, so a Chromium that does not know them is not used (OLDEST).
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -34,17 +38,32 @@ style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; font-s
 media-src 'self' data: blob:; connect-src 'self' data: blob:; frame-src 'self' data: blob:; \
 worker-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
+/// Stops WebRTC, in the document and in the frames that it makes itself (`about:blank`, `srcdoc`, `data:` and `blob:`).
+/// Its list lets every address be: a page that goes to one that is not on it is left on Chromium's page of errors, where
+/// a request that is refused (run.rs) leaves it as it was.
+pub const CONNECTIONS: &str = r#"("*://*:*/*"); webrtc=block; redirects=allow"#;
+
+/// The first version of Chromium that does as CONNECTIONS says.
+const OLDEST: u32 = 152;
+
+/// Whether a Chromium that calls itself this (Browser.getVersion's product: "Chrome/158.0.8127.107") knows the headers.
+pub fn is_recent(product: &str) -> bool {
+    let version = product.rsplit('/').next().unwrap_or_default();
+    let major = version.split('.').next().and_then(|v| v.parse::<u32>().ok());
+    major.is_some_and(|v| v >= OLDEST)
+}
+
 /// Which layers stand: all of them, but in the tests that take some away.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wall {
-    pub csp: bool,
+    pub headers: bool,
     pub chromium: bool,
 }
 
 impl Default for Wall {
     fn default() -> Wall {
         Wall {
-            csp: true,
+            headers: true,
             chromium: true,
         }
     }
@@ -135,8 +154,9 @@ pub fn answer(request: &str, bundle: &Bundle, file: &str, wall: Wall) -> Value {
         // One in a sandbox is of no site, and asks for the ticket's files as a stranger.
         json!({ "name": "access-control-allow-origin", "value": "*" }),
     ];
-    if wall.csp {
+    if wall.headers {
         headers.push(json!({ "name": "content-security-policy", "value": CSP }));
+        headers.push(json!({ "name": "connection-allowlist", "value": CONNECTIONS }));
     }
     json!({
         "requestId": request,
@@ -149,6 +169,19 @@ pub fn answer(request: &str, bundle: &Bundle, file: &str, wall: Wall) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chromium_that_does_not_know_the_headers_is_told_by_its_version() {
+        for (product, recent) in [
+            ("Chrome/158.0.8127.107", true),
+            ("HeadlessChrome/152.0.1.2", true),
+            ("Chrome/151.0.7000.1", false),
+            ("Chrome/", false),
+            ("", false),
+        ] {
+            assert_eq!(is_recent(product), recent, "{product}");
+        }
+    }
 
     // 4rtofl/Gasho.Daemon#521, 9: what an address names is looked for among the ticket's files, and is not a way
     #[test]

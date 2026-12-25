@@ -73,6 +73,7 @@ const PART: usize = 256 * 1024;
 /// How often a page may leave its own address before it is given up.
 const STRAYS: u32 = 3;
 
+const OLD: &str = "HTML を描く Chromium が古いため、開けません（外への通信を止めきれません）。Chrome か Chromium を新しくしてください。";
 const NO_PAGE: &str = "このページはありません。";
 const NO_SESSION: &str = "セッションが終わりました。";
 const FAILED: &str = "ページを表示できませんでした。読み直してください。";
@@ -2168,6 +2169,11 @@ async fn launch(ctx: &Arc<Ctx>, data: &Path) -> Result<Box<Started>, NotStarted>
     let started = process::start_with(&program, data, &ctx.dir.join("shim"), &ctx.env, &flags).await;
     let (chromium, events) = started.map_err(NotStarted::Failed)?;
     let cdp = chromium.cdp.clone();
+    let version = cdp.call(None, "Browser.getVersion", json!({})).await.map_err(failed)?;
+    if !wall::is_recent(version["product"].as_str().unwrap_or_default()) {
+        chromium.end().await;
+        return Err(NotStarted::Failed(OLD.into()));
+    }
     let targets = cdp.call(None, "Target.getTargets", json!({})).await.map_err(failed)?;
     let targets = targets["targetInfos"].as_array().into_iter().flatten();
     let others = targets
