@@ -458,7 +458,7 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
                 wait_listening(std::time::Duration::from_secs(15), false).await;
             } else {
                 println!(
-                    "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7740 --code <code>"
+                    "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7742 --code <code>"
                 );
             }
         }

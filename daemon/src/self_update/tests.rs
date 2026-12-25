@@ -210,6 +210,13 @@ fn only_a_gasho_daemon_installed_by_install_sh_and_run_as_its_service_can_be_upd
 #[tokio::test]
 async fn an_update_downloads_the_version_beside_the_running_one_checks_it_switches_current_and_ends_for_the_service_to_start_it()
  {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "an_update_downloads_the_version_beside_the_running_one_checks_it_switches_current_and_ends_for_the_service_to_start_it",
+    ) {
+        return;
+    }
     let e = setup();
     installed(&e.layout, "1.14.0");
     switch_to(&e.layout, "1.14.0").unwrap();
@@ -479,6 +486,13 @@ fn a_version_on_trial_that_ended_before_it_was_confirmed_goes_back_at_its_next_s
 
 #[test]
 fn the_services_copy_is_of_the_version_current_links_to_through_an_update_its_trial_and_the_way_back() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "the_services_copy_is_of_the_version_current_links_to_through_an_update_its_trial_and_the_way_back",
+    ) {
+        return;
+    }
     let e = setup();
     let l = &e.layout;
     for v in ["1.53.0", "1.54.0"] {
@@ -538,6 +552,13 @@ fn copy_version(l: &Layout) -> String {
 
 #[test]
 fn the_copy_launchd_starts_becomes_the_version_current_links_to_through_an_update_its_trial_and_the_way_back() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "the_copy_launchd_starts_becomes_the_version_current_links_to_through_an_update_its_trial_and_the_way_back",
+    ) {
+        return;
+    }
     use crate::install::{CopyStart, copy_start, place_service_copy};
     let e = setup();
     let l = &e.layout;
@@ -584,6 +605,13 @@ fn the_copy_launchd_starts_becomes_the_version_current_links_to_through_an_updat
 
 #[test]
 fn the_copy_launchd_starts_runs_the_typescript_gasho_daemon_that_current_went_back_to_on_node() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "the_copy_launchd_starts_runs_the_typescript_gasho_daemon_that_current_went_back_to_on_node",
+    ) {
+        return;
+    }
     use crate::install::{CopyStart, copy_start, place_service_copy};
     // Skipped without node.
     let Some(node) = which("node") else { return };
@@ -710,6 +738,13 @@ fn a_trial_the_typescript_gasho_daemon_wrote_is_read_and_a_failure_is_recorded_o
 
 #[tokio::test]
 async fn a_failed_download_or_a_version_that_does_not_start_changes_nothing_and_says_why() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "a_failed_download_or_a_version_that_does_not_start_changes_nothing_and_says_why",
+    ) {
+        return;
+    }
     let e = setup();
     let l = &e.layout;
     installed(l, "1.14.0");
@@ -911,6 +946,13 @@ fn a_record_that_cannot_be_written_whole_leaves_the_one_before() {
 
 #[tokio::test]
 async fn an_update_waits_for_the_inputs_still_to_be_typed_and_gives_up_when_they_stay() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "an_update_waits_for_the_inputs_still_to_be_typed_and_gives_up_when_they_stay",
+    ) {
+        return;
+    }
     let e = setup();
     let l = &e.layout;
     installed(l, "1.14.0");
@@ -988,6 +1030,13 @@ fn service_texts(layout: &Layout, home: &str) -> (String, String) {
 
 #[tokio::test]
 async fn a_release_is_installed_from_the_typescript_one_only_once_the_services_file_starts_it() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "a_release_is_installed_from_the_typescript_one_only_once_the_services_file_starts_it",
+    ) {
+        return;
+    }
     let e = setup();
     let l = &e.layout;
     installed(l, "0.41.0");

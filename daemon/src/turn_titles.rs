@@ -316,8 +316,6 @@ fn without_bold(title: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use gasho_protocol::{TurnTitle, TurnTitleBy, TurnTitleState};
 
     use super::{TurnTitles, by_mark};
@@ -480,16 +478,14 @@ mod tests {
     fn fake_claude(dir: &std::path::Path, result: &str) -> String {
         let script = dir.join("claude");
         let line = serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "result": result});
-        std::fs::write(
+        crate::util::write_program(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/args\"\npwd > \"{0}/cwd\"\ncat > \"{0}/input\"\nprintf '%s\\n' '{1}'\n",
                 dir.display(),
                 line.to_string().replace('\'', "'\\''")
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         script.to_string_lossy().into()
     }
 

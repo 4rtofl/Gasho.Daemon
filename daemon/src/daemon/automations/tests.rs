@@ -27,15 +27,13 @@ type Sent = tokio::sync::mpsc::UnboundedReceiver<String>;
 fn daemon(dir: &Path) -> (Arc<Daemon>, Sent) {
     let gh = dir.join("gh");
     if !gh.exists() {
-        std::fs::write(
+        crate::util::write_program(
             &gh,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$@\" >> '{0}/gh-calls'\ncat '{0}/answer.json'\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         answer(dir, json!({}));
     }
     let (d, sent) = make(dir);

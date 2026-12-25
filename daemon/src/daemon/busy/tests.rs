@@ -132,15 +132,13 @@ impl Fixture {
         std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
         // A `claude` that keeps how often it ran and lists nothing.
         let claude = dir.join("claude-bin");
-        std::fs::write(
+        crate::util::write_program(
             &claude,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n",
                 dir.join("claude-runs").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         Fixture {
             _tmp: tmp,
             dir,

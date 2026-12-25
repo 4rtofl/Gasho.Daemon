@@ -27,6 +27,16 @@ interface host {
 /// drops that when a write changes the repository. There is no folder of the plugin's own: name the repository with
 /// --repo. A plugin whose wasm.api is 2.1 or later needs the permission "github.read" to read, and "github.write" to
 /// write.
+///
+/// Only the subcommands listed at `read` and `write` run, with the flags listed for each in docs/wasm-plugins.md of
+/// Gasho.Daemon; anything else is an exec-error that says which argument is refused and why, and gh is not started:
+/// - The subcommand comes first, as it is written here: no alias, no extension, no flag before it, no `--`.
+/// - github.com alone. `--repo OWNER/REPO` is required where a subcommand takes it. An issue, a pull request and a run
+///   are named by their number: no URL, no branch. `gh api` takes a path (`repos/OWNER/REPO/…`), without gh's
+///   placeholders (`{owner}`), or `graphql` with one `-f query=…`: a document without block strings (`"""`; give a
+///   text as a variable), `tempCloneToken` and `recoveryCodes`.
+/// - Nothing of the machine is read: no `--input`, `--template` or `--web`, no `env` in `--jq`. A text comes from a
+///   file only in `write`.
 interface github {
   use types.{exec-error};
 
