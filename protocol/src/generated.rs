@@ -4822,11 +4822,19 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and keeps the new URL (4rtofl/Gasho.Epic#4).",
 ///          "type": "boolean"
 ///        },
+///        "canHtml": {
+///          "description": "Answers html.open and the messages of its views (HTML in a reply).",
+///          "type": "boolean"
+///        },
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
 ///        "canLaunchBrowser": {
 ///          "description": "Takes session.launch's `browser`: the browser tools of a session's agent.",
+///          "type": "boolean"
+///        },
+///        "canLaunchHtml": {
+///          "description": "Takes session.launch's `html`: the tool of a session's agent that puts HTML in its reply.",
 ///          "type": "boolean"
 ///        },
 ///        "canLaunchTables": {
@@ -6049,6 +6057,392 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "reason": {
+///          "$ref": "#/definitions/HtmlEndReason"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.opened"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "pages",
+///        "path",
+///        "status",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "page": {
+///          "description": "The page this view shows: the one selected last, by the app or by a link the person followed in a page.",
+///          "type": "string"
+///        },
+///        "pages": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/HtmlPage"
+///          }
+///        },
+///        "path": {
+///          "description": "As ReplyHtml.path.",
+///          "type": "string"
+///        },
+///        "status": {
+///          "type": "string",
+///          "enum": [
+///            "starting",
+///            "ready"
+///          ]
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.state"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "cssHeight",
+///        "cssWidth",
+///        "data",
+///        "height",
+///        "layout",
+///        "mime",
+///        "page",
+///        "seq",
+///        "top",
+///        "type",
+///        "view",
+///        "width"
+///      ],
+///      "properties": {
+///        "cssHeight": {
+///          "type": "number"
+///        },
+///        "cssWidth": {
+///          "type": "number"
+///        },
+///        "data": {
+///          "description": "The image, base64.",
+///          "type": "string"
+///        },
+///        "height": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "layout": {
+///          "description": "The number of the layout it was drawn in.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "mime": {
+///          "type": "string",
+///          "enum": [
+///            "image/jpeg",
+///            "image/webp",
+///            "image/png"
+///          ]
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "top": {
+///          "description": "What it shows, in CSS px: the whole width, from `top` of the page (a card), or of the viewport (0, a panel).",
+///          "type": "number"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.frame"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "width": {
+///          "description": "The size of the image, in its pixels.",
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "count",
+///        "page",
+///        "targets",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "count": {
+///          "description": "How many, those not in `targets` too; 10,000: that many or more.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "targets": {
+///          "description": "The first 50.",
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/HtmlBlocked"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.blocked"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "editable",
+///        "page",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "editable": {
+///          "type": "boolean"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "rect": {
+///          "$ref": "#/definitions/BrowserRect"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.focus"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "rect",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "page": {
+///          "type": "string"
+///        },
+///        "rect": {
+///          "$ref": "#/definitions/BrowserRect"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.reveal"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "requestId",
+///        "text",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "text": {
+///          "description": "\"\": nothing is selected, or in a password field.",
+///          "type": "string"
+///        },
+///        "truncated": {
+///          "description": "More was selected: `text` is its start.",
+///          "type": "boolean",
+///          "const": true
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.selection"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "page",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "list": {
+///          "$ref": "#/definitions/BrowserSelectList"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.select"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "offset",
+///        "page",
+///        "requestId",
+///        "size",
+///        "text",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "next": {
+///          "description": "Where the next part starts; absent, this is the last.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "offset": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "size": {
+///          "description": "Of the whole.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "text": {
+///          "description": "256 KB at most.",
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.source"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "error",
+///        "reason",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "reason": {
+///          "$ref": "#/definitions/HtmlEndReason"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.closed"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "description": "A message refused; the view goes on. `message`: its type.",
+///      "type": "object",
+///      "required": [
+///        "error",
+///        "message",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "message": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.refused"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -6148,6 +6542,9 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_follow_hub: ::std::option::Option<bool>,
+        ///Answers html.open and the messages of its views (HTML in a reply).
+        #[serde(rename = "canHtml", default, skip_serializing_if = "::std::option::Option::is_none")]
+        can_html: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
         ///Takes session.launch's `browser`: the browser tools of a session's agent.
@@ -6157,6 +6554,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_launch_browser: ::std::option::Option<bool>,
+        ///Takes session.launch's `html`: the tool of a session's agent that puts HTML in its reply.
+        #[serde(
+            rename = "canLaunchHtml",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_html: ::std::option::Option<bool>,
         ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchTables",
@@ -6701,6 +7105,127 @@ pub enum DaemonToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         view: ::std::option::Option<::std::string::String>,
     },
+    #[serde(rename = "html.opened")]
+    HtmlOpened {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        reason: ::std::option::Option<HtmlEndReason>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.state")]
+    HtmlState {
+        ///The page this view shows: the one selected last, by the app or by a link the person followed in a page.
+        page: ::std::string::String,
+        pages: ::std::vec::Vec<HtmlPage>,
+        ///As ReplyHtml.path.
+        path: ::std::string::String,
+        status: DaemonToHubStatus,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.frame")]
+    HtmlFrame {
+        #[serde(rename = "cssHeight")]
+        css_height: f64,
+        #[serde(rename = "cssWidth")]
+        css_width: f64,
+        ///The image, base64.
+        data: ::std::string::String,
+        height: crate::int::Int,
+        ///The number of the layout it was drawn in.
+        layout: crate::int::Int,
+        mime: DaemonToHubMime,
+        page: ::std::string::String,
+        seq: crate::int::Int,
+        top: f64,
+        view: ::std::string::String,
+        ///The size of the image, in its pixels.
+        width: crate::int::Int,
+    },
+    #[serde(rename = "html.blocked")]
+    HtmlBlocked {
+        ///How many, those not in `targets` too; 10,000: that many or more.
+        count: crate::int::Int,
+        page: ::std::string::String,
+        ///The first 50.
+        targets: ::std::vec::Vec<HtmlBlocked>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.focus")]
+    HtmlFocus {
+        editable: bool,
+        page: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        rect: ::std::option::Option<BrowserRect>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.reveal")]
+    HtmlReveal {
+        page: ::std::string::String,
+        rect: BrowserRect,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.selection")]
+    HtmlSelection {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        page: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        ///"": nothing is selected, or in a password field.
+        text: ::std::string::String,
+        ///More was selected: `text` is its start.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        truncated: ::std::option::Option<bool>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.select")]
+    HtmlSelect {
+        id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        list: ::std::option::Option<BrowserSelectList>,
+        page: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.source")]
+    HtmlSource {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        ///Where the next part starts; absent, this is the last.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        next: ::std::option::Option<crate::int::Int>,
+        offset: crate::int::Int,
+        page: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        ///Of the whole.
+        size: crate::int::Int,
+        ///256 KB at most.
+        text: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.closed")]
+    HtmlClosed {
+        error: ::std::string::String,
+        reason: HtmlEndReason,
+        view: ::std::string::String,
+    },
+    ///A message refused; the view goes on. `message`: its type.
+    #[serde(rename = "html.refused")]
+    HtmlRefused {
+        error: ::std::string::String,
+        message: ::std::string::String,
+        #[serde(
+            rename = "requestId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        request_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        seq: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        view: ::std::option::Option<::std::string::String>,
+    },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -6776,6 +7301,72 @@ impl ::std::convert::TryFrom<&::std::string::String> for DaemonToHubMime {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for DaemonToHubMime {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`DaemonToHubStatus`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "starting",
+///    "ready"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum DaemonToHubStatus {
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "ready")]
+    Ready,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for DaemonToHubStatus {
+    fn from(value: &DaemonToHubStatus) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for DaemonToHubStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Starting => f.write_str("starting"),
+            Self::Ready => f.write_str("ready"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for DaemonToHubStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "starting" => Ok(Self::Starting),
+            "ready" => Ok(Self::Ready),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for DaemonToHubStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DaemonToHubStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DaemonToHubStatus {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
@@ -9134,6 +9725,608 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
         value.clone()
     }
 }
+///An address a page was kept from: one for each `kind` and address without its query and fragment.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An address a page was kept from: one for each `kind` and address without its query and fragment.",
+///  "type": "object",
+///  "required": [
+///    "kind",
+///    "url"
+///  ],
+///  "properties": {
+///    "kind": {
+///      "$ref": "#/definitions/HtmlBlockedKind"
+///    },
+///    "url": {
+///      "description": "As it was first asked for, its query too. To be shown as text, never opened.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HtmlBlocked {
+    pub kind: HtmlBlockedKind,
+    ///As it was first asked for, its query too. To be shown as text, never opened.
+    pub url: ::std::string::String,
+}
+impl ::std::convert::From<&HtmlBlocked> for HtmlBlocked {
+    fn from(value: &HtmlBlocked) -> Self {
+        value.clone()
+    }
+}
+///`HtmlBlockedKind`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "load",
+///    "connect",
+///    "navigate",
+///    "form",
+///    "other"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HtmlBlockedKind {
+    #[serde(rename = "load")]
+    Load,
+    #[serde(rename = "connect")]
+    Connect,
+    #[serde(rename = "navigate")]
+    Navigate,
+    #[serde(rename = "form")]
+    Form,
+    #[serde(rename = "other")]
+    Other,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HtmlBlockedKind {
+    fn from(value: &HtmlBlockedKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HtmlBlockedKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Load => f.write_str("load"),
+            Self::Connect => f.write_str("connect"),
+            Self::Navigate => f.write_str("navigate"),
+            Self::Form => f.write_str("form"),
+            Self::Other => f.write_str("other"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HtmlBlockedKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "load" => Ok(Self::Load),
+            "connect" => Ok(Self::Connect),
+            "navigate" => Ok(Self::Navigate),
+            "form" => Ok(Self::Form),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HtmlBlockedKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HtmlBlockedKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HtmlBlockedKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Why HTML is not open (html.opened), or not any more (html.closed).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why HTML is not open (html.opened), or not any more (html.closed).",
+///  "type": "string",
+///  "enum": [
+///    "invalid",
+///    "offline",
+///    "unsupported",
+///    "limit",
+///    "timeout",
+///    "noSession",
+///    "noTicket",
+///    "gone",
+///    "tooLarge",
+///    "missing",
+///    "idle",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HtmlEndReason {
+    #[serde(rename = "invalid")]
+    Invalid,
+    #[serde(rename = "offline")]
+    Offline,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "noSession")]
+    NoSession,
+    #[serde(rename = "noTicket")]
+    NoTicket,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "tooLarge")]
+    TooLarge,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "idle")]
+    Idle,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HtmlEndReason {
+    fn from(value: &HtmlEndReason) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HtmlEndReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Invalid => f.write_str("invalid"),
+            Self::Offline => f.write_str("offline"),
+            Self::Unsupported => f.write_str("unsupported"),
+            Self::Limit => f.write_str("limit"),
+            Self::Timeout => f.write_str("timeout"),
+            Self::NoSession => f.write_str("noSession"),
+            Self::NoTicket => f.write_str("noTicket"),
+            Self::Gone => f.write_str("gone"),
+            Self::TooLarge => f.write_str("tooLarge"),
+            Self::Missing => f.write_str("missing"),
+            Self::Idle => f.write_str("idle"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HtmlEndReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "invalid" => Ok(Self::Invalid),
+            "offline" => Ok(Self::Offline),
+            "unsupported" => Ok(Self::Unsupported),
+            "limit" => Ok(Self::Limit),
+            "timeout" => Ok(Self::Timeout),
+            "noSession" => Ok(Self::NoSession),
+            "noTicket" => Ok(Self::NoTicket),
+            "gone" => Ok(Self::Gone),
+            "tooLarge" => Ok(Self::TooLarge),
+            "missing" => Ok(Self::Missing),
+            "idle" => Ok(Self::Idle),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HtmlEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HtmlEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HtmlEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`HtmlPage`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "title"
+///  ],
+///  "properties": {
+///    "cut": {
+///      "description": "It is taller than `height` tells.",
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "error": {
+///      "description": "Why this page is not shown; the others go on.",
+///      "type": "object",
+///      "required": [
+///        "kind",
+///        "text"
+///      ],
+///      "properties": {
+///        "kind": {
+///          "$ref": "#/definitions/HtmlPageErrorKind"
+///        },
+///        "text": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "file": {
+///      "description": "Its place in the folder (\"views/02-quiz.html\"); absent for HTML of a single file.",
+///      "type": "string"
+///    },
+///    "height": {
+///      "description": "The height of the whole page in a card, in CSS px; absent until it is measured. 20,000 at most.",
+///      "type": "number"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "loading": {
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "themed": {
+///      "description": "It answers a change of the theme.",
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "title": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HtmlPage {
+    ///It is taller than `height` tells.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cut: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<HtmlPageError>,
+    ///Its place in the folder ("views/02-quiz.html"); absent for HTML of a single file.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub file: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub height: ::std::option::Option<f64>,
+    pub id: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub loading: ::std::option::Option<bool>,
+    ///It answers a change of the theme.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub themed: ::std::option::Option<bool>,
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&HtmlPage> for HtmlPage {
+    fn from(value: &HtmlPage) -> Self {
+        value.clone()
+    }
+}
+///Why this page is not shown; the others go on.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why this page is not shown; the others go on.",
+///  "type": "object",
+///  "required": [
+///    "kind",
+///    "text"
+///  ],
+///  "properties": {
+///    "kind": {
+///      "$ref": "#/definitions/HtmlPageErrorKind"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HtmlPageError {
+    pub kind: HtmlPageErrorKind,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&HtmlPageError> for HtmlPageError {
+    fn from(value: &HtmlPageError) -> Self {
+        value.clone()
+    }
+}
+///`HtmlPageErrorKind`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "tooLarge",
+///    "crashed",
+///    "hung",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HtmlPageErrorKind {
+    #[serde(rename = "tooLarge")]
+    TooLarge,
+    #[serde(rename = "crashed")]
+    Crashed,
+    #[serde(rename = "hung")]
+    Hung,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HtmlPageErrorKind {
+    fn from(value: &HtmlPageErrorKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HtmlPageErrorKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::TooLarge => f.write_str("tooLarge"),
+            Self::Crashed => f.write_str("crashed"),
+            Self::Hung => f.write_str("hung"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HtmlPageErrorKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "tooLarge" => Ok(Self::TooLarge),
+            "crashed" => Ok(Self::Crashed),
+            "hung" => Ok(Self::Hung),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HtmlPageErrorKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HtmlPageErrorKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HtmlPageErrorKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Where a view is shown: in the reply, whole and moved by the conversation, or in the panel, which scrolls it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Where a view is shown: in the reply, whole and moved by the conversation, or in the panel, which scrolls it.",
+///  "type": "string",
+///  "enum": [
+///    "card",
+///    "panel"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HtmlPlace {
+    #[serde(rename = "card")]
+    Card,
+    #[serde(rename = "panel")]
+    Panel,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HtmlPlace {
+    fn from(value: &HtmlPlace) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HtmlPlace {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Card => f.write_str("card"),
+            Self::Panel => f.write_str("panel"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HtmlPlace {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "card" => Ok(Self::Card),
+            "panel" => Ok(Self::Panel),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HtmlPlace {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HtmlPlace {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HtmlPlace {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What of a page in a card is seen, in CSS px from the top of the whole page. Not of a panel.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What of a page in a card is seen, in CSS px from the top of the whole page. Not of a panel.",
+///  "type": "object",
+///  "required": [
+///    "height",
+///    "top"
+///  ],
+///  "properties": {
+///    "height": {
+///      "type": "number"
+///    },
+///    "top": {
+///      "type": "number"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HtmlRange {
+    pub height: f64,
+    pub top: f64,
+}
+impl ::std::convert::From<&HtmlRange> for HtmlRange {
+    fn from(value: &HtmlRange) -> Self {
+        value.clone()
+    }
+}
+///`HtmlTheme`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "dark",
+///    "light"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HtmlTheme {
+    #[serde(rename = "dark")]
+    Dark,
+    #[serde(rename = "light")]
+    Light,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HtmlTheme {
+    fn from(value: &HtmlTheme) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HtmlTheme {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Dark => f.write_str("dark"),
+            Self::Light => f.write_str("light"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HtmlTheme {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "dark" => Ok(Self::Dark),
+            "light" => Ok(Self::Light),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HtmlTheme {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HtmlTheme {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HtmlTheme {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///What a Gasho server takes beyond what every one does (hub.features).
 ///
 /// <details><summary>JSON schema</summary>
@@ -9720,6 +10913,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        },
 ///        "effort": {
 ///          "$ref": "#/definitions/EffortLevel"
+///        },
+///        "html": {
+///          "type": "boolean"
 ///        },
 ///        "model": {
 ///          "$ref": "#/definitions/SessionModel"
@@ -11864,6 +13060,375 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "height",
+///        "layout",
+///        "place",
+///        "scale",
+///        "sessionId",
+///        "theme",
+///        "ticket",
+///        "type",
+///        "view",
+///        "width"
+///      ],
+///      "properties": {
+///        "height": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "layout": {
+///          "description": "The app's number of it: 1 as the view is opened, one more with each html.layout. A frame tells its own.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "place": {
+///          "$ref": "#/definitions/HtmlPlace"
+///        },
+///        "range": {
+///          "description": "In a card, what is seen: absent, nothing is.",
+///          "$ref": "#/definitions/HtmlRange"
+///        },
+///        "scale": {
+///          "description": "Pixels of the image for a CSS px.",
+///          "type": "number"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "theme": {
+///          "$ref": "#/definitions/HtmlTheme"
+///        },
+///        "ticket": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.open"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "width": {
+///          "description": "In CSS px. `height`: the viewport's in a panel; in a card, the viewport's the page is first measured in.",
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "html.close"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "shown",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "range": {
+///          "$ref": "#/definitions/HtmlRange"
+///        },
+///        "shown": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.show"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "height",
+///        "layout",
+///        "place",
+///        "scale",
+///        "type",
+///        "view",
+///        "width"
+///      ],
+///      "properties": {
+///        "height": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "layout": {
+///          "description": "The app's number of it: 1 as the view is opened, one more with each html.layout. A frame tells its own.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "place": {
+///          "$ref": "#/definitions/HtmlPlace"
+///        },
+///        "range": {
+///          "description": "In a card, what is seen: absent, nothing is.",
+///          "$ref": "#/definitions/HtmlRange"
+///        },
+///        "scale": {
+///          "description": "Pixels of the image for a CSS px.",
+///          "type": "number"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.layout"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "width": {
+///          "description": "In CSS px. `height`: the viewport's in a panel; in a card, the viewport's the page is first measured in.",
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "page": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.page.select"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "page": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.reload"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "theme",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "theme": {
+///          "$ref": "#/definitions/HtmlTheme"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.theme"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "input",
+///        "page",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "input": {
+///          "$ref": "#/definitions/BrowserInput"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.input"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "seq",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.frame.ack"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "page": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.selection.get"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "page",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "selected": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/Int"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.select.choose"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "offset",
+///        "page",
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "offset": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "page": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.source.get"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "description": "A message refused; the view goes on. `message`: its type.",
+///      "type": "object",
+///      "required": [
+///        "error",
+///        "message",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "message": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "html.refused"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -11945,6 +13510,8 @@ pub enum HubToDaemon {
         cwd: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        html: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -12621,6 +14188,114 @@ pub enum HubToDaemon {
     ///A message refused; the view goes on. `message`: its type.
     #[serde(rename = "browser.refused")]
     BrowserRefused {
+        error: ::std::string::String,
+        message: ::std::string::String,
+        #[serde(
+            rename = "requestId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        request_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        seq: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        view: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "html.open")]
+    HtmlOpen {
+        height: crate::int::Int,
+        ///The app's number of it: 1 as the view is opened, one more with each html.layout. A frame tells its own.
+        layout: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        page: ::std::option::Option<::std::string::String>,
+        place: HtmlPlace,
+        ///In a card, what is seen: absent, nothing is.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        range: ::std::option::Option<HtmlRange>,
+        scale: f64,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        theme: HtmlTheme,
+        ticket: ::std::string::String,
+        view: ::std::string::String,
+        ///In CSS px. `height`: the viewport's in a panel; in a card, the viewport's the page is first measured in.
+        width: crate::int::Int,
+    },
+    #[serde(rename = "html.close")]
+    HtmlClose { view: ::std::string::String },
+    #[serde(rename = "html.show")]
+    HtmlShow {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        range: ::std::option::Option<HtmlRange>,
+        shown: bool,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.layout")]
+    HtmlLayout {
+        height: crate::int::Int,
+        ///The app's number of it: 1 as the view is opened, one more with each html.layout. A frame tells its own.
+        layout: crate::int::Int,
+        place: HtmlPlace,
+        ///In a card, what is seen: absent, nothing is.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        range: ::std::option::Option<HtmlRange>,
+        scale: f64,
+        view: ::std::string::String,
+        ///In CSS px. `height`: the viewport's in a panel; in a card, the viewport's the page is first measured in.
+        width: crate::int::Int,
+    },
+    #[serde(rename = "html.page.select")]
+    HtmlPageSelect {
+        page: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.reload")]
+    HtmlReload {
+        page: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.theme")]
+    HtmlTheme {
+        theme: HtmlTheme,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.input")]
+    HtmlInput {
+        input: BrowserInput,
+        page: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.frame.ack")]
+    HtmlFrameAck {
+        seq: crate::int::Int,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.selection.get")]
+    HtmlSelectionGet {
+        page: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.select.choose")]
+    HtmlSelectChoose {
+        id: ::std::string::String,
+        page: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        selected: ::std::option::Option<::std::vec::Vec<crate::int::Int>>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "html.source.get")]
+    HtmlSourceGet {
+        offset: crate::int::Int,
+        page: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: ::std::string::String,
+    },
+    ///A message refused; the view goes on. `message`: its type.
+    #[serde(rename = "html.refused")]
+    HtmlRefused {
         error: ::std::string::String,
         message: ::std::string::String,
         #[serde(
@@ -19188,6 +20863,102 @@ impl ::std::convert::From<&RegisteredRepo> for RegisteredRepo {
         value.clone()
     }
 }
+///HTML an agent put in its reply (4rtofl/Gasho.Epic#1787): the reply has the line `[html:<ticket>]`, alone on it and outside fenced code, where the screen draws the card.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "HTML an agent put in its reply (4rtofl/Gasho.Epic#1787): the reply has the line `[html:<ticket>]`, alone on it and outside fenced code, where the screen draws the card.",
+///  "type": "object",
+///  "required": [
+///    "pages",
+///    "path",
+///    "ticket"
+///  ],
+///  "properties": {
+///    "pages": {
+///      "description": "Its pages, one at least.",
+///      "type": "array",
+///      "items": {
+///        "type": "object",
+///        "required": [
+///          "id",
+///          "title"
+///        ],
+///        "properties": {
+///          "id": {
+///            "type": "string"
+///          },
+///          "title": {
+///            "type": "string"
+///          }
+///        },
+///        "additionalProperties": false
+///      }
+///    },
+///    "path": {
+///      "description": "Where it came from, from the session's folder: a file (\"docs/loan.html\"), or a folder, ending in \"/\".",
+///      "type": "string"
+///    },
+///    "ticket": {
+///      "description": "The 12 letters and digits of the ticket (\"k3v9x0q27mwd\"), without its brackets.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyHtml {
+    ///Its pages, one at least.
+    pub pages: ::std::vec::Vec<ReplyHtmlPagesItem>,
+    ///Where it came from, from the session's folder: a file ("docs/loan.html"), or a folder, ending in "/".
+    pub path: ::std::string::String,
+    ///The 12 letters and digits of the ticket ("k3v9x0q27mwd"), without its brackets.
+    pub ticket: ::std::string::String,
+}
+impl ::std::convert::From<&ReplyHtml> for ReplyHtml {
+    fn from(value: &ReplyHtml) -> Self {
+        value.clone()
+    }
+}
+///`ReplyHtmlPagesItem`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "title"
+///  ],
+///  "properties": {
+///    "id": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyHtmlPagesItem {
+    pub id: ::std::string::String,
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&ReplyHtmlPagesItem> for ReplyHtmlPagesItem {
+    fn from(value: &ReplyHtmlPagesItem) -> Self {
+        value.clone()
+    }
+}
 ///`RepoWorktree`
 ///
 /// <details><summary>JSON schema</summary>
@@ -22753,6 +24524,12 @@ impl ::std::convert::From<&TokenUsage> for TokenUsage {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "html": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/ReplyHtml"
+///          }
+///        },
 ///        "text": {
 ///          "type": "string"
 ///        },
@@ -22838,7 +24615,11 @@ impl ::std::convert::From<&TokenUsage> for TokenUsage {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum TranscriptBlock {
     #[serde(rename = "text")]
-    Text { text: ::std::string::String },
+    Text {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        html: ::std::option::Option<::std::vec::Vec<ReplyHtml>>,
+        text: ::std::string::String,
+    },
     #[serde(rename = "tool_use")]
     ToolUse {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
