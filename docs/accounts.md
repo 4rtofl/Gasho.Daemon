@@ -44,6 +44,28 @@ Claude Code は、`.claude.json` に初めての起動の答えが無いと、�
 - 写すのは、ログインで足したアカウントを保存するとき、API 接続を足すとき、home でないアカウントでセッションを起動する前（起動・起動し直し・fork）。フォルダーにすでにある値は変えず、home に無い答えは足さない。足すものが無ければ書かない
 - どちらかの `.claude.json` を読めないときは、ログに出し、そのまま起動する。home の `~/.claude.json` には書かない
 
+## 記憶の場所（4rtofl/Gasho.Epic#1744）
+
+Claude Code は、記憶の場所を `<CLAUDE_CONFIG_DIR>/projects/<プロジェクト>/memory` と案内します。home でないアカウントでは、これが `~/.claude` へのリンクを通る道になり、書くたびに、auto mode でも許可の確認が出ます。gasho-daemon は、home でないアカウントのセッションに、`--settings` の `autoMemoryDirectory` で、実体の道 `~/.claude/projects/<プロジェクト>/memory` を渡します（`daemon/src/accounts/memory.rs`。起動・起動し直し・fork で同じ）。
+
+`<プロジェクト>` は、Claude Code が home で選ぶ名前と同じでないと、今までの記憶が見えなくなります。決まりは公式の説明に無いので、Claude Code 2.1.358 で確かめたものを写しています。
+
+- 名前は、もとになる実体の道の、ASCII の英数字以外を `-` に替えたもの（UTF-16 の 1 単位ごとに 1 つ）。200 字を超えると、200 字で切られてハッシュが付く
+- もとになる道は、リポジトリの中では、リポジトリの根。ワークツリーでは、元のリポジトリの根（元が bare なら、そのフォルダー）。submodule では、submodule のフォルダー。submodule から作ったワークツリーでは、git のフォルダー（`…/.git/modules/<名前>`）。git でないフォルダーでは、そのフォルダー
+
+次のときは渡さず、Claude Code に任せます（確認は、今までどおり出ます）。
+
+- 名前が 200 字を超える。`.git` がリンクか、git の書いたものと読めない。ワークツリーを、元のリポジトリが今の場所で知らない（手で動かしたものなど）
+- 利用者の `settings.json` か、作業フォルダーからリポジトリの根までの `.claude/settings.json`・`.claude/settings.local.json` に、`autoMemoryDirectory` がある（`--settings` の値は、どちらにも勝つ）か、その設定を読めない
+- 環境に `CLAUDE_CODE_PROJECT_DIR_NAME`・`CLAUDE_CODE_REMOTE_MEMORY_DIR`・`CLAUDE_COWORK_MEMORY_PATH_OVERRIDE` がある
+
+決まりが変わっていないかは、フォルダーごとに次を流し、起動時の出力の `memory_paths.auto` を読んで確かめます。`ANTHROPIC_BASE_URL` を誰も待っていない所に向けるので、モデルには届きません（1 行目が出たら止めてよい）。
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:9 timeout 20 claude -p --no-session-persistence --strict-mcp-config \
+  --output-format stream-json --verbose x </dev/null | grep -m1 -o '"memory_paths":{[^}]*}'
+```
+
 ## 同じアカウントへのログインし直し（4rtofl/Gasho.Epic#1446）
 
 一覧にあるアカウントに「＋」からもう一度ログインしたときは、行を足しません（`daemon/src/accounts/again.rs`）。
