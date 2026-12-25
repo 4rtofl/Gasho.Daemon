@@ -897,13 +897,10 @@ async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_
     // Answers the first request with its id, then echoes nothing until its input closes; writes a line that is not
     // JSON-RPC first, which is left out.
     let script = dir.path().join("agy");
-    std::fs::write(
+    crate::util::write_program(
         &script,
         "#!/bin/sh\n[ \"$1\" = acp ] || exit 2\necho 'not json'\nread line\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"cwd\":\"%s\"}}\\n' \"$(pwd)\"\ncat > /dev/null\necho ended > \"$PWD/ended\"\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let cwd = std::fs::canonicalize(dir.path()).unwrap();
     let (handler, heard) = hearing();
     let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];

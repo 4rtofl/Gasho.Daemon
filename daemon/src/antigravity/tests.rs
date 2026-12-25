@@ -44,6 +44,8 @@ struct Setup {
     visuals: Arc<AtomicBool>,
     /// Whether they are given set_steps, likewise.
     steps: Arc<AtomicBool>,
+    /// The agent's command is gone: its process cannot start.
+    missing: Arc<AtomicBool>,
     /// The agent the sessions run.
     flavor: &'static Flavor,
     /// The setting acp-relay: its sessions' agents run in relays (acp_relay.rs), which run in this process.
@@ -74,6 +76,7 @@ impl Setup {
             ended: Arc::default(),
             visuals: Arc::default(),
             steps: Arc::default(),
+            missing: Arc::default(),
             flavor: &ANTIGRAVITY,
             relay_on: Arc::default(),
             speaks: Arc::new(Mutex::new(Speaks::this())),
@@ -133,6 +136,7 @@ impl Setup {
         let commands = self.commands.clone();
         let (turns, ended) = (self.turns.clone(), self.ended.clone());
         let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
+        let missing = self.missing.clone();
         AgySessions::new(AgyOptions {
             flavor: self.flavor,
             file: self.file.clone(),
@@ -159,6 +163,9 @@ impl Setup {
             }),
             screen_keys: None,
             start: Arc::new(move |cwd, chat, _account, instructions, handler| {
+                if missing.load(Ordering::SeqCst) {
+                    return Err("command not found".into());
+                }
                 let mut args = vec!["acp".to_string()];
                 if !instructions.is_empty() {
                     args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
@@ -1004,6 +1011,8 @@ async fn an_input_sent_while_a_session_comes_back_is_sent_once_it_goes_on_with_i
     until(|| s.agy.received("session/resume").len() == 1).await;
     let r = s.sessions.input(&id, said("戻る途中"), &AgySwitch::default()).await;
     assert_eq!(r.queued, Some(true));
+    // About to be sent: an update waits for it.
+    assert_eq!(s.sessions.waiting_inputs(), 1);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(s.agy.received("session/prompt").len(), 1);
     gate.notify_one();
@@ -1050,8 +1059,36 @@ async fn an_input_taken_from_the_queue_as_agy_ends_goes_back_to_it_and_leaves_th
     // send_waiting took it, then agy ended before it was sent.
     assert!(!s.sessions.send_prompt(&id, serial, rpc, said("届かない"), 1));
     assert_eq!(s.info(&id).status, SessionStatus::Idle);
-    assert_eq!(s.sessions.waiting_inputs(), 1);
+    assert_eq!(s.info(&id).pending_inputs.map(|p| p.0), Some(1));
     assert!(s.texts(&id).is_empty());
+}
+
+#[tokio::test]
+async fn an_update_does_not_wait_for_an_input_kept_by_a_session_that_cannot_start_and_it_is_sent_once_it_can() {
+    let mut s = Setup::qwen();
+    let id = hibernated(&s).await;
+    let failed = |s: &Setup| {
+        let info = s.info(&id);
+        info.hibernation == Some(SessionInfoHibernation::Hibernated) && info.resume_error.is_some()
+    };
+    s.missing.store(true, Ordering::SeqCst);
+    let r = s.sessions.input(&id, said("残る発言"), &AgySwitch::default()).await;
+    assert_eq!(r.queued, Some(true));
+    until(|| failed(&s)).await;
+    assert_eq!(s.info(&id).pending_inputs.map(|p| p.0), Some(1));
+    assert_eq!(s.sessions.waiting_inputs(), 0);
+
+    // Updated while it still cannot start: the input is kept, and does not hold back the next update either.
+    s.stop().await;
+    s.start_again().await;
+    until(|| failed(&s)).await;
+    assert_eq!(s.info(&id).pending_inputs.map(|p| p.0), Some(1));
+    assert_eq!(s.sessions.waiting_inputs(), 0);
+
+    s.missing.store(false, Ordering::SeqCst);
+    s.sessions.wake(&id);
+    received_prompt(&s, &id, "残る発言").await;
+    assert_eq!(s.info(&id).pending_inputs, None);
 }
 
 #[tokio::test]
@@ -1177,6 +1214,8 @@ async fn an_input_that_switches_the_thinking_level_is_sent_after_the_switch_and_
     let (me, i) = (s.sessions.clone(), id.clone());
     let first = tokio::spawn(async move { me.input(&i, said("下げて"), &effort("low")).await });
     until(|| set(&s).len() == 1).await;
+    // The session runs, and is about to be sent it: an update waits for it.
+    assert_eq!(s.sessions.waiting_inputs(), 1);
     s.sessions.input(&id, said("次"), &AgySwitch::default()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(s.agy.received("session/prompt").is_empty());

@@ -1193,8 +1193,9 @@ export interface ScheduledMessage {
 export type ScheduledMessageState = "waiting" | "failed";
 
 /**
- * What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the
- * repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose text has this in it, as written.
+ * What starts an automation's session: an event on GitHub, a time, or a session that stopped (Gasho.Hub's
+ * docs/automations.md). `repo`: the repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose
+ * text has this in it, as written.
  */
 export type AutomationTrigger =
   /** A review submitted on a pull request. `state`: of this verdict only. */
@@ -1210,8 +1211,19 @@ export type AutomationTrigger =
    */
   | { type: "reviewRequest"; repo: string; reviewer?: string; author?: string }
   /** Every day at `at` ("HH:MM", the working server's local time), or on the days `days` only. */
-  | { type: "schedule"; at: string; days?: AutomationDay[] };
+  | { type: "schedule"; at: string; days?: AutomationDay[] }
+  /**
+   * A session of Claude Code that gasho-daemon started stopped, in the folder `in` (an absolute path) or one below it.
+   * `state`: this way only. `body`: whose question's text, or last reply, has this in it. Neither a permission request
+   * nor a session started by an automation, or of an automation's conversation, is such an event.
+   */
+  | { type: "session"; in: string; state?: AutomationSessionState; body?: string };
 
+/**
+ * How a session stopped. question: it asks a question that can be answered from Gasho, and waits for the answer.
+ * ended: its turn ended, without a word that it goes on later by itself (SessionInfo.awaiting).
+ */
+export type AutomationSessionState = "question" | "ended";
 export type AutomationReviewState = "approved" | "changes_requested" | "commented";
 export type AutomationChecksConclusion = "success" | "failure";
 export type AutomationCommentOn = "issue" | "pr";
@@ -1219,7 +1231,8 @@ export type AutomationDay = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat
 
 /**
  * Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of
- * the repositories registered with the working server (MachineInfo.repos); or the folder `path`.
+ * the repositories registered with the working server (MachineInfo.repos), or, for a session that stopped, the folder
+ * of that session; or the folder `path`.
  */
 export type AutomationFolder = { type: "worktree" } | { type: "path"; path: string };
 
@@ -1248,8 +1261,9 @@ export interface Automation {
   /** Absent while it is a draft (only then). */
   folder?: AutomationFolder;
   /**
-   * The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing
-   * when it is run from a screen, automation.run). Absent while it is a draft (only then).
+   * The text sent: {number}, {repo}, {branch}, {url}, {author} and {title}, or for a session that stopped {session}
+   * (its id), {cwd} and {title}, are filled in with the event's (with nothing when it is run from a screen,
+   * automation.run). Absent while it is a draft (only then).
    */
   prompt?: string;
   /** true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not. */
@@ -1274,19 +1288,27 @@ export interface Automation {
 }
 
 /** manual: run from a screen (automation.run), shown as such ("今すぐ動かした"); its event has `at` only. */
-export type AutomationEventKind = "review" | "checks" | "comment" | "schedule" | "reviewRequest" | "manual";
+export type AutomationEventKind =
+  | "review"
+  | "checks"
+  | "comment"
+  | "schedule"
+  | "reviewRequest"
+  | "session"
+  | "manual";
 
 /** The event that ran an automation. */
 export interface AutomationEvent {
   kind: AutomationEventKind;
   /**
    * When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's
-   * request.
+   * request, a session's question or the end of its turn.
    */
   at: Int;
   repo?: string;
   /** The pull request's (or the issue's, for a comment). */
   number?: Int;
+  /** The pull request's (or the issue's); the name of the session that stopped (session). */
   title?: string;
   /** The review's, comment's or pull request's page on GitHub. */
   url?: string;
@@ -1294,15 +1316,21 @@ export interface AutomationEvent {
   author?: string;
   /** Of whom a review was requested (reviewRequest). */
   reviewer?: string;
-  /** A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion). */
+  /**
+   * A review's verdict (AutomationReviewState), how the checks ended (AutomationChecksConclusion), or how the session
+   * stopped (AutomationSessionState).
+   */
   state?: string;
   /** The pull request's branch. */
   branch?: string;
+  /** The session that stopped, and the folder it was started in (session). */
+  sessionId?: string;
+  cwd?: string;
 }
 
 /**
- * Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of
- * sessions started was reached, or the launch failed (`error`).
+ * Why an automation did not start a session: no worktree has the pull request's branch checked out or the folder of the
+ * session that stopped is gone, the day's limit of sessions started was reached, or the launch failed (`error`).
  */
 export type AutomationSkip = "noWorktree" | "dailyLimit" | "launchFailed";
 
@@ -1858,7 +1886,19 @@ export type PluginPermission =
    * Runs the commands gasho-plugin.json `wasm.commands` names (the `process` interface of a daemon part of plugin API
    * 2). Only in `wasm.permissions`, which a Gasho server that knows no plugin API 2 does not read.
    */
-  | "process";
+  | "process"
+  /**
+   * Plugin API 2.1 (4rtofl/Gasho.Epic#1673), only in `wasm.permissions` as "process" is. What gh reads and the images
+   * attached on GitHub, and what gh changes: a plugin of plugin API 2.0 uses gh without them.
+   */
+  | "github.read"
+  | "github.write"
+  /** Reads the files of the git repositories of the working server. */
+  | "files.read"
+  /** Reads what the person and the agent said in a session. */
+  | "session.read"
+  /** Puts a question to a copy of a session. */
+  | "session.ask";
 
 /** A method of a plugin's daemon part, which its web part can call. */
 export interface PluginMethodSpec {

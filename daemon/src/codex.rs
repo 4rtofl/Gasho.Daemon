@@ -104,13 +104,10 @@ mod tests {
     async fn the_socket_comes_from_what_the_command_prints_with_the_environment_it_is_given() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("codex");
-        std::fs::write(
+        crate::util::write_program(
             &script,
             "#!/bin/sh\necho \"{\\\"status\\\":\\\"started\\\",\\\"socketPath\\\":\\\"$CODEX_HOME/s.sock\\\"}\"\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let command = vec![script.to_string_lossy().into_owned()];
         let env = vec![("CODEX_HOME".to_string(), "/c".to_string())];
         assert_eq!(
@@ -118,8 +115,7 @@ mod tests {
             Ok("/c/s.sock".to_string())
         );
         let silent = dir.path().join("silent");
-        std::fs::write(&silent, "#!/bin/sh\necho started\n").unwrap();
-        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&silent, "#!/bin/sh\necho started\n");
         assert!(
             start_codex_server(&[silent.to_string_lossy().into_owned()], &env)
                 .await

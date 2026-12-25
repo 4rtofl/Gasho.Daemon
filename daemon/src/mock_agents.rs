@@ -277,17 +277,21 @@ mod tests {
     // (4rtofl/Gasho.Daemon#257).
     #[test]
     fn a_mock_started_with_a_clean_environment_has_the_sample_folder_of_the_start() {
+        // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+        if !crate::util::test_is_alone(
+            module_path!(),
+            "a_mock_started_with_a_clean_environment_has_the_sample_folder_of_the_start",
+        ) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config(dir.path());
         // In place of this program: says what the mock would read.
         let program = dir.path().join("gasho-daemon");
-        write_file(
+        crate::util::write_program(
             &program,
             &format!("#!/bin/sh\nprintf '%s\\n' \"${HOME_ENV}\" \"${FOLDER_ENV}\" \"$*\"\n"),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let home = prepare(&mut cfg, &program, "/w/見本 's").unwrap();
         let out = std::process::Command::new(&cfg.claude_bin)
             .arg("-p")

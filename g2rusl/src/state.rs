@@ -172,14 +172,6 @@ impl State {
         self.set[slot].as_ref().is_some_and(|s| s.other)
     }
 
-    /// Whether any value is not its first one.
-    pub(crate) fn changed(&self) -> bool {
-        self.set
-            .iter()
-            .zip(self.slots.iter())
-            .any(|(set, slot)| set.as_ref().is_some_and(|s| s.value != slot.first))
-    }
-
     pub(crate) fn unset(&mut self, slot: usize) {
         self.set[slot] = None;
     }

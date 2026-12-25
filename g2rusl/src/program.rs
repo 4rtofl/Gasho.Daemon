@@ -17,7 +17,7 @@ use crate::parse::parse;
 use crate::state::{Slot, State};
 use crate::syntax::*;
 use crate::tree::{Part, Tree};
-use crate::types::{self, Facts};
+use crate::types::{self, Facts, SHELL, SHELL_HINT};
 use crate::value::Value;
 
 /// Why a tree is not made: the values make the text go over a limit (D09). The app keeps the last tree and says it.
@@ -282,8 +282,9 @@ impl Program {
         State::read(self.inner.slots.clone(), saved)
     }
 
-    /// The tree of the screen. A value that is no longer one of its options goes back to the first, and one out of a
-    /// range that moved goes into it: `state` has them after this. When it is `Stopped`, `state` is as it was.
+    /// The tree of the screen. A value that is no longer one of its options goes back to the first, or out of a
+    /// Checklist's; and one out of a range that moved goes into it: `state` has them after this. When it is `Stopped`,
+    /// `state` is as it was.
     pub fn run(&self, state: &mut State, now: &Now) -> Result<Tree, Stopped> {
         let mut next = self.own(state);
         let (drawn, _) = self.settle(&mut next, now).map_err(|h| self.stopped(*h))?;
@@ -384,6 +385,7 @@ impl Program {
                     tree: Tree::default(),
                     settles: Vec::new(),
                     omissions: Vec::new(),
+                    commands: Vec::new(),
                 },
             };
             steps += evaluator.steps();
@@ -392,9 +394,14 @@ impl Program {
             if drawn.settles.is_empty() || left == 0 {
                 return Ok((drawn, steps));
             }
-            for settle in &drawn.settles {
+            for settle in drawn.settles {
                 match settle.to {
-                    Some(n) => state.put(settle.slot, Value::number(n)),
+                    // What is offered may hang on what is chosen, and taking one out takes out the next: before the
+                    // last time, all of it is, and nothing that is gone is left.
+                    Some(Value::List(_)) if left == 1 => {
+                        state.put(settle.slot, Value::list(Vec::new()).unwrap_or_default());
+                    }
+                    Some(value) => state.put(settle.slot, value),
                     None => state.unset(settle.slot),
                 }
             }
@@ -406,6 +413,7 @@ impl Program {
     fn tries(&self, problems: &mut Vec<Problem>) {
         let mut seen = HashSet::new();
         let mut omitted = HashSet::new();
+        let mut commands = HashSet::new();
         let mut steps = 0;
         let mut one = |state: &mut State, now: &Now, when: &str, problems: &mut Vec<Problem>| -> Option<Tree> {
             if steps > limits::TRY_STEPS {
@@ -427,6 +435,11 @@ impl Program {
                                 message,
                                 "並びを filter で絞るか、DataTable か Plot にまとめます",
                             ));
+                        }
+                    }
+                    for span in drawn.commands {
+                        if commands.insert(span) {
+                            problems.push(Problem::error("D21", span, format!("{SHELL}（{when}）"), SHELL_HINT));
                         }
                     }
                     look(&drawn.tree, when, &mut seen, problems);

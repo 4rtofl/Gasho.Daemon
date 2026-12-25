@@ -80,6 +80,76 @@ fn deep_nesting_ends_in_an_error() {
     );
 }
 
+/// Where a `{ }` that cannot be read ends is not always where its reading stopped: what is between is not read again,
+/// or each part in another would double the work.
+#[test]
+fn a_text_is_not_read_over_and_over() {
+    let ends = |name: &str, source: &str| {
+        let start = Instant::now();
+        let checked = check(source);
+        let took = start.elapsed();
+        assert!(checked.program.is_none(), "{name}");
+        assert!(took < Duration::from_secs(10), "{name} took {took:?}");
+        assert!(checked.diagnostics.len() <= 40, "{name}: {}", checked.diagnostics.len());
+    };
+    for piece in [
+        // A brace in a comment, in words, and in strings.
+        "<A x={/*}*/()=>",
+        "<A x={//}\n()=>",
+        "<A x={()=><B>}>",
+        "<A x={()=><B>'}'>",
+        "<A x={()=><B>`}>",
+        "<A x={()=><B y=\"}\">}>",
+        "<A x={()=>(<B>/*}*/}>",
+        "<A x={f(`${/*`}*/()=>",
+        "<A>{/*}*/f(()=><B>}",
+        "{()=><A>}",
+    ] {
+        for times in [1, 2, 13, 20, 25, 39, 60, 1_000] {
+            let text = piece.repeat(times);
+            ends(piece, &format!("{text}<A>"));
+            ends(piece, &card("", &text));
+            ends(
+                piece,
+                &format!("let f = {text}\n<Card title=\"t\"><Text>a</Text></Card>"),
+            );
+        }
+    }
+
+    // Each `{ }` is wrong at its end, and is gone over to there: many times the text, together.
+    let mut nested = format!("<Text>{}</Text>", "a".repeat(30_000));
+    for _ in 0..35 {
+        nested = format!("<A x={{()=>{nested} b}}/>");
+    }
+    over("wrong at each end", &card("", &nested));
+    // One is only a wrong text, as any.
+    let one = card("", &format!("<Text x={{()=><Text>{}</Text> b}}/>", "a".repeat(30_000)));
+    assert!(!errors(&one).contains(&"D09"), "{}", check(&one).report());
+}
+
+/// The comments and strings in a `{ }` that cannot be read are not where it ends: what is after it is read as it is.
+#[test]
+fn what_is_after_a_wrong_value_is_still_checked() {
+    for wrong in ["/*}*/ 1 +", "1 + // }\n", "\"}\" +", "`}` +", "f(/* \" */ 1 +"] {
+        let text = card("", &format!("<Text>{{{wrong}}}</Text><Buton>a</Buton>"));
+        assert_eq!(errors(&text), ["S03", "T08"], "{wrong}: {}", check(&text).report());
+    }
+}
+
+/// A text wrong all over keeps no more problems than it can say, and an error is not lost among warnings.
+#[test]
+fn a_text_wrong_all_over_is_told_soon() {
+    let wrong = "<A b c=1 />".repeat(2_900);
+    let checked = check(&card("", &wrong));
+    assert!(checked.program.is_none());
+    assert_eq!(checked.diagnostics.len(), 40);
+
+    // Each data is not used (D11); the last line is wrong.
+    let unused: String = (0..1_500).map(|i| format!("data a{i} = 1\n")).collect();
+    let text = card(&unused, "<Text color=\"red\">a</Text>");
+    assert_eq!(errors(&text), ["T09"]);
+}
+
 #[test]
 fn calculations_that_would_not_end_do() {
     // Each calls the one before it twice: 2^40 calls.
@@ -123,6 +193,24 @@ fn calculations_that_would_not_end_do() {
             "<Text>{count(l)}</Text>",
         ),
     );
+}
+
+/// Whether a shape is the chosen one is asked as `==` is: step by step.
+#[test]
+fn what_a_shape_gives_is_compared_within_the_steps() {
+    let mut lists = String::from("data l0 = [1]\ndata m0 = [1]\n");
+    for i in 1..=14 {
+        for name in ["l", "m"] {
+            let inner = vec![format!("{name}{}", i - 1); 12].join(", ");
+            writeln!(lists, "data {name}{i} = [{inner}]").unwrap();
+        }
+    }
+    let circle = drawing("<Circle x={9} y={9} r={1} bind={s} value={m13} />");
+    let text = card(
+        &format!("{lists}state s = l14"),
+        &format!("{circle}<Text>{{count(s)}}</Text>"),
+    );
+    over("a list of lists that is pressed", &text);
 }
 
 /// A unit is copied for each number: only a short one is taken, wherever it is given.

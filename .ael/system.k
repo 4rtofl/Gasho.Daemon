@@ -338,6 +338,8 @@ impl.Bind(ref.invariant("integers_read_rounded")) {
 impl.Bind(ref.invariant("g2rusl_always_ends")) {
     verified_by = [
         impl.symbol("calculations_that_would_not_end_do", "g2rusl/tests/limits.rs", "倍々に増える関数・並び・文字列が、時間のうちに D09 になることを確かめる。")
+        impl.symbol("a_text_is_not_read_over_and_over", "g2rusl/tests/limits.rs", "読めない所の終わりを取り違える文を重ねても、読み直しが倍々に増えずに終わることを確かめる。")
+        impl.symbol("what_a_shape_gives_is_compared_within_the_steps", "g2rusl/tests/limits.rs", "押せる形の値の比較が、歩数に数えられて D09 になることを確かめる。")
         impl.symbol("deep_nesting_ends_in_an_error", "g2rusl/tests/limits.rs", "深い入れ子が、stack を使い切らずに誤りになることを確かめる。")
         impl.symbol("trees_over_the_limits_are_errors", "g2rusl/tests/limits.rs", "部品・形・音・ボタンの上限を超える文が D09 になることを確かめる。")
         impl.symbol("a_long_unit_is_not_copied_for_each_number", "g2rusl/tests/limits.rs", "長い単位を、数のたびに写さずに誤りにすることを確かめる。")

@@ -10,6 +10,7 @@ use crate::catalog::Group;
 use crate::eval::{Evaluator, Halt, Run, long_unit};
 use crate::format::{self, Format, Piece, format_number};
 use crate::limits;
+use crate::send::refused_send;
 use crate::state::State;
 use crate::syntax::{Body as LambdaBody, Child, Element, Expr, ExprKind, Span};
 use crate::tree::*;
@@ -17,11 +18,11 @@ use crate::types::is_path;
 use crate::value::{Scalar, Value};
 
 /// What a value is to be instead: an option that is gone, or a range that moved.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Settle {
     pub slot: usize,
     /// None: the first one.
-    pub to: Option<f64>,
+    pub to: Option<Value>,
 }
 
 /// A repetition that is longer than ITEMS.
@@ -35,6 +36,8 @@ pub(crate) struct Drawn {
     pub tree: Tree,
     pub settles: Vec<Settle>,
     pub omissions: Vec<Omission>,
+    /// The texts of the Sends that would run as a command.
+    pub commands: Vec<Span>,
 }
 
 /// Draws `root`. `art`: the card has a drawing, a scene, a plot or a sound, so it has a theme.
@@ -51,18 +54,23 @@ pub(crate) fn draw<'a>(evaluator: &mut Evaluator<'a>, root: &'a Element, state: 
         sends: 0,
         settles: Vec::new(),
         omissions: Vec::new(),
+        commands: Vec::new(),
+        offers: Vec::new(),
     };
     builder.part(root, &mut Vec::new())?;
+    builder.take_out(root.span)?;
     let Builder {
         nodes,
         settles,
         omissions,
+        commands,
         ..
     } = builder;
     Ok(Drawn {
         tree: Tree { nodes },
         settles,
         omissions,
+        commands,
     })
 }
 
@@ -82,6 +90,21 @@ struct Builder<'e, 'a> {
     sends: usize,
     settles: Vec<Settle>,
     omissions: Vec<Omission>,
+    commands: Vec<Span>,
+    offers: Vec<Offer>,
+}
+
+/// What the parts bound to a state of a list offer for it.
+#[derive(Default)]
+struct Offer {
+    slot: usize,
+    values: Vec<Scalar>,
+    /// By a Checklist: what is chosen is to be among them.
+    listed: bool,
+    /// By a shape or a solid.
+    pressed: bool,
+    /// A Checklist leaves some out.
+    omitted: bool,
 }
 
 /// A state a part is bound to.
@@ -161,12 +184,23 @@ impl<'a> Builder<'_, 'a> {
         Ok(self.value(el, name)?.and_then(|v| v.as_number()))
     }
 
+    /// A coordinate, or a size as large.
     fn place(&mut self, el: &'a Element, name: &str, otherwise: f64) -> Run<f64> {
         Ok(self.number(el, name)?.unwrap_or(otherwise).clamp(-FAR, FAR))
     }
 
     fn size(&mut self, el: &'a Element, name: &str, otherwise: f64) -> Run<f64> {
         Ok(self.place(el, name, otherwise)?.max(0.0))
+    }
+
+    /// Degrees. Those of a clock that has gone on for long are no place: beyond FAR it is only where they have turned to.
+    fn turn(&mut self, el: &'a Element, name: &str, otherwise: f64) -> Run<f64> {
+        let degrees = self.number(el, name)?.unwrap_or(otherwise);
+        Ok(if degrees.abs() > FAR {
+            degrees % 360.0 + 0.0
+        } else {
+            degrees
+        })
     }
 
     fn part_of_one(&mut self, el: &'a Element, name: &str, otherwise: f64) -> Run<f64> {
@@ -209,6 +243,55 @@ impl<'a> Builder<'_, 'a> {
     /// Whether the value of `bound` is a guess the text says it is, and the person has left.
     fn assumed(&mut self, el: &'a Element, bound: &Bound) -> Run<bool> {
         Ok(self.flag(el, "assumed")? && !self.state.is_set(bound.slot))
+    }
+
+    /// Whether any value is not its first one.
+    fn changed(&mut self, span: Span) -> Run<bool> {
+        let state = self.state;
+        for (i, slot) in state.slots().iter().enumerate() {
+            if state.is_set(i) && !self.ev.same(state.value(i), &slot.first, span)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn offer(&mut self, slot: usize) -> &mut Offer {
+        let at = self.offers.iter().position(|o| o.slot == slot).unwrap_or_else(|| {
+            self.offers.push(Offer {
+                slot,
+                ..Offer::default()
+            });
+            self.offers.len() - 1
+        });
+        &mut self.offers[at]
+    }
+
+    /// Takes out of the lists of the Checklists what nothing bound to them offers any more. The rest stays chosen.
+    fn take_out(&mut self, span: Span) -> Run<()> {
+        /// The values one step compares.
+        const COMPARED: usize = 16;
+        for offer in std::mem::take(&mut self.offers) {
+            // One that is left out is not gone. Of the shapes, which are is not known.
+            if !offer.listed || offer.omitted || (offer.pressed && !self.omissions.is_empty()) {
+                continue;
+            }
+            let chosen = self.state.value(offer.slot).as_list().unwrap_or_default();
+            let mut left = Vec::new();
+            for value in chosen {
+                self.ev.spend(1 + offer.values.len() / COMPARED, span)?;
+                if offer.values.contains(&value.scalar()) {
+                    left.push(value.clone());
+                }
+            }
+            if left.len() < chosen.len() {
+                self.settles.push(Settle {
+                    slot: offer.slot,
+                    to: Value::list(left),
+                });
+            }
+        }
+        Ok(())
     }
 
     // ---- nodes ----
@@ -516,6 +599,9 @@ impl<'a> Builder<'_, 'a> {
                     format!("#send-{}", self.sends).into()
                 });
                 let text: Arc<str> = self.needed_text(el, "text")?.trim().into();
+                if refused_send(&text).is_some() {
+                    self.commands.push(el.value("text").map_or(el.span, |e| e.span));
+                }
                 let when = el.value("when").is_none() || self.flag(el, "when")?;
                 Part::Send(Send {
                     label: self.words(el)?,
@@ -531,7 +617,7 @@ impl<'a> Builder<'_, 'a> {
                 *key = Some("#reset".into());
                 Part::Reset(Reset {
                     label: self.words(el)?,
-                    enabled: self.state.changed(),
+                    enabled: self.changed(el.span)?,
                 })
             }
             "Canvas" => {
@@ -552,8 +638,8 @@ impl<'a> Builder<'_, 'a> {
                     width: self.place(el, "width", 400.0)?.clamp(1.0, 10_000.0),
                     height: self.place(el, "height", 200.0)?.clamp(1.0, 10_000.0),
                     size: self.place(el, "size", 100.0)?.max(1e-6),
-                    yaw: self.place(el, "yaw", 30.0)?,
-                    pitch: self.place(el, "pitch", 20.0)?,
+                    yaw: self.turn(el, "yaw", 30.0)?,
+                    pitch: self.turn(el, "pitch", 20.0)?,
                     label: self.needed_text(el, "label")?,
                     solids,
                     omitted,
@@ -595,15 +681,21 @@ impl<'a> Builder<'_, 'a> {
     // ---- inputs ----
 
     fn range(&mut self, el: &'a Element, bound: &Bound) -> Run<(f64, f64, f64)> {
-        let min = self.place(el, "min", 0.0)?;
-        let max = self.place(el, "max", 1.0)?.max(min);
+        let min = self.number(el, "min")?.unwrap_or(0.0);
+        let max = self.number(el, "max")?.unwrap_or(1.0).max(min);
+        // Held in silence, the input would show another value than what is calculated with.
+        if min.abs().max(max.abs()) > limits::RANGE {
+            let most = format::plain(limits::RANGE);
+            let message = format!("範囲が大きすぎます（-{most}〜{most} まで）。");
+            return Halt::new(el.span, message, "min・max を小さくするか、万・億の単位で数えます");
+        }
         let now = bound.value.as_number().unwrap_or(min);
         let value = now.clamp(min, max);
         // What the person set stays within a range that moved. The text's own first value is as it is.
         if value != now && self.state.is_set(bound.slot) {
             self.settles.push(Settle {
                 slot: bound.slot,
-                to: Some(value),
+                to: Some(Value::number(value)),
             });
         }
         Ok((min, max, value))
@@ -666,6 +758,10 @@ impl<'a> Builder<'_, 'a> {
             }),
             "Checklist" => {
                 let (options, omitted) = self.options(el)?;
+                let offer = self.offer(bound.slot);
+                offer.listed = true;
+                offer.omitted |= omitted > 0;
+                offer.values.extend(options.iter().map(|o| o.value.clone()));
                 let value = bound
                     .value
                     .as_list()
@@ -714,7 +810,8 @@ impl<'a> Builder<'_, 'a> {
         let value = bound.value.scalar();
         let slot = &self.state.slots()[bound.slot];
         let other = self.state.is_other(bound.slot);
-        let gone = !other && !options.iter().any(|o| o.value == value) && bound.value != slot.first;
+        let offered = other || options.iter().any(|o| o.value == value);
+        let gone = !offered && !self.ev.same(&bound.value, &slot.first, el.span)?;
         // One that is left out is not gone.
         if gone && omitted == 0 {
             self.settles.push(Settle {
@@ -756,12 +853,22 @@ impl<'a> Builder<'_, 'a> {
     fn press(&mut self, el: &'a Element) -> Run<Option<Press>> {
         let Some(bound) = self.bound(el)? else { return Ok(None) };
         let value = self.value(el, "value")?.unwrap_or_default();
+        // Step by step: lists of lists take long to compare.
         let on = match &bound.value {
             Value::List(l) => {
-                self.ev.spend(l.items().len(), el.span)?;
-                l.items().contains(&value)
+                let offer = self.offer(bound.slot);
+                offer.pressed = true;
+                offer.values.push(value.scalar());
+                let mut on = false;
+                for item in l.items() {
+                    if self.ev.same(item, &value, el.span)? {
+                        on = true;
+                        break;
+                    }
+                }
+                on
             }
-            now => *now == value,
+            now => self.ev.same(now, &value, el.span)?,
         };
         Ok(Some(Press {
             name: bound.name,
@@ -900,7 +1007,7 @@ impl<'a> Builder<'_, 'a> {
         };
         let shape = Shape {
             form,
-            rotate: self.place(el, "rotate", 0.0)?,
+            rotate: self.turn(el, "rotate", 0.0)?,
             opacity: self.part_of_one(el, "opacity", 1.0)?,
             press: self.press(el)?,
             at: el.span,
@@ -936,9 +1043,9 @@ impl<'a> Builder<'_, 'a> {
                     x,
                     y,
                     z,
-                    turn_x: self.place(el, "turnX", 0.0)?,
-                    turn_y: self.place(el, "turnY", 0.0)?,
-                    turn_z: self.place(el, "turnZ", 0.0)?,
+                    turn_x: self.turn(el, "turnX", 0.0)?,
+                    turn_y: self.turn(el, "turnY", 0.0)?,
+                    turn_z: self.turn(el, "turnZ", 0.0)?,
                     scale: self.place(el, "scale", 1.0)?,
                     solids,
                 }

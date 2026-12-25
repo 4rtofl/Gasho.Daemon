@@ -257,6 +257,23 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             put("for", json!(waits_for));
             put("then", json!(then));
         }
+        "session.answer" => {
+            let session_id = s("sessionId", false)?;
+            let id = s("id", true)?;
+            let answers = match r.get("answers") {
+                None => None,
+                Some(Value::Array(a)) if !a.is_empty() && a.iter().all(Value::is_string) => Some(a),
+                _ => return Err("answers must be a list of strings, one for each question".into()),
+            };
+            put("op", json!(op));
+            put("sessionId", json!(session_id));
+            if let Some(id) = id {
+                put("id", json!(id));
+            }
+            if let Some(a) = answers {
+                put("answers", json!(a));
+            }
+        }
         "session.list" => {
             put("op", json!(op));
             // After a refresh that has what the caller has just changed; an older daemon drops it and always waits.
@@ -465,6 +482,14 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    be sent (failed, with why)
   session unschedule <ID>                          take back a message kept to send at a time (its id, as session
                                                    scheduled lists it), or a failed one from the list
+  session answer <NAME|ID> [--id ID] [--answer TEXT]...
+                                                   print the question Claude asks in a session Gasho started, as JSON:
+                                                   {sessionId, name, id, questions: [{question, header, options:
+                                                   [{label, description}], multiSelect}]}. With --answer, answer it:
+                                                   once for each of its questions, in their order, by an option's label
+                                                   or in words of one's own (for a multiSelect question, its labels
+                                                   joined with \", \"). --id: only while it is still that question.
+                                                   Neither a permission nor a plan to approve is answered (an error)
   session wait --for TEXT --then TEXT              said by a session's agent as it ends a turn to go on later by itself:
                                                    what it waits for, and what it does then. Gasho's screen shows the
                                                    turn as still at work until the session's next turn starts. Not for a
@@ -539,6 +564,30 @@ fn opt<'s>(args: &'s [String], name: &str) -> Result<Option<&'s str>, String> {
         Some(v) if !v.starts_with("--") || v == "-" => Ok(Some(v)),
         _ => Err(format!("{name} needs a value")),
     }
+}
+
+/// The options of `session answer`: the question's id (--id), and the answers (--answer, once for each question). Any
+/// other word is refused: left out, the answer meant would be lost without a word.
+fn answer_options(args: &[String]) -> Result<(Option<&str>, Vec<&str>), String> {
+    let (mut id, mut answers) = (None, Vec::new());
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if a != "--id" && a != "--answer" {
+            return Err(format!(
+                "session answer does not take {a} (--id ID, and --answer TEXT once for each question)"
+            ));
+        }
+        let value = rest
+            .next()
+            .filter(|v| !v.starts_with("--"))
+            .ok_or_else(|| format!("{a} needs a value"))?;
+        if a == "--answer" {
+            answers.push(value.as_str());
+        } else {
+            id = Some(value.as_str());
+        }
+    }
+    Ok((id, answers))
 }
 
 /// The text given as TEXT, as a file, or as "-" (standard input); None when none is given.
@@ -888,6 +937,28 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             output.insert("queued".into(), json!(sent.get("queued") == Some(&Value::Bool(true))));
             if let Some(w) = text_field(&sent, "warning") {
                 output.insert("warning".into(), json!(w));
+            }
+        }
+        Some("answer") => {
+            let target = target_of("answer")?;
+            let (id, answers) = answer_options(&args[2..])?;
+            let session = target_session(&list_of, &target).await?;
+            let session_id = text_field(&session, "sessionId").unwrap_or("");
+            let mut req = json!({ "op": "session.answer", "sessionId": session_id });
+            if let Some(id) = id {
+                req["id"] = json!(id);
+            }
+            if !answers.is_empty() {
+                req["answers"] = json!(answers);
+            }
+            let r = call(req).await?;
+            output.insert("sessionId".into(), json!(session_id));
+            output.insert("name".into(), session.get("name").cloned().unwrap_or(Value::Null));
+            output.insert("id".into(), r.get("id").cloned().unwrap_or(Value::Null));
+            if answers.is_empty() {
+                output.insert("questions".into(), r.get("questions").cloned().unwrap_or(Value::Null));
+            } else {
+                output.insert("answered".into(), json!(true));
             }
         }
         Some("wait") => {

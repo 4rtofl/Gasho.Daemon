@@ -31,6 +31,8 @@ pub const TEXT: usize = 256 * 1024;
 pub const UNIT: usize = 40;
 /// The items `range` and `scan` make.
 pub const SEQUENCE: usize = 1000;
+/// How far from 0 a range (`min` and `max` of a Slider or a Step) goes: up to here each whole number is one.
+pub const RANGE: f64 = 9_007_199_254_740_991.0;
 /// How deep lists and records are nested in a value.
 pub const VALUE_DEPTH: u8 = 16;
 /// The bytes of a text the person's value may be.
@@ -42,6 +44,10 @@ pub(crate) const EXPRESSION: u16 = 64;
 pub(crate) const CALLS: u32 = 128;
 /// How deep parts are read: beyond DEPTH they are errors, but the rest of the text is still read.
 pub(crate) const READ: usize = 40;
+/// The bytes gone over to read a text: what cannot be read is gone over again, to find its end.
+pub(crate) const READING: usize = 16 * SOURCE;
+/// The warnings kept of a text, and as many errors.
+pub(crate) const PROBLEMS: usize = 200;
 /// The diagnostics given at once.
 pub(crate) const DIAGNOSTICS: usize = 40;
 /// The values `check` tries a text with, and the steps they may take together.

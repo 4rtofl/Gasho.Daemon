@@ -5,10 +5,11 @@
 // Updating gasho-daemon from Gasho (daemon.update; self-update.ts). Each version is installed in a folder of its own
 // (Layout in install.rs) and the service runs the one `current` links to. An update installs the new version beside the
 // running one, runs it once to see that it starts, waits for the inputs still to be typed into sessions (they are not
-// kept over a restart), writes the trial and switches `current`, and ends with UPDATE_EXIT_CODE; the service manager
-// (systemd: Restart=on-failure, launchd: KeepAlive) starts the new version. Until the switch nothing changes, so a
-// failed update leaves the running version as it was. The sessions' terminals are processes of their own and go on
-// (each runs from the folder of the version that started it, which is kept while it runs).
+// kept over a restart), writes the update and its trial, switches `current` (switch_on_trial), and ends with
+// UPDATE_EXIT_CODE; the service manager (systemd: Restart=on-failure, launchd: KeepAlive) starts the new version. Until
+// the switch nothing changes, so a failed update leaves the running version as it was. The sessions' terminals are
+// processes of their own and go on (each runs from the folder of the version that started it, which is kept while it
+// runs).
 //
 // A version is installed from the releases (release.rs, GASHO_DAEMON_RELEASES): the tarball of this machine is
 // downloaded beside the versions, checked against the manifest's size and SHA-256, unpacked into a hidden folder and
@@ -296,13 +297,9 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-/// Notes that `current` went from one version to another: the new one can go back to the old one.
-pub fn record_update(layout: &Layout, from: &str, to: &str) -> std::io::Result<()> {
-    let record = json!({ "from": from, "to": to, "at": now_ms() });
-    std::fs::write(
-        &layout.update_file,
-        format!("{}\n", crate::js::stringify_pretty(&record)),
-    )
+/// Notes that `current` goes from one version to another: the new one can go back to the old one.
+fn record_update(layout: &Layout, from: &str, to: &str) -> std::io::Result<()> {
+    write_json(&layout.update_file, &json!({ "from": from, "to": to, "at": now_ms() }))
 }
 
 fn read_json(file: &Path) -> Option<Value> {
@@ -319,16 +316,19 @@ pub fn read_record(file: &Path) -> Option<UpdateRecord> {
     })
 }
 
-/// Written aside and renamed over the file, so that it is never read half written.
-fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+/// Written aside and renamed over the file, so that it is never read half written, and stays as it was when this fails.
+pub(crate) fn write_whole(file: &Path, text: &[u8]) -> std::io::Result<()> {
     let mut tmp = file.as_os_str().to_os_string();
     tmp.push(format!(".{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, file)
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, file))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 fn write_json(file: &Path, value: &Value) -> std::io::Result<()> {
-    write_whole(file, &format!("{}\n", crate::js::stringify_pretty(value)))
+    write_whole(file, format!("{}\n", crate::js::stringify_pretty(value)).as_bytes())
 }
 
 pub fn read_trial(file: &Path) -> Option<Trial> {
@@ -359,6 +359,42 @@ pub fn begin_trial(layout: &Layout, from: &str, to: &str, now: i64) -> std::io::
     };
     write_json(&layout.trial_file, &trial_json(&trial))?;
     switch_to(layout, to)
+}
+
+/// update.json and trial.json as they were before an update, to put them back when it fails.
+pub struct Records([(PathBuf, std::io::Result<Vec<u8>>); 2]);
+
+impl Records {
+    fn of(layout: &Layout) -> Records {
+        Records([&layout.update_file, &layout.trial_file].map(|f| (f.clone(), std::fs::read(f))))
+    }
+
+    /// As well as it can: one that cannot be written stays as the update left it, for a version that `current` does not
+    /// link to (StartPlan::DropTrial).
+    pub fn put_back(&self) {
+        for (file, before) in &self.0 {
+            let _ = match before {
+                Ok(text) => write_whole(file, text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::remove_file(file),
+                Err(_) => Ok(()),
+            };
+        }
+    }
+}
+
+/// Goes from one version to another, on trial. All is written before `current` is switched, for from then on the
+/// service starts the new version, whatever is told of the update: when something cannot be written (a full disk),
+/// `current` stays, and the records are put back. Returns the records before, for a failure of what follows.
+pub fn switch_on_trial(layout: &Layout, from: &str, to: &str, now: i64) -> std::io::Result<Records> {
+    std::fs::create_dir_all(&layout.root)?;
+    let before = Records::of(layout);
+    match record_update(layout, from, to).and_then(|()| begin_trial(layout, from, to, now)) {
+        Ok(()) => Ok(before),
+        Err(e) => {
+            before.put_back();
+            Err(e)
+        }
+    }
 }
 
 /// What gasho-daemon run as the service does first, by the trial on record and the version `current` links to.
@@ -808,9 +844,8 @@ impl Updater {
         self.load();
         self.wait_for_inputs(version).await?;
         // A version still on trial is replaced as if it had been confirmed: it is the one the new version came from.
-        begin_trial(layout, &self.o.version, version, self.now()).map_err(|e| e.to_string())?;
+        switch_on_trial(layout, &self.o.version, version, self.now()).map_err(|e| e.to_string())?;
         self.state.lock().unwrap().trial = None;
-        record_update(layout, &self.o.version, version).map_err(|e| e.to_string())?;
         self.step(version, DaemonUpdateStep::Restart);
         tokio::time::sleep(EXIT_DELAY).await;
         (self.o.exit)(UPDATE_EXIT_CODE);
@@ -882,7 +917,7 @@ impl Updater {
         };
         let mut bak = file.as_os_str().to_os_string();
         bak.push(".bak");
-        match write_whole(Path::new(&bak), &before).and_then(|_| write_whole(file, &after)) {
+        match write_whole(Path::new(&bak), before.as_bytes()).and_then(|_| write_whole(file, after.as_bytes())) {
             Ok(()) => crate::log!(
                 "rewrote {} to start {} (the file before is {}); launchd starts it from when it loads the agent again (the next login, or gasho-daemon service install)",
                 file.display(),

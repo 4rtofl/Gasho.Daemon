@@ -11,6 +11,9 @@ use std::time::Duration;
 
 use super::*;
 
+/// Logging in again to an account that is listed (4rtofl/Gasho.Epic#1446).
+mod again;
+
 /// What `claude auth login` wrote to its terminal (Claude Code 2.1.339), with another URL.
 const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u{7}\u{1b}[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ";
 
@@ -20,7 +23,9 @@ const SECRET: &str = "sk-ant-oat01-GashoTestSecretToken";
 /// A fake `claude`: `auth login` asks for a code until one starting with "good" logs it in (into .credentials.json,
 /// with the email address it is given, and its account into .claude.json) or "fail" makes it fail; `auth status` and
 /// `auth logout` use the same file, and `auth status` tells the plan in the file `plan` ("max" without it). The folder is
-/// CLAUDE_CONFIG_DIR, or `home` without it.
+/// CLAUDE_CONFIG_DIR, or `home` without it. A code "id:<account>:<organization>:<token>" logs it in to that account of
+/// same@example.com, with that token; `auth token` shows the login. While the folder `keychain` is in `dir`, the login is
+/// kept there instead of .credentials.json, under a name made from the text of CLAUDE_CONFIG_DIR, as macOS's Keychain has it.
 fn fake_claude(dir: &Path, home: &Path) -> String {
     let file = dir.join("claude");
     let prompt = CLAUDE_LOGIN_OUTPUT
@@ -33,6 +38,8 @@ fn fake_claude(dir: &Path, home: &Path) -> String {
     let script = format!(
         r#"#!/bin/sh
 D="${{CLAUDE_CONFIG_DIR:-{home}}}"
+C="$D/.credentials.json"
+[ -d '{dir}/keychain' ] && C="{dir}/keychain/$(printf %s "${{CLAUDE_CONFIG_DIR-none}}" | cksum | cut -d' ' -f1)"
 printf '%s %s|%s\n' "$1" "$2" "${{CLAUDE_CONFIG_DIR-none}}" >> '{log}'
 case "$1 $2" in
 "auth login")
@@ -42,7 +49,11 @@ case "$1 $2" in
     IFS= read -r code || exit 1
     code=$(printf %s "$code" | tr -d '\r')
     case "$code" in
-      good*) printf '{{"email":"%s","accessToken":"{secret}"}}' "$code@example.com" > "$D/.credentials.json"
+      id:*) rest=${{code#id:}}; account=${{rest%%:*}}; rest=${{rest#*:}}
+        printf '{{"email":"same@example.com","accessToken":"%s"}}' "${{rest#*:}}" > "$C"
+        printf '{{"oauthAccount":{{"emailAddress":"same@example.com","accountUuid":"%s","organizationUuid":"%s","planDisplayName":"Ultra"}}}}' "$account" "${{rest%%:*}}" > "$D/.claude.json"
+        exit 0;;
+      good*) printf '{{"email":"%s","accessToken":"{secret}"}}' "$code@example.com" > "$C"
         printf '{{"oauthAccount":{{"emailAddress":"%s"}},"userID":"its own","hasSeenTasksHint":false}}' "$code@example.com" > "$D/.claude.json"
         chmod 600 "$D/.claude.json"; mkdir -p "$D/backups"; echo 'Login successful.'; exit 0;;
       fail) echo 'OAuth error: invalid_grant'; exit 1;;
@@ -50,14 +61,15 @@ case "$1 $2" in
     esac
   done;;
 "auth status")
-  if [ -f "$D/.credentials.json" ]; then
-    email=$(sed 's/.*"email":"\([^"]*\)".*/\1/' "$D/.credentials.json")
+  if [ -f "$C" ]; then
+    email=$(sed 's/.*"email":"\([^"]*\)".*/\1/' "$C")
     plan=max; [ -f "$D/plan" ] && plan=$(cat "$D/plan")
     printf '{{"loggedIn":true,"email":"%s","subscriptionType":"%s"}}\n' "$email" "$plan"
   else
     printf '{{"loggedIn":false}}\n'; exit 1
   fi;;
-"auth logout") rm -f "$D/.credentials.json";;
+"auth logout") rm -f "$C";;
+"auth token") cat "$C";;
 "--version ") echo '2.1.339 (Claude Code)';;
 "-p --input-format")
   IFS= read -r line || exit 1
@@ -69,11 +81,11 @@ case "$1 $2" in
 esac
 "#,
         home = home.display(),
+        dir = dir.display(),
         log = dir.join("claude-calls.log").display(),
         secret = SECRET
     );
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&file, &script);
     file.to_string_lossy().into_owned()
 }
 
@@ -89,7 +101,9 @@ fn claude_calls(t: &Setup) -> Vec<String> {
 /// A fake `codex`: its app-server on stdio answers initialize, account/read (auth.json with an email address),
 /// account/rateLimits/read without params (the share used in the file `used`, no limits without it), and
 /// a device code login, which ends once the file `approve` is in `dir` (writing a database of its own beside auth.json,
-/// as Codex does); `logout` takes auth.json away.
+/// as Codex does); `logout` takes auth.json away. The login is what `approve` holds, when it holds something: with a
+/// "user" and a "workspace", account/read names them (the workspace only to a client of the experimental API, as Codex
+/// 0.170.0 does), and with "expired" it fails, as Codex's does once the login is refused.
 fn fake_codex(dir: &Path, home: &Path) -> String {
     let file = dir.join("codex");
     let script = format!(
@@ -103,13 +117,16 @@ app-server)
   while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/^{{"id":\([0-9]*\),.*/\1/p')
     case "$line" in
-      *'"method":"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
+      *'"method":"initialize"'*)
+        case "$line" in *'"experimentalApi":true'*) X=1;; esac
+        echo "{{\"id\":$id,\"result\":{{}}}}";;
       *'"method":"account/login/start"'*)
         echo "{{\"id\":$id,\"result\":{{\"type\":\"chatgptDeviceCode\",\"loginId\":\"L1\",\"verificationUrl\":\"https://auth.openai.com/codex/device\",\"userCode\":\"ABCD-1234\"}}}}"
         echo '{{"method":"account/login/completed","params":{{"loginId":"other","success":true,"error":null}}}}'
         ( while [ ! -f '{dir}/approve' ]; do sleep 0.05; done
           echo db > "$H/state_5.sqlite"
           echo '{{"email":"codex@example.com","tokens":{{"access_token":"{secret}"}}}}' > "$H/auth.json"
+          [ -s '{dir}/approve' ] && cat '{dir}/approve' > "$H/auth.json"
           echo '{{"method":"account/login/completed","params":{{"loginId":"L1","success":true,"error":null}}}}' ) & ;;
       *'"method":"account/rateLimits/read","params":null'*)
         if [ -f "$H/used" ]; then
@@ -119,8 +136,16 @@ app-server)
         fi;;
       *'"method":"account/login/cancel"'*) echo "{{\"id\":$id,\"result\":{{\"status\":\"canceled\"}}}}";;
       *'"method":"account/read"'*)
-        if [ -f "$H/auth.json" ]; then
-          echo "{{\"id\":$id,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"email\":\"codex@example.com\",\"planType\":\"plus\",\"workspaceName\":null}},\"userId\":null,\"requiresOpenaiAuth\":true}}}}"
+        user=null; routing=
+        if grep -q '"user"' "$H/auth.json" 2>/dev/null; then
+          user=$(sed 's/.*"user":\("[^"]*"\).*/\1/' "$H/auth.json")
+          workspace=$(sed 's/.*"workspace":\("[^"]*"\).*/\1/' "$H/auth.json")
+          [ -n "$X" ] && routing="\"workspaceRouting\":{{\"chatgptAccountId\":$workspace,\"backendOrigin\":\"https://example.com\",\"accountRoutingOverride\":\"NO_CONSTRAINT\"}},"
+        fi
+        if grep -q expired "$H/auth.json" 2>/dev/null; then
+          echo "{{\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"workspace routing discovery unauthorized (401)\"}}}}"
+        elif [ -f "$H/auth.json" ]; then
+          echo "{{\"id\":$id,\"result\":{{$routing\"account\":{{\"type\":\"chatgpt\",\"email\":\"codex@example.com\",\"planType\":\"plus\",\"workspaceName\":null}},\"userId\":$user,\"requiresOpenaiAuth\":true}}}}"
         else
           echo "{{\"id\":$id,\"result\":{{\"account\":null,\"userId\":null,\"requiresOpenaiAuth\":true}}}}"
         fi;;
@@ -133,8 +158,7 @@ esac
         dir = dir.display(),
         secret = SECRET
     );
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&file, &script);
     file.to_string_lossy().into_owned()
 }
 
@@ -182,8 +206,7 @@ esac
         prompt = AGY_LOGIN_OUTPUT,
         secret = SECRET
     );
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&file, &script);
     file.to_string_lossy().into_owned()
 }
 

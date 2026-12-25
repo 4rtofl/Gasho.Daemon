@@ -18,6 +18,7 @@
 //! - `value`, `format`, `eval`: values, how they are written, and the expressions' calculation.
 //! - `tree`, `draw`: the tree of the screen, and making it.
 //! - `look`: what is hard to read in a drawing.
+//! - `send`: what a card may not send.
 //! - `state`: the person's values.
 //! - `program`: a checked text, run with the person's values and what the app knows now.
 //! - `words`: the tree in words.
@@ -32,6 +33,7 @@ pub mod limits;
 mod look;
 mod parse;
 mod program;
+mod send;
 mod state;
 mod syntax;
 mod ticket;
@@ -43,6 +45,7 @@ mod words;
 pub use diagnostic::{Checked, Diagnostic, Level};
 pub use format::{Format, Piece, Style, format_number};
 pub use program::{Github, Kind, Live, Now, Program, Session, Stopped, check};
+pub use send::refused_send;
 pub use state::{Refused, State};
 pub use ticket::ticket;
 pub use tree::Tree;

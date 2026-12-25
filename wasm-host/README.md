@@ -41,3 +41,9 @@ GASHO_PLUGINS_REF=<ref> node scripts/check-wit.ts
 cargo build --release --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
 GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm cargo test -p gasho-daemon wasm_plugins
 ```
+
+`probe/wit-2.0/` は、plugin API 2.0 の WIT（Gasho.Plugins の 2.0.0 の写し。`deps` は `wit/deps` へのリンク）です。`--features api-2-0` で、同じ部分をこの WIT で作ります。配られている 2.0 のプラグインが動き続けるかを確かめるためのもので、変えません。CI は `GASHO_WASM_PROBE_2_0` で試験に渡します。
+
+```sh
+cargo build --release --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
+```

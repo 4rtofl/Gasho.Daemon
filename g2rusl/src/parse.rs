@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::catalog::{self, Function, Holds};
-use crate::diagnostic::Problem;
+use crate::diagnostic::{self, Problem};
 use crate::limits;
 use crate::syntax::*;
 use crate::value::Value;
@@ -25,6 +25,8 @@ pub(crate) fn parse(source: &str) -> (Document, Vec<Problem>) {
         tags: 0,
         lost: false,
         cut: false,
+        read: 0,
+        stopped: false,
     };
     let declarations = parser.declarations();
     let root = parser.root();
@@ -59,6 +61,10 @@ struct Parser<'a> {
     tags: usize,
     lost: bool,
     cut: bool,
+    /// The bytes gone over so far, those read again too.
+    read: usize,
+    /// READING is met: nothing more is read, as at the end of the text.
+    stopped: bool,
 }
 
 fn is_word(c: char) -> bool {
@@ -75,7 +81,24 @@ fn is_space(c: char) -> bool {
 
 impl<'a> Parser<'a> {
     fn rest(&self) -> &'a str {
-        &self.source[self.at..]
+        if self.stopped { "" } else { &self.source[self.at..] }
+    }
+
+    /// Goes on over `bytes`: the only way on, so that whatever is read again ends too.
+    fn go(&mut self, bytes: usize) {
+        self.at += bytes;
+        self.read += bytes;
+        if self.read > limits::READING && !self.stopped {
+            self.problems.push(Problem::error(
+                "D09",
+                Span::default(),
+                "読めない所が入り組んでいるので、途中で読むのをやめました。",
+                "ほかの誤りを直してから、もう一度検査します",
+            ));
+            self.stopped = true;
+            self.cut = true;
+            self.lost = true;
+        }
     }
 
     fn peek(&self) -> Option<char> {
@@ -93,20 +116,20 @@ impl<'a> Parser<'a> {
     /// Goes over the next character.
     fn step(&mut self) -> Option<char> {
         let c = self.peek()?;
-        self.at += c.len_utf8();
+        self.go(c.len_utf8());
         Some(c)
     }
 
     fn take(&mut self, text: &str) -> bool {
         let there = self.sees(text);
         if there {
-            self.at += text.len();
+            self.go(text.len());
         }
         there
     }
 
     fn ended(&self) -> bool {
-        self.at >= self.source.len()
+        self.rest().is_empty()
     }
 
     fn while_is(&mut self, is: impl Fn(char) -> bool) -> &'a str {
@@ -132,7 +155,10 @@ impl<'a> Parser<'a> {
     }
 
     fn report(&mut self, code: &'static str, span: Span, message: impl Into<String>, hint: impl Into<String>) {
-        self.problems.push(Problem::error(code, span, message, hint));
+        // What the end that is not one makes wrong is not the text's.
+        if !self.stopped {
+            diagnostic::add(&mut self.problems, Problem::error(code, span, message, hint));
+        }
     }
 
     fn fail<T>(
@@ -157,7 +183,7 @@ impl<'a> Parser<'a> {
                 let Some(length) = self.rest()[2..].find("*/") else {
                     return self.fail("S01", span, "コメントが閉じていません。", "*/ で閉じます");
                 };
-                self.at += 2 + length + 2;
+                self.go(2 + length + 2);
             } else {
                 return Ok(());
             }
@@ -202,7 +228,7 @@ impl<'a> Parser<'a> {
             return Ok(test);
         }
         let from = self.at;
-        self.at += 1;
+        self.go(1);
         let span = self.since(from);
         let then = self.expression()?;
         self.space()?;
@@ -266,7 +292,7 @@ impl<'a> Parser<'a> {
                 return Ok(left);
             };
             let from = self.at;
-            self.at += length;
+            self.go(length);
             let span = self.since(from);
             let right = self.binary(level + 1)?;
             left = self.expr(span, ExprKind::Binary(operator, Box::new([left, right])))?;
@@ -286,7 +312,7 @@ impl<'a> Parser<'a> {
             return self.expr(Span::new(from, from + 1), ExprKind::Negate(Box::new(of)));
         }
         if self.sees("!") && !self.sees("!=") {
-            self.at += 1;
+            self.go(1);
             let of = self.deeper(Self::unary)?;
             return self.expr(Span::new(from, from + 1), ExprKind::Not(Box::new(of)));
         }
@@ -305,10 +331,10 @@ impl<'a> Parser<'a> {
                     "?. は書けません。",
                     ". と書きます（無い値は、そのまま空になります）",
                 );
-                self.at += 1;
+                self.go(1);
             }
             if self.sees(".") && self.after().is_some_and(is_word_start) {
-                self.at += 1;
+                self.go(1);
                 let from = self.at;
                 let name: Arc<str> = self.while_is(is_word).into();
                 let span = self.since(from);
@@ -322,7 +348,7 @@ impl<'a> Parser<'a> {
                 of = self.expr(span, kind)?;
             } else if self.sees("[") {
                 let from = self.at;
-                self.at += 1;
+                self.go(1);
                 let index = self.expression()?;
                 self.closed("]", Span::new(from, from + 1))?;
                 of = self.expr(Span::new(from, from + 1), ExprKind::Index(Box::new([of, index])))?;
@@ -361,7 +387,7 @@ impl<'a> Parser<'a> {
     /// Values between `(` or `[` and `closing`, with commas between them.
     fn values(&mut self, closing: &str, lambdas: bool) -> Read<Vec<Expr>> {
         let opened = Span::new(self.at, self.at + 1);
-        self.at += 1;
+        self.go(1);
         let mut out = Vec::new();
         loop {
             self.space()?;
@@ -492,7 +518,7 @@ impl<'a> Parser<'a> {
             '`' => self.template(),
             '0'..='9' => self.number(),
             '(' => {
-                self.at += 1;
+                self.go(1);
                 let inner = self.expression()?;
                 self.closed(")", Span::new(from, from + 1))?;
                 Ok(inner)
@@ -540,7 +566,7 @@ impl<'a> Parser<'a> {
         let digits = |p: &mut Self| p.while_is(|c| c.is_ascii_digit() || c == '_').len();
         digits(self);
         if self.sees(".") && self.after().is_some_and(|c| c.is_ascii_digit()) {
-            self.at += 1;
+            self.go(1);
             digits(self);
         }
         let mantissa = self.at;
@@ -617,7 +643,7 @@ impl<'a> Parser<'a> {
                     return self.expr(span, ExprKind::Template(parts));
                 }
                 let opened = Span::new(self.at, self.at + 2);
-                self.at += 2;
+                self.go(2);
                 parts.push(self.expression()?);
                 self.closed("}", opened)?;
                 text_from = self.at;
@@ -636,7 +662,7 @@ impl<'a> Parser<'a> {
 
     fn record(&mut self) -> Read<Expr> {
         let opened = Span::new(self.at, self.at + 1);
-        self.at += 1;
+        self.go(1);
         let mut fields = Vec::new();
         loop {
             self.space()?;
@@ -745,7 +771,7 @@ impl<'a> Parser<'a> {
                 let hint = format!("{} {word} = 値 と書きます", keyword.written());
                 return self.fail("S06", here, format!("「{word}」のあとに = がありません。"), hint);
             }
-            self.at += 1;
+            self.go(1);
             if keyword == Keyword::Let {
                 self.lambda_or_expression()
             } else {
@@ -777,7 +803,7 @@ impl<'a> Parser<'a> {
     /// Goes on to the next line a declaration or a part starts.
     fn resume(&mut self) {
         while let Some(line) = self.rest().find('\n') {
-            self.at += line + 1;
+            self.go(line + 1);
             let next = self.rest().trim_start_matches(|c: char| is_space(c) && c != '\n');
             let word = next.split(|c: char| !is_word(c)).next().unwrap_or_default();
             let declares = Keyword::read(word).is_some() || word == "const" || word == "var";
@@ -825,7 +851,7 @@ impl<'a> Parser<'a> {
     /// `cut` is set.
     fn element(&mut self, open: &mut Vec<Arc<str>>) -> Element {
         let from = self.at;
-        self.at += 1;
+        self.go(1);
         let name: Arc<str> = self.while_is(|c| is_word(c) || c == '-').into();
         let span = Span::new(from + 1, self.at);
         let mut element = Element {
@@ -942,11 +968,11 @@ impl<'a> Parser<'a> {
         self.expr(span, ExprKind::Lost)
     }
 
-    /// `{expression}`. One that cannot be read is gone over, where its end is found.
+    /// `{expression}`. One that cannot be read is gone over, where its end is found; otherwise nothing more is read.
     fn braced(&mut self, lambdas: bool) -> Read<Expr> {
         let from = self.at;
         let opened = Span::new(from, from + 1);
-        self.at += 1;
+        self.go(1);
         let read = if lambdas {
             self.lambda_or_expression()
         } else {
@@ -959,8 +985,15 @@ impl<'a> Parser<'a> {
                 if self.cut {
                     return Err(Stop);
                 }
+                let reached = self.at;
                 self.at = from;
-                self.skip_braces()?;
+                let ended = self.skip_braces();
+                // An end before what was read is none (a brace in the words of a part): what is after it would be
+                // read again, and each part in another would double that.
+                if ended.is_err() || self.at < reached {
+                    self.at = self.at.max(reached);
+                    return Err(Stop);
+                }
                 Ok(Expr {
                     span: self.since(from),
                     height: 1,
@@ -970,7 +1003,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Goes over `{ … }`, with what is nested in it.
+    /// Goes over `{ … }`, with what is nested in it, and its strings and comments.
     fn skip_braces(&mut self) -> Read<()> {
         let mut nested = 0usize;
         let mut quote = None;
@@ -985,6 +1018,16 @@ impl<'a> Parser<'a> {
                     }
                 }
                 None => match c {
+                    '/' if self.sees("/") => {
+                        self.while_is(|c| c != '\n');
+                    }
+                    '/' if self.sees("*") => match self.rest()[1..].find("*/") {
+                        Some(length) => self.go(1 + length + 2),
+                        None => {
+                            self.at = self.source.len();
+                            return Err(Stop);
+                        }
+                    },
                     '"' | '\'' | '`' => quote = Some(c),
                     '{' => nested += 1,
                     '}' => {
@@ -1034,7 +1077,7 @@ impl<'a> Parser<'a> {
                         self.cut = true;
                         return;
                     };
-                    self.at += end + 3;
+                    self.go(end + 3);
                     continue;
                 }
                 self.flush(element, &mut text, from, words);
@@ -1055,7 +1098,7 @@ impl<'a> Parser<'a> {
     /// Reads a closing tag: whether it ends `element`.
     fn closing(&mut self, element: &Element, open: &[Arc<str>]) -> bool {
         let from = self.at;
-        self.at += 2;
+        self.go(2);
         self.while_is(is_space);
         let closed = self.while_is(|c| is_word(c) || c == '-');
         self.while_is(is_space);

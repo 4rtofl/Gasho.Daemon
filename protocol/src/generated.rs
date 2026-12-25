@@ -1006,7 +1006,7 @@ impl ::std::convert::From<&AskedQuestion> for AskedQuestion {
 ///      "type": "string"
 ///    },
 ///    "prompt": {
-///      "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).",
+///      "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title}, or for a session that stopped {session} (its id), {cwd} and {title}, are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).",
 ///      "type": "string"
 ///    },
 ///    "trigger": {
@@ -1060,7 +1060,7 @@ pub struct Automation {
     pub last_run_at: ::std::option::Option<crate::int::Int>,
     ///1 to 80 characters, one of a kind on its working server.
     pub name: ::std::string::String,
-    ///The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).
+    ///The text sent: {number}, {repo}, {branch}, {url}, {author} and {title}, or for a session that stopped {session} (its id), {cwd} and {title}, are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub prompt: ::std::option::Option<::std::string::String>,
     ///Absent while it is a draft (only then).
@@ -1309,7 +1309,7 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
 ///  ],
 ///  "properties": {
 ///    "at": {
-///      "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request.",
+///      "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request, a session's question or the end of its turn.",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "author": {
@@ -1318,6 +1318,9 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
 ///    },
 ///    "branch": {
 ///      "description": "The pull request's branch.",
+///      "type": "string"
+///    },
+///    "cwd": {
 ///      "type": "string"
 ///    },
 ///    "kind": {
@@ -1334,11 +1337,16 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
 ///      "description": "Of whom a review was requested (reviewRequest).",
 ///      "type": "string"
 ///    },
+///    "sessionId": {
+///      "description": "The session that stopped, and the folder it was started in (session).",
+///      "type": "string"
+///    },
 ///    "state": {
-///      "description": "A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion).",
+///      "description": "A review's verdict (AutomationReviewState), how the checks ended (AutomationChecksConclusion), or how the session stopped (AutomationSessionState).",
 ///      "type": "string"
 ///    },
 ///    "title": {
+///      "description": "The pull request's (or the issue's); the name of the session that stopped (session).",
 ///      "type": "string"
 ///    },
 ///    "url": {
@@ -1353,7 +1361,7 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationEvent {
-    ///When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request.
+    ///When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request, a session's question or the end of its turn.
     pub at: crate::int::Int,
     ///Who reviewed or commented; for a review requested, who opened the pull request.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -1361,6 +1369,8 @@ pub struct AutomationEvent {
     ///The pull request's branch.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub branch: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cwd: ::std::option::Option<::std::string::String>,
     pub kind: AutomationEventKind,
     ///The pull request's (or the issue's, for a comment).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -1370,9 +1380,17 @@ pub struct AutomationEvent {
     ///Of whom a review was requested (reviewRequest).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub reviewer: ::std::option::Option<::std::string::String>,
-    ///A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion).
+    ///The session that stopped, and the folder it was started in (session).
+    #[serde(
+        rename = "sessionId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_id: ::std::option::Option<::std::string::String>,
+    ///A review's verdict (AutomationReviewState), how the checks ended (AutomationChecksConclusion), or how the session stopped (AutomationSessionState).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub state: ::std::option::Option<::std::string::String>,
+    ///The pull request's (or the issue's); the name of the session that stopped (session).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
     ///The review's, comment's or pull request's page on GitHub.
@@ -1398,6 +1416,7 @@ impl ::std::convert::From<&AutomationEvent> for AutomationEvent {
 ///    "comment",
 ///    "schedule",
 ///    "reviewRequest",
+///    "session",
 ///    "manual"
 ///  ]
 ///}
@@ -1415,6 +1434,8 @@ pub enum AutomationEventKind {
     Schedule,
     #[serde(rename = "reviewRequest")]
     ReviewRequest,
+    #[serde(rename = "session")]
+    Session,
     #[serde(rename = "manual")]
     Manual,
     /// A value this version does not know (sent by a newer peer): read, never written.
@@ -1434,6 +1455,7 @@ impl ::std::fmt::Display for AutomationEventKind {
             Self::Comment => f.write_str("comment"),
             Self::Schedule => f.write_str("schedule"),
             Self::ReviewRequest => f.write_str("reviewRequest"),
+            Self::Session => f.write_str("session"),
             Self::Manual => f.write_str("manual"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
@@ -1448,6 +1470,7 @@ impl ::std::str::FromStr for AutomationEventKind {
             "comment" => Ok(Self::Comment),
             "schedule" => Ok(Self::Schedule),
             "reviewRequest" => Ok(Self::ReviewRequest),
+            "session" => Ok(Self::Session),
             "manual" => Ok(Self::Manual),
             _ => Err("invalid value".into()),
         }
@@ -1471,13 +1494,13 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationEventKind {
         value.parse()
     }
 }
-///Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos); or the folder `path`.
+///Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos), or, for a session that stopped, the folder of that session; or the folder `path`.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos); or the folder `path`.",
+///  "description": "Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos), or, for a session that stopped, the folder of that session; or the folder `path`.",
 ///  "anyOf": [
 ///    {
 ///      "type": "object",
@@ -1701,13 +1724,80 @@ impl ::std::convert::From<&AutomationRun> for AutomationRun {
         value.clone()
     }
 }
-///Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of sessions started was reached, or the launch failed (`error`).
+///How a session stopped. question: it asks a question that can be answered from Gasho, and waits for the answer. ended: its turn ended, without a word that it goes on later by itself (SessionInfo.awaiting).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of sessions started was reached, or the launch failed (`error`).",
+///  "description": "How a session stopped. question: it asks a question that can be answered from Gasho, and waits for the answer. ended: its turn ended, without a word that it goes on later by itself (SessionInfo.awaiting).",
+///  "type": "string",
+///  "enum": [
+///    "question",
+///    "ended"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AutomationSessionState {
+    #[serde(rename = "question")]
+    Question,
+    #[serde(rename = "ended")]
+    Ended,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationSessionState {
+    fn from(value: &AutomationSessionState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AutomationSessionState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Question => f.write_str("question"),
+            Self::Ended => f.write_str("ended"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AutomationSessionState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "question" => Ok(Self::Question),
+            "ended" => Ok(Self::Ended),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AutomationSessionState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AutomationSessionState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AutomationSessionState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Why an automation did not start a session: no worktree has the pull request's branch checked out or the folder of the session that stopped is gone, the day's limit of sessions started was reached, or the launch failed (`error`).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why an automation did not start a session: no worktree has the pull request's branch checked out or the folder of the session that stopped is gone, the day's limit of sessions started was reached, or the launch failed (`error`).",
 ///  "type": "string",
 ///  "enum": [
 ///    "noWorktree",
@@ -1773,13 +1863,13 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationSkip {
         value.parse()
     }
 }
-///What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose text has this in it, as written.
+///What starts an automation's session: an event on GitHub, a time, or a session that stopped (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose text has this in it, as written.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub (\"owner/name\"). `author`: by this login only. `body`: whose text has this in it, as written.",
+///  "description": "What starts an automation's session: an event on GitHub, a time, or a session that stopped (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub (\"owner/name\"). `author`: by this login only. `body`: whose text has this in it, as written.",
 ///  "anyOf": [
 ///    {
 ///      "type": "object",
@@ -1898,6 +1988,29 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationSkip {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "in",
+///        "type"
+///      ],
+///      "properties": {
+///        "body": {
+///          "type": "string"
+///        },
+///        "in": {
+///          "type": "string"
+///        },
+///        "state": {
+///          "$ref": "#/definitions/AutomationSessionState"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -1945,6 +2058,15 @@ pub enum AutomationTrigger {
         at: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         days: ::std::option::Option<::std::vec::Vec<AutomationDay>>,
+    },
+    #[serde(rename = "session")]
+    Session {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        body: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "in")]
+        in_: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        state: ::std::option::Option<AutomationSessionState>,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -14213,7 +14335,12 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginPartKind {
 ///    "worktree.remove",
 ///    "session.notification",
 ///    "terminal",
-///    "process"
+///    "process",
+///    "github.read",
+///    "github.write",
+///    "files.read",
+///    "session.read",
+///    "session.ask"
 ///  ]
 ///}
 /// ```
@@ -14234,6 +14361,16 @@ pub enum PluginPermission {
     Terminal,
     #[serde(rename = "process")]
     Process,
+    #[serde(rename = "github.read")]
+    GithubRead,
+    #[serde(rename = "github.write")]
+    GithubWrite,
+    #[serde(rename = "files.read")]
+    FilesRead,
+    #[serde(rename = "session.read")]
+    SessionRead,
+    #[serde(rename = "session.ask")]
+    SessionAsk,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -14253,6 +14390,11 @@ impl ::std::fmt::Display for PluginPermission {
             Self::SessionNotification => f.write_str("session.notification"),
             Self::Terminal => f.write_str("terminal"),
             Self::Process => f.write_str("process"),
+            Self::GithubRead => f.write_str("github.read"),
+            Self::GithubWrite => f.write_str("github.write"),
+            Self::FilesRead => f.write_str("files.read"),
+            Self::SessionRead => f.write_str("session.read"),
+            Self::SessionAsk => f.write_str("session.ask"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -14268,6 +14410,11 @@ impl ::std::str::FromStr for PluginPermission {
             "session.notification" => Ok(Self::SessionNotification),
             "terminal" => Ok(Self::Terminal),
             "process" => Ok(Self::Process),
+            "github.read" => Ok(Self::GithubRead),
+            "github.write" => Ok(Self::GithubWrite),
+            "files.read" => Ok(Self::FilesRead),
+            "session.read" => Ok(Self::SessionRead),
+            "session.ask" => Ok(Self::SessionAsk),
             _ => Err("invalid value".into()),
         }
     }

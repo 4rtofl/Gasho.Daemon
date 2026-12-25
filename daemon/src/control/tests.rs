@@ -228,6 +228,19 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
             .unwrap_err()
             .contains("then must be a string")
     );
+    // gasho-daemon session answer: read (no answers), or answered.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.answer", "sessionId": "s", "decision": "always" })),
+        Ok(json!({ "op": "session.answer", "sessionId": "s" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.answer", "sessionId": "s", "id": "q1", "answers": ["A 案", "明日"] })),
+        Ok(json!({ "op": "session.answer", "sessionId": "s", "id": "q1", "answers": ["A 案", "明日"] }))
+    );
+    for wrong in [json!([]), json!("A 案"), json!([1])] {
+        let r = parse_request(&json!({ "op": "session.answer", "sessionId": "s", "answers": wrong }));
+        assert!(r.unwrap_err().contains("answers must be"), "{wrong}");
+    }
     assert!(parse_request(&Value::Null).unwrap_err().contains("unknown op"));
     // gasho-daemon automation.
     assert_eq!(
@@ -404,6 +417,8 @@ impl FakeDaemon {
             "daemon.status" => json!({ "ok": true, "version": "1.12.0", "launchOptions": ["effort"] }),
             "session.wait" if req["sessionId"] == SID => json!({ "ok": true }),
             "session.wait" => json!({ "ok": false, "error": "not a session that Gasho started" }),
+            "session.answer" if req.get("answers").is_some() => json!({ "ok": true, "id": "q1" }),
+            "session.answer" => json!({ "ok": true, "id": "q1", "questions": [{ "question": "どの案？" }] }),
             op => json!({ "ok": false, "error": format!("unexpected {op}") }),
         }
     }
@@ -527,6 +542,64 @@ fn the_caller_is_claude_codes_session_or_else_the_thread_of_codex_that_runs_the_
         Some("thread-1")
     );
     assert_eq!(caller_session_id(env(&[])), None);
+}
+
+#[test]
+fn answer_prints_a_sessions_question_or_sends_its_answers_in_order() {
+    rt().block_on(async {
+        let f = FakeDaemon::new("impl-79", true);
+        *f.session.borrow_mut() = Some(json!({ "sessionId": SID, "name": "impl-79" }));
+        let p = printed();
+        let io = against(f, p);
+        session_command(&args(&["answer", "impl-79"]), &io).await.unwrap();
+        assert_eq!(
+            out_json(p, 0),
+            json!({ "sessionId": SID, "name": "impl-79", "id": "q1", "questions": [{ "question": "どの案？" }] })
+        );
+        session_command(
+            &args(&[
+                "answer",
+                SID,
+                "--id",
+                "q1",
+                "--answer",
+                "A 案",
+                "--answer",
+                "自由に書いた文",
+            ]),
+            &io,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *f.calls.borrow().last().unwrap(),
+            json!({ "op": "session.answer", "sessionId": SID, "id": "q1", "answers": ["A 案", "自由に書いた文"] })
+        );
+        assert_eq!(
+            out_json(p, 1),
+            json!({ "sessionId": SID, "name": "impl-79", "id": "q1", "answered": true })
+        );
+
+        // An answer that is not said to be one is not left out in silence.
+        let asked = f.calls.borrow().len();
+        for (a, error) in [
+            (vec!["answer"], "needs the session's name or id"),
+            (vec!["answer", "impl-79", "A 案"], "does not take A 案"),
+            (
+                vec!["answer", "impl-79", "--answers", "A 案"],
+                "does not take --answers",
+            ),
+            (vec!["answer", "impl-79", "--answer"], "--answer needs a value"),
+            (
+                vec!["answer", "impl-79", "--id", "--answer", "A 案"],
+                "--id needs a value",
+            ),
+        ] {
+            let e = session_command(&args(&a), &io).await.unwrap_err();
+            assert!(e.contains(error), "{a:?}: {e}");
+        }
+        assert_eq!(f.calls.borrow().len(), asked);
+    });
 }
 
 #[test]

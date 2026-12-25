@@ -182,6 +182,10 @@ fn state_dir() -> PathBuf {
     credentials_path().parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
+/// The runtime of the daemon and of the commands: one thread, on which every process is started. On macOS, std opens a
+/// pipe and only then marks it close-on-exec: a process that another thread started in between would have the pipe too,
+/// and what reads it would wait until that process ends (4rtofl/Gasho.Epic#1682). So no process is started on another
+/// thread (spawn_blocking, std::thread) either.
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -333,12 +337,16 @@ fn register_with(server: &str, code: &str, name: Option<String>, allow_http: boo
     Ok(())
 }
 
-/// Whether the daemon's hook server answers (it runs), waiting up to `wait` for it.
-async fn wait_listening(wait: std::time::Duration) -> bool {
+/// Whether the daemon's hook server answers (it runs), waiting up to `wait` for it. `older`: a version that may be from
+/// before the hook socket, and listens on the port alone.
+async fn wait_listening(wait: std::time::Duration, older: bool) -> bool {
     let Ok(port) = config::hook_port() else { return false };
+    let socket = hooks::hook_socket_of(&state_dir(), port);
     let until = tokio::time::Instant::now() + wait;
     loop {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+        if tokio::net::UnixStream::connect(&socket).await.is_ok()
+            || (older && tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok())
+        {
             return true;
         }
         if tokio::time::Instant::now() >= until {
@@ -430,7 +438,7 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
                     );
                     println!("see the log: {}", installer::log_hint(&home));
                     // The version before starts once the service manager starts it again (systemd waits 5 s).
-                    wait_listening(std::time::Duration::from_secs(30)).await;
+                    wait_listening(std::time::Duration::from_secs(30), true).await;
                     code = ExitCode::from(installer::EXIT_ROLLED_BACK);
                 }
                 None => {
@@ -448,10 +456,10 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
             if registered {
                 installer::activate(&file)?;
                 println!("gasho-daemon {version} runs as a service");
-                wait_listening(std::time::Duration::from_secs(15)).await;
+                wait_listening(std::time::Duration::from_secs(15), false).await;
             } else {
                 println!(
-                    "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7740 --code <code>"
+                    "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7742 --code <code>"
                 );
             }
         }
@@ -618,10 +626,21 @@ async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup:
     let service_file = setup::service_file(&home_dir());
     let node = self_update::node_of();
     let host = native_host();
+    let hook_port = config::hook_port()?;
+    let hook_socket = hooks::hook_socket_of(&state_dir(), hook_port);
+    let status = control_request(
+        &control_socket_of(&state_dir()),
+        &serde_json::json!({ "op": "daemon.status" }),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .ok();
     let input = setup::DoctorInput {
         claude_bin: &claude_bin,
         gh_bin: &gh_bin,
-        hook_port: config::hook_port()?,
+        hook_port,
+        hook_socket: &hook_socket,
+        status: status.as_ref(),
         settings_file: &settings_file,
         service_file: service_file.as_deref(),
         command,
@@ -657,7 +676,8 @@ fn main() -> ExitCode {
     if let Some(file) = env_file_path()
         && let Err(e) = env_file::load(&file)
     {
-        eprintln!("could not read {}: {e}", file.display());
+        // Not eprintln!, which panics when it cannot be written (util::print_log): the service comes here at each start.
+        let _ = writeln!(std::io::stderr(), "could not read {}: {e}", file.display());
     }
     // For `install` and `register`; no command hands it on to what it starts.
     let env_code = config::take_code();
@@ -724,7 +744,10 @@ fn main() -> ExitCode {
                 };
                 let mut input = Vec::new();
                 let _ = std::io::stdin().read_to_end(&mut input);
-                if let Some(reply) = hooks::relay(url, &input, secret.as_deref()) {
+                let session = std::env::var_os(hooks::SOCKET_ENV).map(PathBuf::from);
+                let reply = hooks::relay_socket(url, session, &state_dir())
+                    .and_then(|socket| hooks::relay(&socket, &input, secret.as_deref()));
+                if let Some(reply) = reply {
                     let mut out = std::io::stdout();
                     let _ = out.write_all(&reply);
                     let _ = out.flush();

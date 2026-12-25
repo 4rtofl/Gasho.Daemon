@@ -22,6 +22,7 @@ use gasho_protocol::{
     DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, LocalWire, MachineWire,
     PluginStopNotification, SessionWire,
 };
+use gasho_wasm_host::errors::cut;
 use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -62,7 +63,7 @@ const KEEP_VERSIONS: usize = 5;
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
 const NOT_HERE: &str = "この working server の gasho-daemon は、プラグインを動かさない設定です（GASHO_PLUGINS）。";
 const NO_SESSION: &str = "このセッションは見つかりません。";
-const NO_ANSWER: &str = "working server から応答がありません。";
+pub(crate) const NO_ANSWER: &str = "working server から応答がありません。";
 const NO_CODE: &str = "Gasho サーバーから daemon.js を受け取れませんでした。";
 const BAD_PLUGIN: &str = "プラグインの指定が正しくありません。";
 const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
@@ -753,10 +754,11 @@ impl PluginRunner {
                 slot.starting = None;
             }
             if slot.entry.hash == hash {
+                let error = cut(&error);
                 log!("plugin {id}: version {hash} did not start: {error}");
                 slot.failed = Some(Failed {
                     hash: hash.clone(),
-                    error,
+                    error: error.into(),
                     retry: false,
                 });
             }
@@ -766,6 +768,10 @@ impl PluginRunner {
             return;
         }
         if !same(&slot.starting, &proc) || slot.entry.hash != hash || !slot.entry.run {
+            // Not asked for any more: forgotten, so that it is started when it is asked for again.
+            if same(&slot.starting, &proc) {
+                slot.starting = None;
+            }
             drop(inner);
             tokio::spawn(async move { proc.stop().await });
             return;
@@ -787,6 +793,7 @@ impl PluginRunner {
 
     /// It failed before a process started: tried again with the next list.
     fn fail_early(&self, id: &str, serial: u64, hash: &str, error: String) {
+        let error = cut(&error);
         {
             let mut inner = self.inner.lock().unwrap();
             if let Some(slot) = inner
@@ -797,7 +804,7 @@ impl PluginRunner {
                 log!("plugin {id}: version {hash} cannot start: {error}");
                 slot.failed = Some(Failed {
                     hash: hash.into(),
-                    error,
+                    error: error.into(),
                     retry: true,
                 });
                 slot.wake.notify_waiters();
@@ -1025,7 +1032,7 @@ async fn prune(base: &Path, keep: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_host::testing::{ON_SESSION_STOP, fake_gh, fixture, have_node, sdk_with};
+    use crate::plugin_host::testing::{ON_SESSION_STOP, fake_gh, fixture, have_node, sdk_with, until};
     use serde_json::json;
 
     #[test]
@@ -1087,6 +1094,11 @@ mod tests {
     const OFFLINE: &str = "offline";
 
     fn probe(enabled: bool) -> Probe {
+        probe_with(enabled, |_| {})
+    }
+
+    /// A probe whose messages go to `also` too.
+    fn probe_with(enabled: bool, also: impl Fn(DaemonToHub) + Send + Sync + 'static) -> Probe {
         let dir = tempfile::tempdir().unwrap();
         let (tx, sent) = mpsc::unbounded_channel();
         let wasm = crate::wasm_plugins::WasmPlugins::new(crate::wasm_plugins::WasmOptions {
@@ -1100,6 +1112,7 @@ mod tests {
             fetch: Arc::new(|_, _| Box::pin(async { Err(OFFLINE.to_string()) })),
             host: Arc::new(NoHost),
             github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
+            attachments: crate::wasm_plugins::Attachments::new(Arc::new(GitHubProxy::new("gh".into()))),
             changed: Arc::new(|| {}),
         });
         let runner = PluginRunner::new(PluginOptions {
@@ -1109,8 +1122,9 @@ mod tests {
                 id: "m".into(),
                 name: "host".into(),
             },
-            send: Arc::new(move |m| {
-                let _ = tx.send(m);
+            send: Arc::new(move |m: DaemonToHub| {
+                let _ = tx.send(m.clone());
+                also(m);
             }),
             session: Arc::new(|id| {
                 Box::pin(async move {
@@ -1379,6 +1393,91 @@ mod tests {
         assert!(at.elapsed() < Duration::from_secs(5));
     }
 
+    // 4rtofl/Gasho.Daemon#456, 2: the SDK says so itself past 15 MB, and it is not said again; gasho-daemon does for a
+    // daemon.js whose SDK does not.
+    #[tokio::test]
+    async fn an_answer_of_a_daemon_js_too_large_for_the_gasho_server_is_an_error_said_once() {
+        if !have_node() {
+            return;
+        }
+        let (hub, mut out) = crate::hub_client::connected();
+        let mut p = probe_with(true, move |m| hub.send(m));
+        let checks = sdk_with(
+            "nothing: () => void 0,",
+            "nothing: () => \"x\".repeat(17 * 1024 * 1024),",
+        );
+        const LIMIT: &str = "var MAX_RESULT_BYTES = 15728640;";
+        assert!(checks.contains(LIMIT));
+        let does_not = checks.replace(LIMIT, "var MAX_RESULT_BYTES = Infinity;");
+        for (version, code, said) in [
+            (V1, checks, "nothing の答えが大きすぎます（JSON にして 15MB まで）。"),
+            (V2, does_not, crate::hub_client::ANSWER_TOO_LARGE),
+        ] {
+            p.runner.update(vec![entry(version)]);
+            p.give_code(version, code).await;
+            p.next(|m| match m {
+                DaemonToHub::PluginStatus { plugins, .. } => plugins
+                    .into_iter()
+                    .find(|s| s.state == DaemonPluginStatusState::Running && s.hash.as_deref() == Some(version)),
+                _ => None,
+            })
+            .await;
+            p.call("nothing", None, None).await;
+            let sent = loop {
+                let text = out.recv().await.unwrap();
+                if text.contains(r#""type":"plugin.response""#) {
+                    break text;
+                }
+            };
+            assert!(sent.len() < 1000, "{}", sent.len());
+            assert_eq!(
+                serde_json::from_str::<Value>(&sent).unwrap(),
+                json!({"type": "plugin.response", "requestId": "r1", "error": said})
+            );
+        }
+        // The daemon part goes on.
+        assert_eq!(p.call("echo", None, Some(json!(1))).await.0.unwrap()["params"], 1);
+    }
+
+    // 4rtofl/Gasho.Epic#1652: the version that runs is asked for again while a new one starts, and goes on running; the new
+    // one, asked for again after that, starts.
+    #[tokio::test]
+    async fn a_version_taken_back_while_it_started_starts_when_it_is_asked_for_again() {
+        if !have_node() {
+            return;
+        }
+        let mut p = probe(true);
+        p.runner.update(vec![entry(V1)]);
+        p.give(V1, "daemon-sdk-1.32.0.mjs").await;
+        p.status(DaemonPluginStatusState::Running).await;
+
+        // The new version starts once the file "go" is in its data-dir.
+        const START: &str = "\t\tdataDir$1 = ctx.dataDir;\n";
+        let held = format!(
+            "{START}\t\tfs.writeFileSync(path.join(dataDir$1, \"starting\"), \"\");\n\
+             \t\twhile (!fs.existsSync(path.join(dataDir$1, \"go\"))) await new Promise((r) => setTimeout(r, 20));\n"
+        );
+        p.runner.update(vec![entry(V2)]);
+        p.give_code(V2, sdk_with(START, &held)).await;
+        let data_dir = p.dir.path().join("data/probe");
+        until(|| data_dir.join("starting").exists()).await;
+        p.runner.update(vec![entry(V1)]);
+        std::fs::write(data_dir.join("go"), "").unwrap();
+        // It has started, and is stopped: it is not asked for any more.
+        until(|| data_dir.join("stopped").exists()).await;
+        assert_eq!(p.call("echo", None, Some(json!(1))).await.0.unwrap()["params"], 1);
+
+        p.runner.update(vec![entry(V2)]);
+        p.next(|m| match m {
+            DaemonToHub::PluginStatus { plugins, .. } => plugins
+                .into_iter()
+                .find(|s| s.state == DaemonPluginStatusState::Running && s.hash.as_deref() == Some(V2)),
+            _ => None,
+        })
+        .await;
+        p.runner.stop_all().await;
+    }
+
     /// A probe whose daemon part runs `on_session_stop` in place of its own onSessionStop.
     async fn stopping_with(on_session_stop: &str) -> Probe {
         let mut p = probe(true);
@@ -1432,6 +1531,50 @@ mod tests {
         let s = p.status(DaemonPluginStatusState::Off).await;
         assert_eq!(s.id, "probe");
         assert_eq!(p.call("echo", None, None).await, (None, Some(NOT_HERE.into())));
+    }
+
+    // 4rtofl/Gasho.Daemon#487, 2: a daemon.js that fails with an error larger than a message may be does not keep the
+    // state of the other plugins from the Gasho server.
+    #[tokio::test]
+    async fn a_long_error_of_daemon_js_leaves_plugin_status_with_every_plugin() {
+        if !have_node() {
+            return;
+        }
+        let (hub, mut out) = crate::hub_client::connected();
+        let mut p = probe_with(true, move |m| hub.send(m));
+        p.runner.update(vec![entry(V1)]);
+        p.give(V1, "daemon-sdk-1.32.0.mjs").await;
+        p.status(DaemonPluginStatusState::Running).await;
+
+        let mut bad = entry(V2);
+        bad.id = "bad".into();
+        bad.settings.insert("failStart".into(), json!(true));
+        p.runner.update(vec![entry(V1), bad]);
+        p.next(|m| matches!(&m, DaemonToHub::PluginCodeGet { hash, .. } if hash == V2).then_some(()))
+            .await;
+        let code = sdk_with("\"start failed\"", "\"x\".repeat(17 * 1024 * 1024)");
+        // It ends soon after it has told why: later here, for a slow machine to have read all of it.
+        const END: &str = "setTimeout(() => process.exit(1), 100);";
+        assert!(code.contains(END));
+        let code = code.replace(END, "setTimeout(() => process.exit(1), 60000);");
+        p.runner.on_code("bad".into(), V2.into(), Some(code), None);
+        let (failed, runs) = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let m: Value = serde_json::from_str(&out.recv().await.unwrap()).unwrap();
+                let of = |id: &str| m["plugins"].as_array()?.iter().find(|p| p["id"] == id).cloned();
+                if m["type"] == "plugin.status"
+                    && let (Some(bad), Some(probe)) = (of("bad"), of("probe"))
+                    && bad["state"] == "failed"
+                {
+                    return (bad, probe);
+                }
+            }
+        })
+        .await
+        .expect("no plugin.status says that it failed");
+        assert_eq!(failed["error"].as_str().unwrap(), "x".repeat(2000));
+        assert_eq!(runs["state"], "running");
+        p.runner.stop_all().await;
     }
 
     #[tokio::test]

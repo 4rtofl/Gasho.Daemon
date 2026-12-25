@@ -26,7 +26,7 @@ macro_rules! regex {
 
 /// Claude Code's question whether to trust a folder, as words (TRUST_PROMPT_RE).
 pub fn trust_prompt_re() -> &'static Regex {
-    regex!(r"(?i)trust this folder|Quick safety check")
+    regex!(r"(?i)trust this (?:folder|repository)|Quick safety check")
 }
 
 /// A permission dialog's question (PERMISSION_PROMPT_RE).
@@ -325,10 +325,11 @@ pub fn resume_question_shown(screen: &str) -> bool {
 }
 
 /// Claude Code's question whether to trust a folder it does not trust yet ("Quick safety check: …", then "No, exit"
-/// and "Yes, I trust this folder", or "… and its repository" for a folder in a git repository), found by its two
-/// choices at the bottom of the screen, with at most the key help below them. `on_yes`: the cursor is on "Yes, …";
-/// `yes_below`: it is the lower choice. `warnings`: what Claude Code points out about the folder's own settings and its
-/// repository, one paragraph each.
+/// and "Yes, I trust this folder", or "… and its repository" for a folder in a git repository; from 2.1.358 "Trust this
+/// repository?", then "No, exit" and "Yes, I trust this repository"), found by its two choices at the bottom of the
+/// screen, with at most the key help below them. `on_yes`: the cursor is on "Yes, …"; `yes_below`: it is the lower
+/// choice. `warnings`: what Claude Code points out about the folder's own settings and its repository, one paragraph
+/// each.
 #[derive(Debug, PartialEq)]
 pub struct TrustQuestion {
     pub on_yes: bool,
@@ -337,12 +338,27 @@ pub struct TrustQuestion {
 }
 
 pub fn trust_question(screen: &str) -> Option<TrustQuestion> {
+    trust_question_with(
+        screen,
+        regex!(r"^Yes, I trust this (?:folder(?: and its repository)?|repository)$"),
+    )
+}
+
+/// The trust question whose "Yes, …" trusts the user's home folder too ("Yes, I trust this repository and my home
+/// folder", 2.1.358): more than the folder a session is started in, so gasho-daemon does not answer it.
+pub fn home_trust_question(screen: &str) -> Option<TrustQuestion> {
+    trust_question_with(screen, regex!(r"^Yes, I trust this repository and my home folder$"))
+}
+
+/// The trust question whose choice to trust reads as `yes`.
+fn trust_question_with(screen: &str, yes: &Regex) -> Option<TrustQuestion> {
     let lines = screen_lines(screen);
     if prompt_box_at_bottom(&lines) {
         return None;
     }
-    let yes = lines.iter().rposition(|l| {
-        regex!(r"^\s*(?:❯\s*)?(?:\d+\.\s+)?Yes, I trust this folder(?: and its repository)?\s*$").is_match(l)
+    let (yes, yes_end) = (0..lines.len()).rev().find_map(|i| {
+        let (text, end) = yes_choice(&lines, i)?;
+        yes.is_match(&text).then_some((i, end))
     })?;
     let no = lines
         .iter()
@@ -350,7 +366,7 @@ pub fn trust_question(screen: &str) -> Option<TrustQuestion> {
     if yes.abs_diff(no) > 2 {
         return None;
     }
-    if lines[yes.max(no) + 1..].iter().filter(|l| !l.is_empty()).count() > 3 {
+    if lines[yes_end.max(no) + 1..].iter().filter(|l| !l.is_empty()).count() > 3 {
         return None;
     }
     Some(TrustQuestion {
@@ -358,6 +374,24 @@ pub fn trust_question(screen: &str) -> Option<TrustQuestion> {
         yes_below: yes > no,
         warnings: trust_warnings(&lines[..yes.min(no)]),
     })
+}
+
+/// The choice "Yes, …" that starts on line `i`, and its last line. A narrow pane wraps a long one, and its first line
+/// can then read like a shorter choice that trusts less, so the lines up to an empty one, the next choice or the key
+/// help belong to it.
+fn yes_choice(lines: &[&str], i: usize) -> Option<(String, usize)> {
+    let first = regex!(r"^\s*(?:❯\s*)?(?:\d+\.\s+)?(Yes, .*)$").captures(lines[i])?;
+    let mut text = first[1].to_string();
+    let mut end = i;
+    for l in &lines[i + 1..] {
+        if l.is_empty() || regex!(r"^\s*(?:❯|(?:\d+\.\s+)?(?:Yes|No), |(?i:enter to )\b)").is_match(l) {
+            break;
+        }
+        text.push(' ');
+        text.push_str(l.trim());
+        end += 1;
+    }
+    Some((text, end))
 }
 
 /// `s.slice(0, n)` of a text, by UTF-16 units as JavaScript counts (a character cut in half is left out).
@@ -368,49 +402,77 @@ fn js_slice(s: &str, n: usize) -> String {
         .to_string()
 }
 
-/// The paragraphs after "… execute files here." of the trust question, but its line "Security guide": its warnings.
-/// Those after that line say which repository the folder is part of, its folder in a box ("│ …", one line wrapped in
-/// several), and that saying yes trusts the whole repository.
+/// What the trust question says about the folder, one paragraph each. Before 2.1.358: the paragraphs after "… execute
+/// files here.", but its line "Security guide". Those after that line say which repository the folder is part of, its
+/// folder in a box ("│ …", one line wrapped in several), and that saying yes trusts the whole repository.
+///
+/// From 2.1.358: the paragraphs under the heading "Trust this repository?" (or from the box on, when the heading is not
+/// on the screen), but the line "Learn more". The box has the repository's folder and, for a worktree, a second line
+/// "Opened from …", each a paragraph here.
 fn trust_warnings(lines: &[&str]) -> Vec<String> {
-    let Some(start) = lines
+    let old = lines
         .iter()
-        .rposition(|l| regex!(r"execute files here\.?\s*$").is_match(l))
-    else {
-        return Vec::new();
+        .rposition(|l| regex!(r"execute files here\.?\s*$").is_match(l));
+    let link = lines.iter().rposition(|l| match old {
+        Some(_) => regex!(r"^\s*Security guide\s*$").is_match(l),
+        None => regex!(r"^\s*Learn more\s*$").is_match(l),
+    });
+    let from = match old {
+        Some(start) if link.is_some_and(|l| l > start) => start + 1,
+        Some(_) => return Vec::new(),
+        None => match under_trust_heading(lines) {
+            Some(from) => from,
+            None => return Vec::new(),
+        },
     };
-    let Some(end) = lines
-        .iter()
-        .rposition(|l| regex!(r"^\s*Security guide\s*$").is_match(l))
-    else {
-        return Vec::new();
-    };
-    if end <= start {
-        return Vec::new();
-    }
     let mut paragraphs = Vec::new();
     let mut current: Vec<String> = Vec::new();
+    let mut end_paragraph = |current: &mut Vec<String>| {
+        if !current.is_empty() {
+            paragraphs.push(js_slice(&current.join(" "), 600));
+            current.clear();
+        }
+    };
     let mut boxed = false;
-    for (i, l) in lines.iter().copied().chain([""]).enumerate().skip(start + 1) {
-        let l = if i == end { "" } else { l.trim() };
+    for (i, l) in lines.iter().copied().chain([""]).enumerate().skip(from) {
+        let l = if Some(i) == link { "" } else { l.trim() };
         if let Some(part) = l.strip_prefix('│') {
-            if boxed && let Some(last) = current.last_mut() {
-                last.push_str(part.trim());
-            } else {
-                current.push(part.trim().to_string());
+            let part = part.trim();
+            let new_line = !boxed || (old.is_none() && part.starts_with("Opened from "));
+            if new_line && old.is_none() {
+                end_paragraph(&mut current);
+            }
+            match current.last_mut() {
+                Some(last) if !new_line => last.push_str(part),
+                _ => current.push(part.to_string()),
             }
             boxed = true;
             continue;
         }
+        if l.is_empty() || (boxed && old.is_none()) {
+            end_paragraph(&mut current);
+        }
         boxed = false;
         if !l.is_empty() {
             current.push(l.to_string());
-        } else if !current.is_empty() {
-            paragraphs.push(js_slice(&current.join(" "), 600));
-            current.clear();
         }
     }
     paragraphs.truncate(12);
     paragraphs
+}
+
+/// The line under the heading of the trust question of 2.1.358, or the first of its last box without the heading.
+fn under_trust_heading(lines: &[&str]) -> Option<usize> {
+    let heading = lines
+        .iter()
+        .rposition(|l| regex!(r"^\s*Trust this (?:folder|repository)(?: and your home folder)?\?\s*$").is_match(l));
+    if let Some(heading) = heading {
+        return Some(heading + 1);
+    }
+    let in_box = |l: &str| l.trim_start().starts_with('│');
+    let last = lines.iter().rposition(|l| in_box(l))?;
+    let above = lines[..last].iter().rposition(|l| !in_box(l));
+    Some(above.map_or(0, |above| above + 1))
 }
 
 /// Claude Code's question about the MCP servers in a folder's .mcp.json that it has not been told about yet ("New MCP
@@ -786,6 +848,14 @@ pub fn prompt_holds(s: &Screen, text: &str) -> bool {
         chars[..n].iter().collect()
     };
     !part.is_empty() && in_box.contains(&part)
+}
+
+/// Whether the prompt box is in shell mode, where Enter runs what it holds: its first line starts with "!" in place of
+/// the "❯". False for a collapsed box, which hides that line, and when the screen shows no prompt box.
+pub fn prompt_in_shell_mode(screen: &str) -> bool {
+    let lines = screen_lines(screen);
+    prompt_box(&lines)
+        .is_some_and(|(top, _)| collapsed_rule(lines[top]).is_none() && regex!(r"^(?:↯\s*)?!").is_match(lines[top + 1]))
 }
 
 /// Keys that empty the prompt box, for a box that takes `lines` lines on the screen. Ctrl+U deletes back to the start

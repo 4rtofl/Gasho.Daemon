@@ -258,22 +258,32 @@ fn commands_that_would_change_the_defaults_of_every_new_session_are_refused() {
 #[test]
 fn fast_is_refused_with_or_without_on_and_off_and_pointed_to_the_tools_button() {
     for text in ["/fast", "/fast on", "/fast off", " /FAST On ", "/fast\non"] {
-        assert_eq!(refused_command(text), Some(FAST_REFUSED), "{text}");
+        assert_eq!(
+            refused_command(text).as_deref(),
+            Some("/fast は Gasho から送れません。入力欄のツールのボタンで切り替えてください。"),
+            "{text}"
+        );
     }
-    assert!(FAST_REFUSED.contains("ツールのボタン"));
 }
 
 #[test]
 fn commands_that_open_a_panel_and_do_nothing_until_it_is_answered_are_refused_with_what_to_do_instead() {
     for name in PANEL_COMMANDS {
         for text in [format!("/{name}"), format!("  /{} foo", name.to_uppercase())] {
-            let reason = refused_command(&text).unwrap_or_else(|| panic!("{text}"));
-            assert!(reason.contains("gasho-daemon attach"), "{text}");
+            assert_eq!(
+                refused_command(&text),
+                Some(format!("/{name} は Gasho から送れません。ターミナルで送ってください。")),
+                "{text}"
+            );
         }
     }
     for name in BARE_PANEL_COMMANDS {
-        let reason = refused_command(&format!("/{name}")).unwrap_or_else(|| panic!("/{name}"));
-        assert!(reason.contains("引数を付けて"), "/{name}");
+        assert_eq!(
+            refused_command(&format!("/{name}")),
+            Some(format!(
+                "引数の無い /{name} は Gasho から送れません。引数を付けるか、ターミナルで送ってください。"
+            ))
+        );
         // With arguments, they act without a panel.
         assert_eq!(refused_command(&format!("/{name} x")), None, "/{name} x");
     }
@@ -301,6 +311,27 @@ fn commands_that_open_a_panel_and_do_nothing_until_it_is_answered_are_refused_wi
         "/status-report を書いて",
     ] {
         assert_eq!(refused_command(text), None, "{text}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1749: what the bubble over the prompt box says.
+#[test]
+fn every_reason_an_input_is_refused_for_is_two_sentences_at_most_and_does_not_call_the_terminal_a_device() {
+    let commands = PANEL_COMMANDS
+        .iter()
+        .chain(&BARE_PANEL_COMMANDS)
+        .chain(&[
+            "model", "effort", "fast", "resume", "continue", "usage", "cost", "stats",
+        ])
+        .map(|name| refused_command(&format!("/{name}")).unwrap_or_else(|| panic!("/{name}")));
+    let shell = [("!", 0), ("!ls", 1)].map(|(body, files)| shell_input_problem(body, files).unwrap().to_string());
+    let others = [crate::launch::TOO_LONG, crate::chat::CANNOT_READ_FILES].map(String::from);
+    for reason in commands.chain(shell).chain(others) {
+        assert!(reason.ends_with('。'), "{reason}");
+        assert!(reason.matches('。').count() <= 2, "{reason}");
+        assert!(!reason.contains("端末"), "{reason}");
+        // How Claude Code works is not said.
+        assert!(!reason.contains("操作を待つ") && !reason.contains("既定"), "{reason}");
     }
 }
 

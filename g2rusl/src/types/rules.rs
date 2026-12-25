@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use super::uses::Uses;
 use super::*;
 use crate::diagnostic::near;
+use crate::send::refused_send;
 use crate::tree::{Color, pitch};
 
 /// What a Send may say that starts a piece of work: nouns before して or する, and verbs before て.
@@ -45,6 +46,10 @@ const VERBS: &[&str] = &[
     "上げ",
     "ようにし",
 ];
+
+/// What a Send says that would run as a command (D21).
+pub(crate) const SHELL: &str = "送る文が「!」で始まるので、シェルのコマンドとして実行されます。";
+pub(crate) const SHELL_HINT: &str = "カードからコマンドは流せません。頼むことを、言葉で書き始めます";
 
 /// The words in `text` that ask for work to be started, if any do.
 pub(super) fn asks_for_work(text: &str) -> Option<String> {
@@ -412,6 +417,11 @@ impl<'a> Checker<'a, '_> {
                 "もう片方の starts を外します",
             );
         }
+        if let Some(text) = el.value("text")
+            && self.starts_command(text)
+        {
+            self.error("D21", text.span, SHELL, SHELL_HINT);
+        }
         if !starts(el)
             && let Some(text) = el.value("text")
             && let Some(work) = asks_for_work(&self.said(text))
@@ -424,6 +434,40 @@ impl<'a> Checker<'a, '_> {
                 "作業を始める文なら starts を付けます（引いて送る形になります）",
             );
         }
+    }
+
+    /// Whether what is written has `e` start as a command for the shell, whatever the values are.
+    fn starts_command(&self, e: &'a Expr) -> bool {
+        // The first of the pieces that is more than spaces.
+        fn first(pieces: &[Expr]) -> Option<&Expr> {
+            pieces
+                .iter()
+                .find(|p| p.literal_text().is_none_or(|t| !t.trim().is_empty()))
+        }
+        let mut seen: HashSet<Name> = HashSet::new();
+        let mut left = vec![e];
+        while let Some(e) = left.pop() {
+            match &e.kind {
+                ExprKind::Template(parts) => left.extend(first(parts)),
+                ExprKind::Binary(Operator::Add, two) => left.extend(first(&two[..])),
+                ExprKind::Binary(Operator::Or | Operator::And, two) => left.extend(two.iter()),
+                ExprKind::If(three) => left.extend(&three[1..]),
+                ExprKind::Name(name) if self.local(*name).is_none() && seen.insert(*name) => {
+                    let value = self
+                        .declared(*name)
+                        .filter(|d| matches!(d.keyword, Keyword::Let | Keyword::Data));
+                    left.extend(value.map(|d| &d.value));
+                }
+                ExprKind::Call(call) if seen.insert(call.name) => {
+                    if let Some(Body::Value(body)) = self.own_function(call).map(|l| &l.body) {
+                        left.push(body);
+                    }
+                }
+                _ if e.literal_text().is_some_and(|t| refused_send(t).is_some()) => return true,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The words written in `e`, and in the values it names.

@@ -40,10 +40,10 @@ use crate::managed::{
 use crate::mcp::ReplyParts;
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
-    prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode,
-    question_dialog, resume_question_open, resume_question_shown, screen_lines, status_line, switch_question,
-    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
+    home_trust_question, idle_resume_question, mcp_question_open, model_picker_options, notice_key,
+    permission_prompt_re, prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds,
+    prompt_in_shell_mode, prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown,
+    screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, prompt_hooks, question_hooks, session_commands,
@@ -70,6 +70,8 @@ pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
 /// removed.
 const CLAUDE_END_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_INPUT: usize = 20_000;
+/// Why an input longer than MAX_INPUT is refused.
+pub(crate) const TOO_LONG: &str = "入力が長すぎます。20,000 文字までにしてください。";
 /// How long the prompt box may take to let go of a text after Enter (see type_input).
 pub const ENTER_WAIT: Duration = Duration::from_secs(8);
 /// When it did not, how long to wait before looking at the box again.
@@ -97,21 +99,17 @@ const DIALOG_OPEN: &str = "dialog open";
 const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
 /// Said with an input typed after Claude Code's question about resuming the conversation was answered (see flush_in).
-const RESUMED_FOR_INPUT: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が会話を再開するか尋ねました。会話はそのまま再開しています。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
+const RESUMED_FOR_INPUT: &str = "次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。";
 
 /// Said when Claude Code's question about resuming the conversation keeps an input waiting, and gasho-daemon could not
 /// answer it.
-fn resume_unanswered(terminal: &str) -> String {
-    format!(
-        "Claude Code が端末で会話を再開するか尋ねていて、Gasho からは答えられませんでした。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んで Enter を押してください（Ctrl+] で抜けます）。入力は待たせてあり、答えたあとに送ります。"
-    )
-}
+const RESUME_UNANSWERED: &str = "会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。";
 
 /// What a session waits for while Claude Code's question about resuming the conversation holds back its waiting input,
 /// in a form gasho-daemon cannot answer (see launched_view).
 fn resume_waiting_for(terminal: &str) -> String {
     format!(
-        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
+        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} でターミナルにつなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
     )
 }
 
@@ -1119,13 +1117,18 @@ impl Daemon {
         } else {
             guard_hooks(&commands.guard)
         };
-        hooks.extend(question_hooks(&commands.question, self.cfg.hook_port));
-        hooks.extend(prompt_hooks(&commands.question, self.cfg.hook_port));
+        let hook_socket = self.hook_socket();
+        hooks.extend(question_hooks(&commands.question, &hook_socket));
+        hooks.extend(prompt_hooks(&commands.question, &hook_socket));
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
+        // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
+        if let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
+            more.insert(crate::accounts::MEMORY_SETTING.into(), Value::String(memory));
+        }
         let (status_args, status_env) = status_line_launch(
-            self.cfg.hook_port,
+            &hook_socket,
             self.cfg.hook_secret.as_deref(),
             user.as_ref(),
             &commands.status_line,
@@ -1235,13 +1238,29 @@ impl Daemon {
             // their words above it, so only a dialog that has the keys counts.
             let screen = terminals.screen(terminal).await.map(|s| s.plain).unwrap_or_default();
             let question = trust_question(&screen);
-            if question.is_some() || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15)) {
+            // Its "Yes, …" trusts more than the folder asked about.
+            let home = if question.is_none() {
+                home_trust_question(&screen)
+            } else {
+                None
+            };
+            if question.is_some()
+                || home.is_some()
+                || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15))
+            {
                 if !o.trust {
                     terminals.kill(terminal).await;
                     return Err(StartFailed {
                         error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
-                        needs_trust: Some(question.map(|q| q.warnings).unwrap_or_default()),
+                        needs_trust: Some(question.or(home).map(|q| q.warnings).unwrap_or_default()),
                     });
+                }
+                if home.is_some() {
+                    terminals.kill(terminal).await;
+                    log!("\"{rc_name}\": did not trust {dir}, as Claude Code asked to trust the home folder with it");
+                    return Err(fail(
+                        "Claude Code が、このリポジトリと一緒にホームのフォルダーも信頼するかを尋ねました。頼まれたフォルダーより広く信頼することになるので、答えずに終わりました。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
+                    ));
                 }
                 if question.is_none() || self.answer_trust(terminal).await.is_err() {
                     terminals.kill(terminal).await;
@@ -1393,8 +1412,9 @@ impl Daemon {
     }
 
     /// Answers Claude Code's question whether to trust the folder with "Yes, I trust this folder" (and its repository,
-    /// for a folder in a git repository): the cursor is moved there one key at a time, reading the screen after each,
-    /// and Enter is pressed only once it is there, and only once. Fails when the question does not take the answer.
+    /// for a folder in a git repository) or "Yes, I trust this repository" (from 2.1.358): the cursor is moved there one
+    /// key at a time, reading the screen after each, and Enter is pressed only once it is there, and only once. Fails
+    /// when the question does not take the answer.
     async fn answer_trust(&self, terminal: &str) -> Result<(), String> {
         let t = &self.l().terminals;
         let step = Duration::from_millis(200);
@@ -1426,7 +1446,7 @@ impl Daemon {
             )
             .await;
         }
-        Err("the cursor did not reach \"Yes, I trust this folder\"".into())
+        Err("the cursor did not reach \"Yes, I trust this …\"".into())
     }
 
     /// Answers Claude Code's question about resuming an old, long conversation so that the conversation goes on as it
@@ -1547,7 +1567,8 @@ impl Daemon {
             .await
     }
 
-    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone.
+    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone, and an
+    /// automation's text is a message for the agent, whatever it starts with.
     pub async fn input_from(
         self: &Arc<Self>,
         request_id: &str,
@@ -1591,11 +1612,16 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
-        // A chat has no shell (4rtofl/Gasho.Epic#208): a text that starts with "!" goes to the model as a message.
-        let shell = (!chat).then(|| shell_input_problem(body, files.len())).flatten();
-        if let Some(refused) = refused_command(body).or(shell) {
+        // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
+        // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
+        let automation = from == InputFrom::Automation;
+        let message_only = chat || automation;
+        let shell = (!message_only)
+            .then(|| shell_input_problem(body, files.len()))
+            .flatten();
+        if let Some(refused) = refused_command(body).or(shell.map(String::from)) {
             return error(refused);
         }
         // A hibernated chat starts again with Read, as a chat started now does.
@@ -1603,7 +1629,7 @@ impl Daemon {
         if chat && !files.is_empty() && !reads {
             return error(crate::chat::CANNOT_READ_FILES);
         }
-        let body = if chat {
+        let body = if message_only {
             crate::chat::claude_chat_text(body)
         } else {
             body.to_string()
@@ -1642,6 +1668,7 @@ impl Daemon {
                 fast: switches.fast,
                 simplify: switches.simplify,
                 while_busy: plain,
+                as_message: automation,
                 ..QueuedInput::default()
             },
         );
@@ -1959,7 +1986,7 @@ impl Daemon {
                     let waiting = self.managed().waiting(&id).first().and_then(|i| i.id.clone());
                     return Ok(Some(InputOutcome {
                         id: waiting,
-                        warnings: vec![resume_unanswered(terminal)],
+                        warnings: vec![RESUME_UNANSWERED.into()],
                         ..InputOutcome::default()
                     }));
                 }
@@ -2124,7 +2151,14 @@ impl Daemon {
                 }
             }
             Ok(self
-                .type_input(terminal, &item.text, item.entered, item.auto, held.map(|h| h.until))
+                .type_text(
+                    terminal,
+                    &item.text,
+                    item.entered,
+                    item.auto,
+                    held.map(|h| h.until),
+                    item.as_message,
+                )
                 .await?)
         }
         .await;
@@ -2159,6 +2193,7 @@ impl Daemon {
             id: item.id.clone(),
             text: item.text.clone(),
             auto: item.auto,
+            as_message: item.as_message,
             while_busy: item.while_busy,
             kept_at: item.kept_at,
             saved_at: item.saved_at,
@@ -2226,14 +2261,13 @@ impl Daemon {
                             Some(true) => {
                                 log!("{name}: closed the panel that {command} opened");
                                 self.l().command_typed.lock().unwrap().remove(terminal);
-                                out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面は、Gasho では操作できないので閉じました。"
-                                ));
+                                out.warnings
+                                    .push(format!("{command} の画面は Gasho から操作できないので、閉じました。"));
                             }
                             Some(false) => {
                                 log!("{name}: could not close the panel that {command} opened");
                                 out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面を閉じられませんでした。working server で gasho-daemon attach を使い、端末で閉じてください。"
+                                    "{command} の画面を閉じられませんでした。ターミナルで閉じてください。"
                                 ));
                             }
                             None => {}
@@ -2364,7 +2398,25 @@ impl Daemon {
         keep_typed: bool,
         hold_until: Option<Instant>,
     ) -> Result<TypeResult, String> {
+        self.type_text(terminal, text, entered, keep_typed, hold_until, false)
+            .await
+    }
+
+    /// `type_input`; with `as_message` (QueuedInput::as_message), Enter is pressed only while the box takes what it holds
+    /// as a message: a box in shell mode is brought out of it first, and one that is in it once the text is in is
+    /// emptied, and nothing is sent. A box that is collapsed with the text in it does not show its mode: it was seen out
+    /// of shell mode before the paste.
+    async fn type_text(
+        &self,
+        terminal: &str,
+        text: &str,
+        entered: bool,
+        keep_typed: bool,
+        hold_until: Option<Instant>,
+        as_message: bool,
+    ) -> Result<TypeResult, String> {
         let t = &self.l().terminals;
+        let shell = move |s: &Screen| as_message && prompt_in_shell_mode(&s.plain);
         let step = Duration::from_millis(150);
         // A paste shows in the box, and an Enter lets go of it, some 10-20 ms after the key (Claude Code 2.1.328).
         let key_step = Duration::from_millis(50);
@@ -2426,7 +2478,7 @@ impl Daemon {
             if !prompt_holds(&ready, text) {
                 return Ok(TypeResult::Sent);
             }
-            if notice_key(&ready.plain).is_some() || !in_time() {
+            if notice_key(&ready.plain).is_some() || shell(&ready) || !in_time() {
                 return Ok(TypeResult::NotTyped);
             }
             return Ok(enter().await);
@@ -2451,7 +2503,7 @@ impl Daemon {
                 None => return Ok(TypeResult::NotTyped),
             }
         }
-        if typed_in_box(&ready).is_some_and(|b| !b.is_empty()) {
+        if typed_in_box(&ready).is_some_and(|b| !b.is_empty()) || shell(&ready) {
             if keep_typed {
                 return Ok(TypeResult::NotTyped);
             }
@@ -2459,7 +2511,7 @@ impl Daemon {
             if self
                 .wait_screen(
                     terminal,
-                    |s: &Screen| typed_in_box(s).as_deref() == Some(""),
+                    |s: &Screen| typed_in_box(s).as_deref() == Some("") && !shell(s),
                     Duration::from_millis(1500),
                     step,
                 )
@@ -2481,11 +2533,11 @@ impl Daemon {
                 key_step,
             )
             .await
-            .is_none()
+            .is_none_or(|s| shell(&s))
             || !in_time()
         {
             if let Ok(s) = t.screen(terminal).await
-                && typed_in_box(&s).is_some_and(|b| !b.is_empty())
+                && (typed_in_box(&s).is_some_and(|b| !b.is_empty()) || shell(&s))
             {
                 clear(s).await?;
             }
@@ -3432,6 +3484,18 @@ impl Daemon {
                     Err(e) => failure(&e),
                 }
             }
+            "session.answer" => {
+                let id = s("sessionId").unwrap_or_default();
+                let answers: Option<Vec<String>> = req
+                    .get("answers")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect());
+                if answers.is_some() {
+                    log!("session.answer of {id} from the control socket");
+                }
+                self.answer_from_control(&request_id, &id, s("id").as_deref(), answers.as_deref())
+                    .await
+            }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
             // `gasho-daemon session send --at`, as from a screen.
             "schedule.create" => answer(self.schedule_create(
@@ -3810,12 +3874,14 @@ fn launch_model(model: Option<SessionModel>) -> Option<String> {
         .filter(|m| m != "default" && crate::model_catalog::is_value(m))
 }
 
-/// Where an input came from: Gasho's screen (through the Gasho server), or the control socket (`gasho-daemon session
-/// send`, `session launch --prompt`), which a model working in a session can reach too.
+/// Where an input came from: Gasho's screen (through the Gasho server), the control socket (`gasho-daemon session
+/// send`, `session launch --prompt`), which a model working in a session can reach too, or a run of an automation
+/// (daemon/automations.rs), whose text is always a message for the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputFrom {
     Screen,
     Control,
+    Automation,
 }
 
 /// What an input asks to switch first (session.input's `model`, `effort`, `ultracode` and `fast`), and a model of Codex's and
