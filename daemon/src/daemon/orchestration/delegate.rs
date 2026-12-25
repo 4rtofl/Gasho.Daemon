@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::super::Daemon;
-use super::{Offer, candidates};
+use super::{Offer, candidates, with_unread};
 use crate::accounts::{AGY_DIR, Agent};
 use crate::launch::{InputFrom, MAX_INPUT, Switches};
 use crate::log;
@@ -258,7 +258,7 @@ impl Daemon {
             agent: self.agent_of(me),
             access: self.access_of(me).await,
         };
-        self.read_unknown_models().await;
+        let unread = self.read_unknown_models().await;
         let offered = self.offered();
         let starts: Vec<_> = call
             .tasks
@@ -298,7 +298,7 @@ impl Daemon {
             self.subtasks.end(number, None);
             tasks.push(json!({ "name": name, "status": "failed", "error": error }));
         }
-        Ok(json!({ "tasks": tasks }))
+        Ok(with_unread(json!({ "tasks": tasks }), unread))
     }
 
     /// Starts one subtask, and sends it its instructions. A worktree made for one that does not start is taken away.
