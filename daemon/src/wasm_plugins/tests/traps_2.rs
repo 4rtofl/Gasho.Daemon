@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A part that ends with an error of its own (a panic is a trap) says so in one line, and the log has where it was
+// (4rtofl/Gasho.Daemon#476, 11). The words: wasm-host/tests/errors.rs. gasho-plugin-host's: plugin-host/tests/host.rs.
+use super::*;
+
+const TRAPPED: &str =
+    "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。";
+
+/// Waits until the plugin `id` failed, and gives why.
+async fn failed(h: &H, id: &str) -> Option<String> {
+    crate::plugin_host::testing::until(|| h.state(id).0 == DaemonPluginStatusState::Failed).await;
+    h.state(id).1
+}
+
+/// Whether the log has `said` of the plugin `id`, with where in the part it was.
+fn logged(id: &str, said: &str) -> bool {
+    let start = format!("plugin {id}: {said}: error while executing at wasm backtrace:\n");
+    crate::util::LOGGED.lock().unwrap().iter().any(|l| l.contains(&start))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_panics_is_told_of_in_one_line() {
+    let probes = [
+        ("panics-2-0", probe_2_0()),
+        ("panics-2-1", probe_2_1()),
+        ("panics", probe()),
+    ];
+    for (id, bytes) in probes {
+        let Some(bytes) = bytes else { continue };
+        let h = harness(bytes);
+        h.plugins.update(vec![entry(id, &h.sha, &[], &[])]);
+        // In a view's handler: beside the button that was pressed.
+        h.running(id).await;
+        h.plugins.render(id, "v1".into(), h.view("ok")).await.unwrap();
+        let event = json!({"action": "panic", "key": "k", "value": {"tag": "none"}});
+        let r = h.plugins.event("r1", id, Some("v1".into()), None, &event).await;
+        assert_eq!(r, Err(TRAPPED.into()));
+        assert_eq!(failed(&h, id).await.as_deref(), Some(TRAPPED));
+        assert!(logged(id, "its component stopped"));
+        // In a method.
+        h.running(id).await;
+        let e = h.call(id, "panic", json!({}), false).await.unwrap_err();
+        assert_eq!(e, Fail::user(TRAPPED));
+        assert_eq!(failed(&h, id).await.as_deref(), Some(TRAPPED));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_panics_in_init_is_told_of_in_one_line() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let probe = entry("probe", &h.sha, &[], &[]);
+    let mut e = entry("panics-in-init", &h.sha, &[], &[]);
+    e.settings.insert("initPanic".into(), json!(true));
+    // The component is compiled once for both, which may take longer than `failed` waits.
+    h.plugins.update(vec![probe.clone()]);
+    h.running("probe").await;
+    h.plugins.update(vec![probe, e]);
+    assert_eq!(failed(&h, "panics-in-init").await.as_deref(), Some(TRAPPED));
+    assert!(logged("panics-in-init", "its component does not run"));
+}

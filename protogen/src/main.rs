@@ -408,6 +408,11 @@ fn generate(schema: &str) -> Result<(String, Fix), String> {
     let mut space = typify::TypeSpace::new(&settings);
     space.add_root_schema(schema).map_err(|e| format!("typify: {e}"))?;
     let mut file: syn::File = syn::parse2(space.to_stream()).map_err(|e| format!("typify's output: {e}"))?;
+    if let Some(name) = twice(&file) {
+        return Err(format!(
+            "two types are named {name}: an enum written in place in protocol.ts is named after its interface and its field; give one of them another name, or the field that type"
+        ));
+    }
     let mut fix = Fix {
         nullable,
         ..Fix::default()
@@ -428,6 +433,20 @@ fn generate(schema: &str) -> Result<(String, Fix), String> {
         }
     }
     Ok((format!("{HEADER}{}", prettyplease::unparse(&file)), fix))
+}
+
+/// A name that two of the types have, which would not compile (typify names an enum written in place after its interface
+/// and its field, also when a type of protocol.ts has that name).
+fn twice(file: &syn::File) -> Option<String> {
+    let mut names = std::collections::HashSet::new();
+    file.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Enum(e) => Some(e.ident.to_string()),
+            Item::Struct(s) => Some(s.ident.to_string()),
+            _ => None,
+        })
+        .find(|n| !names.insert(n.clone()))
 }
 
 fn main() -> ExitCode {

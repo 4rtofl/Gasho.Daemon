@@ -1,0 +1,167 @@
+package gasho:plugin@2.1.0;
+
+/// This plugin's daemon part, on this working server.
+interface host {
+  use types.{json, log-level, machine-info};
+
+  /// The plugin's id (gasho-plugin.json `id`).
+  id: func() -> string;
+  /// The version that runs (gasho-plugin.json `version`).
+  version: func() -> string;
+  /// The plugin API this gasho-daemon serves ("2.3"). What is @since a newer one is not there.
+  api: func() -> string;
+  /// The working server.
+  machine: func() -> machine-info;
+  /// The values of the settings with scope "server" (gasho-plugin.json `settings`), defaults included: a JSON object.
+  settings: func() -> json;
+  /// The folders Gasho offers to start sessions in on this working server (MachineInfo.folders).
+  folders: func() -> list<string>;
+  /// The plugin's own folder on this working server (an absolute path), kept across its versions. wasi:filesystem
+  /// opens it, and nothing else, at this same path: the paths the plugin gives commands are those it reads.
+  data-dir: func() -> string;
+  /// Writes to gasho-daemon's log, with the plugin's id. What the plugin writes to stdout and stderr goes there too.
+  log: func(level: log-level, message: string);
+}
+
+/// gh of the working server, run by gasho-daemon for every plugin. It keeps what gh said for the same arguments, and
+/// drops that when a write changes the repository. There is no folder of the plugin's own: name the repository with
+/// --repo. A plugin whose wasm.api is 2.1 or later needs the permission "github.read" to read, and "github.write" to
+/// write.
+///
+/// Only the subcommands listed at `read` and `write` run, with the flags listed for each in docs/wasm-plugins.md of
+/// Gasho.Daemon; anything else is an exec-error that says which argument is refused and why, and gh is not started:
+/// - The subcommand comes first, as it is written here: no alias, no extension, no flag before it, no `--`.
+/// - github.com alone. `--repo OWNER/REPO` is required where a subcommand takes it. An issue, a pull request and a run
+///   are named by their number: no URL, no branch. `gh api` takes a path (`repos/OWNER/REPO/…`), without gh's
+///   placeholders (`{owner}`), or `graphql` with one `-f query=…`: a document without block strings (`"""`; give a
+///   text as a variable), `tempCloneToken` and `recoveryCodes`.
+/// - Nothing of the machine is read: no `--input`, `--template` or `--web`, no `env` in `--jq`. A text comes from a
+///   file only in `write`.
+interface github {
+  use types.{exec-error};
+
+  record output {
+    stdout: string,
+    stderr: string,
+  }
+
+  record read-options {
+    /// How old a kept answer may be, in seconds: 30 when absent, at most 600. 0 runs gh again.
+    max-age-seconds: option<u32>,
+    /// owner/name, when the arguments do not name it (--repo, -R, or the path of `gh api repos/<owner>/<name>/…`).
+    repo: option<string>,
+    /// 30 s when absent, at most 120 s.
+    timeout-ms: option<u32>,
+    /// What is kept of each stream, in bytes: 8 MB when absent, at most 32 MB. More fails the command.
+    max-output: option<u32>,
+  }
+
+  record write-options {
+    /// The repository it changes (owner/name): what gasho-daemon kept of it is dropped. The same as the one of `--repo`
+    /// or of the path of `gh api repos/<owner>/<name>/…`, or it is an exec-error.
+    repo: string,
+    timeout-ms: option<u32>,
+    max-output: option<u32>,
+  }
+
+  /// Reads GitHub: answered from what gh said for the same arguments when that is new enough. `issue list|view`,
+  /// `pr list|view|checks`, `run list|view`, `workflow list`, `label list`, `repo list`, and `api`: a GET (no
+  /// `--method`, and no `-f` or `-F`, which make it a POST), or `graphql` with queries alone (the words `mutation` and
+  /// `subscription` are nowhere in the document). A GET takes `user` and `rate_limit`; `user/packages`,
+  /// `orgs|users/<name>/packages`, and in `repos/<owner>/<name>/` `assignees`, `branches`, `commits`, `compare`,
+  /// `issues`, `labels`, `milestones`, `pulls` and `actions/runs|jobs|workflows`, each with what is under it.
+  read: async func(args: list<string>, options: read-options) -> result<output, exec-error>;
+  /// Changes GitHub (assign, comment, …). The operations log records each one, with the plugin's id.
+  /// `issue close|reopen|edit|lock|unlock|pin|unpin|transfer|comment`,
+  /// `pr close|reopen|edit|lock|unlock|comment|merge|ready|update-branch`, `run rerun`, and `api`: with `--method`
+  /// (POST, PATCH, PUT or DELETE) `issues`, `labels`, `milestones` and `pulls` in `repos/<owner>/<name>/`, each with
+  /// what is under it, or `graphql` with queries and mutations. `--body-file` and `-F key=@file` take only a regular
+  /// file in host.data-dir (by its absolute path, through no symbolic link, 1 MiB at most).
+  write: async func(args: list<string>, options: write-options) -> result<output, exec-error>;
+
+  /// An image attached to an issue, a pull request or a comment on GitHub.
+  @since(version = 2.1.0)
+  resource attachment {
+    /// "image/png", "image/jpeg", …
+    media-type: func() -> string;
+    /// Its bytes: at most 8 MB.
+    data: func() -> list<u8>;
+  }
+  /// The image at https://github.com/user-attachments/assets/<uuid>: none when anyone may read it there (the app shows it
+  /// by that URL), else as the account of gh reads it (needs the permission "github.read"). gasho-daemon asks for it with
+  /// gh's token, which the plugin never gets, and keeps it for a while. Any other URL fails.
+  @since(version = 2.1.0)
+  read-attachment: async func(url: string) -> result<option<attachment>, exec-error>;
+
+}
+
+/// Commands of the working server (needs the permission "process"; only those gasho-plugin.json `commands` names), run
+/// without a shell and without a terminal, with GH_PROMPT_DISABLED=1 and GIT_TERMINAL_PROMPT=0. A name is looked for in
+/// the absolute folders of gasho-daemon's PATH, never in the folder the command runs in, and the command gets a PATH of
+/// these folders alone; the agents and gh are those gasho-daemon itself runs (GASHO_CLAUDE_BIN, …). One that is not
+/// there is an exec-error with not-found.
+interface process {
+  use types.{exec-error};
+
+  record output {
+    stdout: string,
+    stderr: string,
+  }
+
+  record run-options {
+    /// The folder it runs in: the plugin's data-dir (when absent) or a folder in it, one of host.folders or a folder in
+    /// it, or a session's folder. An absolute path of a folder that is there; where it leads counts, after ".." and
+    /// symbolic links.
+    cwd: option<string>,
+    /// Added to its environment, which is gasho-daemon's: GIT_OPTIONAL_LOCKS, LC_ALL, LANG and NO_COLOR alone. Any
+    /// other name is an exec-error, and nothing runs.
+    env: list<tuple<string, string>>,
+    /// Written to its stdin, which then closes.
+    stdin: option<list<u8>>,
+    /// Stopped after this long (its process group gets SIGTERM): 30 s when absent.
+    timeout-ms: option<u32>,
+    /// What is kept of each stream, in bytes: 8 MB when absent. More stops it.
+    max-output: option<u32>,
+  }
+
+  /// Runs a command and waits for it to end.
+  run: async func(command: string, args: list<string>, options: run-options) -> result<output, exec-error>;
+
+  record spawn-options {
+    /// As in run-options.
+    cwd: option<string>,
+    /// As in run-options.
+    env: list<tuple<string, string>>,
+  }
+
+  record exit-status {
+    /// Its exit code, when it exited by itself.
+    code: option<s32>,
+    /// The signal that ended it.
+    signal: option<s32>,
+  }
+
+  enum stream-error {
+    /// It ended before all was written.
+    closed,
+    failed,
+  }
+
+  /// A command the plugin talks with while it runs (an agent's ACP over stdio, say). It ends when the plugin drops it,
+  /// when the plugin stops, and when gasho-daemon does.
+  resource child {
+    /// Sends `data` to its stdin; the end of the stream closes stdin.
+    write-stdin: func(data: stream<u8>) -> future<result<_, stream-error>>;
+    /// Its stdout; a second call gets a stream that has ended.
+    read-stdout: func() -> stream<u8>;
+    /// Its stderr; a second call gets a stream that has ended.
+    read-stderr: func() -> stream<u8>;
+    /// Waits for it to end.
+    wait: async func() -> exit-status;
+    /// SIGTERM to its process group, then SIGKILL 5 s later.
+    kill: func();
+  }
+
+  /// Starts a command and leaves it running.
+  spawn: func(command: string, args: list<string>, options: spawn-options) -> result<child, exec-error>;
+}

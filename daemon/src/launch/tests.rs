@@ -14,6 +14,9 @@ use crate::screen::tests::{
     PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
 };
 
+mod in_use;
+mod plugins;
+
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
 

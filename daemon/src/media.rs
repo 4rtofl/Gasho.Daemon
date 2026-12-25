@@ -195,6 +195,12 @@ async fn open_plain(file: &Path) -> Result<(tokio::fs::File, std::fs::Metadata),
 /// path. Fewer at the end of the file; none from beyond it.
 pub async fn read_media_part(file: impl AsRef<Path>, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
     let file = file.as_ref();
+    let mime = mime_of(&file.to_string_lossy());
+    read_part_as(file, mime, offset, length).await
+}
+
+/// The same of a file whose type is known to be `mime`.
+pub async fn read_part_as(file: &Path, mime: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
     if !file.is_absolute() {
         return Err(failed("パスの指定が正しくありません。"));
     }
@@ -227,7 +233,7 @@ pub async fn read_media_part(file: impl AsRef<Path>, offset: Int, length: Int) -
         }
     }
     Ok(MediaPart {
-        mime: mime_of(&file.to_string_lossy()).into(),
+        mime: mime.into(),
         size: Int(size),
         mtime: Int(mtime_ms(&st)),
         offset: Int(offset),
