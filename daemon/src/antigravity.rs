@@ -2530,8 +2530,8 @@ impl AgySessions {
     }
 
     /// Puts the session in the flavor's mode (agy's "auto"; a subtask, in the one it is kept to), unless it is a chat
-    /// (which keeps the web-only agent's) or is in it already. Refused when agy offers no such mode, will not switch to it (agy's "auto" needs the sandbox of
-    /// its terminal), or says after the switch that it is in another one.
+    /// (which keeps the web-only agent's) or is in it already. Refused when agy offers no such mode, will not switch to
+    /// it (agy's "auto" needs the sandbox of its terminal), or says after the switch that it is in another one.
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
         let (rpc, config_id, mode) = {
             let mut inner = self.lock();
