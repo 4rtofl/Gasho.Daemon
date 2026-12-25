@@ -5,7 +5,7 @@
 // Keeps a WebSocket connection to the Gasho server, reconnecting with backoff (hub-client.ts).
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -55,7 +55,11 @@ pub struct Hub {
     /// The commands gasho-daemon runs for itself (a plugin's sessions.launch, say), by requestId: their
     /// command.result goes to whoever asked, not to the Gasho server.
     asks: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<CommandResult>>>>,
+    /// What every message goes through first (Hub::before).
+    before: Arc<OnceLock<ChangeFn>>,
 }
+
+type ChangeFn = Box<dyn Fn(&mut DaemonToHub) + Send + Sync>;
 
 impl Hub {
     /// The bytes waiting to be written to the Gasho server.
@@ -74,7 +78,16 @@ impl Hub {
         rx
     }
 
-    pub fn send(&self, m: DaemonToHub) {
+    /// Has `f` see every message before it is sent, and change it: what the tickets in a reply name is told with it
+    /// (reply_html.rs), whichever agent the reply is of. The first alone is kept.
+    pub fn before(&self, f: impl Fn(&mut DaemonToHub) + Send + Sync + 'static) {
+        let _ = self.before.set(Box::new(f));
+    }
+
+    pub fn send(&self, mut m: DaemonToHub) {
+        if let Some(f) = self.before.get() {
+            f(&mut m);
+        }
         let m = match m {
             DaemonToHub::CommandResult { request_id, result } => {
                 let asked = self.asks.lock().unwrap().remove(&request_id);
@@ -250,6 +263,7 @@ pub fn new() -> (Hub, Connector) {
         queue: Arc::new(Mutex::new(VecDeque::new())),
         pending: Arc::new(AtomicUsize::new(0)),
         asks: Default::default(),
+        before: Default::default(),
     };
     (hub.clone(), Connector { hub, out })
 }

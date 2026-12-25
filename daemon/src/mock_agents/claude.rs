@@ -3561,7 +3561,7 @@ mod tests {
             .iter()
             .filter(|e| e.role == gasho_protocol::TranscriptEntryRole::System)
             .filter_map(|e| match e.blocks.first() {
-                Some(gasho_protocol::TranscriptBlock::Text { text }) => Some(text.clone()),
+                Some(gasho_protocol::TranscriptBlock::Text { text, .. }) => Some(text.clone()),
                 _ => None,
             })
             .collect();

@@ -230,7 +230,7 @@ fn entry(uuid: String, ts: Option<String>, role: TranscriptEntryRole, blocks: Ve
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { text }
+    TranscriptBlock::Text { html: None, text }
 }
 
 fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) -> TranscriptEntry {

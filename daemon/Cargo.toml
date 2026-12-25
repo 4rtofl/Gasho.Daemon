@@ -44,6 +44,8 @@ ureq = "3"
 # Reads an address as Chromium reads it, to open none but http and https ones (browser/address.rs). wasmtime-wasi
 # already brings it.
 url = "2"
+# Reads the pictures of a page in a reply, to tell whether what is seen of it changed (reply_html/run.rs).
+zune-jpeg = "0.5"
 
 [dev-dependencies]
 tempfile = "3"

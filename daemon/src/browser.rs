@@ -33,21 +33,21 @@ use crate::util::now_ms;
 
 mod address;
 mod agent;
-mod cdp;
-mod chromium;
-mod input;
+pub(crate) mod cdp;
+pub(crate) mod chromium;
+pub(crate) mod input;
 mod keys;
 mod leave;
 mod outline;
-mod page;
+pub(crate) mod page;
 mod png;
 mod ports;
-mod process;
+pub(crate) mod process;
 mod read;
 mod run;
-mod tab;
+pub(crate) mod tab;
 pub mod tools;
-mod view;
+pub(crate) mod view;
 
 /// Whether the tests that need a Chromium are to pass without one: never in CI.
 #[cfg(test)]
@@ -178,14 +178,14 @@ impl Ctx {
 }
 
 /// A name that no other of this working server's has.
-fn unique() -> String {
+pub(crate) fn unique() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
     format!("{}-{:x}-{n}", std::process::id(), now_ms())
 }
 
 /// A word that nobody can guess.
-fn secret() -> String {
+pub(crate) fn secret() -> String {
     use std::io::Read;
     let mut bytes = [0u8; 16];
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));

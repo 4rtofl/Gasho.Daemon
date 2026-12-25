@@ -4,9 +4,9 @@
 
 // `gasho-daemon mcp`: Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are given
 // it (session_args.rs), with the tools it serves named (`--tools`, Tools): visual_guide and visual_check for the figures of a reply (visuals.rs), set_steps for the steps
-// of a piece of work (steps.rs), the screen tools of the Senjus (senju/tools.rs), and the browser tools of the session's
-// own browser (browser/tools.rs). It reads nothing but its input and keeps nothing: an agent starts it, and it ends with
-// its input. The screen and browser tools alone reach out: each call goes to gasho-daemon over its control socket
+// of a piece of work (steps.rs), the screen tools of the Senjus (senju/tools.rs), the browser tools of the session's
+// own browser (browser/tools.rs), and html_show for the HTML in a reply (reply_html/tools.rs). It reads nothing but its input and keeps nothing: an agent starts it, and it ends with
+// its input. The screen, browser and HTML tools alone reach out: each call goes to gasho-daemon over its control socket
 // (senju::tools::call_daemon), which decides whether it may go.
 use std::io::{BufRead, Write};
 
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::browser::tools as browser;
 use crate::daemon::DAEMON_VERSION;
+use crate::reply_html::tools as html;
 use crate::senju::tools as screen;
 use crate::{steps, visuals};
 
@@ -28,8 +29,8 @@ pub const VISUAL_GUIDE: &str = "visual_guide";
 pub const VISUAL_CHECK: &str = "visual_check";
 pub const SET_STEPS: &str = "set_steps";
 
-/// The tools a session is given: the figures of a reply, the steps of a piece of work, the screen tools, and the
-/// browser tools. Every
+/// The tools a session is given: the figures of a reply, the steps of a piece of work, the screen tools, the
+/// browser tools, and the tool for the HTML in a reply. Every
 /// session is given the figures' and the steps' each time it starts (Tools::ALL, also when it starts again: Tools::again);
 /// whether it has the screen tools is decided at each start. They are told apart because `gasho-daemon mcp` serves
 /// those its `--tools` names, and a session's agent keeps the arguments it was started with: one started by an older
@@ -57,6 +58,10 @@ pub struct Tools {
     /// `browser`; 4rtofl/Gasho.Daemon#430), and kept with the session when it starts again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser: bool,
+    /// The tool that puts HTML in a reply (reply_html/tools.rs): given only when the session's start asked for it
+    /// (session.launch's `html`; 4rtofl/Gasho.Daemon#521), and kept with the session when it starts again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub html: bool,
 }
 
 /// What the start of a session may ask for, besides the tools every session is given: kept with the session.
@@ -66,12 +71,17 @@ pub struct Asks {
     pub tables: bool,
     /// Tools::browser.
     pub browser: bool,
+    /// Tools::html.
+    pub html: bool,
 }
 
 impl From<bool> for Asks {
     /// The tables of a reply, or nothing.
     fn from(tables: bool) -> Asks {
-        Asks { tables, browser: false }
+        Asks {
+            tables,
+            ..Asks::default()
+        }
     }
 }
 
@@ -84,6 +94,7 @@ impl Tools {
         table: false,
         no_screen: false,
         browser: false,
+        html: false,
     };
 
     /// Whether there is any: a session given none is not given the server.
@@ -93,7 +104,7 @@ impl Tools {
 
     /// Whether any goes to gasho-daemon, which knows the session by a key (session_args::ScreenKeys).
     pub fn reach_out(self) -> bool {
-        self.screen || self.browser
+        self.screen || self.browser || self.html
     }
 
     /// The same, with what the session's start asked for.
@@ -101,6 +112,7 @@ impl Tools {
         Tools {
             table: asks.tables,
             browser: asks.browser,
+            html: asks.html,
             ..self
         }
     }
@@ -115,7 +127,7 @@ impl Tools {
     }
 
     /// The tools of a session that starts again (opened again, woken, forked) with these, when a session started now
-    /// would be given `now`: those of `now`, with the tables and the browser tools if it has them, without the screen
+    /// would be given `now`: those of `now`, with the tables, the browser tools and the HTML's if it has them, without the screen
     /// tools if it was started without them.
     /// A session kept by a gasho-daemon that gave it fewer (one started before the figures' or the steps' tools were
     /// there for every session) is given them too.
@@ -125,6 +137,7 @@ impl Tools {
             no_screen: self.no_screen,
             table: self.table,
             browser: self.browser,
+            html: self.html,
             ..now
         }
     }
@@ -143,6 +156,9 @@ impl Tools {
         }
         if self.browser {
             w.push("browser");
+        }
+        if self.html {
+            w.push("html");
         }
         if self.visuals && self.table {
             w.push("table");
@@ -176,6 +192,7 @@ impl Tools {
             table: has("table"),
             no_screen: false,
             browser: has("browser"),
+            html: has("html"),
         }
     }
 
@@ -193,6 +210,9 @@ impl Tools {
         }
         if self.browser {
             n.extend(browser::NAMES);
+        }
+        if self.html {
+            n.extend(html::NAMES);
         }
         n
     }
@@ -224,6 +244,9 @@ impl Tools {
         if self.browser {
             r.push_str(browser::RULE_TEXT);
         }
+        if self.html {
+            r.push_str(html::RULE_TEXT);
+        }
         r
     }
 }
@@ -246,6 +269,9 @@ fn tools(on: Tools) -> Value {
     }
     if on.browser {
         list.extend(browser::list());
+    }
+    if on.html {
+        list.extend(html::list());
     }
     Value::Array(list)
 }
@@ -359,7 +385,7 @@ fn call(on: Tools, params: &Value) -> Result<Value, (i64, String)> {
                 true,
             )),
         },
-        _ if screen::NAMES.contains(&name) || browser::NAMES.contains(&name) => {
+        _ if screen::NAMES.contains(&name) || browser::NAMES.contains(&name) || html::NAMES.contains(&name) => {
             Ok(screen::call_daemon(name, &args, |k| std::env::var(k).ok()))
         }
         _ => Err((-32602, format!("Unknown tool: {name}"))),
@@ -433,7 +459,7 @@ pub fn serve(on: Tools, input: impl BufRead, mut output: impl Write) -> std::io:
     Ok(())
 }
 
-/// `gasho-daemon mcp [--tools visuals,steps,screen,browser,table]`.
+/// `gasho-daemon mcp [--tools visuals,steps,screen,browser,html,table]`.
 pub fn main(args: &[String]) -> i32 {
     match serve(Tools::of_args(args), std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,

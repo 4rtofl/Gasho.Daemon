@@ -108,7 +108,7 @@ fn instruction(e: &TranscriptEntry, command: bool) -> Option<Instruction> {
         .blocks
         .iter()
         .filter_map(|b| match b {
-            TranscriptBlock::Text { text } => Some(text.as_str()),
+            TranscriptBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -147,7 +147,7 @@ fn instruction(e: &TranscriptEntry, command: bool) -> Option<Instruction> {
 /// The text of a reply: its last text block (one before it led to the tools that followed).
 pub fn reply_text(e: &TranscriptEntry) -> Option<String> {
     e.blocks.iter().rev().find_map(|b| match b {
-        TranscriptBlock::Text { text } if !js::trim(text).is_empty() => Some(text.clone()),
+        TranscriptBlock::Text { text, .. } if !js::trim(text).is_empty() => Some(text.clone()),
         _ => None,
     })
 }
@@ -191,7 +191,10 @@ mod tests {
             uuid: uuid.into(),
             ts: Some(format!("2026-12-10T10:{uuid:0>2}:00Z")),
             role,
-            blocks: vec![TranscriptBlock::Text { text: text.into() }],
+            blocks: vec![TranscriptBlock::Text {
+                html: None,
+                text: text.into(),
+            }],
             is_sidechain: Some(false),
             compaction: None,
             interrupted: None,

@@ -910,7 +910,7 @@ fn entry(
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { text }
+    TranscriptBlock::Text { html: None, text }
 }
 
 fn s<'a>(rec: &'a Value, key: &str) -> Option<&'a str> {
@@ -1595,7 +1595,7 @@ mod tests {
         e.blocks
             .iter()
             .filter_map(|b| match b {
-                TranscriptBlock::Text { text } => Some(text.as_str()),
+                TranscriptBlock::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -1907,7 +1907,7 @@ mod tests {
     /// The text of an entry's first block.
     fn first_text(e: Option<TranscriptEntry>) -> Option<String> {
         match e?.blocks.into_iter().next()? {
-            TranscriptBlock::Text { text } => Some(text),
+            TranscriptBlock::Text { text, .. } => Some(text),
             _ => None,
         }
     }

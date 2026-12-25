@@ -354,7 +354,7 @@ pub struct ClaudeStart {
     pub account: Option<String>,
     /// Never with the screen tools (`--no-screen`; ManagedSession::no_screen).
     pub no_screen: bool,
-    /// What its start asked for (session.launch's `tables` and `browser`; ManagedSession::asks).
+    /// What its start asked for (session.launch's `tables`, `browser` and `html`; ManagedSession::asks).
     pub asks: Asks,
 }
 
@@ -611,6 +611,7 @@ impl Daemon {
                 account,
                 tables,
                 browser,
+                html,
             } => {
                 let d = self.clone();
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -637,6 +638,7 @@ impl Daemon {
                             Asks {
                                 tables: tables == Some(true),
                                 browser: browser == Some(true),
+                                html: html == Some(true),
                             },
                             None,
                         )
@@ -817,8 +819,8 @@ impl Daemon {
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     /// `asks`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`), which
-    /// one launched from a session that has them (`launched_by`) has too; and the browser tools (session.launch's
-    /// `browser` alone). Kept with the session.
+    /// one launched from a session that has them (`launched_by`) has too; and the browser tools and the HTML's
+    /// (session.launch's `browser` and `html` alone). Kept with the session.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -959,6 +961,7 @@ impl Daemon {
         m.tables = asks.tables;
         // Not a chat's, as start_claude gave it.
         m.browser = asks.browser && !chat;
+        m.html = asks.html && !chat;
         m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
@@ -1006,8 +1009,17 @@ impl Daemon {
             || self.codex_acp.has_browser(id)
     }
 
+    /// Whether the session `id` (one Gasho started, of any agent) was started with the tool for the HTML in a reply.
+    pub(crate) fn has_html(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.html)
+            || self.codex.has_html(id)
+            || self.antigravity.has_html(id)
+            || self.qwen.has_html(id)
+            || self.codex_acp.has_html(id)
+    }
+
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply nor the browser tools: only a start
+    /// tools while there is a Senju (screen_ready). Never the tables of a reply, the browser tools nor the HTML's: only a start
     /// that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
@@ -1147,6 +1159,7 @@ impl Daemon {
         let reaction = if o.chat { None } else { self.reaction_rule(dir) };
         let mut tools = self.mcp_tools().asked(o.asks);
         tools.browser &= !o.chat && reaction.is_none();
+        tools.html &= !o.chat && reaction.is_none();
         if o.no_screen || o.chat || reaction.is_some() {
             tools = tools.without_screen();
         }
@@ -2780,7 +2793,7 @@ impl Daemon {
         let r = self.remove_session(session_id).await;
         if r.ok {
             self.l().pins.set(session_id, false);
-            self.browsers.remove(session_id).await;
+            tokio::join!(self.browsers.remove(session_id), self.reply_htmls.remove(session_id));
         }
         r
     }
@@ -2999,6 +3012,7 @@ impl Daemon {
             }
             self.l().pins.rekey(&from, &to);
             self.browsers.rekey(&from, &to);
+            self.reply_htmls.rekey(&from, &to);
             self.l().scheduled.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {

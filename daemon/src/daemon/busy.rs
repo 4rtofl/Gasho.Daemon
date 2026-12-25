@@ -162,7 +162,7 @@ fn user_text(e: &TranscriptEntry) -> Option<String> {
         .blocks
         .iter()
         .filter_map(|b| match b {
-            TranscriptBlock::Text { text } => Some(text.as_str()),
+            TranscriptBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -177,7 +177,7 @@ fn command_text(e: &TranscriptEntry) -> Option<String> {
         return None;
     }
     match e.blocks.as_slice() {
-        [TranscriptBlock::Text { text }] if text.starts_with('/') => Some(text.clone()),
+        [TranscriptBlock::Text { text, .. }] if text.starts_with('/') => Some(text.clone()),
         _ => None,
     }
 }
