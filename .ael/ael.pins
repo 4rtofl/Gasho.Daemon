@@ -36,6 +36,11 @@
           "signature_hash": "0723cf5470748af57593d3ace939523d31f93749f77d47feb6e154161c02be45",
           "body_hash": "84e6ed77bb691e0226e5fdd6d9da18d692892b214b8b87a67db018a5ccfdc321"
         },
+        "g2rusl::tests::limits::a_text_is_not_read_over_and_over": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "e17996db468f6ba97d90343eb26d6e6b86d28b554ebc997ccb82d949fa61200f",
+          "body_hash": "0f141685ca6f54a5c978fb13cfba3949f12e66efa2b3c568db3cc90f6999a2a2"
+        },
         "g2rusl::tests::limits::a_text_shown_over_and_over_is_an_error": {
           "file": "g2rusl/tests/limits.rs",
           "signature_hash": "cbfb3879358ae423e06ac133487e3b73f5e4beededf0f35d2eff534da2f29601",
@@ -55,6 +60,11 @@
           "file": "g2rusl/tests/limits.rs",
           "signature_hash": "b1d273400032775c95f867f8ace22c37b36546d95d6eb04a94f63b41c8bd9adb",
           "body_hash": "7f900fe94b41fc44b4fb96d98a19d46dbca5f7f62a085793f3f897ea6f2d91d8"
+        },
+        "g2rusl::tests::limits::what_a_shape_gives_is_compared_within_the_steps": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "8f335aa935d970d73dad7a174f139a3680f5824d5d6113648487f94f7713480c",
+          "body_hash": "14ef387c68ba20c8798a8b88d317bc6dfff0d6f9133d89b0f8505eadfef2f0c6"
         }
       }
     },

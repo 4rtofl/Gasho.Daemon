@@ -130,7 +130,7 @@ fn a_text_is_not_read_over_and_over() {
 /// The comments and strings in a `{ }` that cannot be read are not where it ends: what is after it is read as it is.
 #[test]
 fn what_is_after_a_wrong_value_is_still_checked() {
-    for wrong in ["/*}*/ 1 +", "1 + // }\n", "\"}\" +", "`}` +", "f(/* \" */ 1 +"] {
+    for wrong in ["1 + /*}*/", "1 + // }\n", "\"}\" +", "`}` +", "f(/* \" */ 1 +"] {
         let text = card("", &format!("<Text>{{{wrong}}}</Text><Buton>a</Buton>"));
         assert_eq!(errors(&text), ["S03", "T08"], "{wrong}: {}", check(&text).report());
     }
