@@ -344,7 +344,10 @@ impl Daemon {
             "isolation": task.isolation,
         });
         if let Some(e) = effort {
-            answer["effort"] = json!(e);
+            // A model that no session has run on yet may lack the level: its agent took the nearest.
+            let sessions = self.plugin_sessions();
+            let set = sessions.into_iter().find(|s| s.session_id == id);
+            answer["effort"] = json!(set.and_then(|s| s.agent_effort).unwrap_or(e));
         }
         if let Some(w) = warning {
             answer["warning"] = json!(w);
