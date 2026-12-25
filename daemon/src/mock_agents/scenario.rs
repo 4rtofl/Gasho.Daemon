@@ -1021,7 +1021,8 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Image(_)
             | Step::Call { .. }
             | Step::Automation(_)
-            | Step::OlderPageError(_) => {}
+            | Step::OlderPageError(_)
+            | Step::Limit(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
