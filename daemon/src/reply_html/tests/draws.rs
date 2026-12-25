@@ -203,6 +203,7 @@ async fn a_folder_is_shown_page_by_page() {
     rig.ask("v", "page.select", json!({ "page": two }));
     rig.until("v", "the second page", |s| s.page == two && is(s, 50.0, 50.0, BLUE))
         .await;
+    assert_eq!(rig.seen["v"].last.as_ref().unwrap().page, two);
     rig.ask("v", "page.select", json!({ "page": one }));
     rig.until("v", "the first page again", |s| s.page == one && is(s, 50.0, 50.0, RED))
         .await;
