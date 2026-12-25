@@ -33,7 +33,7 @@ pub const MAX_WAIT_SECONDS: u64 = 100;
 pub const SHORT_WAIT_SECONDS: u64 = 45;
 
 /// The paragraph of the rule on the orchestration tools.
-pub const RULE_TEXT: &str = "このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。任せる前に orchestration_roster で、使える役割・モデル・特徴・Effort を見る。役割の effort が recommended なら、作業の難しさに合わせて orchestration_delegate に effort を渡す（軽い作業は低く、難しい設計や調査は高く）。段階が固定されていれば、利用者の設定なので、渡さなくてよい。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
+pub const RULE_TEXT: &str = "このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。任せる前に orchestration_roster で、使える役割・モデル・特徴・Effort を見る。役割の effort が recommended なら、ふだんは orchestration_delegate に effort を渡さず、役割の recommended の段階で起動する。難しい作業のときだけ、recommended の hard の段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。段階が固定されていれば、利用者の設定なので、渡さなくてよい。実装を伴う作業は、コード調査 → 設計 → 設計レビュー → 実装 → コードレビュー の順に任せる。前の段階の結果（調べたこと、設計、レビューの指摘、実装のブランチ名など）は、次の指示文に入れる。小さな作業では、要らない段階を省く。この名前の役割が orchestration_roster に無ければ、ある役割で進める。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
 
 /// How a subtask is kept apart from the session that gives it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -91,7 +91,7 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": ROSTER,
             "title": "任せられるエージェントとモデルを見る",
-            "description": "この working server でいま使えるエージェントとモデルを、特徴・対応する Effort・向く役割とともに返す。役割ごとの候補（先頭から順に使う）と Effort の決め方も返す。役割の effort が recommended なら、任せる側が作業の難しさに合わせて effort を渡す。段階（high など）なら、利用者が固定したもので、渡した effort より優先する。候補に effort があれば、その候補では役割のものより優先する。ログインしているのにモデルの一覧を読めなかったエージェントがあれば、理由とともに unread に入る。orchestration_delegate の前に呼ぶ。",
+            "description": "この working server でいま使えるエージェントとモデルを、特徴・対応する Effort・向く役割とともに返す。役割ごとの候補（先頭から順に使う）と Effort の決め方も返す。役割の effort が recommended なら、effort を渡さない子は、役割の recommended.effort（推奨の段階）で起動する。recommended.hard があれば、難しい作業のときだけ、その段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。effort が段階（high など）なら、利用者が固定したもので、渡した effort より優先する。候補に effort があれば、その候補では役割のものより優先する。ログインしているのにモデルの一覧を読めなかったエージェントがあれば、理由とともに unread に入る。orchestration_delegate の前に呼ぶ。",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         }),
@@ -116,7 +116,7 @@ pub fn list() -> Vec<Value> {
                                 "agent": { "type": "string", "enum": ["claude", "codex", "antigravity", "qwen"], "description": "エージェントを選ぶとき" },
                                 "model": { "type": "string", "description": "モデルを選ぶとき（orchestration_roster の model）。agent と一緒に渡す" },
                                 "account": { "type": "string", "description": "orchestration_roster のモデルに account があるとき、その値" },
-                                "effort": { "type": "string", "enum": EFFORTS, "description": "希望する Effort。役割の effort が recommended のときや、役割を渡さないときに、作業の難しさに合わせて選ぶ（軽い作業は低く、難しい設計や調査は高く）。モデルに無い段階は、近い段階にする。省けばモデルの既定（Claude Code の API 接続や、既定の分からないモデルでは、利用者が Claude Code に保存した段階）。利用者が役割か候補に固定した段階があれば、そちらで起動し、答えの fixedEffort に固定された段階が入る" }
+                                "effort": { "type": "string", "enum": EFFORTS, "description": "希望する Effort。役割に推奨の段階（orchestration_roster の recommended）があれば、ふだんは省き、難しい作業のときだけ hard の段階を渡す。推奨の段階が無い役割や、役割を渡さないときは、作業の難しさに合わせて選ぶ（軽い作業は低く、難しい作業は高く）。モデルに無い段階は、近い段階にする。省けば役割の推奨の段階、それも無ければモデルの既定（Claude Code の API 接続や、既定の分からないモデルでは、利用者が Claude Code に保存した段階）。利用者が役割か候補に固定した段階があれば、そちらで起動し、答えの fixedEffort に固定された段階が入る" }
                             },
                             "required": ["prompt", "isolation"],
                             "additionalProperties": false

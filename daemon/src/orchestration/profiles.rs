@@ -8,7 +8,8 @@
 // changed of it goes over it (Guide; 4rtofl/Gasho.Epic#1736).
 use gasho_protocol::AgentKind::{self, Antigravity, Claude, Codex};
 use gasho_protocol::{
-    OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsRolesItem, OrchestrationEffort,
+    OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsRolesItem,
+    OrchestrationDefaultsRolesItemRecommended as Recommended, OrchestrationEffort, OrchestrationLevel as Level,
     OrchestrationModel, OrchestrationProfile, OrchestrationSettings,
 };
 
@@ -129,11 +130,38 @@ const PROFILES: &[Profile] = &[
     ),
 ];
 
-/// The kinds of work, each with the models to give it to, the best first.
-const ROLES: &[(&str, &[(AgentKind, &str)])] = &[
-    (
-        "設計・調査",
-        &[
+/// A kind of work Gasho knows.
+struct Kind {
+    name: &'static str,
+    /// The effort level to start at when none is asked for, and the one to ask for when the work is hard.
+    recommended: Option<(Level, Option<Level>)>,
+    /// The models to give it to, the best first.
+    candidates: &'static [(AgentKind, &'static str)],
+}
+
+/// The kinds of work: those of a change to code in their order, then the others. The first model and the effort level of
+/// each of the former are the person's choice (4rtofl/Gasho.Epic#1736).
+const ROLES: &[Kind] = &[
+    Kind {
+        name: "コード調査",
+        recommended: Some((Level::Low, None)),
+        candidates: &[
+            (Claude, "opus"),
+            (Claude, "fable"),
+            (Codex, "gpt-6.3-astra"),
+            (Antigravity, "gemini-4-carbon"),
+            (Codex, "gpt-6.2-astra"),
+            (Codex, "gpt-6-astra"),
+            (Codex, "gpt-6.2-sol"),
+            (Antigravity, "gemini-4-neon"),
+            (Claude, "sonnet"),
+        ],
+    },
+    Kind {
+        name: "設計",
+        recommended: Some((Level::High, None)),
+        candidates: &[
+            (Antigravity, "gemini-4-neon"),
             (Claude, "fable"),
             (Codex, "gpt-6.3-astra"),
             (Antigravity, "gemini-4-carbon"),
@@ -141,13 +169,27 @@ const ROLES: &[(&str, &[(AgentKind, &str)])] = &[
             (Codex, "gpt-6.2-astra"),
             (Codex, "gpt-6-astra"),
             (Codex, "gpt-6.2-sol"),
-            (Antigravity, "gemini-4-neon"),
             (Claude, "sonnet"),
         ],
-    ),
-    (
-        "実装",
-        &[
+    },
+    Kind {
+        name: "設計レビュー",
+        recommended: Some((Level::Medium, None)),
+        candidates: &[
+            (Codex, "gpt-6.3-astra"),
+            (Claude, "opus"),
+            (Antigravity, "gemini-4-neon"),
+            (Claude, "fable"),
+            (Codex, "gpt-6.2-astra"),
+            (Codex, "gpt-6-astra"),
+            (Codex, "gpt-6.2-sol"),
+            (Claude, "sonnet"),
+        ],
+    },
+    Kind {
+        name: "実装",
+        recommended: Some((Level::Medium, Some(Level::Xhigh))),
+        candidates: &[
             (Claude, "opus"),
             (Codex, "gpt-6.3-astra"),
             (Antigravity, "gemini-4-carbon"),
@@ -158,21 +200,11 @@ const ROLES: &[(&str, &[(AgentKind, &str)])] = &[
             (Codex, "gpt-6-astra"),
             (Codex, "gpt-6.1-sol"),
         ],
-    ),
-    (
-        "UI・フロントエンド",
-        &[
-            (Codex, "gpt-6.3-astra"),
-            (Claude, "opus"),
-            (Antigravity, "gemini-4-carbon"),
-            (Codex, "gpt-6.1-terra"),
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "sonnet"),
-        ],
-    ),
-    (
-        "レビュー・検証",
-        &[
+    },
+    Kind {
+        name: "コードレビュー",
+        recommended: Some((Level::Medium, None)),
+        candidates: &[
             (Codex, "gpt-6.3-astra"),
             (Claude, "opus"),
             (Antigravity, "gemini-4-neon"),
@@ -182,10 +214,23 @@ const ROLES: &[(&str, &[(AgentKind, &str)])] = &[
             (Codex, "gpt-6.2-sol"),
             (Claude, "sonnet"),
         ],
-    ),
-    (
-        "軽量作業",
-        &[
+    },
+    Kind {
+        name: "UI・フロントエンド",
+        recommended: None,
+        candidates: &[
+            (Codex, "gpt-6.3-astra"),
+            (Claude, "opus"),
+            (Antigravity, "gemini-4-carbon"),
+            (Codex, "gpt-6.1-terra"),
+            (Antigravity, "gemini-4-neon"),
+            (Claude, "sonnet"),
+        ],
+    },
+    Kind {
+        name: "軽量作業",
+        recommended: None,
+        candidates: &[
             (Claude, "haiku"),
             (Codex, "gpt-6-luna"),
             (Antigravity, "gemini-helium"),
@@ -194,7 +239,7 @@ const ROLES: &[(&str, &[(AgentKind, &str)])] = &[
             (Claude, "sonnet"),
             (Codex, "gpt-6.2-sol"),
         ],
-    ),
+    },
 ];
 
 /// All of the data above, as the Gasho server is told it (capabilities' orchestrationDefaults).
@@ -212,10 +257,11 @@ pub fn defaults() -> OrchestrationDefaults {
             .collect(),
         roles: ROLES
             .iter()
-            .map(|(name, models)| OrchestrationDefaultsRolesItem {
-                name: name.to_string(),
-                recommended: None,
-                candidates: models
+            .map(|r| OrchestrationDefaultsRolesItem {
+                name: r.name.into(),
+                recommended: r.recommended.map(|(effort, hard)| Recommended { effort, hard }),
+                candidates: r
+                    .candidates
                     .iter()
                     .map(|(agent, model)| OrchestrationModel {
                         agent: *agent,
@@ -234,6 +280,8 @@ pub struct Role {
     pub name: String,
     /// Of the candidates without one of their own.
     pub effort: OrchestrationEffort,
+    /// What "recommended" is for one of Gasho's own, whatever the person changed of it.
+    pub recommended: Option<Recommended>,
     pub candidates: Vec<OrchestrationCandidate>,
 }
 
@@ -265,6 +313,7 @@ impl Guide {
             .map(|r| Role {
                 name: r.name,
                 effort: OrchestrationEffort::Recommended,
+                recommended: r.recommended,
                 candidates: r
                     .candidates
                     .into_iter()
@@ -284,6 +333,7 @@ impl Guide {
                 roles.push(Role {
                     name: set.name,
                     effort: OrchestrationEffort::Recommended,
+                    recommended: None,
                     candidates: Vec::new(),
                 });
             }

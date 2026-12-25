@@ -110,7 +110,11 @@ fn roster(guide: &Guide, offered: &[Offer]) -> Value {
                 c
             };
             let candidates: Vec<Value> = offers.into_iter().map(candidate).collect();
-            json!({ "role": r.name, "effort": r.effort, "candidates": candidates })
+            let mut role = json!({ "role": r.name, "effort": r.effort, "candidates": candidates });
+            if let Some(levels) = &r.recommended {
+                role["recommended"] = json!(levels);
+            }
+            role
         })
         .collect();
     json!({ "roles": roles, "models": models, "maxTasks": MAX_TASKS })

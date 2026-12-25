@@ -120,8 +120,8 @@ fn nearest(effort: &str, levels: &[String]) -> Option<String> {
 }
 
 /// The model for `task` among those `offered`: the one it names, else the first candidate of its role (of its agent's,
-/// when it names one). Its effort level is the one fixed for its role in `guide`, else the one it asks for,
-/// else the model's own as far as it has to be asked for (Offer::default_effort).
+/// when it names one). Its effort level is the one fixed for its role in `guide`, else the one it asks for, else the one
+/// recommended for its role, else the model's own as far as it has to be asked for (Offer::default_effort).
 pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick, String> {
     let known = |name: &String| {
         guide
@@ -170,6 +170,7 @@ pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick
     let effort = fixed
         .map(|e| e.to_string())
         .or_else(|| task.effort.clone())
+        .or_else(|| Some(role?.recommended.as_ref()?.effort.to_string()))
         .or_else(|| offer.default_effort.clone());
     Ok(Pick {
         offer: offer.clone(),
