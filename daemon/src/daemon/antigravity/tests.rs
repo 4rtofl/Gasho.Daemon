@@ -1263,3 +1263,173 @@ async fn a_subtask_goes_no_further_than_the_mode_the_session_that_gives_it_is_in
         assert_eq!(mode_of(&told[1]), looks);
     }
 }
+
+/// orchestration_collect with `arguments`: its answer, or why it was refused.
+async fn collected(d: &Arc<Daemon>, key: &Value, arguments: Value) -> Result<Value, String> {
+    let call =
+        json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_collect", "arguments": arguments });
+    let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    if r["result"]["isError"] == true {
+        return Err(text.to_string());
+    }
+    Ok(serde_json::from_str(text).unwrap())
+}
+
+#[tokio::test]
+async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_worktrees_changed() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    assert_eq!(collected(&d, &key, json!({})).await, Ok(json!({ "subtasks": [] })));
+
+    let tasks = json!([
+        { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "role": "設計・調査" },
+        { "prompt": "区切り：直す", "isolation": "worktree", "name": "fix", "role": "実装" },
+    ]);
+    let started = delegated(&d, &key, tasks).await;
+    // What the subtask changes in its worktree: a commit, and a file that is not committed.
+    let folder = Path::new(started[1]["folder"].as_str().unwrap());
+    std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+    for args in [
+        &["add", "a.txt"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "a を足す",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(folder)
+            .status();
+        assert!(git.unwrap().success(), "{args:?}");
+    }
+    std::fs::write(folder.join("b.txt"), "b\n").unwrap();
+
+    // One still works when the time is up: it is told so, with what the other answered.
+    let r = collected(&d, &key, json!({ "waitSeconds": 1 })).await.unwrap();
+    let of = |r: &Value, i: usize| {
+        let all = r["subtasks"].as_array().unwrap();
+        all.iter()
+            .find(|s| s["session"] == started[i]["session"])
+            .unwrap()
+            .clone()
+    };
+    let read = of(&r, 0);
+    assert_eq!((&read["status"], &read["name"]), (&json!("done"), &json!("調査")));
+    assert!(read["reply"].as_str().unwrap().contains("入口を調べる"), "{read}");
+    assert!(read.get("changes").is_none());
+    assert_eq!(of(&r, 1)["status"], "working");
+
+    // Called again, it waits for the rest and returns as it ends.
+    f.agy.release();
+    let r = collected(&d, &key, json!({ "sessions": [started[1]["session"]] }))
+        .await
+        .unwrap();
+    assert_eq!(r["subtasks"].as_array().unwrap().len(), 1);
+    let fix = of(&r, 1);
+    assert_eq!(fix["status"], "done", "{fix}");
+    assert!(fix["reply"].as_str().unwrap().contains("書きおわり。"), "{fix}");
+    let c = &fix["changes"];
+    assert_eq!(c["branch"], started[1]["branch"]);
+    assert_eq!(c["commits"].as_array().unwrap().len(), 1);
+    assert!(c["commits"][0].as_str().unwrap().ends_with("a を足す"), "{c}");
+    assert!(c["diffStat"][0].as_str().unwrap().contains("a.txt"), "{c}");
+    assert_eq!(c["uncommitted"], json!(["?? b.txt"]));
+
+    // gasho-daemon starts again: they are found by the records of the sessions.
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.antigravity.load().await;
+    let r = collected(&d, &key, json!({})).await.unwrap();
+    for i in [0, 1] {
+        assert_eq!(of(&r, i)["status"], "done", "{r}");
+    }
+}
+
+#[tokio::test]
+async fn a_subtask_that_asks_the_person_is_told_at_once_with_what_it_asks_and_ends_once_answered() {
+    for (prompt, reason, reply) in [
+        ("権限が要ること", "許可", "許可を受けました"),
+        ("質問がある", "A と B のどちらで進めますか？", ""),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        let (_, key) = giver(&f, &d, &mut sent).await;
+        let tasks = json!([
+            { "prompt": prompt, "isolation": "read", "role": "設計・調査" },
+            { "prompt": "区切り", "isolation": "read", "role": "設計・調査" },
+        ]);
+        let started = delegated(&d, &key, tasks).await;
+        // The other works on, and the wait is long: it does not go on until its end.
+        let r = tokio::time::timeout(Duration::from_secs(20), collected(&d, &key, json!({})))
+            .await
+            .expect("told at once")
+            .unwrap();
+        let all = r["subtasks"].as_array().unwrap();
+        let asks = all.iter().find(|s| s["session"] == started[0]["session"]).unwrap();
+        assert_eq!(asks["status"], "waiting", "{r}");
+        assert!(asks["reason"].as_str().unwrap().contains(reason), "{asks}");
+        assert!(r["note"].as_str().unwrap().contains("利用者"), "{r}");
+        if reply.is_empty() {
+            continue;
+        }
+        let id = started[0]["session"].as_str().unwrap();
+        let info = d
+            .antigravity
+            .sessions()
+            .into_iter()
+            .find(|s| s.session_id == id)
+            .unwrap();
+        let permission = info.permission_requests.unwrap()[0].id.clone();
+        assert_eq!(
+            d.antigravity.answer(id, &permission, PermissionDecision::Allow, None),
+            None
+        );
+        let r = collected(&d, &key, json!({ "sessions": [id] })).await.unwrap();
+        assert_eq!(r["subtasks"][0]["status"], "done", "{r}");
+        assert!(r["subtasks"][0]["reply"].as_str().unwrap().contains(reply), "{r}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_of_a_session_that_is_no_subtask_of_the_caller_is_collected() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    // One that it started with `gasho-daemon session launch`, and one of the person's.
+    let mut others = vec![parent.clone()];
+    for by in [Some(&parent), None] {
+        let mut launch = json!({ "op": "session.launch", "cwd": f.folder, "agent": "antigravity" });
+        if let Some(p) = by {
+            launch["launchedBy"] = json!(p);
+        }
+        let r = d.on_control(launch).await;
+        others.push(r["sessionId"].as_str().unwrap().to_string());
+    }
+    // A subtask of another session with the tools.
+    let launch = json!({ "type": "session.launch", "requestId": "two", "cwd": f.folder, "agent": "antigravity", "orchestration": true });
+    let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let second = f.agy.received("session/new")[3]["params"]["mcpServers"][0]["env"][0]["value"].clone();
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "設計・調査" }]);
+    let theirs = delegated(&d, &second, task).await;
+    others.push(theirs[0]["session"].as_str().unwrap().to_string());
+
+    assert_eq!(collected(&d, &key, json!({})).await, Ok(json!({ "subtasks": [] })));
+    for id in others.iter().map(String::as_str).chain(["nobody"]) {
+        let e = collected(&d, &key, json!({ "sessions": [id] })).await.unwrap_err();
+        assert!(e.contains("このセッションが任せたサブタスクではありません"), "{e}");
+    }
+    let r = collected(&d, &second, json!({})).await.unwrap();
+    assert_eq!(r["subtasks"].as_array().unwrap().len(), 1);
+}

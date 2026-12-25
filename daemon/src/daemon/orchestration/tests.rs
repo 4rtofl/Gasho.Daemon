@@ -4,18 +4,20 @@
 
 use std::sync::Arc;
 
-use gasho_protocol::{AgentKind, AgentStatus, Int, ModelOption, SessionModel};
+use gasho_protocol::{AgentKind, AgentStatus, Int, ModelOption, SessionInfo, SessionModel};
+use gasho_wasm_host::core::Message;
 use serde_json::{Value, json};
 
 use super::super::Daemon;
 use super::super::trial::tests::make;
+use super::collect::{State, state_by, state_of};
 use super::delegate::{folder_name, message, pick};
 use super::{Offer, candidates, roster};
 use crate::accounts::{ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
 use crate::managed::ManagedSession;
-use crate::orchestration::Task;
 use crate::orchestration::profiles::role;
+use crate::orchestration::{Collect, Task};
 
 const SID: &str = "s-1";
 
@@ -314,4 +316,86 @@ fn a_subtasks_worktree_has_a_name_that_git_and_every_file_system_take_and_its_me
         );
         assert!(m.contains(says), "{m}");
     }
+}
+
+#[test]
+fn how_a_subtask_goes_is_told_by_what_it_asks_its_status_and_what_was_said_last() {
+    let info = |more: Value| -> SessionInfo {
+        let mut i = json!({ "sessionId": "c", "cwd": "/w", "status": "idle", "prLinks": [], "rcMode": "none" });
+        i.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(i).unwrap()
+    };
+    let waits = |s: &str| Some(State::Waiting(s.into()));
+    let request = |more: Value| {
+        let mut r = json!({ "id": "p", "toolName": "Bash", "input": "{}", "at": 1 });
+        r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({ "status": "waiting", "permissionRequests": [r] })
+    };
+    for (more, state) in [
+        (json!({}), None),
+        (json!({ "status": "busy" }), Some(State::Working)),
+        (json!({ "status": "unknown" }), Some(State::Working)),
+        // An input not typed yet, and a turn that goes on by itself.
+        (json!({ "pendingInputs": 1 }), Some(State::Working)),
+        (
+            json!({ "awaiting": { "for": "CI", "then": "直す", "at": 1 } }),
+            Some(State::Working),
+        ),
+        (
+            json!({ "status": "waiting", "waitingFor": "input needed" }),
+            waits("input needed"),
+        ),
+        (
+            request(json!({ "summary": "cargo test" })),
+            waits("Bash を使う許可を求めています：cargo test"),
+        ),
+        (request(json!({ "plan": "1. 直す" })), waits("計画の承認を求めています")),
+        (
+            request(
+                json!({ "questions": [{ "question": "どちらにしますか？", "header": "h", "multiSelect": false, "options": [] }] }),
+            ),
+            waits("質問：どちらにしますか？"),
+        ),
+    ] {
+        assert_eq!(state_of(&info(more.clone())), state, "{more}");
+    }
+
+    let said = |roles: &[&str]| -> Vec<Message> {
+        roles
+            .iter()
+            .map(|r| Message {
+                role: r.to_string(),
+                text: format!("{r} の発言"),
+                ..Message::default()
+            })
+            .collect()
+    };
+    let done = State::Done("assistant の発言".into());
+    assert_eq!(state_by(&said(&["user", "assistant"]), 0, 1_000_000), done);
+    // Its turn may be about to start; after a while it has stopped.
+    for roles in [&[][..], &["user"], &["user", "assistant", "user"]] {
+        assert_eq!(state_by(&said(roles), 990_000, 1_000_000), State::Working);
+        assert!(matches!(state_by(&said(roles), 900_000, 1_000_000), State::Failed(_)));
+    }
+}
+
+#[tokio::test]
+async fn a_subtask_that_failed_after_its_call_was_answered_is_told_once_by_the_next_collect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let number = d.subtasks.begin(SID, "遅い起動");
+    d.subtasks.begin("another", "ほかのセッションの");
+    let collect = async |wait: u64| {
+        let call = Collect {
+            sessions: None,
+            wait_seconds: Some(wait),
+        };
+        d.collect(SID, call).await.unwrap()["subtasks"].clone()
+    };
+    assert_eq!(collect(0).await, json!([{ "name": "遅い起動", "status": "working" }]));
+    d.subtasks.end(number, Some(&"起動できませんでした。".to_string()));
+    let failed = json!([{ "name": "遅い起動", "status": "failed", "error": "起動できませんでした。" }]);
+    assert_eq!(collect(30).await, failed);
+    assert_eq!(collect(30).await, json!([]));
 }
