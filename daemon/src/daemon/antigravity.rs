@@ -26,7 +26,7 @@ use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
 use crate::history::NO_RECORD;
 use crate::hub_client::Hub;
-use crate::launch::{InputFrom, Switches, error, result};
+use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::{own_clean_env, session_name};
 use crate::mcp::StartOptions;
@@ -37,7 +37,6 @@ use crate::util::js_len;
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
-const MAX_INPUT: usize = 20_000;
 /// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, and offer agy's commands
 /// after "/". It has no "!" (agy asks before every command), no work in the background, and is not forked: ACP's
 /// session/fork has not been tried with the real agy.
@@ -703,12 +702,12 @@ impl Daemon {
         name: Option<&str>,
         effort: Option<&str>,
         model: Option<&str>,
+        defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
         options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
-        let defaults: Option<AgentDefault> = self.agent_default(flavor.kind);
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("フォルダーがありません：{}", dir.display()));
@@ -762,7 +761,7 @@ impl Daemon {
                 checked.as_deref(),
                 effort,
                 model,
-                defaults.as_ref(),
+                defaults,
                 parent,
                 chat,
                 options,
@@ -877,7 +876,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         let flavor = self.acp_of(session_id).map(|a| a.flavor());
         // A text after "!" runs in the shell only when typed in Gasho's screen, as for Codex's app-server (codex.rs).
