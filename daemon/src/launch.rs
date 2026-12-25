@@ -1211,7 +1211,9 @@ impl Daemon {
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
         // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
-        if let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
+        // A confined subtask goes on being asked, as the session that gave it could not write there.
+        let confined = o.options.subtask.as_ref().is_some_and(|s| s.confined());
+        if !confined && let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
             more.insert(crate::accounts::MEMORY_SETTING.into(), Value::String(memory));
         }
         let (status_args, status_env) = status_line_launch(
