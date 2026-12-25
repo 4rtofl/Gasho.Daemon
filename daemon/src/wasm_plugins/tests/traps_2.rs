@@ -52,9 +52,13 @@ async fn a_part_that_panics_is_told_of_in_one_line() {
 async fn a_part_that_panics_in_init_is_told_of_in_one_line() {
     let Some(bytes) = probe() else { return };
     let h = harness(bytes);
+    let probe = entry("probe", &h.sha, &[], &[]);
     let mut e = entry("panics-in-init", &h.sha, &[], &[]);
     e.settings.insert("initPanic".into(), json!(true));
-    h.plugins.update(vec![e]);
+    // The component is compiled once for both, which may take longer than `failed` waits.
+    h.plugins.update(vec![probe.clone()]);
+    h.running("probe").await;
+    h.plugins.update(vec![probe, e]);
     assert_eq!(failed(&h, "panics-in-init").await.as_deref(), Some(TRAPPED));
     assert!(logged("panics-in-init", "its component does not run"));
 }
