@@ -80,7 +80,7 @@
         "daemon::src::release::tests::a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256": {
           "file": "daemon/src/release/tests.rs",
           "signature_hash": "08373155c63d42753c20e27558b610710544991102643f33a0edf15ab0f5cb8d",
-          "body_hash": "1d94538ce54bd1b90ac4b74b59145455a2bba82fca96666cf8a9efcdcbb3fac1"
+          "body_hash": "266720a9ea130dfbffab7c3e08006ea34f321d98e125869cdf214fe39dea133b"
         }
       }
     }
