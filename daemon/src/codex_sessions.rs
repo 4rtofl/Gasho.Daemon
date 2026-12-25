@@ -835,9 +835,9 @@ impl CodexSessions {
 
     /// Starts a thread in `cwd`: at `effort` and on `model` if given (refused when the thread's model does not offer the
     /// one, or Codex the other), and with the defaults of agent.defaults that Codex offers there. The others are left
-    /// out, and the warning says why. `launched_by` is the session that started it, as its parent is remembered. A `chat` (chat.rs) has neither Gasho's
-    /// rule (it has no tool to start a session with) nor the person's sandbox and approvals. It runs with `account`, else
-    /// with the default.
+    /// out, and the warning says why. `launched_by` is the session that started it, as its parent is remembered. A
+    /// `chat` (chat.rs) has neither Gasho's rule (it has no tool to start a session with) nor the person's sandbox and
+    /// approvals. It runs with `account`, else with the default.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
