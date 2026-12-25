@@ -25,6 +25,9 @@ use super::plugin_work::RemoveUnused;
 use crate::hub_client::Hub;
 use crate::wasm_plugins::{self, PartHost};
 
+#[cfg(test)]
+mod tests;
+
 /// How long a command run for a component may take.
 const COMMAND_WAIT: Duration = Duration::from_secs(10 * 60);
 const NO_ANSWER: &str = "gasho-daemon が答えませんでした。";

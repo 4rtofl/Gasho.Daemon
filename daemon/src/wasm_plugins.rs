@@ -1924,4 +1924,4 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
