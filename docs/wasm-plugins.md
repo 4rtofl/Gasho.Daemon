@@ -142,6 +142,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - どの呼び出しから来たかは、wasmtime の task group で見分ける。許しは、メソッドが答えたとき（成功でも誤りでも）か `timeoutSeconds` が過ぎたとき、画面の操作では `handle`・`contribution-event` が答えたときか 60 秒が過ぎたときに終わり、残った task からは断る。その前に始めた書き込みは、終わるまで続けて結果を返す
 - 操作の記録のために `plugin.operation` を送る。画面の操作からの書き込みは、そのすべて。kind が write のメソッドからは `write-noted` だけ（呼び出しそのものは、Gasho サーバーが記録する）。gh を動かす直前に送るので、失敗した書き込みも残る。`requestId` は、元の `plugin.view.event` か `plugin.request` のもの
 - `summary` は、`write-noted` の文か、gh のコマンドを 1 行にしたもの（引数は 60 文字ずつ、全部で 200 文字まで）
+- gasho-daemon のログにも書く。Gasho サーバーにつながっていないあいだのものは、ログにだけ残る。書くのは `write-noted` の文で、文が無ければ、どの操作をどのリポジトリにしたか（`gh issue edit（o/r）`）だけ。題やコメントの文は書かない
 
 ### 操作の記録（`plugin.operation`、2.2）
 

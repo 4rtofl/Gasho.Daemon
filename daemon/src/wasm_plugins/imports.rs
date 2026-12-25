@@ -326,6 +326,18 @@ fn said_of(summary: Option<&str>, args: &[String]) -> String {
     }
 }
 
+/// What gasho-daemon's own log says of a write that `said` is told of: the same, or, where the plugin says nothing, only
+/// which command it is and of which repository. The texts it writes (a title, a comment) are not in the log.
+fn logged_of(summary: Option<&str>, said: &str, args: &[String], repo: &str) -> String {
+    if summary.is_some_and(|s| !in_short(s, SUMMARY_MAX).is_empty()) {
+        return said.into();
+    }
+    // What follows `api` is a path or a flag.
+    let words = if args.first().is_some_and(|a| a == "api") { 1 } else { 2 };
+    let command = args.iter().take(words).map(String::as_str).collect::<Vec<_>>();
+    in_short(&format!("gh {}（{repo}）", command.join(" ")), SUMMARY_MAX)
+}
+
 /// github.write, and write-noted with its `summary`.
 fn write_github(
     ctx: Arc<PartCtx>,
@@ -358,6 +370,9 @@ fn write_github(
         // The call of a "write" method is in the log already. Told before gh runs: also what fails, or is cut, is there;
         // what is refused is not.
         if write.screen || summary.is_some() {
+            // Also here: what is written while the Gasho server cannot be reached is not told later.
+            let logged = logged_of(summary.as_deref(), &said, &args, &options.repo);
+            log!("plugin {}: {logged}", ctx.id);
             (ctx.send)(DaemonToHub::PluginOperation {
                 plugin: ctx.id.clone(),
                 request_id: Some(write.request.clone()),
