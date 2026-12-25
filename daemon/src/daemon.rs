@@ -297,6 +297,9 @@ pub struct Daemon {
     /// What the subtasks' sessions were given, and what is done about those that stopped at a usage limit
     /// (orchestration/reroute.rs).
     reroutes: orchestration::reroute::Reroutes,
+    /// What the person is asked about the sessions that give subtasks and are under a usage limit
+    /// (orchestration/handoff.rs).
+    handoffs: orchestration::handoff::Handoffs,
     /// What is known of the usage limits of the agents' plans (orchestration/limits.rs).
     limits: orchestration::limits::KnownLimits,
     /// What the orchestration tools go by (orchestration/profiles.rs).
@@ -368,6 +371,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
         rerouted: None,
+        handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         started_at: None,
@@ -544,6 +548,7 @@ impl Daemon {
             screen: screen::ScreenTools::new(&cfg_state_dir),
             subtasks: orchestration::delegate::Subtasks::default(),
             reroutes: orchestration::reroute::Reroutes::new(&cfg_state_dir),
+            handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
             limits: orchestration::limits::KnownLimits::default(),
             guide: Mutex::default(),
         });
@@ -938,8 +943,10 @@ impl Daemon {
         }
         if ev.event == "StopFailure" {
             self.subtask_stopped(&ev.session_id);
+            self.commander_ended(&ev.session_id, true);
         }
         if ev.event == "Stop" {
+            self.commander_ended(&ev.session_id, false);
             self.title_turn(&ev.session_id, payload);
             self.automation_turn_ended(&ev.session_id, payload);
             self.note_ended_turn(&ev.session_id, payload);
@@ -1442,6 +1449,7 @@ impl Daemon {
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
         self.with_rerouted(&mut sessions);
+        self.with_handoff(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
         sessions
@@ -1906,6 +1914,7 @@ impl Daemon {
                 result: self.start_update(&version),
             },
             H::SessionLaunch { request_id, .. }
+            | H::SessionHandoff { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }

@@ -13,7 +13,7 @@ use regex::Regex;
 
 use crate::js;
 use crate::managed::MAX_SESSION_NAME;
-use crate::screen::{Screen, picker_lines, prompt_box, prompt_box_at_bottom, screen_lines, squeeze};
+use crate::screen::{Screen, bottom_lines, picker_lines, prompt_box, prompt_box_at_bottom, screen_lines, squeeze};
 use crate::util::js_len;
 
 macro_rules! regex {
@@ -113,6 +113,14 @@ pub fn waiting_for_background(screen: &str) -> bool {
         return false;
     };
     regex!(r"\bWaiting for \d+ background \w+").is_match(&squeeze(&lines[top.saturating_sub(6)..top].join(" ")))
+}
+
+/// Whether Claude Code waits for its usage limit to be reset and goes on by itself then: the lines at the bottom of its
+/// screen say so, and that Esc cancels it (code.claude.com/docs/en/interactive-mode, "Wait for a usage limit to
+/// reset").
+pub fn waits_for_reset(screen: &str) -> bool {
+    let last = squeeze(&bottom_lines(screen, 8).join(" "));
+    regex!(r"\bContinuing (?:automatically at|shortly)\b.*\besc to cancel\b").is_match(&last)
 }
 
 /// Whether the item for the background tasks in the footer under the prompt box ("1 shell", "2 local agents") has the

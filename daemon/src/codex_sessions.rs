@@ -810,6 +810,29 @@ impl CodexSessions {
         self.tools_of(session_id).table
     }
 
+    /// Whether the thread `session_id` was started without the screen tools (Tools::no_screen).
+    pub fn has_no_screen(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).no_screen
+    }
+
+    /// Makes `parent` the session that started the threads among `ids`, for good.
+    pub async fn set_parent(&self, ids: &[String], parent: &SessionParent) {
+        let any = {
+            let mut inner = self.lock();
+            let mut any = false;
+            for id in ids {
+                if let Some(t) = inner.threads.get_mut(id) {
+                    t.info.launched_by = Some(parent.clone());
+                    any = true;
+                }
+            }
+            any
+        };
+        if any {
+            self.save().await;
+        }
+    }
+
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let now = now_ms();
         let inner = self.lock();

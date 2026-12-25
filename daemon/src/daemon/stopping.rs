@@ -17,7 +17,7 @@ use super::Daemon;
 use super::busy::{failed, warned};
 use crate::dialogs::{
     TaskRow, TasksDialog, agent_row_focused, task_row_active, task_row_kind, task_row_shows, tasks_dialog,
-    tasks_item_focused, waiting_for_background,
+    tasks_item_focused, waiting_for_background, waits_for_reset,
 };
 use crate::launch::{TypeResult, result};
 use crate::log;
@@ -131,6 +131,27 @@ impl Daemon {
             .insert(session_id.into(), Instant::now() + INTERRUPT_SETTLE);
         self.schedule_refresh(Duration::from_millis(500));
         result(true)
+    }
+
+    /// Stops the session `id`, whose work another one goes on with: its turn, or Claude Code's wait to go on by itself
+    /// once its usage limit is reset. One that does nothing is left as it is.
+    pub(crate) async fn stop_handed_on(self: &Arc<Self>, id: &str) {
+        let r = if self.codex.has(id) {
+            self.codex.interrupt(id).await
+        } else if let Some(acp) = self.acp_of(id) {
+            acp.interrupt(id).await
+        } else {
+            self.interrupt(id).await
+        };
+        let Some(terminal) = self.managed().get(id).map(|m| m.terminal.clone()).filter(|_| !r.ok) else {
+            return;
+        };
+        let screen = self.l().terminals.screen(&terminal).await;
+        if screen.is_ok_and(|s| waits_for_reset(&s.plain))
+            && let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await
+        {
+            log!("{id} may go on once its usage limit is reset: could not press Esc {e}");
+        }
     }
 
     /// The stop recorded `at` failed: it may be asked for again at once. (Unless another was recorded meanwhile.)

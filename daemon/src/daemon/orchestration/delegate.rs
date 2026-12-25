@@ -74,15 +74,24 @@ impl Subtasks {
         number
     }
 
-    pub(super) fn end(&self, number: u64, error: Option<&String>) {
+    /// Gives the session that it is of now, which may not be the one that gave it any more (hand_on).
+    pub(super) fn end(&self, number: u64, error: Option<&String>) -> Option<String> {
         let mut all = self.unstarted.lock().unwrap();
+        let at = all.iter().position(|u| u.number == number)?;
+        let by = all[at].by.clone();
         match error {
-            None => all.retain(|u| u.number != number),
-            Some(e) => {
-                if let Some(u) = all.iter_mut().find(|u| u.number == number) {
-                    u.error = Some(e.clone());
-                }
+            None => {
+                all.remove(at);
             }
+            Some(e) => all[at].error = Some(e.clone()),
+        }
+        Some(by)
+    }
+
+    /// Those that `from` gave are `to`'s from now on.
+    pub(super) fn hand_on(&self, from: &str, to: &str) {
+        for u in self.unstarted.lock().unwrap().iter_mut().filter(|u| u.by == from) {
+            u.by = to.into();
         }
     }
 
@@ -106,19 +115,22 @@ impl Subtasks {
 /// The session that gives subtasks.
 #[derive(Clone)]
 pub(super) struct Giver {
-    at: SessionParent,
-    agent: AgentKind,
+    pub(super) at: SessionParent,
+    pub(super) agent: AgentKind,
     pub(super) access: Access,
+    /// It is kept itself to what a session of another agent could do (Subtask::foreign).
+    foreign: bool,
 }
 
 impl Giver {
     /// What a subtask of it is kept to on `agent`, in a worktree made at `base` if it has one of its own.
-    fn keeps(&self, isolation: Isolation, agent: AgentKind, base: Option<String>) -> Subtask {
+    pub(super) fn keeps(&self, isolation: Isolation, agent: AgentKind, base: Option<String>) -> Subtask {
         Subtask {
             access: self.access,
             isolation,
-            foreign: self.agent != agent,
+            foreign: self.foreign || self.agent != agent,
             base,
+            commander: false,
         }
     }
 }
@@ -319,13 +331,17 @@ impl Daemon {
         if let Some(acp) = self.acp_of(id) {
             return acp.access(id);
         }
-        let found = self
-            .managed()
-            .find(id)
-            .map(|m| (m.terminal.clone(), m.session_id.clone()));
-        let Some((terminal, now)) = found else {
-            return Access::Read;
+        let (terminal, now, left_in) = match self.managed().find(id) {
+            None => return Access::Read,
+            Some(m) => (
+                m.terminal.clone(),
+                m.session_id.clone(),
+                m.hibernated.as_ref().map(|h| h.permission_mode.clone()),
+            ),
         };
+        if let Some(mode) = left_in {
+            return Access::of_claude(mode.as_deref());
+        }
         for _ in 0..MODE_TRIES {
             if let Ok(screen) = self.l().terminals.screen(&terminal).await
                 && let Some(mode) = crate::screen::mode_shown(&screen.plain)
@@ -361,6 +377,7 @@ impl Daemon {
             at,
             agent: self.agent_of(me),
             access: self.access_of(me).await,
+            foreign: self.kept_to(me).is_some_and(|k| k.foreign),
         })
     }
 
@@ -430,7 +447,14 @@ impl Daemon {
                 // Of its own: it goes on when the call is given up on.
                 let start = tokio::spawn(async move {
                     let r = d.start_subtask(&giver, task, called).await;
-                    d.subtasks.end(number, r.as_ref().err());
+                    let by = d.subtasks.end(number, r.as_ref().err());
+                    // The work of the session that gave it was handed on meanwhile.
+                    if let Some(by) = by.filter(|by| *by != giver.at.session_id)
+                        && let Ok(started) = &r
+                        && let Some(id) = started["session"].as_str()
+                    {
+                        d.give_to(&[id.to_string()], &by).await;
+                    }
                     r
                 });
                 (name, number, start)
@@ -624,7 +648,7 @@ impl Daemon {
     }
 
     /// Why a confined subtask of `agent` in `cwd` would go further than the session that gives it, if it would.
-    async fn goes_further(&self, agent: AgentKind, cwd: &Path) -> Option<String> {
+    pub(super) async fn goes_further(&self, agent: AgentKind, cwd: &Path) -> Option<String> {
         if agent == AgentKind::Codex && crate::settings::read(&self.cfg.state_dir).codex_acp {
             return Some(
                 "設定 codex-acp が入っていて、Codex の MCP サーバーと確認の相手をセッションごとに変えられないため"

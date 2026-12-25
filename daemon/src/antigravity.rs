@@ -2173,6 +2173,30 @@ impl AgySessions {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
     }
 
+    /// Whether the session `id` was started without the screen tools (Tools::no_screen).
+    pub fn has_no_screen(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.no_screen)
+    }
+
+    /// Makes `parent` the session that started those among `ids`, for good.
+    pub async fn set_parent(&self, ids: &[String], parent: &SessionParent) {
+        let any = {
+            let mut inner = self.lock();
+            let mut any = false;
+            for id in ids {
+                if let Some(s) = inner.sessions.get_mut(id) {
+                    s.saved.launched_by = Some(parent.clone());
+                    s.info.launched_by = Some(parent.clone());
+                    any = true;
+                }
+            }
+            any
+        };
+        if any {
+            self.save().await;
+        }
+    }
+
     /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
     pub fn sessions_with_account(&self, account: &str) -> Vec<String> {
         self.lock()

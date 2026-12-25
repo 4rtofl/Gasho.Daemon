@@ -180,7 +180,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 
 ### ほかのエージェントとモデルに任せる道具 orchestration_*（#500）
 
-セッションが、作業の一部をほかのエージェントやモデルのセッション（子）に並列で任せる道具です（4rtofl/Gasho.Epic#1735）。画面からの `session.launch` が `orchestration: true` を付けたセッションにだけ、同じ MCP のサーバーを `--tools …,orchestration` でつなぎ、決まりの文に段落（`orchestration.rs` の `RULE_TEXT`）を足します。capabilities に `canLaunchOrchestration: true` を言います。渡したかどうかはセッションの記録に持ち、休止からの再開・開き直し・フォークでも同じにします。`gasho-daemon session launch` と自動処理が起動するセッション、チャット、Qwen Code のセッションには渡しません。
+セッションが、作業の一部をほかのエージェントやモデルのセッション（子）に並列で任せる道具です（4rtofl/Gasho.Epic#1735）。画面からの `session.launch` が `orchestration: true` を付けたセッション（と、その作業を引き継いだセッション）にだけ、同じ MCP のサーバーを `--tools …,orchestration` でつなぎ、決まりの文に段落（`orchestration.rs` の `RULE_TEXT`）を足します。capabilities に `canLaunchOrchestration: true` を言います。渡したかどうかはセッションの記録に持ち、休止からの再開・開き直し・フォークでも同じにします。`gasho-daemon session launch` と自動処理が起動するセッション、チャット、Qwen Code のセッションには渡しません。
 
 - `orchestration_roster`：いま使えるモデル（未導入・未ログインのエージェントのものは入らない）と、その特徴・Effort・役割、役割ごとの候補を返す。モデルの一覧をまだ読んでいないエージェント（gasho-daemon を入れてから一度も動かしていないなど）には、その場で聞く。Antigravity と Qwen Code は、会話を開くまで一覧を言わないので、何も送らない会話を gasho-daemon 自身のフォルダーで 1 つ開いて閉じる。30 秒で読めなかったものは、理由とともに `unread` に入れる。`orchestration_delegate` も同じように読み、同じ `unread` を返す。特徴と候補の既定は `orchestration/profiles.rs` の表にあり、特徴は各社の公式の説明にあるものだけを書く。役割は、実装を伴う作業の流れの 5 つ（コード調査・設計・設計レビュー・実装・コードレビュー）と、UI・フロントエンド、軽量作業。役割には `effort`（`recommended` か、利用者が固定した段階）が付く。流れの 5 つには、`recommended` のときに使う段階（`recommended.effort`）と、実装には難しい作業のときの段階（`recommended.hard`）も付く。候補だけに決めた段階があれば、その候補にも `effort` が付く
 - `orchestration_delegate`：サブタスク（1 回に 8 つまで）ごとに子を起動し、指示文を送って、すぐ返す。`isolation: "read"` は司令塔と同じフォルダー、`"worktree"` は今のコミットから `<リポジトリ>-worktrees/<名前>` に作る worktree とブランチで動く。起動できなかったものは、理由つきで返す。Effort は、候補の設定、役割の設定、司令塔の渡した `effort`、役割の推奨の段階、モデルの既定の順に決め、モデルに無い段階は、近い段階にする。答えの `effort` は起動した段階で、利用者が固定した段階で起動したときは、`fixedEffort` にその段階が入る。子には、画面の新しいセッションの既定（`agent.defaults`）も、利用者が Codex の config や Claude Code に保存した段階も使わない。Claude Code は既定の段階を一覧で言わないので、公式の文書の段階（`model_catalog.rs` の `default_effort`）を `--effort` で渡す。API 接続と、その文書に無いモデルには渡せず、利用者が Claude Code に保存した段階があれば、それで動く
@@ -195,6 +195,15 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - 替えた先の子も、司令塔（と、前の子）より広くは動かさない。広くなる候補は飛ばす
 - 替えたことは、道具の答えと `SessionInfo` の `rerouted` に、古い順に入る。任せた内容は、state フォルダーの `subtasks.json` に持つ
 - 閾値の既定は、`capabilities` の `orchestrationDefaults.limits` で言う
+
+司令塔（オーケストレーションの道具のあるセッション）の利用枠が足りないときは、確認してから、作業を新しい司令塔に引き継ぎます（#512。`daemon/src/daemon/orchestration/handoff.rs` と `daemon/src/orchestration/handoff.rs`）。確認なしでは切り替えません。
+
+- 確認：ターンが上限で止まるか、ターンの終わりに枠の使用率が閾値（`orchestration.settings` の `limits.commander`。既定 95%）以上だと、`SessionInfo` の `handoff` に、枠と、引き継ぎ先の候補が入る。候補は、利用者が決めた既定の司令塔、役割「設計」「実装」の候補の順で、上限に近いもの、Qwen Code（道具を渡せない）、前の司令塔より広く動けるものは入らない
+- 「切り替えない」（`to` の無い `session.handoff`）：確認を消し、同じ枠がリセットされるまで、同じ理由では聞かない。残りわずかで断ったあと上限に達したら、もう一度聞く。リセットの時刻が分からないときは 1 時間
+- 引き継ぐ（`to` のある `session.handoff`）：同じフォルダーで、選んだモデルのセッションを、オーケストレーションの道具つきで起動し、はじめの文で、当初の目的・工程（`set_steps` の最後の一覧）・サブタスクの一覧（状態とブランチ）・直近のやりとりを伝える。上限に達したエージェントには要約を書かせられないので、文は、会話の記録と gasho-daemon の記録から作る
+- 起動と文の送信が済んでから、サブタスクの `launchedBy` を新しい司令塔に書き換える（セッションの記録に保存するので、再起動のあとも同じ）。済まなければ、理由を返し、サブタスクの親も確認もそのまま残る
+- 新しい司令塔は、前の司令塔の権限までで起動する。別のエージェントで、前の司令塔が自動で進める設定でなければ、サブタスクと同じ制限を付ける。前の司令塔は、起動した子がすべて移ったあとに止め、セッションと会話は残す
+- 記録は、state フォルダーの `handoffs.json` に持つ
 
 上限で止まったことは、次の印だけで見分けます。一時的な 429、過負荷、印の無いエラーは、上限として扱わず、失敗として返します。
 

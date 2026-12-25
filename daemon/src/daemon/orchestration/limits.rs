@@ -27,7 +27,7 @@ const FRESH_MS: i64 = 5 * 60_000;
 const READ_WAIT: Duration = Duration::from_secs(10);
 /// How long the models of a limit that a session stopped at are not used when nothing tells when it is reset: shorter
 /// than any window of the plans, and one more try costs one session that stops again.
-const UNTOLD_MS: i64 = 60 * 60_000;
+pub(super) const UNTOLD_MS: i64 = 60 * 60_000;
 
 /// A plan: an agent's, and the account (its id) it is of.
 pub(super) type Plan = (Agent, String);
@@ -131,7 +131,7 @@ impl Daemon {
     }
 
     /// The plan that `offer` runs on; none for an API connection and for Qwen Code, which have none to read.
-    fn plan_of(&self, offer: &Offer) -> Option<Plan> {
+    pub(super) fn plan_of(&self, offer: &Offer) -> Option<Plan> {
         let agent = Agent::of(offer.agent).filter(|_| offer.account.is_none())?;
         Some((agent, self.accounts.default_id(agent)))
     }
@@ -158,7 +158,7 @@ impl Daemon {
         self.read_plans(self.limits.due(plans, now_ms())).await;
     }
 
-    async fn read_plans(self: &Arc<Self>, plans: Vec<Plan>) {
+    pub(super) async fn read_plans(self: &Arc<Self>, plans: Vec<Plan>) {
         let reads = plans.into_iter().map(|(agent, account)| {
             let d = self.clone();
             let kind = match agent {

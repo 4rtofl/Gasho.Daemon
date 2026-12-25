@@ -93,32 +93,42 @@ fn end_of(reply: &str, max: usize) -> (String, bool) {
 }
 
 impl Daemon {
-    /// What the session `id` is kept to, as a subtask that another session gave.
-    pub(super) fn subtask_of(&self, id: &str) -> Option<Subtask> {
+    /// What the session `id` is kept to, as a subtask that another session gave or as one that went on with another's
+    /// work.
+    pub(super) fn kept_to(&self, id: &str) -> Option<Subtask> {
         let own = self.managed().get(id).and_then(|m| m.subtask.clone());
         own.or_else(|| self.codex.subtask(id))
             .or_else(|| self.acp_of(id).and_then(|a| a.subtask(id)))
     }
 
+    /// What the session `id` is kept to, as a subtask that another session gave.
+    pub(super) fn subtask_of(&self, id: &str) -> Option<Subtask> {
+        self.kept_to(id).filter(|k| !k.commander)
+    }
+
     /// The subtasks that the session `me` gave, oldest first, with what each is kept to. Of one that went on in another
     /// session after a usage limit, that one.
-    fn subtasks_of(&self, me: &str) -> Vec<(SessionInfo, Subtask)> {
+    pub(super) fn subtasks_of(&self, me: &str) -> Vec<(SessionInfo, Subtask)> {
+        let mut found = self.given_by(me);
+        found.retain(|(i, _)| self.reroutes.now(&i.session_id) == i.session_id);
+        found.sort_by_key(|(i, _)| i.started_at.map_or(0, |t| t.0));
+        found
+    }
+
+    /// The sessions of all the subtasks that the session `me` gave, with what each is kept to.
+    pub(super) fn given_by(&self, me: &str) -> Vec<(SessionInfo, Subtask)> {
         let gave = |by: &str| {
             // It had another id before /clear.
             by == me || self.managed().find(by).is_some_and(|m| m.session_id == me)
         };
-        let mut found: Vec<(SessionInfo, Subtask)> = self
-            .plugin_sessions()
+        self.plugin_sessions()
             .into_iter()
             .filter(|i| i.launched_by.as_ref().is_some_and(|p| gave(&p.session_id)))
-            .filter(|i| self.reroutes.now(&i.session_id) == i.session_id)
             .filter_map(|i| {
                 let kept = self.subtask_of(&i.session_id)?;
                 Some((i, kept))
             })
-            .collect();
-        found.sort_by_key(|(i, _)| i.started_at.map_or(0, |t| t.0));
-        found
+            .collect()
     }
 
     /// Waits until each of the subtasks asked for has ended, one waits for the person, or the time is up, and says how
