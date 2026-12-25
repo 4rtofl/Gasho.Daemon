@@ -5,8 +5,8 @@
 // The files Claude sends to the person with Claude Code's SendUserFile tool, for the conversation on the Gasho screen
 // (media.ts): what each is shown as, and the parts of them that the Gasho server asks for as a browser shows or
 // downloads them. The files are read where they are on the working server, when they are asked for. Only the files a
-// session's conversation sent are read (TranscriptMeta::sent_files), and those the user attached to it, in its
-// attachment folders (attached_file); the daemon checks that before reading.
+// session's conversation sent are read (TranscriptMeta::sent_files), those the user attached to it, in its attachment
+// folders, and those in the session's folder, as files.rs reads them (file_in); the daemon checks that before reading.
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -47,6 +47,11 @@ fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
         ".ogv" => (Video, "video/ogg"),
         _ => return None,
     })
+}
+
+/// The type a browser is told of the file `file`, by its name.
+pub fn mime_of(file: &str) -> &'static str {
+    media_type(file).map_or(OTHER_MIME, |(_, mime)| mime)
 }
 
 /// `path.extname(p)`: from the last "." of the last part of the path, unless the part starts with it.
@@ -143,34 +148,36 @@ fn failed_by(e: &std::io::Error) -> MediaFailed {
     }
 }
 
-/// A file the user attached in a session's conversation, which gasho-daemon saved in one of the session's attachment
-/// folders `dirs` (save_attachments): None when `file` is not in one of them, also when a link there points out of it.
-/// Else the file it names with the links followed, to read, or why it cannot be.
-pub async fn attached_file(dirs: &[PathBuf], file: &str) -> Option<Result<String, MediaFailed>> {
+/// A file in one of the folders `dirs` a session shows the files of: its attachment folders, where gasho-daemon saved
+/// what the user attached (save_attachments), and its own folder. None when `file` is not in one of them, also when a
+/// link there points out of it. Else the file it names with the links followed, to read, or why it cannot be.
+pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<PathBuf, MediaFailed>> {
     if !file.starts_with('/') {
         return None;
     }
     let asked = resolve(Path::new(file));
-    let dir = dirs
-        .iter()
-        .map(|d| resolve(d))
-        .find(|d| asked.starts_with(d) && asked != *d)?;
-    let real_dir = match tokio::fs::canonicalize(&dir).await {
-        Ok(d) => d,
-        Err(e) => return Some(Err(failed_by(&e))),
-    };
-    let real = match tokio::fs::canonicalize(&asked).await {
-        Ok(r) => r,
-        Err(e) => return Some(Err(failed_by(&e))),
-    };
-    real.starts_with(&real_dir)
-        .then(|| Ok(real.to_string_lossy().into_owned()))
+    let mut failed = None;
+    // One of the folders may be in another: a file is read when any of them holds it.
+    for dir in dirs.iter().map(|d| resolve(d)) {
+        if asked == dir {
+            continue;
+        }
+        match tokio::try_join!(tokio::fs::canonicalize(&dir), tokio::fs::canonicalize(&asked)) {
+            // Also by another path of the folder: one through a link to it, or one of other letters macOS takes for it.
+            Ok((real_dir, real)) if real.starts_with(&real_dir) => return Some(Ok(real)),
+            // Whether a file is there is told of a path in the folder alone, one through a link out of it too, as file.get
+            // tells it.
+            Err(e) if asked.starts_with(&dir) => failed = Some(Err(failed_by(&e))),
+            _ => {}
+        }
+    }
+    failed
 }
 
 /// The file `file` opened to read, and what it is, when it is a plain file. One may be put in its place after it was
 /// known to be one: O_NONBLOCK keeps the open of a FIFO from waiting for a writer, and what was opened is known again.
 /// On a plain file the flag changes nothing (Linux and macOS alike).
-async fn open_plain(file: &str) -> Result<(tokio::fs::File, std::fs::Metadata), MediaFailed> {
+async fn open_plain(file: &Path) -> Result<(tokio::fs::File, std::fs::Metadata), MediaFailed> {
     let fh = tokio::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -186,8 +193,9 @@ async fn open_plain(file: &str) -> Result<(tokio::fs::File, std::fs::Metadata), 
 
 /// `length` bytes (at most MAX_MEDIA_PART; 0 for only what the file is) from `offset` of the file `file`, an absolute
 /// path. Fewer at the end of the file; none from beyond it.
-pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
-    if !file.starts_with('/') {
+pub async fn read_media_part(file: impl AsRef<Path>, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
+    let file = file.as_ref();
+    if !file.is_absolute() {
         return Err(failed("パスの指定が正しくありません。"));
     }
     const SAFE: i64 = (1 << 53) - 1;
@@ -195,7 +203,6 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
     if !(0..=SAFE).contains(&offset) || !(0..=MAX_MEDIA_PART).contains(&length) {
         return Err(failed("読む範囲の指定が正しくありません。"));
     }
-    let mime = media_type(file).map_or(OTHER_MIME, |(_, mime)| mime);
     // A FIFO or a device would block, or never end: it is not opened. The open of a FIFO waits for a writer, so this is
     // known before it (from what a symbolic link points to, as the open follows it).
     let st = tokio::fs::metadata(file).await.map_err(|e| failed_by(&e))?;
@@ -220,7 +227,7 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
         }
     }
     Ok(MediaPart {
-        mime: mime.into(),
+        mime: mime_of(&file.to_string_lossy()).into(),
         size: Int(size),
         mtime: Int(mtime_ms(&st)),
         offset: Int(offset),
@@ -338,7 +345,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(e.error, "ふつうのファイルではありません。", "{name}");
             // As when one is put in the place of a plain file after it was known to be one: still not waited for.
-            let e = tokio::time::timeout(std::time::Duration::from_secs(5), open_plain(fifo))
+            let e = tokio::time::timeout(std::time::Duration::from_secs(5), open_plain(Path::new(fifo)))
                 .await
                 .expect("not waiting for a writer")
                 .unwrap_err();
