@@ -1043,6 +1043,29 @@ async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_fro
     assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some("上限です"));
 }
 
+// 4rtofl/Gasho.Daemon#511
+#[tokio::test]
+async fn a_turn_that_codex_ends_at_a_usage_limit_is_known_from_other_failures_until_the_next_one() {
+    let t = Setup::new();
+    t.launch().await;
+    let ended = async |n: usize, info: Value| {
+        let error = json!({ "message": "x", "codexErrorInfo": info });
+        t.server.notify(
+            "turn/completed",
+            json!({ "turn": { "id": format!("turn-{n}"), "status": "failed", "error": error } }),
+        );
+        until("the failure", 5000, || t.named("StopFailure").len() == n).await;
+        t.sessions.stopped_at_limit(THREAD)
+    };
+    assert!(!ended(1, json!("rateLimitExceeded")).await);
+    assert!(ended(2, json!("usageLimitExceeded")).await);
+    t.server.notify(
+        "turn/started",
+        json!({ "turn": { "id": "turn-3", "status": "inProgress" } }),
+    );
+    until("the next turn", 5000, || !t.sessions.stopped_at_limit(THREAD)).await;
+}
+
 #[tokio::test]
 async fn an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop() {
     let t = Setup::new();

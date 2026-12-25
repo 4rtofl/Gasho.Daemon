@@ -87,6 +87,25 @@ fn what_another_version_knows_and_this_one_does_not_leaves_the_rest_of_the_setti
     assert_eq!(guide.profile(AgentKind::Claude, None, "opus").unwrap().tags, ["設計"]);
 }
 
+// 4rtofl/Gasho.Daemon#511
+#[test]
+fn the_shares_of_the_limits_are_those_the_person_set_and_else_gashos() {
+    let of = |settings: serde_json::Value| {
+        let l = Guide::new(serde_json::from_value(settings).unwrap()).limits;
+        (l.worker.0, l.commander.0)
+    };
+    for (settings, limits) in [
+        (json!({}), (90, 95)),
+        (json!({ "limits": {} }), (90, 95)),
+        (json!({ "limits": { "worker": 70, "added": 1 } }), (70, 95)),
+        (json!({ "limits": { "worker": 1, "commander": 100 } }), (1, 100)),
+        // Not a share a limit can be spared from.
+        (json!({ "limits": { "worker": 0, "commander": 101 } }), (90, 95)),
+    ] {
+        assert_eq!(of(settings.clone()), limits, "{settings}");
+    }
+}
+
 #[test]
 fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     let tools = list();
@@ -132,6 +151,25 @@ fn a_session_is_told_when_the_effort_level_is_its_own_to_choose() {
         let said = said.as_str().unwrap();
         assert!(said.contains("recommended") && said.contains("固定"), "{said}");
         assert!(said.contains("hard"), "{said}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#511
+#[test]
+fn a_session_is_told_what_a_usage_limit_does_to_the_work_it_gives() {
+    let tools = list();
+    for (tool, said) in [
+        (0, &["limit"][..]),
+        (1, &["rerouted", "limit", "リセット"]),
+        (2, &["rerouted"]),
+    ] {
+        let description = tools[tool]["description"].as_str().unwrap();
+        for word in said {
+            assert!(
+                description.contains("利用枠") && description.contains(word),
+                "{description}"
+            );
+        }
     }
 }
 

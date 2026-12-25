@@ -589,6 +589,21 @@ async fn without_the_orchestration_tools_the_person_is_asked_about_a_call_of_gas
     s.idle(&id).await;
 }
 
+// 4rtofl/Gasho.Daemon#511
+#[tokio::test]
+async fn a_turn_that_codex_acp_ends_at_a_usage_limit_is_known_from_other_failures_until_the_next_one() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let failures = || s.events().iter().filter(|(e, _)| e == "StopFailure").count();
+    for (n, text, spent) in [(1, "混雑", false), (2, "上限", true)] {
+        s.send(&id, text).await;
+        until(|| failures() == n).await;
+        assert_eq!(s.sessions.stopped_at_limit(&id).is_some(), spent, "{text}");
+    }
+    s.answered(&id, "続けて").await;
+    assert_eq!(s.sessions.stopped_at_limit(&id), None);
+}
+
 #[tokio::test]
 async fn deny_goes_on_without_running_the_command_also_when_codex_acp_offers_cancel_first() {
     let s = Setup::new();

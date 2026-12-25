@@ -4244,6 +4244,8 @@ fn a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own() {
         let args = args.unwrap_or_else(|| panic!("{r}"));
         let at = args.iter().position(|a| a == "--effort").unwrap_or_else(|| panic!("{args:?}"));
         assert_eq!(args[at + 1], "medium");
+        // 4rtofl/Gasho.Daemon#511: stopped at a usage limit, it does not go on by itself beside the one that took over.
+        assert_eq!(settings_of(&args)["autoContinueAtUsageLimit"], false);
     });
 }
 

@@ -1503,6 +1503,293 @@ async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_wo
     }
 }
 
+// ---- the usage limits (4rtofl/Gasho.Daemon#511) ----
+
+/// How agy 1.6.4 ends a turn at a usage limit.
+const QUOTA: &str =
+    "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h20m47s.\n";
+const CARBON: &str = "gemini-4-carbon";
+const NEON: &str = "gemini-4-neon";
+
+/// The limits of agy's models as usage.get has read them just now: of each, by its name, the share used of its five
+/// hours, and in how many hours they are reset.
+fn agy_used(d: &Arc<Daemon>, models: &[(&str, f64, i64)]) {
+    let now = crate::util::now_ms();
+    let groups: Vec<Value> = models
+        .iter()
+        .map(|(name, percent, hours)| {
+            json!({ "name": name, "models": [name], "fiveHour": { "percent": percent, "resetsAt": now + hours * 3_600_000 } })
+        })
+        .collect();
+    let usage = serde_json::from_value(json!({ "at": now, "groups": groups })).unwrap();
+    let limits = super::super::reads::Limits::Antigravity(usage);
+    d.limits_read(crate::accounts::Agent::Antigravity, crate::accounts::HOME, &limits);
+}
+
+#[tokio::test]
+async fn a_subtask_is_given_past_a_model_nearly_used_up_from_the_share_the_person_set() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let role = json!({ "prompt": "調べる", "isolation": "read", "role": "実装" });
+    let given = async |task: &Value| delegated(&d, &key, json!([task])).await.remove(0);
+    // Its limits cannot be read here: it is used.
+    assert_eq!(given(&role).await["model"], CARBON);
+
+    let used = |percent: f64| agy_used(&d, &[("Gemini 4 Carbon", percent, 2), ("Gemini 4 Neon", 10.0, 2)]);
+    used(89.0);
+    assert_eq!(given(&role).await["model"], CARBON);
+    used(90.0);
+    let t = given(&role).await;
+    assert_eq!((&t["status"], &t["model"]), (&json!("started"), &json!(NEON)), "{t}");
+    assert_eq!(
+        t["rerouted"][0]["from"],
+        json!({ "agent": "antigravity", "model": CARBON })
+    );
+    let reason = t["rerouted"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Gemini 4 Carbon の 5 時間の利用枠を 90% まで使っています"),
+        "{reason}"
+    );
+    // The screen is told it with the session.
+    let info = d.plugin_sessions().into_iter().find(|s| t["session"] == s.session_id);
+    let rerouted = serde_json::to_value(info.unwrap().rerouted).unwrap();
+    assert_eq!(rerouted[0]["from"]["model"], CARBON);
+    assert_eq!(
+        (&rerouted[0]["limit"]["kind"], &rerouted[0]["limit"]["percent"]),
+        (&json!("near"), &json!(90.0))
+    );
+
+    // One that names its model is not given to another: it is told that it is near.
+    let named = json!({ "prompt": "調べる", "isolation": "read", "agent": "antigravity", "model": CARBON });
+    let t = given(&named).await;
+    assert_eq!((&t["model"], t.get("rerouted")), (&json!(CARBON), None), "{t}");
+    assert!(t["limit"].as_str().unwrap().contains("90%"), "{t}");
+
+    // The share is the person's to set, for the next call.
+    let settings = json!({ "type": "orchestration.settings", "settings": { "limits": { "worker": 91 } } });
+    d.on_hub_message(serde_json::from_value(settings).unwrap());
+    let t = given(&role).await;
+    assert_eq!((&t["model"], t.get("rerouted")), (&json!(CARBON), None), "{t}");
+
+    // None is left: nothing starts, and the one reset first is told.
+    let before = f.agy.received("session/new").len();
+    agy_used(&d, &[("Gemini 4 Carbon", 95.0, 3), ("Gemini 4 Neon", 99.0, 1)]);
+    let t = given(&role).await;
+    let e = t["error"].as_str().unwrap();
+    assert!(
+        t["status"] == "failed" && e.contains(&format!("いちばん早くリセットされるのは Antigravity の {NEON}")),
+        "{e}"
+    );
+    assert_eq!(f.agy.received("session/new").len(), before);
+}
+
+#[tokio::test]
+async fn the_limits_are_read_when_work_is_given_and_a_model_nearly_used_up_is_passed_over() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    // agy itself, as far as it tells its usage.
+    let (agy, asked) = (f.tmp.path().join("agy"), f.tmp.path().join("asked"));
+    let usage = json!({ "command": { "name": "usage", "data": { "groups": [
+        { "name": "Gemini Models", "description": "Models within this group: Gemini 4 Carbon", "buckets": [
+            { "window": "weekly", "remaining_fraction": 0.0625, "reset_time": "2099-01-01T00:00:00Z" },
+            { "window": "5h", "remaining_fraction": 1 },
+        ] },
+    ] } } });
+    let program = format!("#!/bin/sh\necho \"$*\" >> '{}'\necho '{usage}'\n", asked.display());
+    crate::util::write_program(&agy, &program);
+    f.bin = agy.to_string_lossy().into_owned();
+    TEST_AGY.lock().unwrap().push((f.bin.clone(), f.agy.clone()));
+
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "実装" }]);
+    for _ in 0..2 {
+        let t = delegated(&d, &key, task.clone()).await.remove(0);
+        assert_eq!(t["model"], NEON, "{t}");
+        let reason = t["rerouted"][0]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("Gemini Models の週の利用枠を 93% まで使っています"),
+            "{reason}"
+        );
+    }
+    let asked = std::fs::read_to_string(asked).unwrap();
+    assert_eq!(asked.lines().filter(|l| *l == "usage --json").count(), 1, "{asked}");
+}
+
+#[tokio::test]
+async fn a_subtask_that_stops_at_a_usage_limit_goes_on_in_its_worktree_on_the_next_model_of_its_role() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    f.agy.world.lock().unwrap().spent.insert(CARBON, QUOTA);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    let task = json!({ "prompt": "区切り：直す", "isolation": "worktree", "name": "fix", "role": "実装" });
+    let first = delegated(&d, &key, json!([task])).await.remove(0);
+    assert_eq!(first["model"], CARBON);
+    // What it did until then: a file that is not committed.
+    let folder = first["folder"].as_str().unwrap();
+    std::fs::write(Path::new(folder).join("half.txt"), "半分\n").unwrap();
+    f.agy.release();
+
+    until(|| started_by(&d, &parent).len() == 2).await;
+    let next = started_by(&d, &parent)
+        .into_iter()
+        .find(|s| first["session"] != s.session_id)
+        .unwrap()
+        .session_id;
+    until(|| !f.agy.conversation(&next).unwrap().said.is_empty()).await;
+    let c = f.agy.conversation(&next).unwrap();
+    assert_eq!((c.cwd.as_str(), c.model.as_str()), (folder, NEON));
+    let (_, said) = c.said[0].clone();
+    assert!(
+        said.contains("途中まで進め") && said.contains("コミットしていない変更") && said.ends_with("区切り：直す"),
+        "{said}"
+    );
+    assert_eq!(worktrees(&f).len(), 2);
+    f.agy.release();
+
+    // The new one is told alone, also by the id of the one that stopped, which stays.
+    let of = async |d: &Arc<Daemon>, arguments: Value| {
+        let r = collected(d, &key, arguments).await.unwrap();
+        let mut all = r["subtasks"].as_array().unwrap().clone();
+        assert_eq!(all.len(), 1, "{r}");
+        all.remove(0)
+    };
+    let done = of(&d, json!({})).await;
+    assert_eq!(
+        (&done["session"], &done["status"]),
+        (&json!(next), &json!("done")),
+        "{done}"
+    );
+    assert!(done["reply"].as_str().unwrap().contains("書きおわり。"), "{done}");
+    assert_eq!(done["changes"]["branch"], first["branch"]);
+    assert_eq!(done["changes"]["uncommitted"], json!(["?? half.txt"]));
+    assert_eq!(done["rerouted"][0]["from"]["model"], CARBON);
+    let reason = done["rerouted"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("上限に達しています（リセット："), "{reason}");
+    assert_eq!(of(&d, json!({ "sessions": [first["session"]] })).await, done);
+    assert_eq!(started_by(&d, &parent).len(), 2);
+
+    // Until it is reset, the next work of the role goes past it.
+    let t = delegated(
+        &d,
+        &key,
+        json!([{ "prompt": "調べる", "isolation": "read", "role": "実装" }]),
+    )
+    .await;
+    assert_eq!(
+        (&t[0]["model"], &t[0]["rerouted"][0]["from"]["model"]),
+        (&json!(NEON), &json!(CARBON))
+    );
+
+    // gasho-daemon starts again: it still knows which went on with it, and gives it to no other.
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.antigravity.load().await;
+    let again = of(&d, json!({ "sessions": [first["session"]] })).await;
+    assert_eq!(
+        (&again["session"], &again["rerouted"]),
+        (&json!(next), &done["rerouted"])
+    );
+}
+
+#[tokio::test]
+async fn a_subtask_is_tried_once_on_each_model_and_then_told_as_stopped_with_when_one_is_reset() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    for model in [CARBON, NEON] {
+        f.agy.world.lock().unwrap().spent.insert(model, QUOTA);
+    }
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    let task = json!({ "prompt": "調べる", "isolation": "read", "role": "実装" });
+    delegated(&d, &key, json!([task])).await;
+    let r = collected(&d, &key, json!({})).await.unwrap();
+    let all = r["subtasks"].as_array().unwrap();
+    assert_eq!((all.len(), &all[0]["status"]), (1, &json!("failed")), "{r}");
+    let e = all[0]["error"].as_str().unwrap();
+    assert!(
+        e.contains("上限に達しています") && e.contains("いちばん早くリセットされるのは"),
+        "{e}"
+    );
+    assert_eq!(all[0]["rerouted"].as_array().unwrap().len(), 1, "{r}");
+    // Asked again, it starts nothing more.
+    collected(&d, &key, json!({})).await.unwrap();
+    assert_eq!(started_by(&d, &parent).len(), 2);
+}
+
+#[tokio::test]
+async fn a_subtask_on_the_model_it_names_and_one_that_ends_for_another_reason_stay_where_they_are() {
+    const BUSY: &str = "Resource has been exhausted (e.g. check quota).";
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    f.agy
+        .world
+        .lock()
+        .unwrap()
+        .spent
+        .extend([(CARBON, BUSY), (NEON, QUOTA)]);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    let tasks = json!([
+        { "prompt": "調べる", "isolation": "read", "name": "混雑", "role": "実装" },
+        { "prompt": "調べる", "isolation": "read", "name": "指定", "agent": "antigravity", "model": NEON },
+    ]);
+    delegated(&d, &key, tasks.clone()).await;
+    let r = collected(&d, &key, json!({})).await.unwrap();
+    let of = |name: &str| {
+        let all = r["subtasks"].as_array().unwrap();
+        all.iter().find(|s| s["name"] == name).unwrap().clone()
+    };
+    // As without the limits: what it said last.
+    assert_eq!(
+        (&of("混雑")["status"], &of("混雑")["reply"]),
+        (&json!("done"), &json!(BUSY)),
+        "{r}"
+    );
+    let named = of("指定");
+    assert_eq!(named["status"], "failed", "{r}");
+    let e = named["error"].as_str().unwrap();
+    assert!(
+        e.contains("上限に達しています（リセット：") && e.contains("ほかのモデルには替えていません"),
+        "{e}"
+    );
+    assert_eq!(started_by(&d, &parent).len(), 2);
+    // Named again, it is not started before its limit is reset.
+    let t = delegated(&d, &key, json!([tasks[1]])).await;
+    assert!(
+        t[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("上限に達しています（リセット："),
+        "{}",
+        t[0]
+    );
+    assert_eq!(started_by(&d, &parent).len(), 2);
+}
+
+#[tokio::test]
+async fn a_session_that_the_person_started_stops_at_a_usage_limit_as_it_did() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    f.agy.world.lock().unwrap().spent.insert(NEON, QUOTA);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    // Its own model is nearly used up already.
+    agy_used(&d, &[("Gemini 4 Neon", 99.0, 1)]);
+    let r = launch(&d, &mut sent, &f, None).await;
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    assert_eq!(f.agy.conversation(&id).unwrap().model, NEON);
+    let last = said_to_mock(&d, &mut sent, &id, "調べて").await;
+    assert_eq!(last.trim(), QUOTA.trim());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let all = d.plugin_sessions();
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].session_id.as_str(), &all[0].rerouted), (id.as_str(), &None));
+    assert!(!f.tmp.path().join("subtasks.json").exists());
+}
+
 #[tokio::test]
 async fn a_subtask_that_asks_the_person_is_told_at_once_with_what_it_asks_and_ends_once_answered() {
     for (prompt, reason, reply) in [
@@ -1696,11 +1983,40 @@ async fn the_mock_says_that_a_subtask_waits_for_the_person_and_it_goes_on_once_a
     .expect("it goes on");
 }
 
+// 4rtofl/Gasho.Daemon#511
+#[tokio::test]
+async fn the_mock_gives_work_that_stops_at_a_usage_limit_and_says_when_no_other_model_can_take_it() {
+    let mut f = Fixture::new();
+    let (d, mut sent, parent) = mocked(&mut f, true).await;
+    let candidates = json!([{ "agent": "antigravity", "model": "gemini-4-mock" }]);
+    let settings = json!({ "roles": [{ "name": "実装", "candidates": candidates }] });
+    let m = json!({ "type": "orchestration.settings", "settings": settings });
+    d.on_hub_message(serde_json::from_value(m).unwrap());
+    let last = said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-limit").await;
+    assert!(
+        last.contains("- 上限で止まる作業（antigravity・gemini-4-mock）：失敗（"),
+        "{last}"
+    );
+    assert!(
+        last.contains("上限に達しています（リセット：") && last.contains("いちばん早くリセットされるのは"),
+        "{last}"
+    );
+    assert_eq!(started_by(&d, &parent).len(), 1);
+    // Until it is reset, a session on it is given nothing more.
+    said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-limit").await;
+    assert_eq!(started_by(&d, &parent).len(), 1);
+}
+
 #[tokio::test]
 async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
     let mut f = Fixture::new();
     let (d, mut sent, id) = mocked(&mut f, false).await;
-    for scenario in ["orchestrate-read", "orchestrate-worktree", "orchestrate-ask"] {
+    for scenario in [
+        "orchestrate-read",
+        "orchestrate-worktree",
+        "orchestrate-ask",
+        "orchestrate-limit",
+    ] {
         let last = said_to_mock(&d, &mut sent, &id, &format!("/mock:{scenario}")).await;
         assert!(
             last.ends_with(crate::mock_agents::orchestration::NO_TOOLS_TEXT),
