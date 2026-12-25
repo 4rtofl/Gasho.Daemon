@@ -231,11 +231,12 @@ fn decode(bytes: &[u8], encoding: Option<&'static Encoding>) -> Option<Decoded> 
         None => detect(bytes)?,
     };
     let (text, broken) = encoding.decode_without_bom_handling(bytes);
-    let is_text = match (sure, broken) {
-        // All of it is in the encoding: a text as one in UTF-8 is, whatever other control characters it holds.
-        (true, false) => !has_nul(text.as_bytes()),
-        (false, true) => false,
-        _ => has_only_text(text.as_bytes()),
+    let is_text = if has_only_text(text.as_bytes()) {
+        sure || !broken
+    } else {
+        // A text may hold other control characters, as one in UTF-8 may: it is in the encoding, but for a few places.
+        let not_in_it = text.chars().filter(|&c| c == char::REPLACEMENT_CHARACTER).count();
+        sure && !has_nul(text.as_bytes()) && not_in_it * 100 <= text.chars().count()
     };
     is_text.then(|| Decoded {
         text: text.into_owned(),
@@ -252,13 +253,24 @@ fn detect(bytes: &[u8]) -> Option<(&'static Encoding, bool)> {
         return Some((encoding, true));
     }
     // The others have the control characters as the same bytes. The guess is slow: a binary file is told without it.
-    if !has_only_text(bytes) {
+    if !has_only_text(bytes) || is_broken_utf_8(bytes) {
         return None;
     }
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(bytes, true);
     let guess = detector.guess(Some(b"jp"), Utf8Detection::Deny);
     ENCODINGS.contains(&guess).then_some((guess, false))
+}
+
+/// Whether a text that is not UTF-8 is one broken in a few places, as a log cut within a character: some of these are
+/// right in Shift_JIS as well. Most Japanese characters are three bytes in UTF-8, which hardly come in other encodings.
+fn is_broken_utf_8(bytes: &[u8]) -> bool {
+    let (mut of_three, mut broken) = (0, 0);
+    for chunk in bytes.utf8_chunks() {
+        of_three += chunk.valid().chars().filter(|c| c.len_utf8() == 3).count();
+        broken += usize::from(!chunk.invalid().is_empty());
+    }
+    of_three > 2 * broken
 }
 
 /// Whether `text` holds none of the control characters that a binary file does and few texts have (but for the Ctrl+Z
