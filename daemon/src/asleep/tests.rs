@@ -1130,6 +1130,8 @@ fn a_subtask_goes_on_in_the_mode_its_giver_noted_last_when_the_screen_of_that_te
             }
             // A subagent has a mode of its own.
             hook_in(&s, "plan", Some("a1"));
+            // The list of sessions has only the subtask now: it leaves out the one that gave it, which runs on.
+            s.d.refresh_wait().await;
             s.term.t().footer_started = Some(AT_LIMIT.into());
             *s.term.listed_as.lock().unwrap() = NEXT.into();
             s.d.subtask_stopped(FORK);
