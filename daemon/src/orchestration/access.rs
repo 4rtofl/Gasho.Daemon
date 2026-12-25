@@ -175,12 +175,14 @@ impl Subtask {
 /// person has allowed the agent for good, in the settings in `home`, and what the folders from `folder` up to `top` (its
 /// repository's) have it allow or run. None for Claude Code, which `--restricted` keeps from both.
 pub fn already_allowed(agent: AgentKind, home: &Path, folder: &Path, top: &Path) -> Option<String> {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
     let in_folder = |names: &[&str]| {
         folder
             .ancestors()
             .take_while(|a| a.starts_with(top))
             .flat_map(|a| names.iter().map(|n| a.join(n)))
-            .find(|p| p.exists())
+            // In the person's home folder, the agent's own is no folder's: it is looked at above.
+            .find(|p| p.exists() && p.parent().and_then(real) != real(home))
             .map(|p| {
                 format!(
                     "このフォルダーに {} の設定があるため（{}）",

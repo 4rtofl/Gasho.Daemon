@@ -234,6 +234,11 @@ fn what_the_person_or_the_folder_has_allowed_the_agent_is_found() {
             std::fs::remove_file(at.join(file)).unwrap();
         }
     }
+    // The home folder has the agent's own settings, which are the person's.
+    let own = top.join(".codex");
+    write(&own.join("config.toml"), "");
+    assert_eq!(already_allowed(AgentKind::Codex, &own, &folder, &top), None);
+    assert!(found(AgentKind::Codex).is_some());
     // Claude Code reads neither when it is started for another agent's session.
     assert_eq!(found(AgentKind::Claude), None);
 }
