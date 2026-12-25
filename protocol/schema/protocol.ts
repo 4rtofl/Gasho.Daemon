@@ -3795,9 +3795,11 @@ export type HubToClient =
   | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
   /**
    * The view `instance` (the screen's id) of a plugin's part on `machine` to be drawn again: to the screen showing it.
-   * Without `machine`: a view of the plugin's hub part.
+   * Without `machine`: a view of the plugin's hub part. `anew`: the part that draws does not have the view
+   * (gasho-daemon connected again, the part started again, or another version took its place): once the tree drawn anew
+   * is there, the screen tells the part again the values it shows. Only the Gasho server says it.
    */
-  | { type: "plugin.view.invalidate"; plugin: string; machine?: string; instance: string }
+  | { type: "plugin.view.invalidate"; plugin: string; machine?: string; instance: string; anew?: true }
   /** What a plugin asked of the screen after its handler had answered: to the screen showing the view `instance` (its id). */
   | { type: "plugin.view.screen"; plugin: string; machine?: string; instance: string; actions: PluginScreenAction[] }
   /**
