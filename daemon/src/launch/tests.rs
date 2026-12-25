@@ -2733,7 +2733,10 @@ fn asked_about_resuming_a_session_that_sat_idle_gasho_chooses_resume_with_enter_
         assert!(!c.s().conversation.iter().any(|l| l.contains("新しい会話")));
         assert_eq!(c.submitted(), ["続けて"]);
         assert_eq!(d.managed().pending(SID), 0);
-        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。")
+        );
     });
 }
 
@@ -2775,7 +2778,10 @@ fn a_question_about_resuming_that_gasho_cannot_answer_gets_no_key_and_the_input_
         assert!(c.s().question_keys.is_empty());
         assert!(c.submitted().is_empty());
         assert_eq!(r.queued, Some(true));
-        assert!(r.warning.unwrap().contains("gasho-daemon attach z"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。")
+        );
         // Answered in the terminal: the input follows.
         c.s().question_key("Enter");
         d.l().settle_until.lock().unwrap().clear();
@@ -2813,7 +2819,9 @@ fn a_waiting_input_held_back_by_a_question_gasho_cannot_answer_shows_the_session
         };
         let shown = view();
         assert_eq!(shown.status, SessionStatus::Waiting);
-        assert!(shown.waiting_for.unwrap().contains("gasho-daemon attach z"));
+        let waiting_for = shown.waiting_for.unwrap();
+        assert!(waiting_for.contains("gasho-daemon attach z"));
+        assert!(!waiting_for.contains("端末"));
         assert!(c.submitted().is_empty());
         // Answered in the terminal: the next look sends the input at once (not after the wait between tries), and the
         // session is no longer shown waiting on the question.
@@ -2844,7 +2852,10 @@ fn asked_about_resuming_while_claude_codes_file_still_says_idle_gasho_answers_an
         let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
         assert_eq!(c.s().question_keys, ["Enter"]);
         assert_eq!(c.submitted(), ["続けて"]);
-        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。")
+        );
     });
 }
 
@@ -3014,7 +3025,11 @@ fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the
         );
         assert!(input("!", vec![]).await.error.unwrap().contains("実行するコマンド"));
         let long: &'static str = Box::leak("x".repeat(MAX_INPUT + 1).into_boxed_str());
-        assert!(input(long, vec![]).await.error.unwrap().contains("入力が長すぎます"));
+        assert_eq!(MAX_INPUT, 20_000);
+        assert_eq!(
+            input(long, vec![]).await.error.as_deref(),
+            Some("入力が長すぎます。20,000 文字までにしてください。")
+        );
         assert!(
             d.input("r", "other", "x", Switches::default(), Vec::new())
                 .await
