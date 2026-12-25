@@ -54,26 +54,26 @@ fn connected(mut child: std::process::Child) -> bool {
 }
 
 // 4rtofl/Gasho.Daemon#429, 13: the port of another process is told, by its name, and nothing connects to it
-#[test]
-fn a_port_a_process_listens_on_is_told_and_not_connected_to() {
+#[tokio::test]
+async fn a_port_a_process_listens_on_is_told_and_not_connected_to() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let ports = |not: &[i32]| -> Vec<BrowserPort> {
-        let mut p = listening(not).unwrap();
+    let ports = async |not: &[i32]| -> Vec<BrowserPort> {
+        let mut p = listening(not).await.unwrap();
         p.retain(|p| p.port.0 == i64::from(port));
         p
     };
     // gasho-daemon's own is left out; then a child has it alone.
-    assert_eq!(ports(&[]), []);
+    assert_eq!(ports(&[]).await, []);
     let child = holder(listener);
-    let told = ports(&[]);
-    let hidden = ports(&[child.id() as i32]);
+    let told = ports(&[]).await;
+    let hidden = ports(&[child.id() as i32]).await;
     assert!(!connected(child));
     assert_eq!(told.len(), 1);
     let name = told[0].process.as_deref().unwrap_or_default();
     assert!(name.starts_with("perl"), "{name}");
     assert_eq!(hidden, []);
-    for w in listening(&[]).unwrap().windows(2) {
+    for w in listening(&[]).await.unwrap().windows(2) {
         assert!(w[0].port.0 < w[1].port.0);
     }
     // The holder does tell of a connection.

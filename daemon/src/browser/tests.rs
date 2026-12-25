@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
+use crate::util::write_program;
 
 /// How long anything may take on a busy machine.
 const WAIT: Duration = Duration::from_secs(60);
@@ -729,11 +730,9 @@ fn is_shell(program: &Path) -> bool {
 
 /// An xdg-open in `shim` that writes down what it is to open.
 fn noting_xdg_open(shim: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let (file, log) = (shim.join("xdg-open"), shim.join("opened"));
     std::fs::create_dir_all(shim).unwrap();
-    std::fs::write(&file, format!("#!/bin/sh\necho \"$1\" >>'{}'\n", log.display())).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&file, &format!("#!/bin/sh\necho \"$1\" >>'{}'\n", log.display()));
     log
 }
 
@@ -825,7 +824,6 @@ async fn the_setting_keeps_chromium_from_opening_a_mail_program() {
 // 7, 13
 #[tokio::test]
 async fn a_chromium_that_is_missing_or_does_not_start_is_told_with_the_reason() {
-    use std::os::unix::fs::PermissionsExt;
     let mut rig = Rig::over(None, None);
     rig.open("v", "s", Some("http://localhost:9/".into())).await;
     let s = rig.state("v", "missing", |s| s.status == Status::Missing).await;
@@ -843,8 +841,7 @@ async fn a_chromium_that_is_missing_or_does_not_start_is_told_with_the_reason() 
     assert!(ports.len() <= 100);
 
     let broken = rig.dir.path().join("broken");
-    std::fs::write(&broken, "#!/bin/sh\necho 'it is broken' >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&broken, "#!/bin/sh\necho 'it is broken' >&2\nexit 1\n");
     *rig.find.lock().unwrap() = Some(broken);
     rig.ask("v", "close", json!({}));
     rig.open("v", "s", None).await;
@@ -902,11 +899,9 @@ while (1) {
 // 7
 #[tokio::test]
 async fn a_busy_chromium_is_told_to_go_once_it_answers_and_asked_again_for_the_history() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let busy = dir.path().join("busy");
-    std::fs::write(&busy, BUSY).unwrap();
-    std::fs::set_permissions(&busy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&busy, BUSY);
     let mut rig = Rig::over(Some(busy), None);
     rig.open("v", "s", Some("http://localhost/a".into())).await;
     // Told to go elsewhere before it could go at all.
@@ -952,6 +947,13 @@ async fn a_chromium_that_ends_is_told_and_opened_again_where_it_was() {
 // 8 (with chromium/tests.rs)
 #[tokio::test]
 async fn a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches",
+    ) {
+        return;
+    }
     let program = b"#!/bin/sh\necho 'it ran' >&2\nexit 1\n";
     let zip = chromium::tests::zip_of(&[("shell/chrome-headless-shell", 0o100_755, program)]);
     let (_server, good) = chromium::tests::served(&zip);
@@ -978,6 +980,13 @@ async fn a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matche
 // 18
 #[tokio::test]
 async fn nothing_is_downloaded_where_it_could_not_have_its_sandbox() {
+    // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
+    if !crate::util::test_is_alone(
+        module_path!(),
+        "nothing_is_downloaded_where_it_could_not_have_its_sandbox",
+    ) {
+        return;
+    }
     let zip = chromium::tests::zip_of(&[(
         "shell/chrome-headless-shell",
         0o100_755,
@@ -1046,6 +1055,50 @@ async fn a_session_that_is_over_takes_its_chromium_and_its_data_with_it() {
     assert!(!folder.exists());
 }
 
+// 9: cut short, the folder would be nobody's, and the logins in it lost
+#[test]
+fn whose_a_folder_is_stays_told_when_the_new_id_cannot_be_written() {
+    const DIR: &str = "GASHO_TEST_BROWSER_REKEY_DIR";
+    let browsers = |dir: &Path| {
+        let source = Source {
+            find: Box::new(|_| None),
+            download: None,
+            barred: || false,
+        };
+        let nothing: SendFn = Arc::new(|_| {});
+        Browsers::with(
+            dir.to_path_buf(),
+            IndexMap::new(),
+            source,
+            nothing,
+            Arc::new(|| 0),
+            Arc::new(|| {}),
+        )
+    };
+    if let Some(dir) = std::env::var_os(DIR) {
+        browsers(Path::new(&dir)).rekey("before", "after");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = new_folder(dir.path(), "before").unwrap();
+    for cut_short in [false, true] {
+        let out = crate::util::test_again_with_little_room(
+            module_path!(),
+            "whose_a_folder_is_stays_told_when_the_new_id_cannot_be_written",
+            0,
+            cut_short,
+            (DIR, dir.path()),
+        );
+        assert_eq!(out.status.success(), !cut_short, "{out:?}");
+        assert_eq!(browsers(dir.path()).sessions(), ["before"], "cut short: {cut_short}");
+        if !cut_short {
+            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        }
+    }
+    browsers(dir.path()).rekey("before", "after");
+    assert_eq!(browsers(dir.path()).sessions(), ["after"]);
+}
+
 // 10
 #[tokio::test]
 async fn a_page_that_asks_in_a_window_of_its_own_goes_on() {
@@ -1088,7 +1141,7 @@ async fn a_chromium_listens_on_no_port() {
     let group = rig.group("s");
     // SAFETY: only asks.
     let its = |pid: i32| unsafe { libc::getpgid(pid) } == group;
-    let found = ports::found().unwrap();
+    let found = ports::found().await.unwrap();
     // This test's own server is seen: the list is of this machine.
     let port: u16 = s.url.rsplit(':').next().unwrap().parse().unwrap();
     assert!(found.iter().any(|(p, _)| *p == port));
