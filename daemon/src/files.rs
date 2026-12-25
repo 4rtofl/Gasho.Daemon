@@ -234,9 +234,10 @@ fn decode(bytes: &[u8], encoding: Option<&'static Encoding>) -> Option<Decoded> 
     let is_text = if has_only_text(text.as_bytes()) {
         sure || !broken
     } else {
-        // A text may hold other control characters, as one in UTF-8 may: it is in the encoding, but for a few places.
+        // A text may hold other control characters, as one in UTF-8 may: it is in the encoding, but for a few places,
+        // as its ends cut within a character.
         let not_in_it = text.chars().filter(|&c| c == char::REPLACEMENT_CHARACTER).count();
-        sure && !has_nul(text.as_bytes()) && not_in_it * 100 <= text.chars().count()
+        sure && !has_nul(text.as_bytes()) && not_in_it <= 2 + text.chars().count() / 100
     };
     is_text.then(|| Decoded {
         text: text.into_owned(),
@@ -263,14 +264,15 @@ fn detect(bytes: &[u8]) -> Option<(&'static Encoding, bool)> {
 }
 
 /// Whether a text that is not UTF-8 is one broken in a few places, as a log cut within a character: some of these are
-/// right in Shift_JIS as well. Most Japanese characters are three bytes in UTF-8, which hardly come in other encodings.
+/// right in Shift_JIS as well. `bytes` has more than 8 bytes of characters beyond ASCII for each of the places, which a
+/// text in another encoding hardly has but for a word or two.
 fn is_broken_utf_8(bytes: &[u8]) -> bool {
-    let (mut of_three, mut broken) = (0, 0);
+    let (mut beyond_ascii, mut broken) = (0, 0);
     for chunk in bytes.utf8_chunks() {
-        of_three += chunk.valid().chars().filter(|c| c.len_utf8() == 3).count();
+        beyond_ascii += chunk.valid().bytes().filter(|b| !b.is_ascii()).count();
         broken += usize::from(!chunk.invalid().is_empty());
     }
-    of_three > 2 * broken
+    beyond_ascii > 8 * broken
 }
 
 /// Whether `text` holds none of the control characters that a binary file does and few texts have (but for the Ctrl+Z
