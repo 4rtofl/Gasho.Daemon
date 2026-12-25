@@ -99,6 +99,11 @@ struct Host {
 
 /// gasho-plugin-host, started as gasho-hub starts it: its first message (hello) is read already.
 async fn start() -> Host {
+    start_logging(Stdio::inherit()).await
+}
+
+/// The same, with its log in `log`.
+async fn start_logging(log: Stdio) -> Host {
     let dir = tempfile::tempdir().unwrap();
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     let fd = theirs.as_raw_fd();
@@ -107,7 +112,7 @@ async fn start() -> Host {
         .arg(dir.path().join("cache"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
+        .stderr(log)
         .kill_on_drop(true);
     // SAFETY: only dup2 and fcntl between fork and exec.
     unsafe {
@@ -1524,6 +1529,40 @@ async fn a_long_error_of_a_part_that_does_not_start_is_cut_in_plugin_status() {
     let st = h.state("bad", "failed").await;
     assert_eq!(st["error"].as_str().unwrap(), "x".repeat(2000));
     assert_eq!(h.state_of("probe").unwrap()["state"], "running");
+}
+
+const TRAPPED: &str =
+    "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。";
+
+// 4rtofl/Gasho.Daemon#476, 11: a part that ends with an error of its own (a panic is a trap) says so in one line, in the
+// answers and in plugin.status; the log has where in the part it was. The words: wasm-host/tests/errors.rs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_panics_is_told_of_in_one_line() {
+    for bytes in [probe_2_1(), probe()].into_iter().flatten() {
+        let logs = tempfile::NamedTempFile::new().unwrap();
+        let mut h = start_logging(logs.reopen().unwrap().into()).await;
+        h.daemons().await;
+        h.start_plugin("probe", "1.0.0", &bytes, json!({})).await;
+        // In a view's handler: beside the button that was pressed.
+        h.state("probe", "running").await;
+        assert!(h.draw("i1", &page("ok", 2)).await["tree"].is_object());
+        let r = h.act("i1", "panic", json!({"tag": "none"})).await;
+        assert_eq!(r["error"], TRAPPED);
+        assert_eq!(h.state("probe", "failed").await["error"], TRAPPED);
+        // In a method.
+        h.state("probe", "running").await;
+        assert_eq!(h.call("probe", "panic", json!({})).await, Err(TRAPPED.into()));
+        assert_eq!(h.state("probe", "failed").await["error"], TRAPPED);
+        // In init.
+        h.start_plugin("bad", "1.0.0", &bytes, json!({"initPanic": true})).await;
+        assert_eq!(h.state("bad", "failed").await["error"], TRAPPED);
+
+        let log = std::fs::read_to_string(logs.path()).unwrap();
+        for said in ["probe: its hub part stopped", "bad: its hub part does not run"] {
+            let line = format!("plugin {said}: error while executing at wasm backtrace:\n");
+            assert!(log.contains(&line), "{line}: {log}");
+        }
+    }
 }
 
 // 4rtofl/Gasho.Daemon#464, 2

@@ -31,6 +31,7 @@ mod github_2;
 mod operations_2;
 mod parts_2;
 mod sessions_2;
+mod traps_2;
 
 /// The tests' component; none (and a note) where it was not built.
 pub(crate) fn probe() -> Option<Vec<u8>> {
