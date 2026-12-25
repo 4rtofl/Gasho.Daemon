@@ -374,6 +374,12 @@
     return text && !f.readOnly && !f.matches(":disabled");
   };
 
+  // Whether an element holds a frame whose document cannot be reached from here: the keys go there.
+  const shut = (el) => {
+    if (!el || !/^(iframe|frame|fencedframe|object|embed)$/.test(el.localName) || inside(el)) return false;
+    return el.localName === "fencedframe" || !!el.contentWindow;
+  };
+
   // Chooses in a <select> by the words of its options (or their values), without opening its list. Gives why not.
   const pick = (from, wanted) => {
     const el = from.closest?.("select");
@@ -419,7 +425,7 @@
     });
 
   globalThis.gasho = {
-    at, choose, describe, focused, pick, reaches, rects, reveal, secret, selection, settled, typing,
+    at, choose, describe, focused, pick, reaches, rects, reveal, secret, selection, settled, shut, typing,
   };
 
   // The page's title, once it has one and whenever it changes.

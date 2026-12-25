@@ -7,7 +7,11 @@
 //
 // The tab that the agent operates is `led`: each document that it is about to go to is held before anything is asked of
 // its server, whoever in the page sent it there, until it is known that the agent may see the site. A tab that the
-// person drives goes wherever they take it.
+// person drives goes wherever they take it. A window that what the agent did opens is held likewise, from its first
+// document on: some begin to load before gasho-daemon can say anything to them, so the whole browser holds documents
+// once an agent is there (hold_documents).
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gasho_protocol::{
@@ -19,12 +23,12 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::super::address;
-use super::super::input::Step;
+use super::super::input::{Step, Typing};
 use super::super::leave::{Allowed, Answered, Given, May};
 use super::super::read::Doc;
-use super::super::tab::{Paused, Tab};
+use super::super::tab::{self, Paused, Tab};
 use super::super::view::Size;
-use super::{Run, Status, TABS};
+use super::{PRESSED, Run, Status, TABS};
 
 /// How long the agent has the tab after its last tool, and how long a person's hold on it outlives their view.
 const LAPSE: Duration = Duration::from_secs(30);
@@ -100,6 +104,12 @@ pub enum Want {
 
 pub enum Deed {
     Input(Vec<BrowserInput>),
+    /// Types, one input after the other, for as long as the focus is where the agent may type (input::Typing). Told
+    /// how far it came: input::Typed.
+    Type {
+        doc: Doc,
+        inputs: Vec<BrowserInput>,
+    },
     /// Chooses in a <select> (page.js's pick).
     Pick {
         object: String,
@@ -161,6 +171,8 @@ struct Cursor {
 pub struct Agent {
     pub tab: String,
     held: Option<Hold>,
+    /// Whether what it has begun to type may go on: not once the person has the tab, or the agent is gone.
+    goes_on: Arc<AtomicBool>,
     /// A call is at work.
     busy: bool,
     /// When the last one ended.
@@ -168,6 +180,12 @@ pub struct Agent {
     cursor: Option<Cursor>,
     refused: Option<(String, Option<String>)>,
     popup: Option<String>,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        self.goes_on.store(false, Ordering::Relaxed);
+    }
 }
 
 /// What comes of the person's answer to a question.
@@ -211,6 +229,7 @@ impl Run {
     fn given_back(&mut self) {
         let Some(a) = &mut self.agent else { return };
         a.held = None;
+        a.goes_on = Arc::new(AtomicBool::new(true));
         a.last = Instant::now();
         a.cursor = None;
         let tab = a.tab.clone();
@@ -220,9 +239,10 @@ impl Run {
 
     /// The person drives a tab that is not the agent's now: it goes wherever they take it.
     pub(super) fn person_drives(&mut self, tab: &str) {
-        if self.agent.as_ref().is_none_or(|a| a.tab != tab)
-            && let Some(t) = self.tab_mut(tab)
-        {
+        let theirs = self.agent.as_ref().is_none_or(|a| a.tab != tab);
+        let Some(t) = self.tab_mut(tab) else { return };
+        t.agents = false;
+        if theirs {
             t.lead(false);
         }
     }
@@ -265,7 +285,10 @@ impl Run {
     pub(super) fn control(&mut self, view: String, to: HubToDaemonTo) {
         let Some(a) = &mut self.agent else { return };
         match to {
-            HubToDaemonTo::User => a.held = Some(Hold { view, alone: None }),
+            HubToDaemonTo::User => {
+                a.held = Some(Hold { view, alone: None });
+                std::mem::take(&mut a.goes_on).store(false, Ordering::Relaxed);
+            }
             HubToDaemonTo::Agent => self.given_back(),
             HubToDaemonTo::Unrecognized => {}
         }
@@ -354,6 +377,7 @@ impl Run {
     /// The agent goes to a tab: those who look on go with it, unless they look at another than it was in. When it
     /// begins, those stay whose tab the person is at work in: the state tells them which tab the agent has.
     fn agent_goes(&mut self, tab: &str) {
+        self.hold_documents();
         let before = self.agent.as_ref().map(|a| a.tab.clone());
         let follow = self.views.iter().filter(|(_, v)| match &before {
             None => v.tab.as_ref().is_none_or(|t| !self.in_use_by_person(t)),
@@ -366,6 +390,7 @@ impl Run {
                 self.agent = Some(Agent {
                     tab: tab.into(),
                     held: None,
+                    goes_on: Arc::new(AtomicBool::new(true)),
                     busy: true,
                     last: Instant::now(),
                     cursor: None,
@@ -582,11 +607,12 @@ impl Run {
         if !self.acts_in(tab) {
             return None;
         }
-        let t = self.tab_mut(tab)?;
-        if t.world() != Some(world) {
+        if self.tab(tab)?.world() != Some(world) {
             return None;
         }
-        let target = t.target.as_ref()?;
+        self.pressed = Some((tab.into(), Instant::now()));
+        let goes_on = self.agent.as_ref()?.goes_on.clone();
+        let target = self.tab(tab)?.target.as_ref()?;
         let (tx, rx) = oneshot::channel();
         match deed {
             Deed::Input(steps) => {
@@ -598,6 +624,21 @@ impl Run {
                 tokio::spawn(async move {
                     if done.await.is_ok() {
                         let _ = tx.send(Value::Null);
+                    }
+                });
+            }
+            Deed::Type { doc, inputs } => {
+                let (done, typed) = oneshot::channel();
+                let typing = Typing {
+                    doc,
+                    inputs,
+                    goes_on,
+                    done,
+                };
+                let _ = target.input.send(Step::Type(Box::new(typing)));
+                tokio::spawn(async move {
+                    if let Ok(t) = typed.await {
+                        let _ = tx.send(json!({ "sent": t.sent, "shut": t.shut }));
                     }
                 });
             }
@@ -616,9 +657,75 @@ impl Run {
 
     // --- Where a led tab goes ---
 
+    /// From now on this Chromium holds each document of any tab. Only so is one held of a window that Chromium begins
+    /// to load as it makes it: by the time that the window is told of, its request may be on its way.
+    pub(super) fn hold_documents(&mut self) {
+        if let Some(r) = self.running.as_mut().filter(|r| !r.holds) {
+            r.holds = true;
+            let documents = json!({ "patterns": [{ "urlPattern": "*", "resourceType": "Document" }] });
+            r.chromium.cdp.tell(None, "Fetch.enable", documents);
+        }
+    }
+
+    /// The whole browser holds a document: a tab's, one of a window whose tab is not known yet, or an iframe's. The
+    /// target of a page is always told of before.
+    pub(super) fn on_document(&mut self, p: &Value) {
+        let (Some(frame), Some(request)) = (p["frameId"].as_str(), p["requestId"].as_str()) else {
+            return;
+        };
+        let of = |t: &&Tab| t.target.as_ref().is_some_and(|t| t.id == frame);
+        if let Some(id) = self.tabs.iter().find(of).map(|t| t.id.clone()) {
+            return self.on_paused(&id, p, true);
+        }
+        if let Some(u) = self.unclaimed.get_mut(frame) {
+            u.paused = Some(p.clone());
+            return;
+        }
+        let Some(r) = &self.running else { return };
+        // Of a tab that was closed; or what an iframe shows, which is not asked about: read.rs keeps it from the agent.
+        let refused = r.others.contains(frame).then_some("Aborted");
+        tab::answer(&r.chromium.cdp, None, request, refused);
+    }
+
+    /// Whether what a page does now comes of what the agent did in it.
+    fn is_agents_doing(&self, tab: &str) -> bool {
+        let Some(t) = self.tab(tab) else { return false };
+        let just = |(p, at): &(String, Instant)| p == tab && at.elapsed() < PRESSED;
+        (t.led && self.agent.as_ref().is_some_and(|a| a.held.is_none()))
+            || (t.touched.is_none() && self.pressed.as_ref().is_some_and(just))
+    }
+
+    /// The page of a tab asks for a window beside it.
+    pub(super) fn asks_window(&mut self, id: &str) {
+        let agents = self.is_agents_doing(id);
+        if let Some(t) = self.tab_mut(id) {
+            // One of the person's right after does not hide the agent's.
+            let before = t.window.filter(|(at, a)| *a && at.elapsed() < PRESSED);
+            t.window = before.or(Some((Instant::now(), agents)));
+        }
+    }
+
+    /// Whose a window is that Chromium does not tell the opener of (one opened with the middle button, or with Ctrl or
+    /// Shift held): the tab that the agent opened it from. None: a person's page asked for it, or no agent is there.
+    /// While it is not known, it is the agent's, so that the person is asked.
+    pub(super) fn agents_window(&self) -> Option<&Tab> {
+        let asked = |t: &&Tab| t.window.filter(|(at, _)| at.elapsed() < PRESSED);
+        let from = |agents: bool| self.tabs.iter().find(|t| asked(t).is_some_and(|w| w.1 == agents));
+        if let Some(t) = from(true) {
+            return Some(t);
+        }
+        if from(false).is_some() {
+            return None;
+        }
+        let acting = self.agent.as_ref().filter(|a| a.held.is_none()).map(|a| &a.tab);
+        let just = self.pressed.as_ref().filter(|(_, at)| at.elapsed() < PRESSED);
+        let id = acting.or_else(|| just.map(|(tab, _)| tab))?;
+        self.tab(id).filter(|t| self.is_agents_doing(&t.id))
+    }
+
     /// Chromium holds a request until it is told what to do with it: anything that no page may open, and each document
-    /// of a tab that is led.
-    pub(super) fn on_paused(&mut self, id: &str, p: &Value) {
+    /// of a tab that is led. `whole`: it holds it for the whole browser, not for the tab.
+    pub(super) fn on_paused(&mut self, id: &str, p: &Value, whole: bool) {
         let Some(request) = p["requestId"].as_str().map(str::to_string) else {
             return;
         };
@@ -627,20 +734,24 @@ impl Run {
             return;
         };
         if address::is_blocked(&url) {
-            let refused = json!({ "requestId": request, "errorReason": "BlockedByClient" });
-            return t.tell("Fetch.failRequest", refused);
+            return t.answer(whole, &request, Some("BlockedByClient"));
         }
         // What an iframe shows is not asked about: read.rs keeps it from the agent.
         let main = t.target.as_ref().is_some_and(|t| p["frameId"] == t.id.as_str());
         if !main {
-            return t.tell("Fetch.continueRequest", json!({ "requestId": request }));
+            return t.answer(whole, &request, None);
         }
         // It takes the place of the one before.
         let before = t.paused.take();
-        let governed = t.led && self.agent.as_ref().is_some_and(|a| a.held.is_none());
+        let acting = self.agent.as_ref().is_some_and(|a| a.held.is_none());
+        // One that the agent opened is its own until it shows something, though its turn has just ended.
+        let just = self.pressed.as_ref().is_some_and(|(_, at)| at.elapsed() < PRESSED);
+        let opened = t.agents && t.at.is_empty() && (self.agent.is_some() || just);
         let site = address::site(&url);
         let may = match &site {
-            Some(site) if governed => self.leave.may(site, id, &t.once),
+            // The agent is gone: there is nobody to ask for.
+            Some(site) if opened && self.agent.is_none() && !self.leave.allowed(&t.once).has(site) => May::No(None),
+            Some(site) if opened || (t.led && acting) => self.leave.may(site, id, &t.once),
             _ => May::Yes,
         };
         let asked = match &may {
@@ -652,6 +763,7 @@ impl Run {
         }
         t.paused = Some(Paused {
             request,
+            whole,
             site: site.unwrap_or_default(),
             question: asked.clone().unwrap_or_default(),
         });
@@ -712,8 +824,10 @@ impl Run {
     /// A page of a tab opened another tab.
     pub(super) fn agent_opens(&mut self, opener: &str, tab: &str) {
         let led = self.tab(opener).is_some_and(|t| t.led);
+        let agents = self.is_agents_doing(opener);
         if let Some(t) = self.tab_mut(tab) {
             t.unasked = true;
+            t.agents = agents;
             if led {
                 t.lead(true);
             }

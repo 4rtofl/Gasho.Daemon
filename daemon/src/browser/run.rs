@@ -139,7 +139,16 @@ struct Running {
     /// The targets that are no tab: the page it was started with, which keeps it running without a tab, and those that
     /// were closed.
     others: HashSet<String>,
+    /// It holds every document (Run::hold_documents).
+    holds: bool,
     _hold: OwnedMutexGuard<()>,
+}
+
+/// A target whose tab is not known yet.
+struct Unclaimed {
+    session: String,
+    /// The document that it is held at (Fetch.requestPaused).
+    paused: Option<Value>,
 }
 
 enum Status {
@@ -170,8 +179,8 @@ pub struct Run {
     tabs: Vec<Tab>,
     tab_ids: u64,
     last_tab: Option<String>,
-    /// Targets that came before the answer to who asked for them, with their sessions.
-    unclaimed: HashMap<String, String>,
+    /// Targets that came before the answer to who asked for them.
+    unclaimed: HashMap<String, Unclaimed>,
     views: IndexMap<String, View>,
     frames: u64,
     lists: u64,
@@ -181,6 +190,8 @@ pub struct Run {
     agent: Option<Agent>,
     /// The tab that the agent was in last.
     last_led: Option<String>,
+    /// Where the agent last pressed something, and when: it outlives the agent.
+    pressed: Option<(String, Instant)>,
     leave: Leave,
 }
 
@@ -216,6 +227,7 @@ impl Run {
             unused_since: None,
             agent: None,
             last_led: None,
+            pressed: None,
             leave: Leave::default(),
         }
     }
@@ -426,6 +438,9 @@ impl Run {
                 self.running = Some(s.running);
                 self.events = Some(s.events);
                 self.status = Status::Ready;
+                if self.agent.is_some() {
+                    self.hold_documents();
+                }
                 self.tend_all();
             }
             // Said before the download, which would be of no use.
@@ -978,6 +993,7 @@ impl Run {
     /// A page opened a window: it becomes a tab beside the page's.
     fn on_window(&mut self, opener: Option<&str>, target: String, session: String) {
         let from = opener.and_then(|o| self.tabs.iter().find(|t| t.target.as_ref().is_some_and(|t| t.id == o)));
+        let from = from.or_else(|| self.agents_window());
         let from = from.map(|t| (t.id.clone(), t.size, t.touched.clone()));
         if self.tabs.len() >= TABS {
             self.close_target(target);
@@ -1021,7 +1037,7 @@ impl Run {
                         self.close_target(target);
                     }
                     Ok(target) => match self.unclaimed.remove(&target) {
-                        Some(session) => self.take_target(&tab, target, session),
+                        Some(u) => self.take_target(&tab, target, u.session),
                         None => {
                             if let Some(t) = self.tab_mut(&tab) {
                                 t.made = Some(target);
@@ -1038,8 +1054,11 @@ impl Run {
                 }
                 // Whatever no tab asked for, a page opened.
                 if !self.tabs.iter().any(|t| t.creating && t.made.is_none()) {
-                    for (target, session) in std::mem::take(&mut self.unclaimed) {
-                        self.on_window(None, target, session);
+                    for (target, u) in std::mem::take(&mut self.unclaimed) {
+                        self.on_window(None, target, u.session);
+                        if let Some(p) = u.paused {
+                            self.on_document(&p);
+                        }
                     }
                 }
                 self.changed();
@@ -1111,7 +1130,7 @@ impl Run {
                 }
                 let opener = p["targetInfo"]["openerId"].as_str();
                 if opener.is_none() && self.tabs.iter().any(|t| t.creating && t.made.is_none()) {
-                    self.unclaimed.insert(target, session);
+                    self.unclaimed.insert(target, Unclaimed { session, paused: None });
                 } else {
                     self.on_window(opener, target, session);
                 }
@@ -1123,6 +1142,7 @@ impl Run {
                     self.drop_tab(&id);
                 }
             }
+            "Fetch.requestPaused" if e.session.is_none() => self.on_document(p),
             method => {
                 let Some(session) = e.session.as_deref() else { return };
                 if method == "Page.javascriptDialogOpening" {
@@ -1207,7 +1227,14 @@ impl Run {
                 }
                 return;
             }
-            "Fetch.requestPaused" => return self.on_paused(id, p),
+            "Fetch.requestPaused" => return self.on_paused(id, p, false),
+            // Before the window's target, which does not always say whose it is.
+            "Page.frameRequestedNavigation" => {
+                if matches!(p["disposition"].as_str(), Some("newTab" | "newWindow")) {
+                    self.asks_window(id);
+                }
+                return;
+            }
             "Inspector.targetCrashed" => {
                 t.crashed = true;
                 t.loading = false;
@@ -1598,6 +1625,7 @@ async fn launch(ctx: &Arc<Ctx>, folder: &Path, hold: OwnedMutexGuard<()>) -> Res
     let running = Running {
         chromium,
         others: HashSet::new(),
+        holds: false,
         _hold: hold,
     };
     let cdp = running.chromium.cdp.clone();

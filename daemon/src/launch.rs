@@ -1005,6 +1005,7 @@ impl Daemon {
             || self.codex.has_browser(id)
             || self.antigravity.has_browser(id)
             || self.qwen.has_browser(id)
+            || self.codex_acp.has_browser(id)
     }
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen

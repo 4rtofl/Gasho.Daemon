@@ -56,6 +56,8 @@ pub struct List {
 pub struct Paused {
     /// Chromium's name for it.
     pub request: String,
+    /// It is held for the whole browser (Run::hold_documents), not for the tab: so it is answered there.
+    pub whole: bool,
     pub site: String,
     /// The question (leave.rs) that decides.
     pub question: String,
@@ -117,6 +119,8 @@ pub struct Tab {
     pub touched: Option<(String, Instant)>,
     /// When the person last did something in it: more than to move the mouse over it.
     pub used: Option<Instant>,
+    /// When its page last asked for a window beside it, and whether that was the agent's doing.
+    pub window: Option<(Instant, bool)>,
     /// A text field of it has the focus, and where its caret is.
     pub field: Option<Option<BrowserRect>>,
     pub list: Option<List>,
@@ -127,6 +131,8 @@ pub struct Tab {
     pub once: Vec<String>,
     /// No person asked for it: a page or an agent opened it.
     pub unasked: bool,
+    /// What the agent did in a page opened it.
+    pub agents: bool,
     /// What the page has asked for by itself and not got yet.
     flights: HashMap<String, Instant>,
 }
@@ -160,12 +166,14 @@ impl Tab {
             latest: None,
             touched: None,
             used: None,
+            window: None,
             field: None,
             list: None,
             led: false,
             paused: None,
             once: Vec::new(),
             unasked: false,
+            agents: false,
             flights: HashMap::new(),
             origins: HashMap::new(),
         }
@@ -199,13 +207,14 @@ impl Tab {
     /// Lets the document that is held come, or not.
     pub fn resume(&mut self, comes: bool) {
         let Some(p) = self.paused.take() else { return };
-        if comes {
-            self.tell("Fetch.continueRequest", json!({ "requestId": p.request }));
-        } else {
-            // The page that is there stays.
-            let refused = json!({ "requestId": p.request, "errorReason": "Aborted" });
-            self.tell("Fetch.failRequest", refused);
-        }
+        // The page that is there stays if it does not.
+        self.answer(p.whole, &p.request, (!comes).then_some("Aborted"));
+    }
+
+    /// Answers about a request that Chromium holds, for the `whole` browser or for the tab. `refused`: why it fails.
+    pub fn answer(&self, whole: bool, request: &str, refused: Option<&str>) {
+        let Some(t) = &self.target else { return };
+        answer(&t.cdp, (!whole).then_some(&*t.session), request, refused);
     }
 
     /// The sites it is at or about to be: the others that the person let the agent see once are over.
@@ -586,6 +595,17 @@ impl Tab {
         self.fail((Kind::Blocked, address::ONLY_WEB.into()));
         self.tell("Page.navigate", json!({ "url": "about:blank" }));
         true
+    }
+}
+
+/// Lets a request that Chromium holds go on, or fail. `session`: the tab's that it is held for; None: the browser's.
+pub fn answer(cdp: &Cdp, session: Option<&str>, request: &str, refused: Option<&str>) {
+    match refused {
+        None => cdp.tell(session, "Fetch.continueRequest", json!({ "requestId": request })),
+        Some(why) => {
+            let refused = json!({ "requestId": request, "errorReason": why });
+            cdp.tell(session, "Fetch.failRequest", refused);
+        }
     }
 }
 

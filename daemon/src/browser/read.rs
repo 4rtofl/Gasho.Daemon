@@ -30,6 +30,8 @@ const TRIES: usize = 4;
 const GROUP: &str = "gasho-agent";
 
 const MOVING: &str = "ページが移り変わっている途中で、読めませんでした。少し待ってから、もう一度呼びます。";
+/// How DOM.getFrameOwner says that a frame is not in the page.
+const ELSEWHERE: &[&str] = &["was not found", "does not belong to the target"];
 const SHUT: &str = "そこは、利用者が許していない別のサイトの枠（iframe）の中か、読めない枠の中なので、操作できません。中を使うには、そのサイトを browser_open で開きます。";
 
 /// The document of a tab, and what its agent may see of it.
@@ -154,10 +156,16 @@ impl Doc {
         for t in all["targetInfos"].as_array().into_iter().flatten() {
             let Some(id) = text(&t["targetId"]) else { continue };
             let ours = |p: &str| out.iter().any(|f| f.open && f.id == p);
-            if !t["parentFrameId"].as_str().is_some_and(ours) || out.iter().any(|f| f.id == id) {
+            let parent = t["parentFrameId"].as_str();
+            if parent.is_some_and(|p| !ours(p)) || out.iter().any(|f| f.id == id) {
                 continue;
             }
-            let owner = Some(self.owner(&id).await?);
+            let owner = match self.owner(&id).await {
+                // Without its parent, only the page can tell whether it is in it. While that is not known, there may be
+                // a frame that nobody covers: the page is not looked at.
+                Err(e) if parent.is_none() && ELSEWHERE.iter().any(|w| e.contains(w)) => continue,
+                owner => Some(owner?),
+            };
             out.push(Frame {
                 loader: String::new(),
                 site: t["url"].as_str().and_then(address::site),
@@ -454,14 +462,18 @@ impl Doc {
     /// Where the keys go: the world of the document that has the focus, and the place of the element in it, if one has.
     /// Err: in a frame that is not open.
     pub async fn focus(&self) -> Result<(i64, Option<(f64, f64)>), String> {
-        let frames = self.frames().await?;
+        self.focus_in(&self.frames().await?).await?.ok_or_else(|| SHUT.into())
+    }
+
+    /// The same among these frames. None: in a frame that is not open.
+    async fn focus_in(&self, frames: &[Frame]) -> Result<Option<(i64, Option<(f64, f64)>)>, String> {
         let mut frame = frames[0].id.clone();
         for _ in 0..frames.len() {
             let world = self.world(&frame).await?;
             let params = json!({ "expression": "gasho.focused()", "contextId": world });
             let r = self.call("Runtime.evaluate", params).await?;
             let Some(object) = text(&r["result"]["objectId"]) else {
-                return Ok((world, None));
+                return Ok(Some((world, None)));
             };
             let node = self.call("DOM.describeNode", json!({ "objectId": object })).await?;
             let boxes = self.boxes(json!({ "objectId": object })).await;
@@ -472,17 +484,49 @@ impl Doc {
             let holds = frames.iter().find(|f| f.owner.is_some() && f.owner == owner);
             match holds {
                 Some(f) if f.open => frame = f.id.clone(),
-                Some(_) => return Err(SHUT.into()),
-                None if node["frameId"].is_string() && node["nodeName"] != "HTML" => return Err(SHUT.into()),
+                Some(_) => return Ok(None),
+                None if node["frameId"].is_string() && node["nodeName"] != "HTML" => return Ok(None),
                 None => {
                     let at = boxes
                         .first()
                         .map(|e| (f64::midpoint(e.0, e.2).max(0.0), f64::midpoint(e.1, e.3).max(0.0)));
-                    return Ok((world, at));
+                    return Ok(Some((world, at)));
                 }
             }
         }
         Err(MOVING.into())
+    }
+
+    /// Keeps the page from giving the focus to its frames that are not open, those that came since the last time too,
+    /// and tells whether the keys go where the agent may type. The last thing asked is where the focus is.
+    pub async fn bar(&self, barred: &mut Barred) -> Result<bool, String> {
+        const BAR: &str = "function () { const bars = !this.inert; if (bars) this.inert = true; return bars; }";
+        let frames = self.frames().await?;
+        for f in frames.iter().filter(|f| !f.open && !barred.seen.contains(&f.id)) {
+            let Some(owner) = f.owner else { return Ok(false) };
+            // Not of GROUP, which is let go of with the call: these are, once the frames are as they were.
+            let params = json!({ "backendNodeId": owner });
+            let r = self.call("DOM.resolveNode", params).await?;
+            let object = text(&r["object"]["objectId"]).ok_or(MOVING)?;
+            if self.ask(&object, BAR, json!([])).await? == Value::Bool(true) {
+                barred.by_us.push(object);
+            }
+            barred.seen.insert(f.id.clone());
+        }
+        let Some((world, _)) = self.focus_in(&frames).await? else {
+            return Ok(false);
+        };
+        Ok(self.evaluate(world, "gasho.shut(gasho.focused())").await? == Value::Bool(false))
+    }
+
+    /// Leaves the frames as they were.
+    pub async fn unbar(&self, barred: Barred) {
+        for object in barred.by_us {
+            let _ = self
+                .ask(&object, "function () { this.inert = false; }", json!([]))
+                .await;
+            self.release(&object);
+        }
     }
 
     /// A place in the page's own document (not in a frame that is not open), for a scroll of the whole page.
@@ -498,6 +542,14 @@ impl Doc {
         }
         last
     }
+}
+
+/// The frames that are kept from having the focus (Doc::bar).
+#[derive(Default)]
+pub struct Barred {
+    seen: HashSet<String>,
+    /// The elements that hold them, but for those that the page itself keeps from it.
+    by_us: Vec<String>,
 }
 
 /// Whether what a press lands on is in an open frame, and holds none that is not.

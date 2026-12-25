@@ -52,6 +52,7 @@ const STALE: &str = "その番号は古くなりました（ページが移っ�
 const SLOW: &str = "時間がかかりすぎたので、やめました。browser_read で、いまのページを確かめます。";
 const OVER: &str = "ターンが終わったので、ブラウザーの操作をやめました。";
 const EMPTY_TAB: &str = "このタブには、まだページがありません。browser_open で開きます。";
+const TO_A_FRAME: &str = "ページが途中で、利用者が許していない別のサイトの枠（iframe）か、読めない枠にフォーカスを移したので、そこでやめました。";
 const RESTLESS_PAGE: &str =
     "ページが動き続けているので、操作できませんでした。browser_read で読み直してから、もう一度呼びます。";
 
@@ -419,6 +420,28 @@ impl Hands<'_> {
         }
     }
 
+    /// Types in the page (Deed::Type). Gives how many of the inputs are left: 0 once nothing is but to let go of a key.
+    async fn type_in(&self, doc: &Doc, inputs: Vec<BrowserInput>) -> Result<usize, Stop> {
+        let up = |i: &BrowserInput| matches!(i, BrowserInput::Key { action, .. } if *action == BrowserInputAction::Up);
+        let (all, needed) = (inputs.len(), inputs.iter().rposition(|i| !up(i)).map_or(0, |n| n + 1));
+        let deed = Deed::Type {
+            doc: doc.clone(),
+            inputs,
+        };
+        let Some(typed) = self.act(doc, deed).await? else {
+            return Ok(all);
+        };
+        // Without an answer, the page is as slow as it is: the rest goes on by itself.
+        let sent = typed["sent"].as_u64().map_or(all, |n| n as usize);
+        if sent >= needed {
+            return Ok(0);
+        }
+        if typed["shut"] == true {
+            return Err(Stop::new(TO_A_FRAME));
+        }
+        Ok(all - sent)
+    }
+
     // --- The tools ---
 
     async fn call(&mut self, call: Call) -> Result<Vec<Value>, Stop> {
@@ -647,7 +670,8 @@ impl Hands<'_> {
             }
             // Whoever had the tab meanwhile may have gone elsewhere in it: it is looked at once more.
             let still = doc.focus().await?.1 == at;
-            if still && self.act(&doc, Deed::Input(steps)).await?.is_some() {
+            // What was cut short is begun anew: the text goes last, and at once.
+            if still && self.type_in(&doc, steps).await? == 0 {
                 return Ok(());
             }
         }
@@ -656,8 +680,17 @@ impl Hands<'_> {
 
     /// Presses keys where the focus is; of a field `of`, only while it has it.
     async fn keys(&mut self, stroke: &Stroke, count: i64, of: Option<u64>) -> Result<(), Stop> {
+        let mut left: Vec<BrowserInput> = (0..count).flat_map(|_| stroke.inputs()).collect();
+        let (all, mut begun) = (left.len(), None);
         for _ in 0..TRIES {
             let doc = self.enter().await?;
+            // Keys that are left are for the page that had the others.
+            if begun.is_some_and(|world| world != doc.main) {
+                return Err(Stop::new(format!(
+                    "ページが移ったので、{count} 回のうち {} 回でやめました。",
+                    (all - left.len()).div_ceil(2)
+                )));
+            }
             if let Some(n) = of {
                 let node = self.node(n)?;
                 let (_, object, _) = doc.element(&node).await?;
@@ -671,9 +704,13 @@ impl Hands<'_> {
             if doc.focus().await?.1 != at {
                 continue;
             }
-            let all = (0..count).flat_map(|_| stroke.inputs()).collect();
-            if self.act(&doc, Deed::Input(all)).await?.is_some() {
+            let rest = self.type_in(&doc, left.clone()).await?;
+            if rest == 0 {
                 return Ok(());
+            }
+            if rest < left.len() {
+                begun = Some(doc.main);
+                left.drain(..left.len() - rest);
             }
         }
         Err(Stop::new(RESTLESS_PAGE))

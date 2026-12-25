@@ -504,10 +504,15 @@ impl.Bind(ref.invariant("browser_asks_before_an_agent_sees_a_site")) {
         impl.symbol("another_site_is_opened_only_once_the_person_allows_it", "daemon/src/browser/tests/agent.rs", "本物の Chromium で、許すまで中身を頼まないこと、ほかのサイトと localhost に似せた名前は聞くこと、断ると開かないことを確かめる。")
         impl.symbol("a_page_takes_the_agent_to_another_site_only_once_the_person_allows_it", "daemon/src/browser/tests/agent.rs", "リンク・転送・スクリプト・別窓で移るときも、許すまで中身を頼まないことを確かめる。")
         impl.symbol("a_frame_of_another_site_is_not_read_and_is_covered_and_not_pressed", "daemon/src/browser/tests/agent.rs", "許していない iframe の中身が、読んだ結果にも撮った画像にも出ず、中を押せないことを確かめる。")
+        impl.symbol("a_window_that_a_button_or_a_key_opens_beside_the_page_waits_for_the_person_too", "daemon/src/browser/tests/agent.rs", "中ボタンと、Ctrl・Shift 付きの Enter で開く窓でも、許すまで中身を頼まないことを確かめる。")
+        impl.symbol("what_is_typed_stays_in_the_page_though_it_gives_a_frame_of_another_site_the_focus", "daemon/src/browser/tests/agent.rs", "打つ途中でページが許していない iframe にフォーカスを移しても、文字もキーも入らないことを確かめる。")
+        impl.symbol("typing_ends_once_a_frame_of_another_site_has_the_focus", "daemon/src/browser/tests/agent.rs", "ページが守りを外してフォーカスを移したときも、残りを送らずに断ることを確かめる。")
+        impl.symbol("a_frame_whose_page_is_not_told_is_covered_unless_it_is_known_to_be_anothers", "daemon/src/browser/read/tests.rs", "どのページのものか分からない iframe を、隠す側に倒すことを確かめる。")
         impl.symbol("a_site_is_asked_about_once_and_localhost_never", "daemon/src/browser/leave/tests.rs", "許しをサイトごとに判定することを確かめる。")
     ]
     unverified = [
         impl.Gap {reason = "Service Worker が返すページと、先読みしたページに移るときも止まることを確かめる試験は無い。操作しているあいだは、どちらも使わせないようにし、読む・操作する前に文書のオリジンを確かめている。"}
+        impl.Gap {reason = "フォーカスを確かめてから入力が届くまでの数ミリ秒のあいだに、許していない iframe が自分でフォーカスを取るか、許したページが inert を外して移すと、その 1 手は iframe に入る。DevTools Protocol には、届け先を決めてキーを送る方法が無い。"}
     ]
 }
 

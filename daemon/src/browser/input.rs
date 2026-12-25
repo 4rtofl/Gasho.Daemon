@@ -7,6 +7,7 @@
 // page is slow, the moves of the mouse and the scrolls that wait in a row become one.
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gasho_protocol::{BrowserInput, BrowserInputAction as Action, BrowserModifier as Modifier, MouseButton};
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::cdp::Cdp;
+use super::read::{Barred, Doc};
 
 /// How long a page may take over one input before the next is sent after it all the same.
 const WAIT: Duration = Duration::from_secs(1);
@@ -26,6 +28,51 @@ pub enum Step {
     Release,
     /// Told once all that was before it has reached the page.
     Reached(oneshot::Sender<()>),
+    Type(Box<Typing>),
+}
+
+/// What an agent types. The keys go wherever the focus is, and a page may move it as each comes: into a frame that the
+/// agent may not see, too. So such frames are kept from having it meanwhile (Doc::bar), and before each input the focus
+/// is looked at anew. What is left is a frame that takes the focus by itself, or one that the page lets have it again,
+/// in the moment between that look and the input.
+pub struct Typing {
+    pub doc: Doc,
+    pub inputs: Vec<BrowserInput>,
+    pub goes_on: Arc<AtomicBool>,
+    pub done: oneshot::Sender<Typed>,
+}
+
+/// How far the typing came.
+pub struct Typed {
+    /// How many of the inputs were sent.
+    pub sent: usize,
+    /// It ended as such a frame had the focus.
+    pub shut: bool,
+}
+
+impl std::fmt::Debug for Typing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Typing")
+    }
+}
+
+impl Typing {
+    async fn go(self, cdp: &Cdp, session: &str, hand: &mut Hand) {
+        let (mut barred, mut typed) = (Barred::default(), Typed { sent: 0, shut: false });
+        for i in self.inputs {
+            let open = self.doc.bar(&mut barred).await;
+            if open != Ok(true) || !self.goes_on.load(Ordering::Relaxed) {
+                typed.shut = open == Ok(false);
+                break;
+            }
+            for (method, params) in hand.commands(i) {
+                let _ = cdp.call_within(WAIT, Some(session), method, params).await;
+            }
+            typed.sent += 1;
+        }
+        self.doc.unbar(barred).await;
+        let _ = self.done.send(typed);
+    }
 }
 
 /// The queue of the tab whose session is `session`. It ends when the sender is dropped.
@@ -50,6 +97,10 @@ pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<Step> {
                 Some(Step::Release) => hand.release(),
                 Some(Step::Reached(tell)) => {
                     let _ = tell.send(());
+                    continue;
+                }
+                Some(Step::Type(t)) => {
+                    t.go(&cdp, &session, &mut hand).await;
                     continue;
                 }
             };
