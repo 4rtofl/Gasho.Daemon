@@ -9,7 +9,7 @@ use gasho_wasm_host::core::Message;
 use serde_json::{Value, json};
 
 use super::super::Daemon;
-use super::super::trial::tests::make;
+use super::super::trial::tests::{make, make_with};
 use super::collect::{State, state_by, state_of};
 use super::delegate::{folder_name, message, pick};
 use super::{Offer, candidates, roster};
@@ -214,6 +214,37 @@ async fn the_models_of_claude_code_are_offered_while_it_is_logged_in_here() {
     // Not installed: nothing of it.
     d.state.lock().unwrap().claude = None;
     assert!(rostered(&d).await.is_empty());
+}
+
+// Right after gasho-daemon starts, the first look at Claude Code may still be under way.
+#[tokio::test]
+async fn the_models_of_claude_code_are_read_for_the_roster_when_they_are_not_known_yet() {
+    use crate::model_catalog::tests::{MODELS_2_1_353, catalog_2_1_353, reply};
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, answer) = (dir.path().join("claude"), dir.path().join("models.jsonl"));
+    std::fs::write(&answer, format!("{}\n", reply(MODELS_2_1_353))).unwrap();
+    crate::util::write_program(
+        &bin,
+        &format!(
+            "#!/bin/sh\ncase \"$1 $2\" in\n\"auth status\") echo '{{\"loggedIn\":true,\"email\":\"a@example.com\",\"subscriptionType\":\"max\"}}';;\n\"-p --input-format\") read -r line; cat '{}';;\nesac\n",
+            answer.display()
+        ),
+    );
+    let (d, _sent) = make_with(dir.path(), |c| c.claude_bin = bin.to_string_lossy().into_owned());
+    session(&d, true);
+    d.accounts.refresh(crate::accounts::Agent::Claude).await;
+    {
+        let mut s = d.state.lock().unwrap();
+        s.can_launch = true;
+        s.claude = claude(AgentStatus::Available, "max");
+    }
+    assert_eq!(d.accounts.catalog(HOME), None);
+    let own: Vec<(String, String)> = catalog_2_1_353()
+        .into_iter()
+        .filter(|m| m.value != "default")
+        .map(|m| ("claude".into(), m.value))
+        .collect();
+    assert_eq!(rostered(&d).await, own);
 }
 
 fn task(more: Value) -> Task {
