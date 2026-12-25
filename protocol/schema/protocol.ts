@@ -859,6 +859,9 @@ export type AgentDefaults = Partial<Record<AgentKind, AgentDefault>>;
  */
 export type OrchestrationEffort = "recommended" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
+/** A level of OrchestrationEffort. */
+export type OrchestrationLevel = Exclude<OrchestrationEffort, "recommended">;
+
 /**
  * A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with
  * another account than the agent's default, as an API connection's does.
@@ -920,10 +923,18 @@ export interface OrchestrationSettings {
   roles?: OrchestrationRole[];
 }
 
-/** What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended". */
+/**
+ * What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended":
+ * `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is
+ * told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+ */
 export interface OrchestrationDefaults {
   models: OrchestrationProfile[];
-  roles: { name: string; candidates: OrchestrationModel[] }[];
+  roles: {
+    name: string;
+    recommended?: { effort: OrchestrationLevel; hard?: OrchestrationLevel };
+    candidates: OrchestrationModel[];
+  }[];
 }
 
 /**

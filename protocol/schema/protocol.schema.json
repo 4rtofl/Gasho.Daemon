@@ -5798,7 +5798,7 @@
     },
     "OrchestrationDefaults": {
       "additionalProperties": false,
-      "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\".",
+      "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
       "properties": {
         "models": {
           "items": {
@@ -5818,6 +5818,21 @@
               },
               "name": {
                 "type": "string"
+              },
+              "recommended": {
+                "additionalProperties": false,
+                "properties": {
+                  "effort": {
+                    "$ref": "#/definitions/OrchestrationLevel"
+                  },
+                  "hard": {
+                    "$ref": "#/definitions/OrchestrationLevel"
+                  }
+                },
+                "required": [
+                  "effort"
+                ],
+                "type": "object"
               }
             },
             "required": [
@@ -5839,6 +5854,18 @@
       "description": "The effort level of a subtask that a session with the orchestration tools gives: \"recommended\" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.",
       "enum": [
         "recommended",
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string"
+    },
+    "OrchestrationLevel": {
+      "description": "A level of OrchestrationEffort.",
+      "enum": [
         "none",
         "low",
         "medium",

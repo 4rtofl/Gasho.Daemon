@@ -10972,13 +10972,13 @@ impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
         value.clone()
     }
 }
-///What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended".
+///What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\".",
+///  "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
 ///  "type": "object",
 ///  "required": [
 ///    "models",
@@ -11008,6 +11008,21 @@ impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
 ///          },
 ///          "name": {
 ///            "type": "string"
+///          },
+///          "recommended": {
+///            "type": "object",
+///            "required": [
+///              "effort"
+///            ],
+///            "properties": {
+///              "effort": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              },
+///              "hard": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              }
+///            },
+///            "additionalProperties": false
 ///          }
 ///        },
 ///        "additionalProperties": false
@@ -11049,6 +11064,21 @@ impl ::std::convert::From<&OrchestrationDefaults> for OrchestrationDefaults {
 ///    },
 ///    "name": {
 ///      "type": "string"
+///    },
+///    "recommended": {
+///      "type": "object",
+///      "required": [
+///        "effort"
+///      ],
+///      "properties": {
+///        "effort": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        },
+///        "hard": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -11060,9 +11090,45 @@ impl ::std::convert::From<&OrchestrationDefaults> for OrchestrationDefaults {
 pub struct OrchestrationDefaultsRolesItem {
     pub candidates: ::std::vec::Vec<OrchestrationModel>,
     pub name: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub recommended: ::std::option::Option<OrchestrationDefaultsRolesItemRecommended>,
 }
 impl ::std::convert::From<&OrchestrationDefaultsRolesItem> for OrchestrationDefaultsRolesItem {
     fn from(value: &OrchestrationDefaultsRolesItem) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsRolesItemRecommended`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "effort"
+///  ],
+///  "properties": {
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    },
+///    "hard": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsRolesItemRecommended {
+    pub effort: OrchestrationLevel,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hard: ::std::option::Option<OrchestrationLevel>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsRolesItemRecommended> for OrchestrationDefaultsRolesItemRecommended {
+    fn from(value: &OrchestrationDefaultsRolesItemRecommended) -> Self {
         value.clone()
     }
 }
@@ -11153,6 +11219,93 @@ impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationEffort {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A level of OrchestrationEffort.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A level of OrchestrationEffort.",
+///  "type": "string",
+///  "enum": [
+///    "none",
+///    "low",
+///    "medium",
+///    "high",
+///    "xhigh",
+///    "max"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLevel {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLevel {
+    fn from(value: &OrchestrationLevel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::None => f.write_str("none"),
+            Self::Low => f.write_str("low"),
+            Self::Medium => f.write_str("medium"),
+            Self::High => f.write_str("high"),
+            Self::Xhigh => f.write_str("xhigh"),
+            Self::Max => f.write_str("max"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "none" => Ok(Self::None),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLevel {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()

@@ -214,6 +214,7 @@ pub fn defaults() -> OrchestrationDefaults {
             .iter()
             .map(|(name, models)| OrchestrationDefaultsRolesItem {
                 name: name.to_string(),
+                recommended: None,
                 candidates: models
                     .iter()
                     .map(|(agent, model)| OrchestrationModel {
