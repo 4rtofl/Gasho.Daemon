@@ -44,17 +44,17 @@ pub(crate) struct Subtasks {
     worktrees: tokio::sync::Mutex<()>,
 }
 
-pub(super) struct Unstarted {
+struct Unstarted {
     number: u64,
     /// The session that gave it.
-    pub(super) by: String,
-    pub(super) name: String,
+    by: String,
+    name: String,
     /// Why it did not start; none while it is starting.
-    pub(super) error: Option<String>,
+    error: Option<String>,
 }
 
 impl Subtasks {
-    fn begin(&self, by: &str, name: &str) -> u64 {
+    pub(super) fn begin(&self, by: &str, name: &str) -> u64 {
         let mut all = self.unstarted.lock().unwrap();
         let number = all.iter().map(|u| u.number + 1).max().unwrap_or(0);
         all.push(Unstarted {
@@ -66,7 +66,7 @@ impl Subtasks {
         number
     }
 
-    fn end(&self, number: u64, error: Option<&String>) {
+    pub(super) fn end(&self, number: u64, error: Option<&String>) {
         let mut all = self.unstarted.lock().unwrap();
         match error {
             None => all.retain(|u| u.number != number),
@@ -76,6 +76,22 @@ impl Subtasks {
                 }
             }
         }
+    }
+
+    /// Whether one that `by` gave is still starting.
+    pub(super) fn starting(&self, by: &str) -> bool {
+        let all = self.unstarted.lock().unwrap();
+        all.iter().any(|u| u.by == by && u.error.is_none())
+    }
+
+    /// Those that `by` gave without a session: the name of each, with why it did not start, which is told once (none:
+    /// still starting).
+    pub(super) fn take_unstarted(&self, by: &str) -> Vec<(String, Option<String>)> {
+        let mut all = self.unstarted.lock().unwrap();
+        let told = all.iter().filter(|u| u.by == by);
+        let told = told.map(|u| (u.name.clone(), u.error.clone())).collect();
+        all.retain(|u| u.by != by || u.error.is_none());
+        told
     }
 }
 

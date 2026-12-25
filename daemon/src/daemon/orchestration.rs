@@ -17,6 +17,7 @@ use crate::orchestration::profiles::{self, ROLES, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
 
+mod collect;
 pub(super) mod delegate;
 
 /// A model a subtask can be started on now.
@@ -98,6 +99,10 @@ impl Daemon {
                 tools::ROSTER => Ok(roster(&self.offered())),
                 tools::DELEGATE => match arguments(req) {
                     Ok(call) => self.delegate(&me, call).await,
+                    Err(e) => Err(e),
+                },
+                tools::COLLECT => match arguments(req) {
+                    Ok(call) => self.collect(&me, call).await,
                     Err(e) => Err(e),
                 },
                 other => Err(format!("この版の gasho-daemon には、{other} がありません。")),
