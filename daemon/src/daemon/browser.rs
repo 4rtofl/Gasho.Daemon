@@ -45,6 +45,8 @@ impl Daemon {
         else {
             return self.browsers.on_message(m);
         };
+        // Before anything is waited for: a browser.close may come next.
+        let opening = self.browsers.begin(view);
         let d = self.clone();
         tokio::spawn(async move {
             // As a terminal finds its session.
@@ -54,9 +56,10 @@ impl Daemon {
                 there = d.plugin_session(&session_id).await.is_some();
             }
             if there {
-                d.browsers.open(view, &session_id, (width.0, height.0, scale), url);
+                d.browsers
+                    .open_begun(opening, &session_id, (width.0, height.0, scale), url);
             } else {
-                d.browsers.no_session(view);
+                d.browsers.no_session(opening);
             }
         });
         None

@@ -348,6 +348,10 @@ impl Run {
         for t in &mut self.tabs {
             t.lose();
         }
+        // What is still told of this Chromium is not heard (epoch): the pictures of the next wait for no marks of it.
+        for v in self.views.values_mut() {
+            v.measuring = false;
+        }
     }
 
     fn rest(&mut self) {
@@ -1369,7 +1373,7 @@ impl Run {
                 request_id, tab, x, y, ..
             } => {
                 let send = self.ctx.send.clone();
-                let read = self.tab(&tab).map(|t| (t.page(), t.at.clone()));
+                let read = self.tab(&tab).map(|t| (t.page(), address::told(&t.at)));
                 tokio::spawn(async move {
                     let found = match read {
                         None => Err(NO_TAB.to_string()),

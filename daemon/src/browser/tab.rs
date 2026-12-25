@@ -46,6 +46,9 @@ const SETTLE_WAIT: Duration = Duration::from_secs(10);
 const CONSOLE: usize = 200;
 const CONSOLE_TEXT: usize = 2000;
 const CONSOLE_SOURCE: usize = 500;
+/// The most bytes of the Console that an app is told (written), and those of an entry besides its texts.
+const CONSOLE_TOLD: usize = 900_000;
+const CONSOLE_ENTRY: usize = 100;
 const TITLE: usize = 300;
 
 /// The list of a <select> that is open in an app, which the page does not show.
@@ -165,7 +168,7 @@ impl Tab {
             id: self.id.clone(),
             loading: yes(self.loading),
             title: self.title.clone(),
-            url: self.address().to_string(),
+            url: address::told(self.address()),
         }
     }
 
@@ -369,8 +372,28 @@ impl Tab {
         });
     }
 
+    /// The Console as an app is told it: without the oldest where all of it would be too much, which the first entry
+    /// then says.
     pub fn console(&self) -> Vec<BrowserConsoleEntry> {
-        self.console.iter().cloned().collect()
+        let written = |e: &BrowserConsoleEntry| {
+            CONSOLE_ENTRY + super::written(&e.text) + e.source.as_deref().map_or(0, super::written)
+        };
+        let mut bytes = 0;
+        let fits = self.console.iter().rev().take_while(|e| {
+            bytes += written(e);
+            bytes <= CONSOLE_TOLD
+        });
+        let left_out = self.console.len() - fits.count();
+        let last = left_out.checked_sub(1).and_then(|n| self.console.get(n));
+        let says = last.map(|e| BrowserConsoleEntry {
+            at: e.at,
+            level: Level::Info,
+            source: None,
+            text: format!("これより古い {left_out} 件は、長すぎるため省きました。"),
+        });
+        says.into_iter()
+            .chain(self.console.iter().skip(left_out).cloned())
+            .collect()
     }
 
     /// What the page wrote, or Chromium about it (Runtime.consoleAPICalled, Runtime.exceptionThrown, Log.entryAdded).
