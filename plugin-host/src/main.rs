@@ -374,8 +374,8 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
                         w.worktree(machine.as_deref(), worktree.as_deref()),
                     )
                 };
-                let revision = app_of(&app).revision;
-                let r = parts.contributions(&plugin, place, session, worktree, revision).await;
+                let app = app_of(&app);
+                let r = parts.contributions(&plugin, place, session, worktree, &app).await;
                 send(tree_message(request_id, r));
             });
         }
