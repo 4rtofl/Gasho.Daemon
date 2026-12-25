@@ -3167,7 +3167,17 @@ fn resumed(server: &FakeAppServer) -> Vec<Value> {
 async fn launch_in_both(sessions: &Arc<CodexSessions>) {
     for (account, id) in [(None, THREAD), (Some(WORK.to_string()), "thread-w")] {
         let launched = sessions
-            .launch("/work", None, None, None, None, false, false, false, account)
+            .launch(
+                "/work",
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                Default::default(),
+                account,
+            )
             .await;
         assert_eq!(launched.map(|l| l.thread_id).as_deref(), Ok(id));
     }
