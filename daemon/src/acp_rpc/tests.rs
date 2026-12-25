@@ -107,6 +107,8 @@ pub(crate) struct World {
     pub refuse_auto: bool,
     /// agy answers the switch to "auto" without an error, but stays in the mode it was in (not seen of the real agy).
     pub ignore_auto: bool,
+    /// configOptions names no model (not seen of the real agy).
+    pub without_models: bool,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -347,9 +349,10 @@ impl Conn {
             .iter()
             .map(|l| json!({ "value": l, "name": if *l == "xhigh" { "Extra".to_string() } else { capital(l) } }))
             .collect();
-        let mut config = vec![
-            json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models }),
-        ];
+        let mut config = Vec::new();
+        if !w.without_models {
+            config.push(json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models }));
+        }
         // A model without thinking levels has no thought_level.
         if !levels.is_empty() {
             config.push(json!({ "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels }));

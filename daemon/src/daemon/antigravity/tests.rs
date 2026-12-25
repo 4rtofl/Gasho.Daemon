@@ -55,6 +55,8 @@ struct Fixture {
     tmp: tempfile::TempDir,
     agy: FakeAgy,
     bin: String,
+    /// The daemon's qwen_bin: none by default (with_qwen makes one).
+    qwen: String,
     folder: String,
 }
 
@@ -67,7 +69,23 @@ impl Fixture {
         let folder = tmp.path().join("work");
         std::fs::create_dir(&folder).unwrap();
         let folder = folder.to_string_lossy().into_owned();
-        Fixture { tmp, agy, bin, folder }
+        Fixture {
+            tmp,
+            agy,
+            bin,
+            qwen: "/nonexistent/gasho-test-qwen".into(),
+            folder,
+        }
+    }
+
+    /// Qwen Code too: found by a stand-in `qwen`, whose `--acp` is the stand-in for agy.
+    fn with_qwen() -> Fixture {
+        let mut f = Fixture::new();
+        let qwen = f.tmp.path().join("qwen");
+        crate::util::write_program(&qwen, "#!/bin/sh\necho 0.20.1\n");
+        f.qwen = qwen.to_string_lossy().into_owned();
+        TEST_AGY.lock().unwrap().push((f.qwen.clone(), f.agy.clone()));
+        f
     }
 
     /// A daemon whose agy is the stand-in, found as `status`.
@@ -88,7 +106,7 @@ impl Fixture {
             claude_bin: dir.join("no-claude").to_string_lossy().into_owned(),
             codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: bin.into(),
-            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
+            qwen_bin: self.qwen.clone(),
             codex_acp_bin: "/nonexistent/gasho-test-codex-acp".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
             agy_home: dir.join("agy-home"),
@@ -134,7 +152,10 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        TEST_AGY.lock().unwrap().retain(|(b, _)| *b != self.bin);
+        TEST_AGY
+            .lock()
+            .unwrap()
+            .retain(|(b, _)| *b != self.bin && *b != self.qwen);
     }
 }
 
@@ -294,7 +315,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     )
     .await;
     assert_eq!(r["ok"], json!(true), "{r}");
-    // A model of Claude Code's is not Antigravity's: left, as Codex leaves it.
+    // An alias of Claude Code's names no model of Antigravity's: left, as before (a plugin may send one with any agent).
     assert_eq!(r.get("warning"), None, "{r}");
     let id = r["sessionId"].as_str().unwrap().to_string();
     let listed = last_sessions(&seen);
@@ -622,6 +643,86 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
             .any(|s| s["sessionId"] == json!(id) && s["model"] == "gemini-4-neon" && s["agentEffort"] == "xhigh")
     })
     .await;
+}
+
+// 4rtofl/Gasho.Daemon#499: the model a launch names is one of the agent's, looked for in what the agent says it offers as
+// its conversation opens.
+#[tokio::test]
+async fn a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_not_at_all_on_one_the_agent_lacks() {
+    let f = Fixture::with_qwen();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let mut seen = Vec::new();
+    let default = Some(AgentDefault {
+        model: Some("gemini-4-carbon".into()),
+        effort: None,
+    });
+    d.on_hub_message(HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            antigravity: default.clone(),
+            claude: None,
+            codex: None,
+            qwen: default,
+        },
+    });
+    // The default model of launch.defaults is Claude Code's: neither gets it.
+    d.on_hub_message(HubToDaemon::LaunchDefaults {
+        effort: None,
+        model: Some(gasho_protocol::SessionModel("claude-mythos-5-2".into())),
+    });
+    for (agent, name) in [("antigravity", "Antigravity"), ("qwen", "Qwen Code")] {
+        let sessions = if agent == "qwen" { &d.qwen } else { &d.antigravity };
+        let model_of = |r: &Value| f.agy.conversation(r["sessionId"].as_str().unwrap()).unwrap().model;
+        let screen = |id: &str, model: &str| -> HubToDaemon {
+            serde_json::from_value(json!({
+                "type": "session.launch", "requestId": format!("{agent}-{id}"), "cwd": f.folder, "agent": agent, "model": model,
+            }))
+            .unwrap()
+        };
+        // No model of the agent is known yet: the list is read as the conversation opens.
+        assert_eq!(sessions.models(), None);
+        let control = |model: &str| {
+            let req = json!({ "op": "session.launch", "cwd": f.folder, "agent": agent, "model": model });
+            d.on_control(req)
+        };
+        let gone = control("gpt-gone").await;
+        assert_eq!(gone["ok"], json!(false), "{gone}");
+        let said = gone["error"].as_str().unwrap();
+        assert!(said.contains("「gpt-gone」") && said.contains(name), "{said}");
+        assert!(sessions.sessions().is_empty());
+        until(|| f.agy.world.lock().unwrap().running == 0).await;
+        // What was read of its models is kept, so that a screen can offer them.
+        assert_eq!(sessions.models().map(|m| m.len()), Some(8));
+
+        let r = control("claude-sonnet-5-5").await;
+        assert_eq!(r, json!({ "ok": true, "sessionId": r["sessionId"] }));
+        assert_eq!(model_of(&r), "claude-sonnet-5-5");
+        let r = ask(&d, &mut sent, &mut seen, screen("there", "claude-opus-5-5")).await;
+        assert_eq!(r, json!({ "ok": true, "sessionId": r["sessionId"] }));
+        assert_eq!(model_of(&r), "claude-opus-5-5");
+        let r = ask(&d, &mut sent, &mut seen, screen("gone", "gpt-gone")).await;
+        assert_eq!(r["ok"], json!(false), "{r}");
+        assert!(r["error"].as_str().unwrap().contains("「gpt-gone」"), "{r}");
+        assert_eq!(sessions.sessions().len(), 2);
+
+        // Without a model, the default one of agent.defaults, as before.
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": agent }))
+            .await;
+        assert_eq!(r, json!({ "ok": true, "sessionId": r["sessionId"] }));
+        assert_eq!(model_of(&r), "gemini-4-carbon");
+
+        // An agent that says nothing of its models: it cannot be told whether it has the one asked for.
+        f.agy.world.lock().unwrap().without_models = true;
+        let r = control("claude-sonnet-5-5").await;
+        assert_eq!(r["ok"], json!(false), "{r}");
+        assert!(r["error"].as_str().unwrap().contains("「claude-sonnet-5-5」"), "{r}");
+        assert_eq!(sessions.sessions().len(), 3);
+        f.agy.world.lock().unwrap().without_models = false;
+        for s in sessions.sessions() {
+            assert!(d.remove(&s.session_id).await.ok);
+        }
+        until(|| f.agy.world.lock().unwrap().running == 0).await;
+    }
 }
 
 /// A session.launch of the Gasho server of a chat of Antigravity in `cwd`.
