@@ -39,6 +39,7 @@ use gasho_protocol::{
     CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, Int, MachineWire,
     MediaPart, PluginAnyTree, PluginPartKind, PluginScreenAction, PluginStopNotification, PluginTree, PluginTree2,
 };
+use gasho_wasm_host::asked::{AskedView, AskedViews, CLOSED};
 use gasho_wasm_host::bindings::export::{hooks, lifecycle};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
@@ -86,6 +87,9 @@ const SESSION_STOP: Duration = Duration::from_secs(5);
 /// How long a view's render and contributions may take, and a handler: the Gasho server waits a little longer.
 const RENDER_WAIT: Duration = Duration::from_secs(10);
 const EVENT_WAIT: Duration = Duration::from_secs(61);
+/// How long the views wait to be asked for again once gasho-daemon is connected again: long enough for the screens to
+/// connect again too, and ask. The others are closed: no screen shows them any more, and nothing else would say so.
+pub(crate) const VIEW_WAIT: Duration = Duration::from_secs(60);
 /// The most a component may be, in bytes.
 const MAX_COMPONENT: u64 = 64 << 20;
 const STOP_TITLE_MAX: usize = 120;
@@ -219,7 +223,7 @@ enum Req {
         reply: Reply<Option<(String, Option<String>)>>,
     },
     Render {
-        instance: String,
+        asked: AskedView,
         view: Box<ViewContext>,
         reply: Reply<Tree>,
     },
@@ -400,6 +404,8 @@ pub struct WasmPlugins {
     told: Mutex<Told>,
     /// What machine.name said, for the parts that run and those to come.
     machine_name: Arc<Mutex<Option<String>>>,
+    /// The views the screens show, whether their parts run or not.
+    asked: AskedViews,
     /// The commands the parts run.
     commands: Arc<Commands>,
     me: Weak<WasmPlugins>,
@@ -577,6 +583,7 @@ impl WasmPlugins {
             inner: Mutex::new(Inner::default()),
             told: Mutex::default(),
             machine_name: Arc::default(),
+            asked: AskedViews::default(),
             commands: Arc::default(),
             me: me.clone(),
         })
@@ -1300,14 +1307,26 @@ impl WasmPlugins {
         }
     }
 
-    /// plugin.view.render: the view's tree, checked.
-    pub async fn render(&self, plugin: &str, instance: String, mut view: ViewContext) -> Result<Drawn, String> {
+    /// plugin.view.render came: to be called at once, before anything is waited for, so that a plugin.view.close that
+    /// comes after it holds. `draw` draws it.
+    pub fn asked(&self, plugin: &str, instance: String) -> AskedView {
+        self.asked.ask(plugin, &instance)
+    }
+
+    /// `asked` and `draw`.
+    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Drawn, String> {
+        self.draw(self.asked(plugin, instance), view).await
+    }
+
+    /// The tree of a view that was asked for, checked.
+    pub async fn draw(&self, asked: AskedView, mut view: ViewContext) -> Result<Drawn, String> {
         view.session = view.session.map(|s| self.whole(s));
+        let plugin = asked.plugin.clone();
         let tree = self
             .ask(
-                plugin,
+                &plugin,
                 |reply| Req::Render {
-                    instance,
+                    asked,
                     view: Box::new(view),
                     reply,
                 },
@@ -1377,6 +1396,7 @@ impl WasmPlugins {
 
     /// plugin.view.close.
     pub fn close(&self, plugin: &str, instance: String) {
+        self.asked.close(plugin, &instance);
         self.hand(
             plugin,
             Waiting {
@@ -1384,6 +1404,27 @@ impl WasmPlugins {
                 part: None,
             },
         );
+    }
+
+    /// Connected to the Gasho server (again): the views it does not ask for again within VIEW_WAIT are closed. It may be
+    /// another one than before, which knows none of them, and what was closed meanwhile was not told. `still`: whether
+    /// the connection lasted until now. When it did not, the next one counts anew.
+    pub fn connected(&self, still: impl Fn() -> bool + Send + 'static) {
+        let connection = self.asked.connected();
+        if self.asked.left(connection).is_empty() {
+            return;
+        }
+        let me = self.me.clone();
+        let until = tokio::time::Instant::now() + VIEW_WAIT;
+        tokio::spawn(async move {
+            tokio::time::sleep_until(until).await;
+            let Some(me) = me.upgrade().filter(|_| still()) else {
+                return;
+            };
+            for (plugin, instance) in me.asked.left(connection) {
+                me.close(&plugin, instance);
+            }
+        });
     }
 
     /// A plugin.shared.set to send: its requestId, and the answer (an error, or none).
@@ -1657,10 +1698,13 @@ impl Serve {
                     }
                 }
             }
-            Req::Render { instance, view, reply } => {
+            Req::Render { asked, view, reply } => {
+                if asked.closed() {
+                    return self.answer(reply, Ok(Err(Fail::user(CLOSED))));
+                }
                 let _g = self.watch.begin(RENDER_LIMIT);
                 let r = match views::drawn_by(view.app.revision, self.ui.revision()) {
-                    Ok(()) => self.ui.render(a, instance, *view).await.map(Ok),
+                    Ok(()) => self.ui.render(a, asked.instance, *view).await.map(Ok),
                     Err(e) => Ok(Err(Fail::user(e))),
                 };
                 self.answer(reply, r)?;
@@ -1970,4 +2014,4 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

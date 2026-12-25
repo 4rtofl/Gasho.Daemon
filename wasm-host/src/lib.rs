@@ -16,12 +16,14 @@
 //! - `redraws`: what a part asks to be drawn again (ui-host), told together.
 //! - `tree`, `tree_2`: the checks of a view's tree and its JSON, of each revision of the parts.
 //! - `views`: a part's views and contributions, of either revision.
+//! - `asked`: which views the screens asked for and have not closed, in the order the messages came.
 //! - `screens`: what a part asks of a screen, and how much it may.
 //! - `streams`: the streams of the commands a part talks with.
 //! - `errors`: how much of a plugin's error the hosts keep.
 //! - `groups`: which call an import comes from (whether it may write).
 //! - `bindings`: world gasho:plugin/daemon-plugin, gasho:plugin/hub-plugin (`bindings::hub`), and the views of the parts
 //!   built for plugin API 2.0 and 2.1 (`bindings::ui_1`).
+pub mod asked;
 pub mod bindings;
 pub mod cache;
 pub mod core;

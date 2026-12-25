@@ -71,6 +71,7 @@ use crate::sessions::{
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
+use crate::wasm_plugins::VIEW_WAIT;
 use conversation::{Reading, claude_state, registry_state};
 
 /// The sessions one read of the states or of the screens is for: None for all of them.
@@ -890,6 +891,8 @@ impl Daemon {
         // Said again by this connection's Gasho server, if it relays them (hub.features).
         if let Some(w) = self.plugins.component_host() {
             w.relays_hub_calls(false);
+            let hub = self.hub.clone();
+            w.connected(move || hub.connected_for().is_some_and(|t| t >= VIEW_WAIT));
         }
     }
 

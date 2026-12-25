@@ -1205,6 +1205,53 @@ async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends(
     }
 }
 
+// 4rtofl/Gasho.Daemon#475, 12: a view closed before it was drawn is not made, and none is left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_that_comes_right_after_a_render_leaves_no_view() {
+    for bytes in [probe_2_1(), probe()] {
+        let Some(bytes) = bytes else { return };
+        let (mut h, _) = running_probe(&bytes).await;
+        let mut drawing = Vec::new();
+        for i in 0..50 {
+            let (id, instance) = (h.request_id(), format!("v{i}"));
+            h.send(json!({
+                "type": "plugin.view.render", "requestId": id, "plugin": "probe", "instance": instance,
+                "view": page("ok", 2),
+            }))
+            .await;
+            h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": instance}))
+                .await;
+            drawing.push((id, instance));
+        }
+        // Each was drawn before its close, and dropped then, or never.
+        let mut made = 0;
+        for (id, instance) in drawing {
+            let r = h.view_answer(&id).await;
+            if r["tree"].is_object() {
+                made += 1;
+            } else {
+                assert_eq!(r["error"], gasho_wasm_host::asked::CLOSED);
+            }
+            let toast = h.event(&instance, "toast").await;
+            assert_eq!(h.view_answer(&toast).await["error"], NO_VIEW, "{instance}");
+        }
+        let mut dropped = 0;
+        for _ in 0..200 {
+            let all = h.call("probe", "dropped", json!({})).await.unwrap();
+            dropped = all.as_array().unwrap().len();
+            if dropped == made {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(dropped, made);
+        // Asked for after the close, it is made.
+        assert!(h.draw("v0", &page("ok", 2)).await["tree"].is_object());
+        let toast = h.event("v0", "toast").await;
+        assert!(h.view_answer(&toast).await["error"].is_null());
+    }
+}
+
 impl Host {
     /// plugin.view.render of the view `instance` of "probe", and its answer.
     async fn draw(&mut self, instance: &str, view: &Value) -> Value {

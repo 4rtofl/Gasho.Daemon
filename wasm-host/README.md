@@ -15,6 +15,7 @@ plugin API 2 のプラグインの部分（WebAssembly の component、WIT は `
 - `core`：どの store にもあるもの（WASI、resource の表、限り）と、データだけの resource（`types`・`ui-types`）
 - `tree`・`tree_2`：view の木の確かめ（番号が前を指す、1 つの node が 2 か所に入らない、10000 node・4 MiB・入れ子は 64 段まで）と、jco の形の JSON。`tree` は部品の 1 つめの組（2.0・2.1）、`tree_2` は 2 つめの組（2.2）
 - `views`：part の view と contributions。part がどちらの組で描くかを export（`ui-2` か `ui`）で見分け、2 つめの組の view には、変わった context を `update` で渡す
+- `asked`：画面が頼んで、まだ閉じていない view。描く前に閉じられたものと、host がつながり直してから頼まれていないものを見分ける
 - `screens`：part が画面に頼むこと。`handle` の答えに入れるものと、答えたあとに送るものと、その限り
 - `streams`：子のプロセスの stdin・stdout・stderr を WASI 0.3 の stream につなぐ
 - `groups`：import の呼び出しが、どの呼び出し（task group）から来たか（`github.write` を、kind が write のメソッドと、画面の操作に限る）
