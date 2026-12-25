@@ -595,8 +595,10 @@ async fn a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_r
     let work_s = work.to_string_lossy().into_owned();
     // No refresh runs.
     let (d, mut sent) = daemon(dir);
-    d.managed()
-        .add(crate::managed::ManagedSession::new("s1", "t1", 0, &work_s, "s1"));
+    // It had the id s0 before /clear, by which the Gasho server goes on asking for the rest of a file.
+    let mut s1 = crate::managed::ManagedSession::new("s1", "t1", 0, &work_s, "s1");
+    s1.previous_ids = Some(vec!["s0".into()]);
+    d.managed().add(s1);
     d.codex.wait_for_tests("thread-1", &work_s, "一つ目");
     let ask = |session: &str, path: &Path| {
         d.on_hub_message(HubToDaemon::MediaGet {
@@ -608,8 +610,9 @@ async fn a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_r
         });
         tokio::time::Instant::now()
     };
-    // What the user attached, and a file in the folder of a session of Codex, which is known without a refresh.
-    for (session, folder) in [("s1", &attachments), ("thread-1", &work)] {
+    // What the user attached, and a file in the folder of a session started from Gasho or of one of Codex, which are
+    // known without a refresh.
+    for (session, folder) in [("s1", &attachments), ("s1", &work), ("s0", &work), ("thread-1", &work)] {
         let at = ask(session, &folder.join("a.zip"));
         let m = first_of(&mut sent, &["media"]).await.remove("media").unwrap();
         assert_eq!(m["media"]["size"], json!(2), "{session}: {m}");
