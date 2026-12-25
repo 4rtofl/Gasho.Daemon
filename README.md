@@ -15,7 +15,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 
 | フォルダー | 中身 |
 |---|---|
-| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100）、GitHub の出来事で起動する自動処理と `automation`（#157）、AI を呼ばずに会話の画面を確かめる、エージェントのモック（`GASHO_MOCK_AGENTS=1`、`mock-agent`、#197）、返答の中の図のための MCP のサーバー（`mcp`、#201）、API 接続のアカウントと `account`（#213）、Antigravity のアカウントと画面からの API 接続の登録（#231）、セッションのタブの固定（`pinned-sessions.json`、#238）、時刻を決めて送るメッセージの予約と `session send --at`・`session scheduled`・`session unschedule`（`scheduled-messages.json`、#303） |
+| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100）、GitHub の出来事で起動する自動処理と `automation`（#157）、AI を呼ばずに会話の画面を確かめる、エージェントのモック（`GASHO_MOCK_AGENTS=1`、`mock-agent`、#197）、返答の中の図のための MCP のサーバー（`mcp`、#201）、API 接続のアカウントと `account`（#213）、Antigravity のアカウントと画面からの API 接続の登録（#231）、セッションのタブの固定（`pinned-sessions.json`、#238）、時刻を決めて送るメッセージの予約と `session send --at`・`session scheduled`・`session unschedule`（`scheduled-messages.json`、#303）、セッションが質問で止まったとき・ターンを終えたときに起動する自動処理と、CLI から質問に答える `session answer`（#371） |
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`）、チャットの Read を添付だけに絞る hook（`chat-read-hook`） |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
@@ -81,7 +81,7 @@ macOS は、gasho-daemon に許したフォルダーへのアクセス（書類�
 
 - 署名: リリースの darwin-arm64 の gasho-daemon と gasho-terminal-host を、Apple の Developer ID Application の証明書で、hardened runtime（`--options runtime`）と Apple のタイムスタンプ（`--timestamp`）を付けて署名する（`scripts/sign.ts`。`native.ts` が呼ぶ）。識別子は、gasho-daemon が `org.4rtofl.gasho-daemon`、gasho-terminal-host が `org.4rtofl.gasho-terminal-host`。`codesign -d -r- gasho-daemon` の条件は `identifier "org.4rtofl.gasho-daemon" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = <Team ID>` になり、識別子と Team ID だけで決まる。版をまたいでも、証明書を作り直しても変わらない。署名のあと `sign.ts` が、この条件と、`codesign -dv --verbose=4` の `flags=0x10000(runtime)`・`Authority=Developer ID Application: …`・`Timestamp=` を確かめ、違えば止まる。TCC は今までどおり gasho-daemon に聞く。gasho-terminal-host は、公証に通すために署名する
 - 公証: 2 つを 1 つの zip にまとめて `xcrun notarytool submit --wait`（App Store Connect API のチームのキー）に出し、Accepted でなければ `notarytool log` を出して止まる。単体のプログラムには公証の ticket を staple できないので、Gatekeeper はネットで公証を確かめる。tarball の形は変えない
-- hardened runtime: entitlement は付けない。gasho-daemon と gasho-terminal-host は、JIT・署名の無いメモリの実行・`DYLD_*` の環境変数・Apple と自分のチームのほかが署名したライブラリ・ほかのプロセスへのデバッガーのどれも使わない。子のプロセス（gasho-terminal-host、エージェント、git、シェル）は、それぞれのプログラムの署名で動く。CI は、hardened runtime で署名した版で、launchd が下の写しを起動すること、写しが `current` の版になること、gasho-terminal-host とその下のエージェントの起動を確かめる（上の「確かめ方」）
+- hardened runtime: gasho-daemon には、プラグインの component を wasmtime で動かすための entitlement（`com.apple.security.cs.allow-jit` と `com.apple.security.cs.allow-unsigned-executable-memory`。`scripts/gasho-daemon.entitlements`）を付ける。wasmtime はコードを置くメモリを `MAP_JIT` なしで確保するので、`allow-jit` だけだと、SIP（System Integrity Protection）が有効な Mac では、component を動かしたときに macOS が gasho-daemon を強制終了する（4rtofl/Gasho.Epic#1319）。gasho-terminal-host には付けない。どちらも、`DYLD_*` の環境変数・Apple と自分のチームのほかが署名したライブラリ・ほかのプロセスへのデバッガーは使わない。子のプロセス（gasho-terminal-host、エージェント、git、シェル）は、それぞれのプログラムの署名で動く。CI は、hardened runtime で署名した版で、launchd が下の写しを起動すること、写しが `current` の版になること、gasho-terminal-host とその下のエージェントの起動を確かめる（上の「確かめ方」）
 - 場所: launchd のエージェントは、版によらない写し `~/.local/share/gasho/daemon/gasho-daemon`（`GASHO_DAEMON_HOME` の下）を直接起動する（`install.rs` の `copy_argv`。Mac だけ）。写しは `run` の最初、試しの期間の扱いより前に、`current` の版と比べ、違えば `current` の gasho-daemon を同じ場所に置いて（別のファイルに写してから名前を変える）、そこから起動し直す（`copy_start`）。`current` が TS 版なら、PATH の最初の `node` で TS 版の `lib/cli.js` を起動する。そのため、更新でも、試しの期間に前の版へ戻ったときも、TS 版や前の 1.x が `current` を切り替えたときも、`current` の版が同じ場所から動く。写しから動いている gasho-daemon は、gasho-terminal-host と `claude-plugin/` を、自分の版の `versions/<版>/` に探す。写せなかったときは、`current` の版のフォルダーから動く（launchd が起動したのは写しなので、macOS は写しの場所で許可を覚えたまま）。`gasho-daemon install` と `service install` は、写しを置いてから設定ファイルを書く。署名はプログラムのファイルの中にあるので、写しも同じ署名と公証のまま動く
 
 1.110.0 までは、launchd が `/bin/sh` で `current/gasho-daemon` を起動し、それが写しを起動し直していました。macOS は最初に起動した `versions/<版>/gasho-daemon` の場所で許可を覚えるので、版ごとに確認が出直しました（4rtofl/Gasho.Epic#1192）。launchd は設定ファイルを読み込み直すまで前の形で起動するので、すでに入っている Mac では、新しい版が試しの期間を終えたあと（試しでない起動でも）、`service install` が書いたままの前の形のファイルを写しを起動する形に書き直し、前のファイルを `.bak` に残します（`self_update.rs` の `settle_service`）。daemon は止めず、launchd は次のログインから新しい形で起動します。すぐ切り替えるときは `gasho-daemon service install` を流します。それまでは、前の形のまま `current` の版が写しを起動し直します。書き直したあとに 1.110.0 までの版へ戻すと、その版は新しい形のファイルを知らないので、画面からは更新できず、install.sh を流すよう出ます（TS 版に戻したときと同じ）。試しの期間に前の版へ戻ったときは、まだ書き直していないので、そのまま画面から更新できます。写しへ移る 1 回目と、ad-hoc 署名の版から Developer ID の版へ移る 1 回目は、確認が出ます。
@@ -107,13 +107,24 @@ secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step �
 
 ### 試しの期間（TS 版と Rust 版が互いに戻れる前提）
 
-更新で起動した版は、試しの期間（60 秒、`GASHO_DAEMON_PROBATION_MS`）を終えて hooks の待ち受けが答えるまで確定しません。確定する前に止まった版は、次の起動で前の版に戻ります。この戻しは、新しい版が自分で行います（TS 版の `startOnTrial`）。そのため、TS 版から Rust 版へ、Rust 版から TS 版へ自動で戻れるのは、両方が次のことを守るときだけです（#8）。
+更新で起動した版は、試しの期間（60 秒、`GASHO_DAEMON_PROBATION_MS`）を終えて hooks の待ち受け（state のフォルダーの socket `hooks-7741.sock`）が答えるまで確定しません。確定する前に止まった版は、次の起動で前の版に戻ります。この戻しは、新しい版が自分で行います（TS 版の `startOnTrial`）。そのため、TS 版から Rust 版へ、Rust 版から TS 版へ自動で戻れるのは、両方が次のことを守るときだけです（#8）。
 
 - `gasho-daemon run` は、service として動いているとき、**設定やネットワークより先に** `trial.json` を扱う（`main.rs` の `run_daemon`、`self_update.rs` の `start_on_trial`）。`starts` を数え、すでに 1 回起動していて確定していなければ、`current` を前の版に戻して `rollback.json` に理由を書き、75 で終わる。そこまでは落ちない（読めないファイルは試しが無いものとし、書けないものはログに書く）
 - SIGTERM・Ctrl+C で止まったときは、失敗ではないので `starts` を 0 に戻す（次の起動でもう一度試す）。シグナルは、`starts` を数える前から受ける
-- 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、hooks の待ち受けを開けない、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
+- 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、同じ state のフォルダーの gasho-daemon がすでに動いている、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
 
-`current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。
+`current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。そのあと、この置き換えを持つ版（下の「hook の受け口」）に更新すると、起動したときに relay の hook に戻ります。
+
+### hook の受け口（4rtofl/Gasho.Epic#1425）
+
+Claude Code の hook と status line の報告は、state のフォルダーの Unix socket `hooks-<番号>.sock`（番号は `GASHO_HOOK_PORT`、既定は 7741）で受けます。フォルダーは 0700、socket は 0600 で、持ち主だけが使えます。中を流れるのは、これまでと同じ HTTP です（`hooks.rs`）。
+
+- `hooks relay <url>`（`~/.claude/settings.json` の hook）は、URL の番号から socket を決めてつなぐ。Gasho が始めたセッションでは、環境変数 `GASHO_HOOK_SOCKET` の socket につなぐ。設定の書き方は変わらないので、`hooks install` のやり直しは要らない
+- 前の形の HTTP の hook（`"type": "http"`）は `127.0.0.1` の番号に送るので、質問のほかは届かない。gasho-daemon は、起動して socket を開いたあと、`~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）に自分の番号の HTTP の hook があれば、`hooks install` と同じ形に置き換え、置き換える前の写し（`settings.json.gasho-backup-<時刻>`）のパスをログに出す（`hooks.rs` の `replace_http_hooks`、4rtofl/Gasho.Epic#1555）。無ければ何も書かない。読めない・書けないときも起動は続け、わけをログに出す。`hooks install --settings` で入れた別のファイルは置き換えないので、`hooks install --settings <ファイル>` をやり直す
+- `question-hook`・`statusline-relay` も同じ socket につなぐ。`question-hook` は、送った質問への答えだけを Claude Code に渡す
+- socket につながらないときは、何も出力せずに終わる。`127.0.0.1` の番号には送らない
+- `127.0.0.1` の番号では、前の版の gasho-daemon で始めたセッションの質問と status line だけを受ける。ほかのプログラムがその番号を使っていても gasho-daemon は起動し、ログと `doctor` に出す
+- socket のパスは 103 バイトまで。それより長いところには作れず、ログと `doctor` に出す
 
 ### Antigravity の hook（#129）
 
@@ -131,6 +142,7 @@ secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step �
 
 - 置き場：state のフォルダーの `automations.json`（定義）・`automation-runs.json`（記録。新しい 500 件）・`automation-events.json`（処理した出来事と、リポジトリごとに読んだ時刻）。出来事は、起動する前に処理済みとして書くので、途中で daemon が止まっても 2 度は起動しない
 - 起動：`session.launch` と同じ（Gasho サーバーの既定の effort とモデル）で、フォルダーの信頼の確認には答えない。PR のブランチが、知らない `.claude` の設定や hook を持ち込むことがあるため。`chrome` の付いた自動処理（`--chrome`）は、Claude in Chrome つきで起動する
+- 送る文（4rtofl/Gasho.Epic#1424）：いつもエージェントへの文として送る。「!」で始まる文も、シェルのコマンドとしては動かさない（`InputFrom::Automation`）。`{title}`・`{branch}` などの値が文の頭に来るときは、値の頭の記号と空白を除く（前の値が空で、続きが頭に来るときも同じ。Gasho.Plugins の `github-review` のテンプレートと同じ決まり）。`/スキル名 {number}` のように固定の文で始まる文は、そのまま送る
 - 作り方：`gasho-daemon automation add|edit|list|pause|resume|remove|runs`（control の `automation.*`）。会話からは `claude-plugin` のスキル `manage-gasho-automations` が使う
 - レビューの依頼（`reviewRequest`、4rtofl/Gasho.Epic#730）：PR の timeline の `ReviewRequestedEvent` を読み、人への依頼ごとに 1 度起動する（頼み直しは別の出来事）。`--reviewer @me` は、見回りのたびに `gh` のログイン（`viewer`）と比べる。依頼は、`reviewRequest` の自動処理があるときだけ読む
 

@@ -414,19 +414,16 @@ mod tests {
 
     /// A fake `gh` (as GASHO_GH_BIN names it) that logs each run's arguments on one line, then runs `body` (sh).
     fn fake_gh(dir: &Path, name: &str, body: &str) -> (String, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let gh = dir.join(name);
         let log = dir.join(format!("{name}.log"));
-        std::fs::write(
+        crate::util::write_program(
             &gh,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" | tr '\\n' ' ' >> '{}'\necho >> '{}'\n{body}\n",
                 log.display(),
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (gh.to_string_lossy().into_owned(), log)
     }
 

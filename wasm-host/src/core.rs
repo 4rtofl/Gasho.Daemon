@@ -12,7 +12,7 @@ use wasmtime::Result;
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxView};
 
-use crate::bindings::import::types::{GithubRepo, SessionRepo};
+use crate::bindings::import::types::{GithubRepo, PluginError, SessionRepo};
 use crate::bindings::import::ui_types::Attachment;
 use crate::bindings::import::{parts, types, ui_types};
 use crate::watch::Limits;
@@ -89,6 +89,16 @@ pub struct Worktree {
     pub repo: Option<String>,
     pub github: Option<(String, String)>,
     pub sessions: Vec<String>,
+}
+
+/// A working server, as the Gasho server knows it (daemons.working-server of world hub-plugin).
+#[derive(Clone, Debug, Default)]
+pub struct WorkingServer {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    /// The version of the plugin enabled there.
+    pub plugin_version: Option<String>,
 }
 
 /// A call of methods.call.
@@ -170,6 +180,42 @@ pub struct LaunchOptions {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub profile: Option<String>,
+}
+
+/// What the person sent in a conversation, or what the agent answered (sessions.message).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Message {
+    pub id: Option<String>,
+    /// "user" or "assistant".
+    pub role: String,
+    pub text: String,
+    /// ms since the epoch.
+    pub at: Option<u64>,
+}
+
+/// How to ask a copy of a session (sessions.ask-options): what is not set is the host's to choose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AskOptions {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub timeout_ms: Option<u32>,
+}
+
+/// A question put to a copy of a session (sessions.asked). Dropped (by the part, or with its store), its `stop` goes
+/// with it, and whoever runs the copy stops it.
+pub struct Asked {
+    /// The copy runs while this is there.
+    pub stop: tokio::sync::watch::Sender<bool>,
+    /// The answer, once there is one.
+    pub answer: tokio::sync::watch::Receiver<Option<Result<String, PluginError>>>,
+}
+
+/// An image attached on GitHub (github.attachment).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GithubImage {
+    /// "image/png", "image/jpeg", …
+    pub media_type: String,
+    pub data: Arc<Vec<u8>>,
 }
 
 /// A command a part started with process.spawn; the host that runs it fills it in (and stops it when it is dropped).

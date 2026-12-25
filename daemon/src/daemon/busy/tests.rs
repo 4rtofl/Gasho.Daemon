@@ -56,6 +56,10 @@ trait Fake: Send + 'static {
     fn paste_fails(&mut self) -> bool {
         false
     }
+    /// These keys do not reach the pane, and the call fails.
+    fn keys_fail(&mut self, _keys: &[&str]) -> bool {
+        false
+    }
 }
 
 struct Term<F>(Mutex<F>);
@@ -72,6 +76,9 @@ impl<F: Fake> SessionTerminal for Term<F> {
 
     fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
         let mut f = self.0.lock().unwrap();
+        if f.keys_fail(keys) {
+            return Box::pin(async { Err("the pane did not answer".to_string()) });
+        }
         for k in keys {
             f.key(k);
         }
@@ -125,15 +132,13 @@ impl Fixture {
         std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
         // A `claude` that keeps how often it ran and lists nothing.
         let claude = dir.join("claude-bin");
-        std::fs::write(
+        crate::util::write_program(
             &claude,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n",
                 dir.join("claude-runs").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         Fixture {
             _tmp: tmp,
             dir,
@@ -249,6 +254,23 @@ fn model_label(i: usize) -> &'static str {
     MODELS[i].split("  ").next().unwrap()
 }
 
+/// The other models of an account of the Cyber Verification Program, as "More models" lists them in 2.1.353.
+const OTHERS: [&str; 10] = [
+    "Fable 5.1",
+    "Haiku 4.5",
+    "Sonnet 5",
+    "Opus 5",
+    "Fable 5",
+    "Opus 4.8",
+    "Opus 4.7",
+    "Opus 4.6",
+    "Mythos 5.2",
+    "Mythos 5.1",
+];
+
+/// The picker's row of "More models": the other models are on the rows after it.
+const MORE: usize = 5;
+
 enum Key {
     Key(String),
     Paste(String),
@@ -274,6 +296,11 @@ struct Typing {
     /// The picker is drawn as Claude Code 2.1.345 draws it in a 50-column pane: wrapped descriptions, and the key help
     /// in lowercase ("s to use this session only · enter to save · esc to cancel").
     picker_2_1_345: bool,
+    /// The other models "More models" opens (Enter on it), on the rows after it; none: the cursor never goes past the
+    /// five, as before.
+    others: Vec<String>,
+    /// "More models" is open.
+    open: bool,
     submitted: Vec<String>,
     events: Vec<String>,
     /// A tool call that starts as a text is pasted (its PreToolUse waits on the hold), and whether it was still
@@ -300,6 +327,24 @@ struct Typing {
 }
 
 impl Typing {
+    /// The label of a row of the picker: one of the five, "More models", or one of the others.
+    fn label(&self, row: usize) -> String {
+        match row {
+            r if r < MORE => model_label(r).to_string(),
+            MORE => "More models".into(),
+            r => self.others[r - MORE - 1].clone(),
+        }
+    }
+
+    /// The last row the cursor can go to.
+    fn last_row(&self) -> usize {
+        match (self.others.is_empty(), self.open) {
+            (true, _) => MODELS.len() - 1,
+            (false, false) => MORE,
+            (false, true) => MORE + self.others.len(),
+        }
+    }
+
     fn new() -> Typing {
         Typing {
             picker: false,
@@ -314,6 +359,8 @@ impl Typing {
             lose_enter: false,
             no_xhigh: None,
             picker_2_1_345: false,
+            others: Vec::new(),
+            open: false,
             submitted: Vec::new(),
             events: Vec::new(),
             on_paste: None,
@@ -375,6 +422,8 @@ impl Typing {
                 if text == "/model" {
                     self.picker = true;
                     self.cursor = self.model;
+                    // On one of the other models, the picker opens with them shown.
+                    self.open = self.model > MORE;
                     self.picker_effort = self.effort;
                     continue;
                 }
@@ -444,11 +493,14 @@ impl Typing {
 
     fn picker_key(&mut self, key: &str) {
         match key {
+            // On "More models", Enter opens (or closes) the other models; on a model, it saves the default.
+            "Enter" if self.cursor == MORE && !self.others.is_empty() => self.open = !self.open,
             "Enter" => {
                 self.events
                     .push("ENTER IN THE PICKER (saves the default for every session)".into());
                 self.picker = false;
             }
+            "s" if self.cursor == MORE => self.events.push("s on More models".into()),
             "s" => {
                 self.model = self.cursor;
                 self.effort = self.picker_effort;
@@ -456,7 +508,7 @@ impl Typing {
                 self.conversation.push("❯ /model".into());
                 self.conversation.push(format!(
                     "  ⎿  Set model to {} for this session only with {} effort",
-                    model_label(self.model),
+                    self.label(self.model),
                     EFFORTS[self.effort].to_lowercase()
                 ));
             }
@@ -466,7 +518,7 @@ impl Typing {
                 self.conversation.push("  ⎿  Kept model as X".into());
             }
             "Up" => self.cursor = self.cursor.saturating_sub(1),
-            "Down" => self.cursor = (self.cursor + 1).min(MODELS.len() - 1),
+            "Down" => self.cursor = (self.cursor + 1).min(self.last_row()),
             "Right" | "Left" => {
                 let step: i64 = if key == "Right" { 1 } else { -1 };
                 let mut e = self.picker_effort as i64 + step;
@@ -586,7 +638,21 @@ impl Fake for Typing {
                 if i == self.model { " ✔" } else { "" }
             ));
         }
-        lines.push("     ▸   More models".into());
+        lines.push(format!(
+            "   {} {}   More models",
+            if self.cursor == MORE { "❯" } else { " " },
+            if self.open { "▾" } else { "▸" }
+        ));
+        if self.open {
+            for (i, label) in self.others.iter().enumerate() {
+                let row = MORE + 1 + i;
+                lines.push(format!(
+                    "   {} {row}.  {label}{}",
+                    if row == self.cursor { "❯" } else { " " },
+                    if row == self.model { " ✔" } else { "" }
+                ));
+            }
+        }
         lines.push(format!("   ◐ {} effort ←/→ to adjust", EFFORTS[self.picker_effort]));
         lines.push("   Enter to set as default · s to use this".into());
         lines.push("   session only · Esc to cancel".into());
@@ -596,7 +662,10 @@ impl Fake for Typing {
 
 /// A daemon typing into the fake, whose session uses the fake's model, Medium effort and no ultracode.
 fn typing(f: &Fixture, c: Arc<Term<Typing>>, status: &str) -> Arc<Daemon> {
-    let model = model_label(c.0.lock().unwrap().model).to_string();
+    let model = {
+        let t = c.0.lock().unwrap();
+        t.label(t.model)
+    };
     let d = f.daemon(c, status);
     let mut s = d.state.lock().unwrap();
     let info = s.tracked.get_mut(SID).unwrap();
@@ -635,7 +704,7 @@ fn when_model_is_taken_late_nothing_is_typed_behind_it_the_next_try_closes_the_l
                 SID,
                 "はいと言って",
                 Switches {
-                    model: Some(SessionModel::Haiku),
+                    model: Some(SessionModel("haiku".into())),
                     ..Switches::default()
                 },
                 Vec::new(),
@@ -671,9 +740,15 @@ fn the_model_and_effort_are_switched_in_the_picker_of_2_1_345_with_its_lowercase
         let d = typing(&f, c.clone(), "idle");
         let mut out = InputOutcome::default();
         assert!(
-            d.switch_model("z", SID, Some(SessionModel::Haiku), Some(EffortLevel::Low), &mut out)
-                .await
-                .is_ok()
+            d.switch_model(
+                "z",
+                SID,
+                Some(SessionModel("haiku".into())),
+                Some(EffortLevel::Low),
+                &mut out
+            )
+            .await
+            .is_ok()
         );
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert!(out.unapplied.is_empty());
@@ -695,9 +770,15 @@ fn an_effort_level_the_model_lacks_is_put_back_and_only_the_model_is_switched() 
         let d = typing(&f, c.clone(), "idle");
         let mut out = InputOutcome::default();
         assert!(
-            d.switch_model("z", SID, Some(SessionModel::Haiku), Some(EffortLevel::Xhigh), &mut out)
-                .await
-                .is_ok()
+            d.switch_model(
+                "z",
+                SID,
+                Some(SessionModel("haiku".into())),
+                Some(EffortLevel::Xhigh),
+                &mut out
+            )
+            .await
+            .is_ok()
         );
         let s = c.0.lock().unwrap();
         assert_eq!(model_label(s.model), "Haiku 5.5");
@@ -874,7 +955,7 @@ fn fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_t
         // Switched to Haiku with it: not typed either.
         let mut out = InputOutcome::default();
         assert!(
-            d.set_fast("z", SID, true, Some(SessionModel::Haiku), &mut out)
+            d.set_fast("z", SID, true, Some(SessionModel("haiku".into())), &mut out)
                 .await
                 .is_ok()
         );
@@ -882,7 +963,7 @@ fn fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_t
         // Switched to Opus with it: typed.
         let mut out = InputOutcome::default();
         assert!(
-            d.set_fast("z", SID, true, Some(SessionModel::Opus), &mut out)
+            d.set_fast("z", SID, true, Some(SessionModel("opus".into())), &mut out)
                 .await
                 .is_ok()
         );
@@ -892,6 +973,189 @@ fn fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_t
         let mut out = InputOutcome::default();
         assert!(d.set_fast("z", SID, false, None, &mut out).await.is_ok());
         assert_eq!(fast_of(&d), Some(false));
+    });
+}
+
+/// A fake whose picker has the other models of an account of the Cyber Verification Program, and a daemon whose
+/// account offers them (as its initialize reply said).
+fn with_others(f: &Fixture, t: Typing) -> (Arc<Daemon>, Arc<Term<Typing>>) {
+    let c = fake(Typing {
+        others: OTHERS.iter().map(|o| o.to_string()).collect(),
+        ..t
+    });
+    let d = typing(f, c.clone(), "idle");
+    d.accounts.set_catalog_for_tests(
+        crate::accounts::HOME,
+        Some(crate::model_catalog::tests::catalog_2_1_353()),
+    );
+    (d, c)
+}
+
+fn model(v: &str) -> SessionModel {
+    SessionModel(v.into())
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn another_of_claude_codes_models_is_switched_to_by_opening_more_models_and_choosing_its_name_for_this_session_only() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = with_others(&f, Typing::new());
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model(
+                "z",
+                SID,
+                Some(model("claude-mythos-5-2")),
+                Some(EffortLevel::High),
+                &mut out
+            )
+            .await
+            .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(out.unapplied.is_empty());
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Mythos 5.2");
+            assert_eq!(EFFORTS[s.effort], "High");
+            assert!(!s.picker);
+            // Enter was pressed only on "More models", never on a model (which would save the default).
+            assert!(s.events.is_empty(), "{:?}", s.events);
+            assert!(
+                s.conversation
+                    .iter()
+                    .any(|l| l.contains("Set model to Mythos 5.2 for this session only"))
+            );
+        }
+        // The session now on Mythos 5.2 (the picker opens with the others shown): back to Opus 5.5, then to a model of
+        // a family Gasho does not know.
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().model = Some("Mythos 5.2".into());
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("opus")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Opus 5.5");
+            assert!(s.events.is_empty(), "{:?}", s.events);
+        }
+        c.0.lock().unwrap().others.push("Zephyr 9.1".into());
+        let mut catalog = crate::model_catalog::tests::catalog_2_1_353();
+        catalog.push(gasho_protocol::CatalogModel {
+            description: None,
+            display_name: "Zephyr 9.1".into(),
+            effort_levels: None,
+            fast: None,
+            overflow: Some(true),
+            resolved_model: Some("claude-zephyr-9-1".into()),
+            value: "claude-zephyr-9-1".into(),
+        });
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("claude-zephyr-9-1")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.label(s.model), "Zephyr 9.1");
+        assert!(s.events.is_empty(), "{:?}", s.events);
+    });
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn a_model_the_accounts_list_does_not_have_or_without_the_list_is_not_switched_to_and_nothing_is_saved() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        // The list could not be read: only the five can be found.
+        let c = fake(Typing {
+            others: OTHERS.iter().map(|o| o.to_string()).collect(),
+            ..Typing::new()
+        });
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("claude-mythos-5-2")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert_eq!(out.unapplied, [SwitchField::Model]);
+        assert!(
+            out.warnings[0].starts_with("claude-mythos-5-2 はこのセッションでは選べません。"),
+            "{:?}",
+            out.warnings
+        );
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Sonnet 5.5");
+            assert!(!s.picker);
+            assert!(s.events.is_empty(), "{:?}", s.events);
+        }
+        // The five go on as before without it.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("haiku")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Haiku 5.5");
+        }
+        // With the list, one it does not have (Mythos for an account without the program): named by its value.
+        d.accounts.set_catalog_for_tests(
+            crate::accounts::HOME,
+            Some(crate::model_catalog::tests::catalog_2_1_353()),
+        );
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("claude-mythos-9")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert_eq!(out.unapplied, [SwitchField::Model]);
+        assert!(out.warnings[0].starts_with("claude-mythos-9 はこのセッションでは選べません。"));
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.label(s.model), "Haiku 5.5");
+        assert!(s.events.is_empty(), "{:?}", s.events);
+    });
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn fast_mode_follows_the_accounts_list_for_another_of_claude_codes_models() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = with_others(&f, Typing::new());
+        // Mythos 5.1 has no fast mode in the list: not typed.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.set_fast("z", SID, true, Some(model("claude-mythos-5-1")), &mut out)
+                .await
+                .is_ok()
+        );
+        assert_eq!(out.unapplied, [SwitchField::Fast]);
+        assert!(
+            out.warnings[0].starts_with("Mythos 5.1 には Fast が無い"),
+            "{:?}",
+            out.warnings
+        );
+        // Mythos 5.2 has: typed.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.set_fast("z", SID, true, Some(model("claude-mythos-5-2")), &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(!out.unapplied.contains(&SwitchField::Fast), "{:?}", out.warnings);
+        assert_eq!(fast_of(&d), Some(true));
     });
 }
 
@@ -905,7 +1169,7 @@ fn an_input_with_fast_switches_the_model_first_then_fast_mode_and_then_types_the
             &d,
             "急いで直して",
             Switches {
-                model: Some(SessionModel::Opus),
+                model: Some(SessionModel("opus".into())),
                 fast: Some(true),
                 ..Switches::default()
             },
@@ -992,7 +1256,7 @@ fn while_claude_works_a_text_with_or_without_files_is_typed_at_once_a_switch_or_
             ("Opus でこの画像を見て", true, true),
         ] {
             let switches = Switches {
-                model: model.then_some(SessionModel::Opus),
+                model: model.then_some(SessionModel("opus".into())),
                 ..Switches::default()
             };
             let file = gasho_protocol::InputFile {
@@ -1991,7 +2255,7 @@ fn declining_only_closes_the_dialog_a_wrong_answer_another_question_or_a_screen_
         c.0.lock().unwrap().no_question_on_screen = true;
         assert!(
             err(answer(&d, "question:toolu_1", PermissionDecision::Allow, picked(&[1]), None).await)
-                .contains("質問の画面が見当たらない")
+                .contains("この質問は Gasho から答えられません。ターミナルか公式アプリで")
         );
         assert!(c.0.lock().unwrap().keys.is_empty());
         c.0.lock().unwrap().no_question_on_screen = false;
@@ -2033,7 +2297,7 @@ fn a_question_whose_hook_expired_is_answered_on_its_dialog_in_the_terminal() {
         c.0.lock().unwrap().no_question_on_screen = true;
         c.0.lock().unwrap().v339 = false;
         let r = answer(&d, &id, PermissionDecision::Allow, picked(&[1]), None).await;
-        assert!(err(r).contains("端末で答えてください"));
+        assert!(err(r).contains("ターミナルで答えてください"));
         assert!(c.0.lock().unwrap().keys.is_empty());
         let r = requests(&d).unwrap().remove(0);
         assert_eq!(r.answer_as_message, None);
@@ -2193,6 +2457,107 @@ fn a_question_held_through_the_hook_is_shown_from_it_and_answered_with_the_answe
     });
 }
 
+/// `gasho-daemon session answer` on the control socket, with these fields.
+async fn session_answer(d: &Arc<Daemon>, more: Value) -> Value {
+    let mut req = json!({ "op": "session.answer", "sessionId": SID });
+    for (k, v) in more.as_object().unwrap() {
+        req[k] = v.clone();
+    }
+    d.on_control(crate::control::parse_request(&req).unwrap()).await
+}
+
+#[test]
+fn session_answer_reads_claudes_question_and_answers_each_by_an_options_name_or_in_words() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        d.busy.asked.lock().unwrap().clear();
+        let questions = json!([
+            { "question": "どの案？", "header": "案", "options": [{ "label": "A 案", "description": "速い" }, { "label": "B 案" }] },
+            { "question": "いつ出す？", "header": "時期", "options": [{ "label": "今日" }, { "label": "明日" }] },
+        ]);
+        let hold = d
+            .hold_hook(&hook(
+                "PermissionRequest",
+                json!({ "tool_name": "AskUserQuestion", "tool_input": { "questions": questions } }),
+            ))
+            .unwrap();
+        let read = session_answer(&d, json!({})).await;
+        assert_eq!((&read["ok"], &read["questions"]), (&json!(true), &questions), "{read}");
+        let id = read["id"].as_str().unwrap().to_string();
+
+        // Not all of them answered, or another question asked meanwhile: nothing is answered.
+        for wrong in [
+            json!({ "answers": ["A 案"] }),
+            json!({ "answers": ["A 案", ""] }),
+            json!({ "id": "another", "answers": ["A 案", "今日"] }),
+        ] {
+            let r = session_answer(&d, wrong.clone()).await;
+            assert_eq!(r["ok"], false, "{wrong}");
+        }
+        assert_eq!(requests(&d).unwrap()[0].id, id);
+
+        let r = session_answer(&d, json!({ "id": id, "answers": ["B 案", "来週の月曜"] })).await;
+        assert_eq!((&r["ok"], &r["id"]), (&json!(true), &json!(id)), "{r}");
+        let body = hold.reply.await.unwrap().unwrap();
+        let decision = &body["hookSpecificOutput"]["decision"];
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(
+            decision["updatedInput"]["answers"],
+            json!({ "どの案？": "B 案", "いつ出す？": "来週の月曜" })
+        );
+        // Answered: it asks nothing now.
+        let r = session_answer(&d, json!({ "answers": ["A 案", "今日"] })).await;
+        assert_eq!(r["ok"], false, "{r}");
+    });
+}
+
+#[test]
+fn session_answer_answers_a_question_that_only_the_transcript_has_as_the_next_message() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        let read = session_answer(&d, json!({})).await;
+        assert_eq!(read["id"], "question:toolu_1", "{read}");
+        let r = session_answer(&d, json!({ "answers": ["PR #8 を先に待つ"] })).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(c.0.lock().unwrap().keys[0], "Esc");
+    });
+}
+
+#[test]
+fn session_answer_answers_neither_a_permission_nor_a_plan() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 0);
+        for more in [json!({}), json!({ "answers": ["Yes"] })] {
+            let r = session_answer(&d, more).await;
+            assert_eq!(r["ok"], false, "{r}");
+        }
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        let mut holds = Vec::new();
+        for (tool, input) in [
+            ("Bash", json!({ "command": "rm -rf x" })),
+            ("ExitPlanMode", json!({ "plan": "# 計画" })),
+        ] {
+            let mut hold = d
+                .hold_hook(&hook(
+                    "PermissionRequest",
+                    json!({ "tool_name": tool, "tool_input": input }),
+                ))
+                .unwrap();
+            let r = session_answer(&d, json!({ "answers": ["Yes"] })).await;
+            assert_eq!(r["ok"], false, "{tool}: {r}");
+            assert!(hold.reply.try_recv().is_err(), "{tool}");
+            holds.push(hold);
+        }
+        assert_eq!(requests(&d).unwrap().len(), 2);
+        // One Gasho did not start.
+        d.managed().remove(SID);
+        assert_eq!(session_answer(&d, json!({})).await["ok"], false);
+    });
+}
+
 // ---- a permission dialog without a hook (permission-dialog.test.ts) ----
 
 /// Claude Code 2.1.326's permission dialog for a command, while Claude has made two at once.
@@ -2340,7 +2705,7 @@ fn denying_presses_esc_and_sends_a_message_given_as_the_next_message_other_answe
         c.0.lock().unwrap().not_a_dialog = true;
         assert!(
             err(answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await)
-                .contains("確認の画面が見当たらない")
+                .contains("この確認は Gasho から答えられません。ターミナルか公式アプリで")
         );
         c.0.lock().unwrap().not_a_dialog = false;
         assert!(c.0.lock().unwrap().keys.is_empty());
@@ -2370,7 +2735,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)), None);
         for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
             let r = answer(&d, "dialog:toolu_4", decision, None, None).await;
-            assert!(r.error.unwrap().contains("確かめられない"));
+            assert!(r.error.unwrap().contains("この確認は Gasho から答えられません。"));
         }
         assert!(c.0.lock().unwrap().keys.is_empty());
         // While the cursor moves, the first is answered in the terminal and the second's dialog opens: Enter is not
@@ -2378,7 +2743,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         d.note_dialog(SID, None, None);
         c.0.lock().unwrap().after_key = Some(SECOND);
         let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
-        assert!(r.error.unwrap().contains("確かめられない"));
+        assert!(r.error.unwrap().contains("この確認は Gasho から答えられません。"));
         assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up"]);
         assert_eq!(c.0.lock().unwrap().answered, None);
     });
@@ -2806,6 +3171,8 @@ struct Background {
     /// Once x has stopped a task in the list, the next x goes to that task (and does nothing) until the cursor moves.
     stale: bool,
     details_of: usize,
+    /// The next call that presses this key fails, and the key does not reach the pane.
+    lost_key: Option<&'static str>,
     /// What would have done harm: keys that reached the prompt box when they were not meant for it.
     harm: Vec<String>,
     submitted: Vec<String>,
@@ -2824,6 +3191,7 @@ impl Background {
             cursor: 0,
             stale: false,
             details_of: 0,
+            lost_key: None,
             harm: Vec::new(),
             submitted: Vec::new(),
             stopped: Vec::new(),
@@ -3163,6 +3531,14 @@ impl Fake for Background {
         self.box_text.push_str(text);
     }
 
+    fn keys_fail(&mut self, keys: &[&str]) -> bool {
+        let lost = self.lost_key.is_some_and(|k| keys.contains(&k));
+        if lost {
+            self.lost_key = None;
+        }
+        lost
+    }
+
     fn ansi(&mut self) -> String {
         let mut lines = self.head();
         match self.mode {
@@ -3345,6 +3721,80 @@ fn stopping_claude_one_esc_and_a_second_stop_right_after_sends_none() {
         assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
         sleep(50).await;
+        assert!(ok(&d.interrupt(SID).await));
+        // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
+        assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);
+    });
+}
+
+// 4rtofl/Gasho.Epic#1749: the reasons are in the source as they are said, one to a line.
+#[test]
+fn every_reason_an_answer_is_refused_for_is_two_sentences_at_most_and_does_not_call_the_terminal_a_device() {
+    let source = include_str!("../answering.rs");
+    for line in source.lines().filter(|l| !l.trim_start().starts_with("//")) {
+        assert!(!line.contains("端末"), "{line}");
+        assert!(line.matches('。').count() <= 2, "{line}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#445: a stop that failed is not one just made.
+#[test]
+fn a_stop_refused_for_text_in_the_prompt_box_stops_the_subagents_when_asked_for_again_at_once() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![agent("a1", "copyright reader")]);
+        b.box_text = "書きかけ".into();
+        let (d, c) = background(&f, b, "busy");
+        let r = d.interrupt(SID).await;
+        assert!(!r.ok);
+        assert!(r.error.unwrap().contains("書きかけ"));
+        {
+            let mut s = c.0.lock().unwrap();
+            assert!(s.stopped.is_empty());
+            s.box_text.clear();
+        }
+        let r = d.interrupt(SID).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["a1"]);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn a_stop_that_failed_in_the_list_of_background_tasks_closes_it_and_stops_them_when_asked_for_again_at_once() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![agent("a1", "copyright reader")]);
+        b.lost_key = Some("x");
+        let (d, c) = background(&f, b, "busy");
+        assert!(!d.interrupt(SID).await.ok);
+        {
+            let s = c.0.lock().unwrap();
+            assert!(s.stopped.is_empty());
+            // Left open, the next stop would only close it.
+            assert!(s.mode == Mode::Prompt);
+        }
+        let r = d.interrupt(SID).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["a1"]);
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_then_no_second_one() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(Vec::new());
+        b.turn = true;
+        b.lost_key = Some("Esc");
+        let (d, c) = background(&f, b, "busy");
+        assert!(!d.interrupt(SID).await.ok);
+        assert!(c.0.lock().unwrap().harm.is_empty());
+        assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
         // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
         assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);

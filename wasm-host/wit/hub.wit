@@ -1,4 +1,4 @@
-package gasho:plugin@2.0.0;
+package gasho:plugin@2.1.0;
 
 /// This plugin's hub part, on the Gasho server. gasho-plugin-host runs it beside gasho-hub, which it asks for all
 /// that follows.

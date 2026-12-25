@@ -9,10 +9,11 @@ SPDX-License-Identifier: MPL-2.0
 gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。
 
 ```sh
-curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7740 --code <登録コード>
+curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7742 --code <登録コード>
 ```
 
-- `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません
+- `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません。`http://` の URL を使ってよい場面は、下の「Gasho サーバーの URL」にあります
+- 登録コードは、`--code` の代わりに環境変数 `GASHO_CODE` でも渡せます（下の「登録コードを環境変数で渡す」）
 - install.sh が使うのは `curl`・`tar`・`uname`・`mktemp`・`sha256sum`（Mac は `shasum -a 256`）だけです。Node.js と jq は使いません
 - `https://gasho.4rtofl.org/daemon/install.sh` は、最新のリリースの install.sh です。版を決めて入れるときは `https://gasho.4rtofl.org/daemon/<版>/install.sh` を使います
 - gasho-daemon の版は 1 本で、いつも最新です。Gasho と Gasho Canary のどちらから使っても同じです（下の「チャネル」）
@@ -29,7 +30,7 @@ curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http:/
 |---|---|
 | gasho-daemon・gasho-terminal-host・`claude-plugin/` | `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME` で変えられる）。隠したフォルダーに写してから名前を変える |
 | 動かす版へのリンク | `~/.local/share/gasho/daemon/current` → `versions/<版>` |
-| コマンド | `~/.local/bin/gasho-daemon` → `…/current/gasho-daemon`。`~/.local/bin` が PATH に無ければ、ログインシェルの設定ファイル（zsh は `~/.zshrc`、bash は Linux で `~/.bashrc`・Mac で `~/.bash_profile`、fish は `~/.config/fish/conf.d/gasho-daemon.fish`、ほかは `~/.profile`）に 1 行足す。新しいシェルから使える |
+| コマンド | `~/.local/bin/gasho-daemon` → `…/current/gasho-daemon`。`~/.local/bin` が PATH に無ければ、ログインシェルの設定ファイル（zsh は `~/.zshrc`、bash は Linux で `~/.bashrc`・Mac で `~/.bash_profile`・`~/.bash_login`・`~/.profile` の順で最初にあるもの、どれも無ければ新しい `~/.bash_profile`、fish は `~/.config/fish/conf.d/gasho-daemon.fish`、ほかは `~/.profile`）に 1 行足す。新しいシェルから使える |
 | 常駐の設定 | Linux は systemd のユーザーのサービス（`~/.config/systemd/user/gasho-daemon.service`）、Mac は launchd のエージェント（`~/Library/LaunchAgents/local.gasho.daemon.plist`）。前のファイルは `.bak` に残す |
 
 Linux の常駐の設定は、`/bin/sh` で `current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を起動します。そのため、`current` を TS 版に戻しても同じファイルで起動します。
@@ -47,8 +48,52 @@ Linux では、ログアウトしているあいだも動かすために、`logi
 登録コードを付けずに流したときは、置くだけで常駐は始めません。あとで登録すると、常駐を始めます。
 
 ```sh
-gasho-daemon register --server http://<Gasho サーバー>:7740 --code <登録コード>
+gasho-daemon register --server http://<Gasho サーバー>:7742 --code <登録コード>
 ```
+
+### 登録コードを環境変数で渡す
+
+`--code` の代わりに、環境変数 `GASHO_CODE` で登録コードを渡せます。登録コードは、install.sh と gasho-daemon の引数に入りません。
+
+```sh
+curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=<登録コード> sh -s -- --server http://<Gasho サーバー>:7742
+GASHO_CODE=<登録コード> gasho-daemon register --server http://<Gasho サーバー>:7742
+```
+
+- `GASHO_CODE` は `sh`（install.sh を流す側）に付けます。`curl` に付けても届きません
+- `--code` もあれば、`--code` を使います。空の `GASHO_CODE` は、無いのと同じです
+- `--server` が要るのは `--code` と同じです。`GASHO_CODE` だけで `--server` が無ければ、何も入れずに 1 で終わります
+- install.sh は、`GASHO_CODE` を `gasho-daemon install` にだけ渡します。gasho-daemon は、起動する子のプロセス（常駐の仕組みのコマンドなど）に渡しません
+
+## Gasho サーバーの URL
+
+### `http://` を使ってよい場面
+
+`http://` の URL では、このマシンと Gasho サーバーの間の通信が暗号化されません。次の場合だけ使います。
+
+- Gasho サーバーが同じマシンにある（`localhost`・`127.0.0.1`・`[::1]`）
+- Tailscale のアドレス（`100.64.0.0/10`・`fd7a:115c:a1e0::/48`・`*.ts.net`）で登録する。通信は Tailscale が暗号化する
+- 信頼できるネットワークの中だけで使うマシン
+
+ノート PC のように持ち出すマシンは、Tailscale のアドレスか、HTTPS の中継の `https://` の URL で登録します。
+
+- 同じマシンと Tailscale のほかの `http://` で登録すると、`register`・`doctor`・起動のログに注意が出ます。登録はそのまま使えます。Tailscale の短い名前（`http://box:7742`）は、ほかの名前と見分けられないので、注意が出ます
+- 公の IP アドレスへの `http://` では、新しく登録できません。それでも登録するときは、`register` か install.sh に `--allow-http` を付けます。前からある登録は、そのままつながります
+
+### URL が変わったとき
+
+登録した URL で Gasho サーバーにつながらないと、gasho-daemon は、その URL の `/.well-known/gasho-hub` を読みます。そこに書かれた URL が次のどちらかなら、自分でつなぎ直し、つながったら登録の URL を書き換えます。
+
+- 同じホストで、ポートだけが違う
+- 同じホストで、`http` から `https` に変わる
+
+転送も、同じ決まりで 1 回ずつ確かめてからたどります。`https` から `http` への変更、別のホスト（IP アドレスから名前への変更も）、ユーザー名の入った URL には移りません。登録は変えず、ログと `doctor` に、登録し直すように出します。Gasho サーバーの URL を確かめて、新しい登録コードで登録し直します。
+
+```sh
+gasho-daemon register --server <Gasho サーバーの URL> --code <登録コード>
+```
+
+`GASHO_HUB_URL` でつなぎ先を決めているときは、読みにいきません。
 
 ## TS 版からの切り替え
 
@@ -99,7 +144,7 @@ gasho-daemon にチャネルはありません（4rtofl/Gasho.Daemon#343）。�
 
 - 前の版は、Gasho サーバーから受けたチャネル（`release.channel`）を state フォルダーの `release-channel` に残していました。今の版は、それを読まず、起動のときに消します。Gasho サーバーが `release.channel` を送ってきても、読み捨てます
 - Gasho の画面の「更新」（`daemon.update`）と `gasho-daemon update <版>` は、書いた版を入れます（前の版に戻す道のため）。どの版を出すかは、Gasho サーバーと画面が決めます
-- 取り先の `/daemon/stable/install.sh`・`/daemon/stable/latest.json`（[infra/install/README.md](../infra/install/README.md)）は、チャネルを持っていた前の gasho-daemon のために残しています。今の gasho-daemon は読みません
+- 取り先の `/daemon/stable/install.sh`・`/daemon/stable/latest.json`（[infra/install/README.md](../infra/install/README.md)）は、チャネルを持っていた前の gasho-daemon のために残していて、最新のリリースのものを返します（`<取り先>/install.sh`・`<取り先>/latest.json` と同じ）。今の gasho-daemon は読みません
 
 ## 手で TS 版に戻すとき
 

@@ -10,7 +10,9 @@ use std::process::{Child, Command, Stdio};
 use super::*;
 use crate::config::DaemonConfig;
 use crate::screen::read_screen;
-use crate::screen::tests::{PARAGRAPH, chrome_screen, mcp_screen, repl_screen, trust_screen_in};
+use crate::screen::tests::{
+    PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
+};
 
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
@@ -42,8 +44,7 @@ fn fixture() -> Fixture {
     let agents = dir.join("agents.json");
     std::fs::write(&agents, "[]").unwrap();
     let claude = dir.join("claude");
-    std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", agents.display())).unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::util::write_program(&claude, &format!("#!/bin/sh\ncat '{}'\n", agents.display()));
     let folder = dir.join("cloned");
     std::fs::create_dir(&folder).unwrap();
     let claude_dir = dir.join("claude-dir");
@@ -212,6 +213,8 @@ struct FakeStart {
     /// The lines of the folder of the git repository the folder is part of, in the trust question's box; none when it
     /// is in none.
     repository: Vec<&'static str>,
+    /// The "Yes, …" of the trust question as Claude Code 2.1.358 asks it; none for the question as it was before.
+    yes_2_1_358: Option<&'static str>,
     agents: PathBuf,
     folder: String,
     /// The name `claude agents` lists the session under, if any.
@@ -246,6 +249,7 @@ impl FakeStart {
             chrome: false,
             warnings: Vec::new(),
             repository: Vec::new(),
+            yes_2_1_358: None,
             agents: f.agents.clone(),
             folder: folder_of(f),
             listed_as: None,
@@ -319,7 +323,13 @@ impl SessionTerminal for FakeStart {
         let blank = self.blank_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
         let text = match *self.shown.lock().unwrap() {
             _ if blank => String::new(),
-            Shown::Trust => trust_screen_in(*self.cursor.lock().unwrap() == 1, &self.warnings, &self.repository),
+            Shown::Trust => {
+                let on_yes = *self.cursor.lock().unwrap() == 1;
+                match self.yes_2_1_358 {
+                    Some(yes) => trust_screen_2_1_358(on_yes, yes),
+                    None => trust_screen_in(on_yes, &self.warnings, &self.repository),
+                }
+            }
             Shown::Mcp => mcp_screen(),
             Shown::Chrome => chrome_screen(),
             Shown::Repl if self.quiet => repl_screen(&[]).replace("◐ medium · /effort", ""),
@@ -424,6 +434,85 @@ fn with_trust_a_folder_in_a_git_repository_is_trusted_with_its_repository_and_th
     });
 }
 
+/// Claude Code 2.1.358 in a git worktree it does not trust, with `yes` as the lower choice of its question.
+fn trust_question_of_2_1_358(f: &Fixture, yes: &'static str) -> Arc<FakeStart> {
+    let mut fake = FakeStart::new(f);
+    fake.yes_2_1_358 = Some(yes);
+    Arc::new(fake)
+}
+
+#[test]
+fn with_trust_the_question_of_claude_code_2_1_358_is_answered_with_one_yes_and_the_session_starts() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert_eq!(fake.keys(), ["Down", "Enter"]);
+        assert!(fake.killed.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn without_trust_the_launch_stops_at_the_question_of_claude_code_2_1_358_and_nothing_is_pressed() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), false, None, false, None, None, None)
+            .await;
+        assert!(!r.ok);
+        assert_eq!(r.needs_trust, Some(true));
+        assert!(r.error.unwrap().contains("まだ Claude Code に信頼されていません"));
+        assert_eq!(
+            r.trust_warnings.unwrap(),
+            [
+                "/home/u/src/Foo",
+                "Opened from /home/u/src/Foo-worktrees/79-x",
+                "Files here can run code without asking.",
+            ]
+        );
+        assert!(fake.keys().is_empty());
+        assert_eq!(fake.killed.lock().unwrap().len(), 1);
+        assert!(!d.managed().has(SID));
+    });
+}
+
+#[test]
+fn a_question_that_would_also_trust_the_home_folder_is_not_answered_even_with_trust_and_the_error_says_why() {
+    rt().block_on(async {
+        // The second as a pane too narrow for the choice wraps it.
+        for yes in [YES_AND_HOME, "Yes, I trust this repository\n   and my home folder"] {
+            for trust in [true, false] {
+                let f = fixture();
+                let fake = trust_question_of_2_1_358(&f, yes);
+                let (d, _) = f.daemon(fake.clone());
+                let r = d
+                    .launch(&folder_of(&f), Some("clone-test"), trust, None, false, None, None, None)
+                    .await;
+                assert!(!r.ok);
+                let error = r.error.unwrap();
+                if trust {
+                    assert_eq!(r.needs_trust, None);
+                    assert!(error.contains("ホームのフォルダー"), "{error}");
+                } else {
+                    assert_eq!(r.needs_trust, Some(true));
+                    assert!(error.contains("まだ Claude Code に信頼されていません"), "{error}");
+                    assert_eq!(r.trust_warnings.unwrap().len(), 3);
+                }
+                assert!(fake.keys().is_empty());
+                assert_eq!(fake.killed.lock().unwrap().len(), 1);
+                assert!(!d.managed().has(SID));
+            }
+        }
+    });
+}
+
 #[test]
 fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_starts() {
     rt().block_on(async {
@@ -448,7 +537,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         let mut hooks = guard_hooks(&[HOST.into(), "worktree-guard-hook".into()]);
         hooks.extend(crate::session_args::question_hooks(
             &[HOST.into(), "question-hook".into()],
-            0,
+            &f.dir.join("hooks-0.sock"),
         ));
         assert_eq!(
             settings_of(&s.args),
@@ -460,8 +549,8 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         );
         assert_eq!(s.file, f.claude);
         assert_eq!(
-            s.env.get("GASHO_STATUSLINE_URL").map(String::as_str),
-            Some("http://127.0.0.1:0/statusline")
+            s.env.get("GASHO_HOOK_SOCKET").map(PathBuf::from),
+            Some(f.dir.join("hooks-0.sock"))
         );
         assert_eq!(s.env.get("GASHO_STATUSLINE_COMMAND"), None);
         // Its temporary files go to the daemon's own folder.
@@ -497,7 +586,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
 fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_codes_file() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
         let fake = Arc::new(fake);
@@ -515,7 +604,7 @@ fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_
 fn a_claude_code_whose_file_has_its_id_and_state_at_once_is_launched_within_200_ms() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
@@ -546,7 +635,7 @@ fn id_before_the_trust_question(f: &Fixture) -> Arc<FakeStart> {
 fn while_claude_codes_file_has_the_id_without_a_state_the_launch_goes_on_and_answers_the_trust_question_with_one_yes() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let fake = id_before_the_trust_question(&f);
         let (d, _) = f.daemon(fake.clone());
         let r = d
@@ -562,7 +651,7 @@ fn while_claude_codes_file_has_the_id_without_a_state_the_launch_goes_on_and_ans
 fn while_claude_codes_file_has_the_id_without_a_state_a_launch_without_trust_still_stops_at_the_trust_question() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let fake = id_before_the_trust_question(&f);
         let (d, _) = f.daemon(fake.clone());
         let r = d
@@ -581,7 +670,7 @@ fn while_claude_codes_file_has_the_id_without_a_state_a_launch_without_trust_sti
 fn a_claude_code_whose_file_never_has_a_state_is_still_launched_with_the_id_in_it() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         fake.no_status = true;
@@ -601,15 +690,14 @@ fn while_claude_codes_file_has_no_id_claude_agents_is_started_after_a_second_and
     rt().block_on(async {
         let f = fixture();
         let calls = f.dir.join("calls");
-        std::fs::write(
-            &f.claude,
-            format!(
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!(
                 "#!/bin/sh\ndate +%s%N >> '{}'\ncat '{}'\n",
                 calls.display(),
                 f.agents.display()
             ),
-        )
-        .unwrap();
+        );
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         // Claude Code's file is never written: only the list has the session, from 2.6 s on.
@@ -659,7 +747,7 @@ fn while_claude_codes_file_has_no_id_claude_agents_is_started_after_a_second_and
 fn a_claude_code_that_ends_before_it_has_a_session_id_fails_the_launch_and_its_terminal_is_closed() {
     rt().block_on(async {
         let f = fixture();
-        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\n");
         let mut fake = FakeStart::new(&f);
         fake.registry = Some(f.claude_dir.join("sessions").join("none.json"));
         let (pid, c) = child(false);
@@ -1251,7 +1339,7 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         );
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: Some(EffortLevel::High),
-            model: Some(SessionModel::Opus),
+            model: Some(SessionModel("opus".into())),
         });
         let args = launch().await;
         assert_eq!(args[1..5], ["--model", "opus", "--effort", "high"]);
@@ -1273,11 +1361,43 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         // Forgotten at the next welcome, after which a Gasho server that has them says them again.
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: Some(EffortLevel::High),
-            model: Some(SessionModel::Opus),
+            model: Some(SessionModel("opus".into())),
         });
         d.launch_on_ready();
         assert!(!launch().await.iter().any(|a| a == "--model"));
+        // 4rtofl/Gasho.Epic#1159: another of Claude Code's models (its value in the account's list) as the default, and
+        // asked for.
+        d.on_launch_message(HubToDaemon::LaunchDefaults {
+            effort: None,
+            model: Some(SessionModel("claude-mythos-5-2".into())),
+        });
+        assert_eq!(launch().await[1..3], ["--model", "claude-mythos-5-2"]);
+        assert_eq!(
+            launch_at(json!({ "model": "claude-opus-4-8" })).await[1..3],
+            ["--model", "claude-opus-4-8"]
+        );
+        // A value `--model` cannot take, and "default" (Claude Code's own), start without it.
+        for no in ["-x", "a b", "", "default"] {
+            d.on_launch_message(HubToDaemon::LaunchDefaults {
+                effort: None,
+                model: Some(SessionModel(no.into())),
+            });
+            assert!(!launch().await.iter().any(|a| a == "--model"), "{no:?}");
+        }
     });
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn a_session_launched_from_a_screen_starts_with_the_model_asked_for_an_alias_or_another_of_claude_codes() {
+    assert_eq!(
+        launch_model(Some(SessionModel("claude-mythos-5-2".into()))).as_deref(),
+        Some("claude-mythos-5-2")
+    );
+    assert_eq!(launch_model(Some(SessionModel("opus".into()))).as_deref(), Some("opus"));
+    assert_eq!(launch_model(Some(SessionModel("default".into()))), None);
+    assert_eq!(launch_model(Some(SessionModel("--settings".into()))), None);
+    assert_eq!(launch_model(None), None);
 }
 
 #[test]
@@ -1557,11 +1677,10 @@ fn a_new_session_is_answered_with_only_after_a_list_of_sessions_that_has_it_is_s
     rt().block_on(async {
         let f = fixture();
         // `claude agents` takes a while, as on a busy machine.
-        std::fs::write(
-            &f.claude,
-            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
-        )
-        .unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        );
         let mut fake = FakeStart::new(&f);
         fake.trusted = true;
         let fake = Arc::new(fake);
@@ -1637,10 +1756,13 @@ fn temporary_folders_are_given_removed_with_the_session_once_it_has_ended_and_ke
             .insert(OPENING.into(), Instant::now() + Duration::from_secs(30));
         f.write_agents(json!([{ "pid": own_pid(), "sessionId": RUNNING }]));
         // Nothing is removed without the list of what runs.
-        std::fs::write(&f.claude, "#!/bin/sh\nexit 1\n").unwrap();
+        crate::util::write_program(Path::new(&f.claude), "#!/bin/sh\nexit 1\n");
         d.sweep_claude_tmp().await;
         assert!(gone.exists());
-        std::fs::write(&f.claude, format!("#!/bin/sh\ncat '{}'\n", f.agents.display())).unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\ncat '{}'\n", f.agents.display()),
+        );
         d.sweep_claude_tmp().await;
         assert!(!gone.exists());
         assert!(earlier.exists() && opening.exists() && running.exists() && own.exists());
@@ -1747,11 +1869,10 @@ fn the_conversation_from_before_clear_opened_again_while_a_refresh_runs_is_no_lo
         )
         .unwrap();
         // `claude agents` takes a while, as on a busy machine: a refresh reads it before the conversation is opened.
-        std::fs::write(
-            &f.claude,
-            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
-        )
-        .unwrap();
+        crate::util::write_program(
+            Path::new(&f.claude),
+            &format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        );
         d.schedule_refresh(Duration::ZERO);
         sleep(Duration::from_millis(100)).await;
         let r = d.resume(OLD, None).await;
@@ -1986,6 +2107,8 @@ struct ClaudeState {
     /// The box is in shell mode: a paste into the empty box that starts with "!" puts it there, without the "!" (Claude
     /// Code 2.1.339), and it stays there, empty or not, until Enter runs what it holds or Backspace leaves it empty.
     shell: bool,
+    /// Any paste into the empty box puts it in shell mode, whatever it starts with.
+    shell_on_paste: bool,
     /// What Enter ran in the shell, from the box in shell mode.
     ran: Vec<String>,
     conversation: Vec<String>,
@@ -2017,6 +2140,8 @@ struct ClaudeState {
     open: Option<(Opens, String, usize)>,
     /// Claude Code's file of the session, written as a panel opens and closes.
     file: Option<PathBuf>,
+    /// Claude Code can be started: it writes `file` with its id, idle, at once.
+    starts: bool,
     /// The keys pressed, in order.
     pressed: Vec<String>,
     /// How many times the screen was read.
@@ -2088,6 +2213,10 @@ impl ClaudeState {
             }
             let Some(k) = self.queue.pop_front() else { return };
             match k {
+                TypedKey::Paste(t) if self.shell_on_paste && self.box_text.is_empty() => {
+                    self.shell = true;
+                    self.box_text = t;
+                }
                 // Behind the question, Claude Code 2.1.337 puts what is typed into the prompt box.
                 TypedKey::Paste(t) => match t.strip_prefix('!') {
                     Some(rest) if self.box_text.is_empty() && !self.shell && self.question.is_none() => {
@@ -2335,7 +2464,14 @@ impl FakeClaude {
 
 impl SessionTerminal for FakeClaude {
     fn start(&self, _: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
-        Box::pin(async { Err("no".to_string()) })
+        let s = self.s();
+        let started = if s.starts {
+            s.write_file("idle", None);
+            Ok(own_pid())
+        } else {
+            Err("no".to_string())
+        };
+        Box::pin(async move { started })
     }
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
@@ -2597,7 +2733,10 @@ fn asked_about_resuming_a_session_that_sat_idle_gasho_chooses_resume_with_enter_
         assert!(!c.s().conversation.iter().any(|l| l.contains("新しい会話")));
         assert_eq!(c.submitted(), ["続けて"]);
         assert_eq!(d.managed().pending(SID), 0);
-        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。")
+        );
     });
 }
 
@@ -2639,7 +2778,10 @@ fn a_question_about_resuming_that_gasho_cannot_answer_gets_no_key_and_the_input_
         assert!(c.s().question_keys.is_empty());
         assert!(c.submitted().is_empty());
         assert_eq!(r.queued, Some(true));
-        assert!(r.warning.unwrap().contains("gasho-daemon attach z"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。")
+        );
         // Answered in the terminal: the input follows.
         c.s().question_key("Enter");
         d.l().settle_until.lock().unwrap().clear();
@@ -2677,7 +2819,9 @@ fn a_waiting_input_held_back_by_a_question_gasho_cannot_answer_shows_the_session
         };
         let shown = view();
         assert_eq!(shown.status, SessionStatus::Waiting);
-        assert!(shown.waiting_for.unwrap().contains("gasho-daemon attach z"));
+        let waiting_for = shown.waiting_for.unwrap();
+        assert!(waiting_for.contains("gasho-daemon attach z"));
+        assert!(!waiting_for.contains("端末"));
         assert!(c.submitted().is_empty());
         // Answered in the terminal: the next look sends the input at once (not after the wait between tries), and the
         // session is no longer shown waiting on the question.
@@ -2708,7 +2852,10 @@ fn asked_about_resuming_while_claude_codes_file_still_says_idle_gasho_answers_an
         let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
         assert_eq!(c.s().question_keys, ["Enter"]);
         assert_eq!(c.submitted(), ["続けて"]);
-        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。")
+        );
     });
 }
 
@@ -2845,7 +2992,7 @@ fn while_claude_works_nothing_is_typed_and_an_input_reports_only_its_own_outcome
                 SID,
                 "後の指示",
                 Switches {
-                    model: Some(SessionModel::Opus),
+                    model: Some(SessionModel("opus".into())),
                     ..Switches::default()
                 },
                 Vec::new(),
@@ -2878,7 +3025,11 @@ fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the
         );
         assert!(input("!", vec![]).await.error.unwrap().contains("実行するコマンド"));
         let long: &'static str = Box::leak("x".repeat(MAX_INPUT + 1).into_boxed_str());
-        assert!(input(long, vec![]).await.error.unwrap().contains("入力が長すぎます"));
+        assert_eq!(MAX_INPUT, 20_000);
+        assert_eq!(
+            input(long, vec![]).await.error.as_deref(),
+            Some("入力が長すぎます。20,000 文字までにしてください。")
+        );
         assert!(
             d.input("r", "other", "x", Switches::default(), Vec::new())
                 .await
@@ -2975,6 +3126,124 @@ fn in_an_ordinary_session_a_text_starting_with_an_exclamation_mark_still_runs_in
         assert_eq!(c.submitted(), Vec::<String>::new());
         let r = d.input("r", SID, "!", Switches::default(), Vec::new()).await;
         assert!(r.error.unwrap().contains("実行するコマンド"));
+    });
+}
+
+// ---- the texts of the automations (4rtofl/Gasho.Epic#1424) ----
+
+/// An automation's text, sent to the session as its run sends it (daemon/automations.rs).
+async fn automation_input(d: &Arc<Daemon>, text: &str) -> CommandResult {
+    d.input_from("a", SID, text, Switches::default(), Vec::new(), InputFrom::Automation)
+        .await
+}
+
+#[test]
+fn an_automation_whose_text_starts_with_an_exclamation_mark_starts_a_session_that_gets_it_as_a_message() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        {
+            let mut s = c.s();
+            s.file = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+            s.starts = true;
+        }
+        let (d, _sent) = f.daemon(c.clone());
+        let added = d
+            .on_automation_control(
+                "automation.add",
+                &json!({ "automation": {
+                    "name": "朝のまとめ",
+                    "trigger": { "type": "schedule", "at": "09:00" },
+                    "folder": { "type": "path", "path": folder_of(&f) },
+                    "prompt": "!git status を見て",
+                } }),
+            )
+            .await;
+        assert_eq!(added["ok"], json!(true), "{added}");
+        // Run from a screen: its session starts, and the text is typed into it.
+        d.on_hub_message(gasho_protocol::HubToDaemon::AutomationRun {
+            request_id: "r".into(),
+            id: added["automation"]["id"].as_str().unwrap().into(),
+        });
+        until("the automation's text to be sent", || {
+            !c.submitted().is_empty() || !c.ran().is_empty()
+        })
+        .await;
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(c.submitted(), [" !git status を見て"]);
+    });
+}
+
+#[test]
+fn an_automations_text_goes_to_an_ordinary_session_as_a_message_and_its_skill_as_it_is() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        for text in ["!touch x", "  !ls -a\n!rm y", "!", "/epic-review 12", "PR #12 を見て"] {
+            let r = automation_input(&d, text).await;
+            assert!(r.ok, "{text:?} {:?}", r.error);
+        }
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(
+            c.submitted(),
+            [" !touch x", " !ls -a\n!rm y", " !", "/epic-review 12", "PR #12 を見て"]
+        );
+    });
+}
+
+#[test]
+fn an_automations_text_is_typed_only_into_a_box_that_takes_messages() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        // Left in shell mode, empty: the box is brought back to messages first.
+        c.s().shell = true;
+        let r = automation_input(&d, "PR #12 を見て").await;
+        assert_eq!((r.ok, r.queued), (true, Some(false)), "{:?}", r.warning);
+        assert_eq!(c.submitted(), ["PR #12 を見て"]);
+        // In shell mode once the text is in: no Enter is pressed, the box is emptied, and the text waits.
+        c.s().shell_on_paste = true;
+        let r = automation_input(&d, "PR #13 を見て").await;
+        assert_eq!((r.ok, r.queued), (true, Some(true)));
+        {
+            let s = c.s();
+            assert_eq!((s.box_text.as_str(), s.shell), ("", false));
+        }
+        // The next try looks at the box in the same way, and sends the text once the box takes it as a message.
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        until("the text to wait again", || d.managed().pending(SID) == 1).await;
+        assert_eq!(c.submitted(), ["PR #12 を見て"]);
+        c.s().shell_on_paste = false;
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        until("the text to be sent", || c.submitted().len() == 2).await;
+        assert_eq!(c.submitted(), ["PR #12 を見て", "PR #13 を見て"]);
+        assert_eq!(c.ran(), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_runs() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let r = d.input("r", SID, "!git status", Switches::default(), Vec::new()).await;
+        assert!(r.ok, "{:?}", r.error);
+        // `gasho-daemon session send`, as the control socket has it.
+        let r = d
+            .on_control(json!({ "op": "session.input", "sessionId": SID, "text": "!git log" }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        d.start_scheduled();
+        let r = d.schedule_create(SID, "!git diff", crate::util::now_ms() + 200);
+        assert!(r.ok, "{:?}", r.error);
+        until("the scheduled command to run", || c.ran().len() == 3).await;
+        assert_eq!(c.ran(), ["git status", "git log", "git diff"]);
+        assert_eq!(c.submitted(), Vec::<String>::new());
     });
 }
 
@@ -4008,16 +4277,15 @@ fn counting_fixture() -> (Fixture, PathBuf, PathBuf) {
     let f = fixture();
     let runs = f.dir.join("runs");
     let gate = f.dir.join("gate");
-    std::fs::write(
-        &f.claude,
-        format!(
+    crate::util::write_program(
+        Path::new(&f.claude),
+        &format!(
             "#!/bin/sh\necho \"$1\" >> '{}'\nwhile [ -e '{}' ]; do sleep 0.02; done\ncat '{}'\n",
             runs.display(),
             gate.display(),
             f.agents.display()
         ),
-    )
-    .unwrap();
+    );
     (f, runs, gate)
 }
 
@@ -4277,5 +4545,234 @@ fn a_session_started_by_gasho_shows_its_account_s_cvp_setting() {
         d.accounts.set_cvp("home", true).await.unwrap();
         d.managed().remove(SID);
         assert_eq!(view(), None);
+    });
+}
+
+// ---- where the sessions of an account besides "home" keep their memory (accounts/memory.rs, 4rtofl/Gasho.Epic#1744) ----
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A repository with one commit at `name` in the test's folder.
+fn repository(f: &Fixture, name: &str) -> PathBuf {
+    let repo = f.dir.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    repo
+}
+
+/// A repository with a submodule in libs/Sub.x: the submodule's folder.
+fn submodule(f: &Fixture) -> PathBuf {
+    let source = repository(f, "source");
+    let repo = repository(f, "Foo.Bar");
+    let from = source.to_string_lossy().into_owned();
+    git(&repo, &["submodule", "--quiet", "add", &from, "libs/Sub.x"]);
+    repo.join("libs/Sub.x")
+}
+
+/// The memory folder of "home" that Claude Code names after `of`.
+fn memory_of(f: &Fixture, of: &Path) -> String {
+    let name: String = of
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = f.claude_dir.join("projects").join(name).join("memory");
+    dir.to_string_lossy().into_owned()
+}
+
+/// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
+async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<String> {
+    saved_account(f);
+    let folder = folder.to_string_lossy().into_owned();
+    let mut fake = FakeStart::new(f);
+    fake.folder = folder.clone();
+    let fake = Arc::new(fake);
+    let (d, _) = f.daemon(fake.clone());
+    let r = d
+        .launch_with_profile(
+            &folder,
+            Some("memory"),
+            true,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some(account),
+            false,
+            false,
+            None,
+        )
+        .await;
+    assert!(r.ok, "{:?}", r.error);
+    let args = fake.started.lock().unwrap()[0].args.clone();
+    let given = settings_of(&args).get("autoMemoryDirectory").cloned();
+    given.map(|v| v.as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_session_of_another_account_in_a_repository_keeps_its_memory_in_homes_folder_named_after_the_repository() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        let given = memory_given(&f, &repo, ACCOUNT).await.unwrap();
+        assert_eq!(given, memory_of(&f, &repo));
+        assert!(given.ends_with("-Foo-Bar/memory"), "{given}");
+        // Not through the account's own folder, whose projects/ is a link.
+        assert!(!given.contains(ACCOUNT), "{given}");
+
+        // A folder in it, and a link to it, are the same project.
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        std::fs::create_dir_all(repo.join("a/b")).unwrap();
+        assert_eq!(
+            memory_given(&f, &repo.join("a/b"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        std::os::unix::fs::symlink(&repo, f.dir.join("link")).unwrap();
+        assert_eq!(
+            memory_given(&f, &f.dir.join("link"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+    });
+}
+
+#[test]
+fn a_session_of_home_is_not_told_where_its_memory_is() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        assert_eq!(memory_given(&f, &repo, "home").await, None);
+    });
+}
+
+#[test]
+fn in_a_worktree_the_memory_is_named_after_the_repository_it_was_made_from() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        git(&repo, &["worktree", "add", "-q", "../trees/w1"]);
+        assert_eq!(
+            memory_given(&f, &f.dir.join("trees/w1"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+        // One of a bare repository: after the bare repository's folder.
+        let f = fixture();
+        repository(&f, "source");
+        git(&f.dir, &["clone", "-q", "--bare", "source", "bare.git"]);
+        git(&f.dir.join("bare.git"), &["worktree", "add", "-q", "../w1"]);
+        assert_eq!(
+            memory_given(&f, &f.dir.join("w1"), ACCOUNT).await,
+            Some(memory_of(&f, &f.dir.join("bare.git")))
+        );
+    });
+}
+
+#[test]
+fn in_a_submodule_the_memory_is_named_after_its_folder_and_in_a_worktree_of_one_after_its_git_folder() {
+    rt().block_on(async {
+        let f = fixture();
+        let sub = submodule(&f);
+        assert_eq!(memory_given(&f, &sub, ACCOUNT).await, Some(memory_of(&f, &sub)));
+
+        let f = fixture();
+        let sub = submodule(&f);
+        let tree = f.dir.join("trees/s1");
+        git(&sub, &["worktree", "add", "-q", &tree.to_string_lossy()]);
+        assert_eq!(
+            memory_given(&f, &tree, ACCOUNT).await,
+            Some(memory_of(&f, &f.dir.join("Foo.Bar/.git/modules/libs/Sub.x")))
+        );
+    });
+}
+
+#[test]
+fn in_a_folder_outside_git_the_memory_is_named_after_the_folder() {
+    rt().block_on(async {
+        let f = fixture();
+        let plain = f.dir.join("日本語 plain/é_x");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(memory_given(&f, &plain, ACCOUNT).await, Some(memory_of(&f, &plain)));
+    });
+}
+
+#[test]
+fn a_memory_folder_the_person_set_is_left_as_it_is() {
+    rt().block_on(async {
+        let set = r#"{"autoMemoryDirectory":"~/notes"}"#;
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::write(f.claude_dir.join("settings.json"), set).unwrap();
+        assert_eq!(memory_given(&f, &repo, ACCOUNT).await, None);
+
+        for file in ["settings.json", "settings.local.json"] {
+            let f = fixture();
+            let repo = repository(&f, "repo");
+            std::fs::create_dir(repo.join(".claude")).unwrap();
+            std::fs::write(repo.join(".claude").join(file), set).unwrap();
+            assert_eq!(memory_given(&f, &repo, ACCOUNT).await, None, "{file}");
+        }
+
+        // Settings that say nothing of it change nothing.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::write(f.claude_dir.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        assert_eq!(memory_given(&f, &repo, ACCOUNT).await, Some(memory_of(&f, &repo)));
+    });
+}
+
+#[test]
+fn where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given() {
+    rt().block_on(async {
+        // A name of 200 characters is whole; a longer one is cut, with a hash after it.
+        for (length, whole) in [(200, true), (201, false)] {
+            let f = fixture();
+            let mut long = f.dir.clone();
+            while length - long.as_os_str().len() > 101 {
+                long.push("x".repeat(99));
+            }
+            long.push("y".repeat(length - long.as_os_str().len() - 1));
+            assert_eq!(long.as_os_str().len(), length);
+            std::fs::create_dir_all(&long).unwrap();
+            let want = whole.then(|| memory_of(&f, &long));
+            assert_eq!(memory_given(&f, &long, ACCOUNT).await, want, "{length}");
+        }
+        // A worktree moved by hand: its repository does not know it there.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        git(&repo, &["worktree", "add", "-q", "../w1"]);
+        std::fs::rename(f.dir.join("w1"), f.dir.join("moved")).unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("moved"), ACCOUNT).await, None);
+        // A `.git` that git did not write.
+        let f = fixture();
+        std::fs::create_dir(f.dir.join("odd")).unwrap();
+        std::fs::write(f.dir.join("odd/.git"), "odd\n").unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("odd"), ACCOUNT).await, None);
+        // A `.git` that is a link.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::create_dir(f.dir.join("linked")).unwrap();
+        std::os::unix::fs::symlink(repo.join(".git"), f.dir.join("linked/.git")).unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("linked"), ACCOUNT).await, None);
     });
 }

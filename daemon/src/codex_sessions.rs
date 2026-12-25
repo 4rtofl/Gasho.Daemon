@@ -35,6 +35,7 @@ use crate::codex_map::{
     CodexModel, CodexRequest, InputKind, ToolCall, agents_of, entries_of_item, entries_of_turn_end, error_message,
     event_summary, input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input,
     skill_path, skills_of, slash_name, stringify_pretty, text_of, tool_failed, tool_of, transcript_of, user_input,
+    whole_text,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -1217,22 +1218,38 @@ impl CodexSessions {
         active
     }
 
-    /// The sessions that ran with the account `from` run with `to` from now on: they are loaded into its app-server.
+    /// The sessions that ran with the account `from` run with `to` from now on: they are loaded into its app-server, as
+    /// its connection opens or, when it is open already, here.
     pub async fn move_account(self: &Arc<Self>, from: &str, to: &str) {
-        let moved = {
+        let (moved, connected) = {
             let mut inner = self.lock();
+            // `from` may be `to` (a logout that failed): a connection open by now has loaded them as it opened.
+            let rpc = inner.rpc_of(to).filter(|r| from != to && r.open());
             let mut moved = false;
+            let mut threads = Vec::new();
             for t in inner.threads.values_mut().filter(|t| t.account == from) {
                 t.account = to.into();
                 moved = true;
+                if rpc.is_some() && t.needs_connection() {
+                    if t.hibernated.is_some() {
+                        t.waking = true;
+                    }
+                    threads.push((t.info.session_id.clone(), t.serial));
+                }
             }
-            moved
+            (moved, rpc.map(|rpc| (rpc, threads)))
         };
         if !moved {
             return;
         }
         self.save().await;
         self.changed();
+        if let Some((rpc, threads)) = connected {
+            for (id, serial) in threads {
+                tokio::spawn(self.resume(rpc.clone(), id, serial));
+            }
+            return;
+        }
         let needed = self
             .lock()
             .threads
@@ -2976,6 +2993,11 @@ impl CodexSessions {
         if turns.is_empty() {
             return Ok(Vec::new());
         }
+        Ok(transcript_of(&turns, &self.items(rpc, id).await?))
+    }
+
+    /// The items of a thread, each with its turn, page by page.
+    async fn items(&self, rpc: &Arc<CodexRpc>, id: &str) -> Result<Vec<(String, Value)>, RpcError> {
         let mut items: Vec<(String, Value)> = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -2992,7 +3014,26 @@ impl CodexSessions {
                 break;
             }
         }
-        Ok(transcript_of(&turns, &items))
+        Ok(items)
+    }
+
+    /// The whole texts of the messages `ids` (their entries' uuids) of a thread, read again: its conversation has those
+    /// longer than a screen shows cut (codex_map::was_cut).
+    pub async fn whole_texts(
+        self: &Arc<Self>,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<HashMap<String, String>, String> {
+        let account = self.lock().threads.get(session_id).map(|t| t.account.clone());
+        let rpc = self.ensure(&account.ok_or("session not found")?).await?;
+        let items = self.items(&rpc, session_id).await.map_err(|e| e.to_string())?;
+        Ok(items
+            .iter()
+            .filter_map(|(_, item)| {
+                let id = item.get("id")?.as_str().filter(|id| ids.iter().any(|i| i == id))?;
+                Some((id.to_string(), whole_text(item)?))
+            })
+            .collect())
     }
 
     /// After a reconnection: what the conversation gained while the connection was gone reaches the browsers.

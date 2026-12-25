@@ -13,6 +13,8 @@ import {
   appleSigning,
   codesignArgs,
   ENTITLEMENTS,
+  IDENTIFIERS,
+  PLUGIN_HOST,
   developerIdProblem,
   developerIdRequirement,
   IDENTIFIER,
@@ -97,12 +99,28 @@ test("codesign signs with the hardened runtime and the identifier; Apple's times
   assert.ok(!trial.includes("--entitlements"));
 });
 
-test("gasho-daemon is signed with the entitlement to run the code wasmtime compiles", () => {
+test("gasho-daemon is signed with the entitlements to run the code wasmtime compiles", () => {
   const args = codesignArgs("dir/gasho-daemon", IDENTIFIER, "A".repeat(40), "k", false, ENTITLEMENTS["gasho-daemon"]);
   const i = args.indexOf("--entitlements");
   assert.ok(i > 0 && args[i + 1].endsWith("scripts/gasho-daemon.entitlements"), args.join(" "));
   assert.equal(ENTITLEMENTS["gasho-terminal-host"], undefined);
-  assert.match(fs.readFileSync(ENTITLEMENTS["gasho-daemon"], "utf8"), /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
+  const plist = fs.readFileSync(ENTITLEMENTS["gasho-daemon"], "utf8");
+  assert.match(plist, /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
+  // CI's Mac runs a component without this one too (ci.yml): a Mac with System Integrity Protection on kills gasho-daemon.
+  assert.match(plist, /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/);
+});
+
+test("gasho-plugin-host is signed by name, with its identifier and the entitlements to run the code wasmtime compiles, and is no program of the release", () => {
+  assert.equal(PLUGIN_HOST, "gasho-plugin-host");
+  assert.equal(SIGNED[PLUGIN_HOST], undefined);
+  assert.equal(IDENTIFIERS[PLUGIN_HOST], "org.4rtofl.gasho-plugin-host");
+  // Not allow-jit alone: a Mac with System Integrity Protection on kills it when a hub part runs (4rtofl/Gasho.Epic#1319).
+  const plist = fs.readFileSync(ENTITLEMENTS[PLUGIN_HOST], "utf8");
+  assert.match(plist, /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
+  assert.match(plist, /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/);
+  const args = codesignArgs("dir/gasho-plugin-host", IDENTIFIERS[PLUGIN_HOST], "A".repeat(40), "k", true, ENTITLEMENTS[PLUGIN_HOST]);
+  assert.equal(args[args.indexOf("--identifier") + 1], "org.4rtofl.gasho-plugin-host");
+  assert.ok(args.includes("--entitlements"));
 });
 
 test("notarytool submits with the App Store Connect API key and waits; its log is asked for with the same key", () => {

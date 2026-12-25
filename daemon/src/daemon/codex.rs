@@ -22,7 +22,7 @@ use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOT
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
 use crate::hub_client::Hub;
-use crate::launch::{InputFrom, Switches, error, result};
+use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
 use crate::session_args::codex_instructions;
@@ -32,7 +32,6 @@ use crate::util::js_len;
 
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
-const MAX_INPUT: usize = 20_000;
 /// How long a folder's past conversations wait for Codex's threads when the app-server is connected: without them by
 /// then, Codex's are those it listed the last time (see CodexSessions::history).
 const CODEX_HISTORY_WAIT: Duration = Duration::from_secs(2);
@@ -685,7 +684,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         let shell = from == InputFrom::Screen;
         if let Some(refused) = shell.then(|| shell_input_problem(body, files.len())).flatten() {

@@ -5,18 +5,21 @@
 // What gasho-daemon gives the components of plugins of plugin API 2 (wasm_plugins.rs): its sessions and worktrees as
 // the screens see them, the folders it offers, and the screens' commands (sessions.launch, …), run as the screens run
 // them: a command.result of one goes back to the component (Hub::ask). And the views' messages of the Gasho server
-// (plugin.view.*, plugin.shared.result).
+// (plugin.view.*, plugin.shared.result, plugin.hub.result).
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, PluginTree};
-use gasho_wasm_host::core::{Session, Worktree};
+use gasho_wasm_host::bindings::import::types::PluginError;
+use gasho_wasm_host::core::{AskOptions, Message, Session, Worktree};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::Daemon;
+use super::ask_copy::{AskCopyError, AskCopyOptions};
 use crate::hub_client::Hub;
 use crate::wasm_plugins::{self, PartHost};
 
@@ -158,6 +161,40 @@ impl PartHost for DaemonParts {
             }
         })
     }
+
+    fn messages(&self, id: &str, max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
+        let (d, id) = (self.daemon(), id.to_string());
+        Box::pin(async move { d.ok_or(NO_ANSWER)?.said_in(&id, max).await })
+    }
+
+    fn can_ask_copy(&self, id: &str) -> Result<(), String> {
+        self.daemon().ok_or(NO_ANSWER)?.can_ask_copy(id)
+    }
+
+    fn ask_copy(
+        &self,
+        id: &str,
+        prompt: String,
+        options: AskOptions,
+        stop: watch::Receiver<bool>,
+    ) -> BoxFuture<'static, Result<String, PluginError>> {
+        let (d, id) = (self.daemon(), id.to_string());
+        let mut how = AskCopyOptions {
+            model: options.model,
+            effort: options.effort,
+            ..Default::default()
+        };
+        if let Some(ms) = options.timeout_ms {
+            how.timeout = Duration::from_millis(ms.into());
+        }
+        Box::pin(async move {
+            let d = d.ok_or_else(|| PluginError::User(NO_ANSWER.into()))?;
+            d.ask_copy(&id, prompt, how, stop).await.map_err(|e| match e {
+                AskCopyError::Say(e) => PluginError::User(e),
+                AskCopyError::Log(e) => PluginError::Internal(e),
+            })
+        })
+    }
 }
 
 fn tree_of(v: Result<Value, String>) -> (Option<PluginTree>, Option<String>) {
@@ -275,6 +312,15 @@ impl Daemon {
             H::PluginSharedResult { error, request_id } => {
                 if let Some(w) = d.plugins.components() {
                     w.shared_result(&request_id, error);
+                }
+            }
+            H::PluginHubResult {
+                error,
+                request_id,
+                result,
+            } => {
+                if let Some(w) = d.plugins.components() {
+                    w.hub_result(&request_id, result, error);
                 }
             }
             other => return Some(other),

@@ -112,6 +112,8 @@ pub(super) struct Reading {
     pub(super) agy_usage: AgyUsageCache,
     /// The titles of the turns (session-paging).
     pub(super) turn_titles: TurnTitles,
+    /// Held while a turn is told, from reading its title (see tell_turn).
+    telling: Mutex<()>,
     polling: AtomicBool,
     /// The sessions whose transcript is to be read soon after a hook, with when their last hook came (see
     /// read_after_hook).
@@ -138,6 +140,7 @@ impl Reading {
                 cfg.state_dir.join("turn-titles"),
                 cfg.plugin_data_dir.join("_titles"),
             ),
+            telling: Mutex::new(()),
             polling: AtomicBool::new(false),
             read_due: Mutex::new(HashMap::new()),
             named: Mutex::new(HashMap::new()),
@@ -354,6 +357,16 @@ impl Daemon {
         }
         c.searched_at = Some(Instant::now());
         find_transcript(&self.cfg.claude_dir, id).await
+    }
+
+    /// The transcript of a session of Claude Code, once there is one.
+    pub(super) async fn transcript_file(&self, id: &str) -> Option<PathBuf> {
+        let shared = self.conversation(id);
+        let mut c = self.read_conversation(id, &shared).await;
+        match &c.transcript {
+            Some(file) => Some(file.clone()),
+            None => self.look_for_transcript(id, &mut c).await,
+        }
     }
 
     /// Follows a session's transcript, once there is one, and takes what it says (the transcript part of update). Returns
@@ -742,9 +755,11 @@ impl Daemon {
             .collect()
     }
 
-    /// Tells of a turn that began in a session of Codex or Antigravity (transcript.turn), with its title if it has one
-    /// (a conversation read again begins its turns again).
+    /// Tells of a turn (transcript.turn) that was titled, or that began in a session of Codex or Antigravity, with its
+    /// title if it has one (a conversation read again begins its turns again). One at a time, from reading the title:
+    /// of a turn told twice at once, the last one told has the title kept last.
     pub(super) fn tell_turn(&self, session_id: String, turn: TranscriptTurn) {
+        let _one = self.reading.telling.lock().unwrap();
         for turn in self.titled(&session_id, std::slice::from_ref(&turn)) {
             self.hub.send(DaemonToHub::TranscriptTurn {
                 session_id: session_id.clone(),
@@ -822,27 +837,16 @@ impl Daemon {
 
     /// Makes the title of a turn that ended with `reply` (with Claude Code's environment `env`), keeps it and tells it.
     async fn make_title(&self, id: &str, turn: TranscriptTurn, reply: &str, env: &[(String, String)]) {
-        let Some(title) = self
-            .reading
-            .turn_titles
-            .make(&turn.uuid, &turn.prompt, reply, env)
-            .await
-        else {
+        let titles = &self.reading.turn_titles;
+        if titles.make(id, &turn.uuid, &turn.prompt, reply, env).await.is_none() {
             return;
-        };
-        self.reading.turn_titles.keep(id, &turn.uuid, title.clone());
-        // As it is now: more of it may have been read meanwhile.
+        }
+        // As it is now: more of it may have been read meanwhile, and a later reply may have titled it.
         let now = self
             .turns_now(id)
             .await
             .and_then(|turns| turns.into_iter().find(|t| t.uuid == turn.uuid));
-        self.hub.send(DaemonToHub::TranscriptTurn {
-            session_id: id.into(),
-            turn: TranscriptTurn {
-                title: Some(title),
-                ..now.unwrap_or(turn)
-            },
-        });
+        self.tell_turn(id.into(), now.unwrap_or(turn));
     }
 
     /// What a session's conversation says that hibernating it needs (see asleep.rs), once it is followed.

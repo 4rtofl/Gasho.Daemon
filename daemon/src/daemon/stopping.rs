@@ -26,7 +26,7 @@ use crate::screen::{Screen, typed_in_box};
 /// How long input waits after an interrupt, so Claude Code has put the stopped prompt back first.
 pub(crate) const INTERRUPT_SETTLE: Duration = Duration::from_millis(1500);
 /// A stop asked for again this soon after one is not sent: a second Esc right after the first opens Claude Code's
-/// rewind dialog, which takes the keys.
+/// rewind dialog, which takes the keys. One that failed is not counted (see forget_stop).
 const INTERRUPT_REPEAT: Duration = Duration::from_secs(3);
 /// How many tasks one stop goes through at most, and how many keys move the cursor to one.
 const MAX_TASK_STOPS: usize = 20;
@@ -88,21 +88,23 @@ impl Daemon {
                 "作業中ではありません。"
             });
         }
-        self.busy
-            .last_stop
-            .lock()
-            .unwrap()
-            .insert(session_id.into(), Instant::now());
+        let at = Instant::now();
+        self.busy.last_stop.lock().unwrap().insert(session_id.into(), at);
         let screen = self.l().terminals.screen(&terminal).await.ok();
         if screen.is_some_and(|s| waiting_for_background(&s.plain)) {
             log!("{name}: Claude waits for work in the background; stopping its subagents and workflows");
-            return self
+            let r = self
                 .stop_tasks(
                     session_id,
                     None,
                     Some(&|k| matches!(k, BackgroundTaskKind::Agent | BackgroundTaskKind::Workflow)),
                 )
                 .await;
+            // Whatever failed, no Esc went to the prompt box: one only closes the list of background tasks.
+            if !r.ok || r.warning.is_some() {
+                self.forget_stop(session_id, at);
+            }
+            return r;
         }
         // An input whose Enter came back "unsure" has been taken if the session is busy: it must not be sent again when
         // Claude Code puts the stopped text back into the box.
@@ -114,6 +116,7 @@ impl Daemon {
         }
         if let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await {
             log!("{name}: could not press Esc {e}");
+            self.forget_stop(session_id, at);
             return failed("端末を操作できなかったため、止められませんでした。");
         }
         self.busy
@@ -128,6 +131,14 @@ impl Daemon {
             .insert(session_id.into(), Instant::now() + INTERRUPT_SETTLE);
         self.schedule_refresh(Duration::from_millis(500));
         result(true)
+    }
+
+    /// The stop recorded `at` failed: it may be asked for again at once. (Unless another was recorded meanwhile.)
+    fn forget_stop(&self, session_id: &str, at: Instant) {
+        let mut last = self.busy.last_stop.lock().unwrap();
+        if last.get(session_id) == Some(&at) {
+            last.remove(session_id);
+        }
     }
 
     /// Stops work running in the background (session.stopTask): the task `task_id` of the session's `background`, or
@@ -264,6 +275,8 @@ impl Daemon {
         .await;
         if let Err(e) = keyed {
             log!("{name}: could not stop background work {e}");
+            // Left open, the list hides that Claude waits: a stop asked for again would only close it.
+            self.close_tasks(terminal).await;
             return failed("端末を操作できなかったため、止められませんでした。");
         }
         self.close_tasks(terminal).await;

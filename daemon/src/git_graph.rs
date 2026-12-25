@@ -178,7 +178,8 @@ pub async fn read_git_graph(cwd: &Path) -> Result<GitGraph, RunError> {
         if head_hash.is_some() {
             args.push("HEAD");
         }
-        args.extend(["--branches", "--remotes"]);
+        // Without "--" git refuses "HEAD" in a folder that has something of that name.
+        args.extend(["--branches", "--remotes", "--"]);
         commits = parse_log(&git(cwd, &args).await?, &tips);
     }
     let truncated = commits.len() > GRAPH_LIMIT;
@@ -305,6 +306,9 @@ mod tests {
         assert_eq!(refs, ["main", "v1"]);
         assert_eq!(g.changes.map(|c| c.untracked.0), Some(1));
         assert!(!g.truncated);
+        // A folder named as the revision ("head" too, on macOS) does not keep the commits from being read.
+        std::fs::create_dir(d.join("HEAD")).unwrap();
+        assert_eq!(read_git_graph(d).await.unwrap().commits, g.commits);
         let outside = tempfile::tempdir().unwrap();
         let e = read_git_graph(outside.path()).await.unwrap_err();
         assert!(e.stderr.to_lowercase().contains("not a git repository"), "{}", e.stderr);

@@ -7,29 +7,61 @@
 // - "echo": its params, the caller, the kind and the session of the call.
 // - "info": host.id, version, api, machine, settings, folders, data-dir.
 // - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
-// - "run": process.run of params.command with params.args (params.cwd).
-// - "spawn": process.spawn of params.command, writing params.stdin and reading its stdout until it ends.
+// - "write-on-go": github.write as "gh-write", once "go" was called, and what came of it for "late"; with params.answer,
+//   the method answers at once, and a task it leaves behind writes. "late": what came of these, in order.
+// - "run": process.run of params.command with params.args (params.cwd, params.env: an object; params.timeoutMs,
+//   params.maxOutput); with params.lengths, how long stdout and stderr are, in their place.
+// - "spawn": process.spawn of params.command (as "run", without its limits), writing params.stdin and reading its stdout until
+//   it ends.
 // - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
 // - "env": the environment it sees, and its arguments.
 // - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
 // - "spin": a loop that never ends; "alloc": params.mb megabytes, touched.
-// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
+// - "big": a string of params.mb megabytes.
+// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh; "redraw": both, for each of
+//   params.instances, params.times times over.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
-// - "hub": hub.call("x", "{}").
+// - "hub": hub.call(params.method, params.params): "x" and {} where they are not given.
 // - "changed": what lifecycle.changed was told, in order.
+// - "waiting": how many handlers wait (action "wait") or writes ("write-on-go"); "go": lets them go on; "dropped": the instances of the views
+//   dropped, in order.
+// - "wait-file": waits until params.path is there, then does params.then (its method and params), if any;
+//   "waiting-calls": how many wait so.
 // - "log": host.log, and a line on stdout and stderr.
+//
+// Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any.
+//
+// And what plugin API 2.1 added (not with the feature api-2-0, which builds the same part against plugin API 2.0's WIT,
+// wit-2.0/, as the plugins released for it are):
+//
+// - "attachment": github.read-attachment of params.url: its media type and its bytes, or null when anyone may read it.
+// - "stat", "read-folder", "read-text", "real-path": files, of params.path.
+// - "messages": sessions.messages of params.id (params.max).
+// - "can-ask": sessions.can-ask-copy of params.id.
+// - "ask": sessions.ask-copy of params.id with params.prompt (params.model, params.effort, params.timeoutMs), and its
+//   answer; "ask-drop": the same, dropped without waiting for the answer.
 //
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
-// handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error. session-stopped
-// answers with "probe: <session id>".
+// handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
+// screen.toast once "go" was called. session-stopped answers with "probe: <session id>". `run` goes on until `stop`,
+// which leaves the file "stopped" in the data-dir.
 use std::cell::RefCell;
 use std::io::Write as _;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
+#[cfg(not(feature = "api-2-0"))]
 wit_bindgen::generate!({
     path: "../wit",
+    world: "gasho:plugin/daemon-plugin",
+    generate_all,
+});
+#[cfg(feature = "api-2-0")]
+wit_bindgen::generate!({
+    path: "wit-2.0",
     world: "gasho:plugin/daemon-plugin",
     generate_all,
 });
@@ -39,13 +71,24 @@ use exports::gasho::plugin::{hooks, lifecycle, methods, ui};
 use gasho::plugin::parts::{Align, Direction, Gap, Node, Part, Stack, Text, TextStyle, Tone, Tree, UiEvent};
 use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session, Worktree};
 use gasho::plugin::ui_types::{Screen, ViewContext};
+#[cfg(not(feature = "api-2-0"))]
+use gasho::plugin::{files, sessions};
 use gasho::plugin::{github, host, hub, process, shared, ui_host};
 
 struct Probe;
 
-thread_local! {
-    static CHANGED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
-}
+// Statics, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
+static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+/// The handlers (action "wait") and the writes ("write-on-go") that wait, and whether they may go on.
+static WAITING: AtomicU32 = AtomicU32::new(0);
+static GO: AtomicBool = AtomicBool::new(false);
+/// The calls of "wait-file" that wait.
+static WAITING_CALLS: AtomicU32 = AtomicU32::new(0);
+static STOPPED: AtomicBool = AtomicBool::new(false);
+/// The instances of the views dropped, in order.
+static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What came of the writes of "write-on-go", in order: gh's stdout, or why not.
+static LATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -59,6 +102,18 @@ fn strings(p: &Value, k: &str) -> Vec<String> {
     p.get(k)
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// The names and texts of an object.
+fn pairs(p: &Value, k: &str) -> Vec<(String, String)> {
+    p.get(k)
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -79,18 +134,51 @@ fn plugin_error(e: PluginError) -> Value {
 impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         host::log(LogLevel::Info, "probe: init");
-        Ok(())
+        let settings: Value = serde_json::from_str(&host::settings()).unwrap_or(Value::Null);
+        match settings.get("initErrorMb").and_then(Value::as_u64) {
+            Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
+            None => Ok(()),
+        }
     }
 
     async fn run() -> Result<(), PluginError> {
+        while !STOPPED.load(Ordering::SeqCst) {
+            wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+        }
         Ok(())
     }
 
-    async fn stop() {}
+    async fn stop() {
+        STOPPED.store(true, Ordering::SeqCst);
+        let _ = std::fs::write(format!("{}/stopped", host::data_dir()), "");
+    }
 
     fn changed(what: String, key: Option<String>) {
-        CHANGED.with(|c| c.borrow_mut().push(json!({"what": what, "key": key})));
+        CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
     }
+}
+
+/// Waits until "go" was called.
+async fn go() {
+    WAITING.fetch_add(1, Ordering::SeqCst);
+    while !GO.load(Ordering::SeqCst) {
+        wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+    }
+    WAITING.fetch_sub(1, Ordering::SeqCst);
+}
+
+async fn write_on_go(args: Vec<String>, repo: String) {
+    go().await;
+    let options = github::WriteOptions {
+        repo,
+        timeout_ms: None,
+        max_output: None,
+    };
+    let came = match github::write(args, options).await {
+        Ok(o) => o.stdout,
+        Err(e) => e.message,
+    };
+    LATE.lock().unwrap().push(came);
 }
 
 async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, PluginError> {
@@ -133,23 +221,40 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 Err(e) => exec_error(e),
             }
         }
+        "write-on-go" => {
+            let write = write_on_go(strings(&p, "args"), s(&p, "repo"));
+            if p.get("answer") == Some(&json!(true)) {
+                wit_bindgen::spawn_local(write);
+            } else {
+                write.await;
+            }
+            json!({})
+        }
+        "late" => json!(LATE.lock().unwrap().clone()),
         "run" => {
             let options = process::RunOptions {
                 cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
-                env: vec![("PROBE".into(), "1".into())],
+                env: pairs(&p, "env"),
                 stdin: p.get("stdin").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
-                timeout_ms: None,
-                max_output: None,
+                timeout_ms: p.get("timeoutMs").and_then(Value::as_u64).map(|t| t as u32),
+                max_output: p.get("maxOutput").and_then(Value::as_u64).map(|m| m as u32),
             };
-            match process::run(s(&p, "command"), strings(&p, "args"), options).await {
+            let r = process::run(s(&p, "command"), strings(&p, "args"), options).await;
+            if p.get("lengths") == Some(&json!(true)) {
+                return Ok(match r {
+                    Ok(o) => json!({"stdout": o.stdout.len(), "stderr": o.stderr.len()}),
+                    Err(e) => json!({"error": e.message, "killed": e.killed}),
+                });
+            }
+            match r {
                 Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
                 Err(e) => exec_error(e),
             }
         }
         "spawn" => {
             let options = process::SpawnOptions {
-                cwd: None,
-                env: Vec::new(),
+                cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
+                env: pairs(&p, "env"),
             };
             let child = match process::spawn(&s(&p, "command"), &strings(&p, "args"), &options) {
                 Ok(c) => c,
@@ -205,6 +310,20 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             }
             json!({"len": v.len()})
         }
+        "big" => {
+            let mb = p.get("mb").and_then(Value::as_u64).unwrap_or(1) as usize;
+            Value::String("x".repeat(mb << 20))
+        }
+        "redraw" => {
+            let instances = strings(&p, "instances");
+            for _ in 0..p.get("times").and_then(Value::as_u64).unwrap_or(1) {
+                ui_host::refresh();
+                for i in &instances {
+                    ui_host::invalidate(i);
+                }
+            }
+            json!({})
+        }
         "invalidate" => {
             ui_host::invalidate(&s(&p, "instance"));
             json!({})
@@ -223,11 +342,34 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             Ok(v) => json!({"value": v.and_then(|v| serde_json::from_str::<Value>(&v).ok())}),
             Err(e) => plugin_error(e),
         },
-        "hub" => match hub::call("x".into(), "{}".into()).await {
-            Ok(v) => json!({"result": v}),
-            Err(e) => plugin_error(e),
-        },
-        "changed" => CHANGED.with(|c| Value::Array(c.borrow().clone())),
+        "hub" => {
+            let method = p.get("method").and_then(Value::as_str).unwrap_or("x").to_string();
+            let params = p.get("params").cloned().unwrap_or_else(|| json!({})).to_string();
+            match hub::call(method, params).await {
+                Ok(v) => json!({"result": v}),
+                Err(e) => plugin_error(e),
+            }
+        }
+        "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
+        "waiting" => json!(WAITING.load(Ordering::SeqCst)),
+        "go" => {
+            GO.store(true, Ordering::SeqCst);
+            json!({})
+        }
+        "wait-file" => {
+            WAITING_CALLS.fetch_add(1, Ordering::SeqCst);
+            while !std::path::Path::new(&s(&p, "path")).exists() {
+                wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
+            }
+            WAITING_CALLS.fetch_sub(1, Ordering::SeqCst);
+            if let Some(then) = p.get("then") {
+                let params = then.get("params").cloned().unwrap_or_default();
+                return Box::pin(call(&s(then, "method"), params, context)).await;
+            }
+            json!({"version": host::version(), "stopped": STOPPED.load(Ordering::SeqCst)})
+        }
+        "waiting-calls" => json!(WAITING_CALLS.load(Ordering::SeqCst)),
+        "dropped" => json!(DROPPED.lock().unwrap().clone()),
         "log" => {
             host::log(LogLevel::Warn, "probe: host.log");
             println!("probe: stdout");
@@ -235,6 +377,93 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             json!({})
         }
         "fail" => return Err(user("probe: failed")),
+        _ => return call_2_1(method, p).await,
+    })
+}
+
+#[cfg(feature = "api-2-0")]
+async fn call_2_1(method: &str, _p: Value) -> Result<Value, PluginError> {
+    Err(user(format!("no method {method}")))
+}
+
+#[cfg(not(feature = "api-2-0"))]
+fn kind(k: files::FileKind) -> &'static str {
+    match k {
+        files::FileKind::File => "file",
+        files::FileKind::Folder => "folder",
+        files::FileKind::Link => "link",
+        files::FileKind::Other => "other",
+    }
+}
+
+#[cfg(not(feature = "api-2-0"))]
+fn ask(p: &Value) -> Result<sessions::Asked, PluginError> {
+    let options = sessions::AskOptions::new();
+    if let Some(m) = p.get("model").and_then(Value::as_str) {
+        options.set_model(m);
+    }
+    if let Some(e) = p.get("effort").and_then(Value::as_str) {
+        options.set_effort(e);
+    }
+    if let Some(ms) = p.get("timeoutMs").and_then(Value::as_u64) {
+        options.set_timeout_ms(ms as u32);
+    }
+    sessions::ask_copy(&s(p, "id"), &s(p, "prompt"), options)
+}
+
+#[cfg(not(feature = "api-2-0"))]
+async fn call_2_1(method: &str, p: Value) -> Result<Value, PluginError> {
+    Ok(match method {
+        "attachment" => match github::read_attachment(s(&p, "url")).await {
+            Ok(Some(a)) => json!({"mediaType": a.media_type(), "data": a.data()}),
+            Ok(None) => Value::Null,
+            Err(e) => exec_error(e),
+        },
+        "stat" => match files::stat(s(&p, "path")).await {
+            Ok(Some(i)) => json!({"kind": kind(i.kind), "size": i.size, "modified": i.modified, "stamp": i.stamp}),
+            Ok(None) => Value::Null,
+            Err(e) => plugin_error(e),
+        },
+        "read-folder" => match files::read_folder(s(&p, "path")).await {
+            Ok(l) => l.into_iter().map(|e| json!([e.name, kind(e.kind)])).collect(),
+            Err(e) => plugin_error(e),
+        },
+        "read-text" => match files::read_text(s(&p, "path")).await {
+            Ok(t) => json!({"text": t}),
+            Err(e) => plugin_error(e),
+        },
+        "real-path" => match files::real_path(s(&p, "path")).await {
+            Ok(t) => json!({"path": t}),
+            Err(e) => plugin_error(e),
+        },
+        "messages" => {
+            let max = p.get("max").and_then(Value::as_u64).unwrap_or(50) as u32;
+            match sessions::messages(s(&p, "id"), max).await {
+                Ok(l) => l
+                    .iter()
+                    .map(|m| json!({"id": m.id(), "role": m.role(), "text": m.text(), "at": m.at()}))
+                    .collect(),
+                Err(e) => plugin_error(e),
+            }
+        }
+        "can-ask" => match sessions::can_ask_copy(&s(&p, "id")) {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => json!({"ok": false, "why": e}),
+        },
+        "ask" => match ask(&p) {
+            Ok(asked) => match asked.answer().await {
+                Ok(a) => json!({"answer": a}),
+                Err(e) => plugin_error(e),
+            },
+            Err(e) => plugin_error(e),
+        },
+        "ask-drop" => match ask(&p) {
+            Ok(asked) => {
+                drop(asked);
+                json!({})
+            }
+            Err(e) => plugin_error(e),
+        },
         _ => return Err(user(format!("no method {method}"))),
     })
 }
@@ -299,6 +528,12 @@ struct View {
     clicks: RefCell<u32>,
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        DROPPED.lock().unwrap().push(self.instance.clone());
+    }
+}
+
 impl ui::GuestView for View {
     fn new(instance: String, context: ViewContext) -> Self {
         View {
@@ -334,6 +569,11 @@ impl ui::GuestView for View {
             "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
             "open" => screen.open_url("https://example.com/probe"),
             "fail" => return Err(user("probe: handle failed")),
+            "wait" => {
+                go().await;
+                // The view is still there, even when it was closed meanwhile.
+                screen.toast(&format!("waited: {}", self.instance));
+            }
             _ => {}
         }
         Ok(())

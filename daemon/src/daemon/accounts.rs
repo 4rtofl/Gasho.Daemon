@@ -318,6 +318,11 @@ impl Daemon {
         own.is_some_and(|a| self.accounts.is_api(&a))
     }
 
+    /// The models Claude Code offers the account a session of it runs with, once read (model_catalog.rs).
+    pub(crate) fn catalog_of_session(&self, session_id: &str) -> Option<Vec<gasho_protocol::CatalogModel>> {
+        self.accounts.catalog(&self.claude_account_of(session_id)?)
+    }
+
     /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with: the one it
     /// was started with while that is saved, else the default. One that runs with an API connection, or ran with it
     /// before it was removed from Gasho: that one, so that what runs for it never sends its conversation elsewhere.
@@ -616,14 +621,13 @@ mod tests {
     // 4rtofl/Gasho.Epic#1122
     #[tokio::test]
     async fn the_machine_s_claude_code_plan_is_the_name_home_s_claude_json_shows_and_pro_is_pro_whatever_it_shows() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         // Claude Code logged in to "home", on the plan in the file `plan`: "max", which it says of Ultra as well.
         let claude = root.join("claude");
-        std::fs::write(
+        crate::util::write_program(
             &claude,
-            format!(
+            &format!(
                 r#"#!/bin/sh
 case "$1 $2" in
 "--version ") echo '2.1.353 (Claude Code)';;
@@ -632,9 +636,7 @@ esac
 "#,
                 plan = root.join("plan").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let claude = claude.to_string_lossy().into_owned();
         std::fs::write(root.join("plan"), "max").unwrap();
         std::fs::write(
