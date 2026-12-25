@@ -13,6 +13,7 @@
 // Chromium nor anything that is kept.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -75,6 +76,8 @@ impl Default for Limits {
 
 /// A view that is open.
 struct Seat {
+    /// Which it is: another of the same name may follow it before its task lets go of it.
+    n: u64,
     tx: mpsc::UnboundedSender<Msg>,
     /// Since when it is not seen.
     hidden: Option<Instant>,
@@ -118,35 +121,39 @@ impl Ctx {
     }
 
     /// A place for a view, if need be that of one that is not seen: one that nothing was typed in before the others,
-    /// and the one not seen for the longest. False: all are seen.
-    fn take(&self, view: &str, tx: &mpsc::UnboundedSender<Msg>) -> bool {
+    /// and the one not seen for the longest. The number of the place; None: all are seen.
+    fn take(&self, view: &str, tx: &mpsc::UnboundedSender<Msg>) -> Option<u64> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
         let mut seats = self.seats.lock().unwrap();
         if seats.len() >= self.limits.views && !seats.contains_key(view) {
             let unseen = seats.iter().filter_map(|(v, s)| Some(((s.used, s.hidden?), v.clone())));
-            let Some((_, idle)) = unseen.min() else {
-                return false;
-            };
+            let (_, idle) = unseen.min()?;
             if let Some(s) = seats.remove(&idle) {
                 let _ = s.tx.send(Msg::Idle(idle));
             }
         }
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let seat = Seat {
+            n,
             tx: tx.clone(),
             hidden: None,
             used: false,
         };
         seats.insert(view.to_string(), seat);
-        true
+        Some(n)
     }
 
-    fn seat(&self, view: &str, hidden: Option<Instant>, used: bool) {
-        if let Some(s) = self.seats.lock().unwrap().get_mut(view) {
+    fn seat(&self, view: &str, n: u64, hidden: Option<Instant>, used: bool) {
+        if let Some(s) = self.seats.lock().unwrap().get_mut(view).filter(|s| s.n == n) {
             (s.hidden, s.used) = (hidden, used);
         }
     }
 
-    fn leave(&self, view: &str) {
-        self.seats.lock().unwrap().remove(view);
+    fn leave(&self, view: &str, n: u64) {
+        let mut seats = self.seats.lock().unwrap();
+        if seats.get(view).is_some_and(|s| s.n == n) {
+            seats.remove(view);
+        }
     }
 }
 
@@ -274,16 +281,17 @@ impl ReplyHtmls {
             tokio::spawn(Run::new(self.ctx.clone(), tx.clone(), rx).run());
             tx
         });
-        if !self.ctx.take(&view, tx) {
+        let Some(seat) = self.ctx.take(&view, tx) else {
             let why = format!(
                 "同時に開いておける HTML は {} までです。見えている HTML を閉じてから、開き直してください。",
                 self.ctx.limits.views
             );
             self.refuse(view, Reason::Limit, &why);
             return true;
-        }
+        };
         let _ = tx.send(Msg::Open(Box::new(Open {
             view,
+            seat,
             bundle,
             page,
             layout,

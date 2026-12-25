@@ -565,7 +565,7 @@ fn pages_of(files: &Files) -> Result<Vec<Page>, String> {
                         one_line(wanted, NAME)
                     )
                 })?;
-            let label = ["label", "title", "id"].iter().find_map(|k| v[*k].as_str());
+            let label = ["label", "title"].iter().find_map(|k| v[*k].as_str());
             if !found.iter().any(|(_, f)| *f == file) {
                 found.push((label.map(str::to_string), file));
             }

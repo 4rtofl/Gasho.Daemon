@@ -287,10 +287,7 @@ async fn a_view_goes_on_as_it_was_in_the_panel_and_back() {
         .await;
     assert_eq!(seen.last.unwrap().top, 0.0);
     // There the page scrolls by itself.
-    rig.input(
-        "v",
-        json!({ "type": "wheel", "x": 100, "y": 100, "deltaX": 0, "deltaY": 1200 }),
-    );
+    rig.input("v", json!({ "type": "wheel", "x": 100, "y": 100, "dx": 0, "dy": 1200 }));
     rig.until("v", "the wheel", |s| is(s, 100.0, 100.0, BLUE)).await;
     assert_eq!(rig.seen["v"].last.as_ref().unwrap().top, 0.0);
     rig.ask(
@@ -304,10 +301,7 @@ async fn a_view_goes_on_as_it_was_in_the_panel_and_back() {
     })
     .await;
     // In a card a wheel is the conversation's.
-    rig.input(
-        "v",
-        json!({ "type": "wheel", "x": 100, "y": 100, "deltaX": 0, "deltaY": 1200 }),
-    );
+    rig.input("v", json!({ "type": "wheel", "x": 100, "y": 100, "dx": 0, "dy": 1200 }));
     assert_eq!(frames(&rig.settle().await), 0);
     assert_eq!(rig.selection("v").await, "kept");
 }

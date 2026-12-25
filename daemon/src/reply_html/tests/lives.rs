@@ -6,7 +6,7 @@
 use super::*;
 
 const BUTTON: &str =
-    "<!doctype html><body style='background:#f00' onclick=\"document.body.style.background = '#00f'\">";
+    "<!doctype html><body style='background:#f00; height:300px' onclick=\"document.body.style.background = '#00f'\">";
 
 // 13
 #[tokio::test]
@@ -20,7 +20,7 @@ async fn a_page_that_asks_opens_or_never_ends_holds_up_no_other() {
         }}</script>",
         say("said.map(String).join() + ' ' + (w === null || w.closed) + ' ' + e.code")
     );
-    let endless = "<!doctype html><body onclick='for (;;);'>";
+    let endless = "<!doctype html><body style='height:300px' onclick='for (;;);'>";
     for (view, html) in [("asks", asking.as_str()), ("endless", endless), ("v", BUTTON)] {
         let ticket = rig.ticket(html);
         rig.open(view, &ticket).await;

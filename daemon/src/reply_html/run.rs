@@ -109,6 +109,8 @@ fn range_of(r: HtmlRange) -> Option<(f64, f64)> {
 
 pub struct Open {
     pub view: String,
+    /// The number of its place (Ctx::take).
+    pub seat: u64,
     pub bundle: Arc<Bundle>,
     pub page: Option<String>,
     pub layout: Layout,
@@ -285,6 +287,7 @@ impl Page {
 }
 
 struct View {
+    seat: u64,
     bundle: Arc<Bundle>,
     /// Its pages' host.
     host: String,
@@ -696,7 +699,11 @@ impl Run {
                 v.comparing = false;
                 let raw = v.pages[v.page].raw.clone().filter(|r| r.n == n);
                 match (changed, raw) {
-                    (true, Some(raw)) => self.send_picture(&view, &raw),
+                    // The newest goes, though another came meanwhile: of a page that never stands still, one always has.
+                    (true, _) => {
+                        v.again = true;
+                        self.deliver(&view);
+                    }
                     (false, Some(raw)) => {
                         // What is seen is what was sent.
                         if let Some(s) = &mut v.sent {
@@ -707,7 +714,7 @@ impl Run {
                             });
                         }
                     }
-                    _ => self.deliver(&view),
+                    (false, None) => self.deliver(&view),
                 }
             }
         }
@@ -775,7 +782,8 @@ impl Run {
                 file: v.bundle.is_folder().then(|| one_line(&b.file, super::text::NAME)),
                 height: p.height.map(|h| h.min(TALLEST)),
                 id: b.id.clone(),
-                loading: yes(p.loading && p.live.is_some()),
+                // The one that is shown is on its way before it has a window.
+                loading: yes(p.loading && (p.live.is_some() || b.id == v.bundle.pages[v.page].id)),
                 themed: yes(b.themed()),
                 title: b.title.clone(),
             });
@@ -796,8 +804,11 @@ impl Run {
     // --- The views ---
 
     fn open(&mut self, o: Open) {
+        // One of this name that nobody closed.
+        self.drop_view(&o.view);
         let page = o.page.and_then(|id| o.bundle.pages.iter().position(|p| p.id == id));
         let mut v = View {
+            seat: o.seat,
             host: format!("{}.invalid", crate::browser::secret()),
             tall: o.layout.size.height,
             shown: true,
@@ -842,7 +853,7 @@ impl Run {
         } else {
             v.hidden.get_or_insert_with(Instant::now);
         }
-        self.ctx.seat(view, v.hidden, is_used(v));
+        self.ctx.seat(view, v.seat, v.hidden, is_used(v));
     }
 
     fn close_all(&mut self, reason: Reason, why: &str) {
@@ -864,10 +875,10 @@ impl Run {
 
     /// The view goes, with its pages and all they kept.
     fn drop_view(&mut self, view: &str) -> bool {
-        self.ctx.leave(view);
         let Some(v) = self.views.shift_remove(view) else {
             return false;
         };
+        self.ctx.leave(view, v.seat);
         if let (Some(context), Some(cdp)) = (&v.context, self.cdp()) {
             for l in v.pages.iter().filter_map(|p| p.live.as_ref()) {
                 self.inner.retain(|_, of| *of != l.session);
@@ -1025,7 +1036,8 @@ impl Run {
         }
         let p = &mut v.pages[n];
         if let Some(l) = &mut p.live {
-            l.went = true;
+            // What is asked of it from now on is not asked of the empty document.
+            (l.went, l.world) = (true, None);
         }
         (p.going, p.loading) = (true, true);
         cdp.tell(Some(session), "Page.navigate", json!({ "url": url }));
