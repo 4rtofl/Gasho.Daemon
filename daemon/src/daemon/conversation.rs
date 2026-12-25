@@ -502,12 +502,18 @@ impl Daemon {
     /// The sessions that ended: their conversations are dropped, and what they wrote since they were last counted is
     /// counted (their days stay after they are gone).
     pub(super) async fn forget_conversations(&self) {
+        let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
+        {
+            // `claude agents` may leave out one that runs on. Without its hooks' mode, only what its transcript noted
+            // would tell how far a subtask of it may go, which may be further.
+            let managed = self.managed();
+            let mut modes = self.reading.modes.lock().unwrap();
+            modes.retain(|id, _| tracked.contains(id) || managed.has(id));
+        }
         let gone: Vec<(String, Shared)> = {
-            let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
             let mut all = self.reading.conversations.lock().unwrap();
             let ids: Vec<String> = all.keys().filter(|id| !tracked.contains(id)).cloned().collect();
             self.reading.named.lock().unwrap().retain(|id, _| tracked.contains(id));
-            self.reading.modes.lock().unwrap().retain(|id, _| tracked.contains(id));
             ids.into_iter()
                 .filter_map(|id| all.remove(&id).map(|c| (id, c)))
                 .collect()
