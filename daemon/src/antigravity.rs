@@ -47,6 +47,7 @@ use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_uuid;
+use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -132,10 +133,10 @@ pub struct Flavor {
     /// codex_map.rs names them and told as hooks (PreToolUse, PostToolUse), a subagent as a call of Agent and work in the
     /// background, a compaction marked.
     pub as_codex: bool,
-    /// The rawInput of a permission it asks for names the MCP server the tool is of (agy's ServerName): a call of a tool
-    /// of Gasho's MCP server is told by it, and allowed once without asking the person (gasho_tool_allowed). Else the
-    /// person is asked about every permission.
-    pub names_mcp_server: bool,
+    /// The field of the rawInput of a permission it asks for that names the MCP server the tool is of (agy's
+    /// ServerName, codex-acp's server): a call of a tool of Gasho's MCP server is told by it, and allowed once without
+    /// asking the person (gasho_tool_allowed). None: the person is asked about every permission.
+    pub mcp_server_in: Option<&'static str>,
 }
 
 pub static ANTIGRAVITY: Flavor = Flavor {
@@ -152,7 +153,7 @@ pub static ANTIGRAVITY: Flavor = Flavor {
     options: false,
     shell: false,
     as_codex: false,
-    names_mcp_server: true,
+    mcp_server_in: Some("ServerName"),
 };
 
 pub static QWEN: Flavor = Flavor {
@@ -169,7 +170,7 @@ pub static QWEN: Flavor = Flavor {
     options: false,
     shell: false,
     as_codex: false,
-    names_mcp_server: false,
+    mcp_server_in: None,
 };
 
 impl Flavor {
@@ -2075,6 +2076,14 @@ impl AgySessions {
         self.lock().sessions.get(id).map(|s| s.info.cwd.clone())
     }
 
+    /// Whether the session `id` was started with the orchestration tools (Tools::orchestration).
+    pub fn orchestrates(&self, id: &str) -> bool {
+        self.lock()
+            .sessions
+            .get(id)
+            .is_some_and(|s| s.saved.tools.orchestration)
+    }
+
     /// Whether the session `id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
@@ -2187,7 +2196,8 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, None, parent, false, false, false, None)
+        let options = StartOptions::default();
+        self.start(cwd, name, effort, None, None, parent, false, &options, None)
             .await
             .map(|(id, _)| id)
     }
@@ -2209,8 +2219,7 @@ impl AgySessions {
         defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
         // An effort level of Claude Code's, or a level of the agent's by its name ("none", Codex's "minimal").
@@ -2225,15 +2234,10 @@ impl AgySessions {
         // Gasho's MCP server and the rule on its tools: the session keeps them.
         // A chat has the web only, so it has neither.
         let tools = match &self.o.mcp {
-            Some(_) if !chat && no_screen => (self.o.mcp_tools)().without_screen(),
-            Some(_) if !chat => (self.o.mcp_tools)(),
+            Some(_) if !chat => (self.o.mcp_tools)().asked(options),
             _ => Tools::default(),
         };
-        let tools = Tools {
-            table: tables && tools.visuals,
-            ..tools
-        };
-        // The key of the screen tools of this start: bound to the session once agy names it.
+        // The key of this start, for the tools gasho-daemon answers: bound to the session once agy names it.
         let mcp = self.server(tools, None);
         let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
         let instructions = if chat {
@@ -3709,11 +3713,12 @@ impl AgySessions {
         method: &str,
         params: &Map<String, Value>,
     ) {
-        // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (names_mcp_server):
-        // gasho-daemon asks the person about the screen tools itself (senju.rs), and the others change nothing.
-        if self.o.flavor.names_mcp_server
+        // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (mcp_server_in):
+        // gasho-daemon asks the person about the screen tools itself (senju.rs), the orchestration tools let a subtask
+        // do no more than the session, and the others change nothing.
+        if let Some(server_in) = self.o.flavor.mcp_server_in
             && method == "session/request_permission"
-            && let Some(option) = gasho_tool_allowed(params)
+            && let Some(option) = gasho_tool_allowed(server_in, params)
         {
             rpc.respond(
                 &rid,
@@ -4635,11 +4640,11 @@ fn servers_of(mcp: Option<&GashoMcp>) -> Value {
     }
 }
 
-/// The option that allows a call of a tool of Gasho's MCP server once, when agy asks for one (its rawInput's
-/// ServerName is Gasho's): such a call is not asked for. Only for a flavor with `names_mcp_server`.
-pub(crate) fn gasho_tool_allowed(params: &Map<String, Value>) -> Option<String> {
+/// The option that allows a call of a tool of Gasho's MCP server once, when the agent asks for one (the field
+/// `server_in` of its rawInput is Gasho's; Flavor::mcp_server_in): such a call is not asked for.
+pub(crate) fn gasho_tool_allowed(server_in: &str, params: &Map<String, Value>) -> Option<String> {
     let input = params.get("toolCall")?.get("rawInput")?;
-    if str_at(input, "ServerName") != Some(crate::mcp::SERVER_NAME) {
+    if str_at(input, server_in) != Some(crate::mcp::SERVER_NAME) {
         return None;
     }
     params

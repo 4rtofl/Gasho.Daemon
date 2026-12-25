@@ -42,6 +42,7 @@ use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
+use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
@@ -713,6 +714,7 @@ impl CodexSessions {
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
                             table: s.get("tables").and_then(Value::as_bool) == Some(true),
+                            orchestration: s.get("orchestration").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
                         };
                         t.hibernated = s
@@ -788,6 +790,11 @@ impl CodexSessions {
         self.lock().threads.get(session_id).map(|t| t.info.cwd.clone())
     }
 
+    /// Whether the thread `session_id` was started with the orchestration tools (Tools::orchestration).
+    pub fn orchestrates(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).orchestration
+    }
+
     /// Whether the thread `session_id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, session_id: &str) -> bool {
         self.tools_of(session_id).table
@@ -848,8 +855,7 @@ impl CodexSessions {
         defaults: Option<&AgentDefault>,
         launched_by: Option<SessionParent>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> Result<ThreadStarted, String> {
         let _hold = self.hold();
@@ -905,9 +911,8 @@ impl CodexSessions {
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
         // A chat has the web only: no screen tools either.
-        let mut tools = (self.o.mcp_tools)();
-        tools.table = tables;
-        if no_screen || chat {
+        let mut tools = (self.o.mcp_tools)().asked(options);
+        if chat {
             tools = tools.without_screen();
         }
         let mcp = self.server(tools, None);
@@ -3156,6 +3161,9 @@ impl CodexSessions {
                 }
                 if t.tools.table {
                     o.insert("tables".into(), json!(true));
+                }
+                if t.tools.orchestration {
+                    o.insert("orchestration".into(), json!(true));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));

@@ -64,6 +64,7 @@ mod media;
 mod mock_agents;
 mod model_catalog;
 mod models;
+mod orchestration;
 mod permissions;
 mod plan_usage;
 mod plugin_host;

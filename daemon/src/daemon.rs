@@ -20,6 +20,7 @@ pub(crate) mod awaiting;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
+mod orchestration;
 pub(crate) mod pins;
 mod reactions;
 mod reads;
@@ -1655,16 +1656,21 @@ impl Daemon {
         self.emit_capabilities();
     }
 
+    /// The models Codex offers. While its sessions start over codex-acp, they are codex-acp's, named as the app-server
+    /// names them.
+    fn codex_models(&self) -> Option<Vec<AgentModel>> {
+        if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
+        } else {
+            self.codex.models()
+        }
+    }
+
     pub(crate) fn emit_capabilities(&self) {
         if !self.hub.connected() {
             return;
         }
-        // While Codex's sessions start over codex-acp, its models are codex-acp's, named as the app-server names them.
-        let codex_models = if crate::settings::read(&self.cfg.state_dir).codex_acp {
-            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
-        } else {
-            self.codex.models()
-        };
+        let codex_models = self.codex_models();
         let agy_models = self.antigravity.models();
         let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
@@ -1735,6 +1741,7 @@ impl Daemon {
             can_switch_account: Some(true),
             can_launch_tables: Some(true),
             can_launch_agent_model: Some(true),
+            can_launch_orchestration: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,

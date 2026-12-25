@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::log;
+use crate::mcp::StartOptions;
 use crate::util::{js_len, now_ms};
 
 /// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
@@ -156,6 +157,10 @@ pub struct ManagedSession {
     /// (mcp::Tools::table).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tables: bool,
+    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500): kept as
+    /// `tables` is (mcp::Tools::orchestration).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orchestration: bool,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -264,9 +269,31 @@ impl ManagedSession {
             woken_from: None,
             no_screen: false,
             tables: false,
+            orchestration: false,
             reaction_id: None,
             rest: Map::new(),
         }
+    }
+
+    /// What its start asked for: it is started again with the same.
+    pub fn start_options(&self) -> StartOptions {
+        StartOptions {
+            no_screen: self.no_screen,
+            tables: self.tables,
+            orchestration: self.orchestration,
+        }
+    }
+
+    /// Keeps what its start asked for.
+    pub fn set_start_options(&mut self, o: StartOptions) {
+        let StartOptions {
+            no_screen,
+            tables,
+            orchestration,
+        } = o;
+        self.no_screen = no_screen;
+        self.tables = tables;
+        self.orchestration = orchestration;
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
