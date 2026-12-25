@@ -41,6 +41,7 @@ use gasho_protocol::{
     AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, CatalogModel, Int,
     MachineAccounts,
 };
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -54,6 +55,7 @@ mod again;
 mod api;
 mod codex_acp;
 mod guard;
+mod memory;
 mod pty;
 mod stdio_rpc;
 #[cfg(test)]
@@ -62,6 +64,7 @@ mod tests;
 pub use api::{ApiConn, OTHER_LOGINS, is_api_env, key_of};
 pub use codex_acp::{CodexAcpStart, codex_acp_state_of};
 pub use guard::{redacted, too_wide};
+pub use memory::MEMORY_SETTING;
 use pty::PtyChild;
 use stdio_rpc::StdioRpc;
 
@@ -851,6 +854,14 @@ impl Accounts {
             }
         }
         self.env(agent, id)
+    }
+
+    /// The memory folder to give a session of Claude Code's account `id` started in `cwd` with `env` (memory.rs). None
+    /// for "home", whose sessions find theirs by themselves.
+    pub fn claude_memory_dir(&self, id: &str, cwd: &Path, env: &IndexMap<String, String>) -> Option<String> {
+        (id != HOME)
+            .then(|| memory::memory_dir(&self.home_dir(Agent::Claude), cwd, env))
+            .flatten()
     }
 
     /// Gives the folder `dir` of an account of Claude Code the answers "home" has to its first start. One that cannot be

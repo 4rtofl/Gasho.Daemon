@@ -19,7 +19,7 @@ use gasho_protocol::{CommandResult, DaemonToHub, ScheduledMessage, ScheduledMess
 use tokio::sync::Notify;
 
 use super::Daemon;
-use crate::launch::{InputFrom, MAX_INPUT, Switches, error, result};
+use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::random_uuid;
 use crate::terminal::replace_private;
@@ -245,7 +245,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(text) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         let Some(session_id) = self.typable(session_id) else {
             return error("このセッションには予約できません。予約できるのは、Gasho から入力できるセッションだけです。");
