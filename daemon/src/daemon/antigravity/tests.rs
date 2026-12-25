@@ -1066,18 +1066,32 @@ async fn the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_
     let (d, _sent) = f.daemon(Some(AgentStatus::Available));
     d.refresh_qwen().await;
     let key = claude_giver(&f, &d);
-    let rostered = async || -> Vec<(String, String)> {
-        let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+    let answered = async |tool: &str, arguments: Value| -> Value {
+        let call = json!({ "op": "orchestration.call", "key": key, "tool": tool, "arguments": arguments });
         let r = d.on_control(call).await;
         assert_eq!(r["result"]["isError"], false, "{r}");
-        let text: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let models_of = |answer: &Value| -> Vec<(String, String)> {
         let s = |v: &Value| v.as_str().unwrap().to_string();
-        let models = text["models"].as_array().unwrap();
+        let models = answer["models"].as_array().unwrap();
         models.iter().map(|m| (s(&m["agent"]), s(&m["model"]))).collect()
     };
-    // Neither says its models: they are left out, and the roster is answered.
+    // Neither says its models: the answers say which could not be read, and why.
     f.agy.world.lock().unwrap().logged_in = false;
-    assert!(rostered().await.is_empty());
+    let told = answered("orchestration_roster", json!({})).await;
+    assert!(models_of(&told).is_empty());
+    let unread = told["unread"].as_array().unwrap();
+    assert_eq!(unread.len(), 2, "{told}");
+    for (u, agent, why) in [(&unread[0], "antigravity", "agy"), (&unread[1], "qwen", "Qwen")] {
+        assert_eq!(u["agent"], agent);
+        assert!(u["reason"].as_str().unwrap().contains(why), "{u}");
+    }
+    d.refresh_qwen().await;
+    let tasks = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "role": "設計・調査" }] });
+    let told = answered("orchestration_delegate", tasks).await;
+    assert_eq!(told["tasks"][0]["status"], "failed", "{told}");
+    assert_eq!(told["unread"][0]["agent"], "qwen", "{told}");
     f.agy.world.lock().unwrap().logged_in = true;
     d.state.lock().unwrap().antigravity.as_mut().unwrap().status = AgentStatus::Available;
     d.refresh_qwen().await;
@@ -1087,7 +1101,9 @@ async fn the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_
         .iter()
         .flat_map(|a| crate::acp_rpc::tests::MODELS.map(|(id, _)| (a.to_string(), id.to_string())))
         .collect::<Vec<_>>();
-    assert_eq!(rostered().await, listed);
+    let told = answered("orchestration_roster", json!({})).await;
+    assert_eq!(models_of(&told), listed);
+    assert!(told.get("unread").is_none(), "{told}");
     // Each opened a conversation to say them, which is closed, and no session of Gasho's. It is not among the past
     // conversations of the folder worked in.
     assert_eq!(f.agy.received("session/new").len(), asked + 2);
@@ -1096,7 +1112,7 @@ async fn the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_
     assert!(d.antigravity.sessions().is_empty() && d.qwen.sessions().is_empty());
     until(|| f.agy.world.lock().unwrap().running == 0).await;
     // Known now: not asked again.
-    assert_eq!(rostered().await, listed);
+    assert_eq!(models_of(&answered("orchestration_roster", json!({})).await), listed);
     assert_eq!(f.agy.received("session/new").len(), asked + 2);
 }
 
