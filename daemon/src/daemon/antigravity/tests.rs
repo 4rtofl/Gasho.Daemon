@@ -1051,6 +1051,68 @@ async fn delegated(d: &Arc<Daemon>, key: &Value, tasks: Value) -> Vec<Value> {
     answer["tasks"].as_array().unwrap().clone()
 }
 
+/// A session of Claude Code with the orchestration tools, so that none of agy has run: their server's key.
+fn claude_giver(f: &Fixture, d: &Arc<Daemon>) -> Value {
+    let mut m = crate::managed::ManagedSession::new("claude-1", "t-1", 1, &f.folder, "作業");
+    m.orchestration = true;
+    d.managed().add(m);
+    d.bind_screen_key("claude-key", "claude-1");
+    json!("claude-key")
+}
+
+#[tokio::test]
+async fn the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_any_session_of_theirs_has_run() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.refresh_qwen().await;
+    let key = claude_giver(&f, &d);
+    let rostered = async || -> Vec<(String, String)> {
+        let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+        let r = d.on_control(call).await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let text: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let s = |v: &Value| v.as_str().unwrap().to_string();
+        let models = text["models"].as_array().unwrap();
+        models.iter().map(|m| (s(&m["agent"]), s(&m["model"]))).collect()
+    };
+    // Neither says its models: they are left out, and the roster is answered.
+    f.agy.world.lock().unwrap().logged_in = false;
+    assert!(rostered().await.is_empty());
+    f.agy.world.lock().unwrap().logged_in = true;
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().status = AgentStatus::Available;
+    d.refresh_qwen().await;
+
+    let asked = f.agy.received("session/new").len();
+    let listed = ["antigravity", "qwen"]
+        .iter()
+        .flat_map(|a| crate::acp_rpc::tests::MODELS.map(|(id, _)| (a.to_string(), id.to_string())))
+        .collect::<Vec<_>>();
+    assert_eq!(rostered().await, listed);
+    // Each opened a conversation to say them, which is closed, and no session of Gasho's.
+    assert_eq!(f.agy.received("session/new").len(), asked + 2);
+    assert_eq!(f.agy.received("session/close").len(), 2);
+    assert!(d.antigravity.sessions().is_empty() && d.qwen.sessions().is_empty());
+    until(|| f.agy.world.lock().unwrap().running == 0).await;
+    // Known now: not asked again.
+    assert_eq!(rostered().await, listed);
+    assert_eq!(f.agy.received("session/new").len(), asked + 2);
+}
+
+#[tokio::test]
+async fn a_subtask_is_given_to_a_role_before_any_session_of_its_models_agent_has_run() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let key = claude_giver(&f, &d);
+    let tasks = json!([{ "prompt": "入口を調べる", "isolation": "read", "role": "設計・調査" }]);
+    let told = delegated(&d, &key, tasks).await;
+    assert_eq!(
+        (&told[0]["status"], &told[0]["agent"], &told[0]["model"]),
+        (&json!("started"), &json!("antigravity"), &json!("gemini-4-carbon")),
+        "{}",
+        told[0]
+    );
+}
+
 /// Makes the fixture's folder a git repository with one commit.
 fn repository(f: &Fixture) {
     for args in [

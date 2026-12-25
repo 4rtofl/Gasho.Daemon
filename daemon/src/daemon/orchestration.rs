@@ -7,18 +7,25 @@
 // was started with (screen.rs keeps the keys). Any program of the person's can call the socket, and a session's agent can
 // read its own key: so what a call may do is decided here, by the session the key names, and never by what the call says.
 use std::sync::Arc;
+use std::time::Duration;
 
 use gasho_protocol::{AgentKind, AgentStatus};
 use serde_json::{Value, json};
 
 use super::Daemon;
 use crate::accounts::Agent;
+use crate::antigravity::AgySessions;
+use crate::log;
 use crate::orchestration::profiles::{self, ROLES, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
 
 mod collect;
 pub(super) mod delegate;
+
+/// How long a call waits for the agents to say which models they offer: a part of what the shortest call may take
+/// (SHORT_WAIT_SECONDS).
+const MODELS_WAIT: Duration = Duration::from_secs(30);
 
 /// A model a subtask can be started on now.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +89,15 @@ fn roster(offered: &[Offer]) -> Value {
     json!({ "roles": roles, "models": models, "maxTasks": MAX_TASKS })
 }
 
+async fn read_unknown_acp_models(sessions: &AgySessions, available: bool, folder: &str) {
+    if available
+        && sessions.models().is_none()
+        && let Err(e) = sessions.read_models(folder, None).await
+    {
+        log!("could not read the models of {} {e}", sessions.flavor().name);
+    }
+}
+
 impl Daemon {
     /// Whether the session `id` was started with the orchestration tools.
     fn orchestrates(&self, id: &str) -> bool {
@@ -96,7 +112,10 @@ impl Daemon {
         let answer = match self.session_of_key(s("key")).filter(|id| self.orchestrates(id)) {
             None => Err("Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。".into()),
             Some(me) => match s("tool") {
-                tools::ROSTER => Ok(roster(&self.offered())),
+                tools::ROSTER => {
+                    self.read_unknown_models(&me).await;
+                    Ok(roster(&self.offered()))
+                }
                 tools::DELEGATE => match arguments(req) {
                     Ok(call) => self.delegate(&me, call).await,
                     Err(e) => Err(e),
@@ -115,21 +134,67 @@ impl Daemon {
         json!({ "ok": true, "result": answer })
     }
 
+    /// Whether Codex, Antigravity and Qwen Code are found and logged in here.
+    fn agents_available(&self) -> [bool; 3] {
+        let s = self.state.lock().unwrap();
+        [&s.codex, &s.antigravity, &s.qwen].map(|a| a.as_ref().is_some_and(|a| a.status == AgentStatus::Available))
+    }
+
+    /// Has the agents available here asked for the models they offer when those are not known yet: most say them only
+    /// once a session of theirs runs, and none may have. One that does not say them in MODELS_WAIT is left out of
+    /// `offered`, until it has.
+    async fn read_unknown_models(self: &Arc<Self>, me: &str) {
+        let Some(at) = self.parent_at(me) else { return };
+        let d = self.clone();
+        // Of its own: what is read after the call is answered is there for the next one.
+        let reading = tokio::spawn(async move {
+            let [codex, agy, qwen] = d.agents_available();
+            tokio::join!(
+                d.read_unknown_claude_models(),
+                d.read_unknown_codex_models(codex),
+                read_unknown_acp_models(&d.antigravity, agy, &at.cwd),
+                read_unknown_acp_models(&d.qwen, qwen, &at.cwd),
+            );
+        });
+        if tokio::time::timeout(MODELS_WAIT, reading).await.is_err() {
+            log!("some agents have not said their models in time");
+        }
+    }
+
+    async fn read_unknown_claude_models(self: &Arc<Self>) {
+        if self
+            .accounts
+            .catalog(&self.accounts.default_id(Agent::Claude))
+            .is_none()
+        {
+            self.refresh_model_catalogs().await;
+        }
+    }
+
+    async fn read_unknown_codex_models(self: &Arc<Self>, available: bool) {
+        if !available || self.codex_models().is_some() {
+            return;
+        }
+        self.read_codex_acp_models().await;
+        // Without codex-acp's, the app-server's.
+        if self.codex_models().is_none()
+            && let Err(e) = self.codex.read_models_now().await
+        {
+            log!("could not read Codex's models {e}");
+        }
+    }
+
     /// The models a subtask can be started on now: those that the agents found and logged in here list, with their
     /// default accounts, and the API connections of Claude Code's.
     fn offered(&self) -> Vec<Offer> {
-        let (claude, picker, codex, agy, qwen) = {
+        let (claude, picker) = {
             let s = self.state.lock().unwrap();
-            let on =
-                |a: &Option<gasho_protocol::AgentInfo>| a.as_ref().is_some_and(|a| a.status == AgentStatus::Available);
             (
                 s.claude.clone().filter(|_| s.can_launch),
                 s.models.as_ref().map(|m| m.options.clone()).unwrap_or_default(),
-                on(&s.codex),
-                on(&s.antigravity),
-                on(&s.qwen),
             )
         };
+        let [codex, agy, qwen] = self.agents_available();
         let mut offered = Vec::new();
         if let Some(c) = &claude {
             if c.status == AgentStatus::Available {

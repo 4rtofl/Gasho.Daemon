@@ -2472,11 +2472,8 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
     assert!(configs[1].is_none(), "not a chat: {configs:?}");
 }
 
-// 4rtofl/Gasho.Daemon#500
-#[tokio::test]
-async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_lists_with_their_effort_levels() {
-    let mut f = Fixture::new();
-    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+/// Codex lists one model.
+fn list_sol(f: &Fixture) {
     f.server.handle("model/list", |_, _| {
         Ok(
             json!({ "data": [{ "id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol",
@@ -2484,6 +2481,23 @@ async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_
             "defaultReasoningEffort": "low" }], "nextCursor": null }),
         )
     });
+}
+
+/// The models orchestration_roster gives the session whose key is `key`.
+async fn rostered(d: &Arc<Daemon>, key: &Value) -> Vec<Value> {
+    let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+    let r = d.on_control(call).await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let roster: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    roster["models"].as_array().unwrap().clone()
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_lists_with_their_effort_levels() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    list_sol(&f);
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let launch = json!({ "type": "session.launch", "requestId": "on", "cwd": f.folder, "agent": "codex", "orchestration": true });
@@ -2496,14 +2510,31 @@ async fn a_session_of_codex_started_with_orchestration_is_told_the_models_codex_
     assert!(rule.ends_with(crate::orchestration::RULE_TEXT), "{rule}");
     until("the models", 5000, || d.codex.models().is_some()).await;
 
-    let call = json!({ "op": "orchestration.call", "key": server["env"]["GASHO_SCREEN_KEY"], "tool": "orchestration_roster", "arguments": {} });
-    let r = d.on_control(call).await;
-    assert_eq!(r["result"]["isError"], false, "{r}");
-    let roster: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    let models = roster["models"].as_array().unwrap();
+    let models = rostered(&d, &server["env"]["GASHO_SCREEN_KEY"]).await;
     assert_eq!(models.len(), 1, "{models:?}");
     assert_eq!(
         (&models[0]["agent"], &models[0]["model"], &models[0]["efforts"]),
         (&json!("codex"), &json!("gpt-6.2-sol"), &json!(["low", "high"]))
     );
+}
+
+#[tokio::test]
+async fn the_models_of_codex_are_read_for_the_roster_before_any_session_of_codex_has_run() {
+    let f = Fixture::new();
+    list_sol(&f);
+    let (d, _sent) = f.daemon();
+    let mut giver = crate::managed::ManagedSession::new("claude-1", "t-1", 1, &f.folder.to_string_lossy(), "作業");
+    giver.orchestration = true;
+    d.managed().add(giver);
+    d.bind_screen_key("k", "claude-1");
+    d.refresh_codex().await;
+    assert_eq!(d.codex.models(), None);
+
+    let models = rostered(&d, &json!("k")).await;
+    assert_eq!(models.len(), 1, "{models:?}");
+    assert_eq!(
+        (&models[0]["agent"], &models[0]["model"]),
+        (&json!("codex"), &json!("gpt-6.2-sol"))
+    );
+    assert!(f.server.called("thread/start").is_empty());
 }
