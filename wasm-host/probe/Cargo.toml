@@ -16,6 +16,8 @@ crate-type = ["cdylib"]
 [features]
 # Built against plugin API 2.0's WIT (wit-2.0/) rather than ../wit: a part as the plugins released for 2.0 are.
 api-2-0 = []
+# The same against plugin API 2.1's (wit-2.1/).
+api-2-1 = []
 
 [dependencies]
 serde_json = "1"

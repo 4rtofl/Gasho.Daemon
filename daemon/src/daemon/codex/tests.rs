@@ -989,6 +989,70 @@ async fn a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_co
     assert_eq!(f.server.called("thread/start").len(), 3);
 }
 
+// 完了の条件 3 of 4rtofl/Gasho.Daemon#475: what a plugin sets goes before the defaults picked in Gasho, and what Codex
+// does not offer of it is left out, with why.
+#[tokio::test]
+async fn a_plugin_starts_codex_with_what_it_set_over_the_defaults() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    f.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    f.server.handle("model/list", |_, _| {
+        let efforts = json!([
+            { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "high", "description": "" },
+        ]);
+        Ok(json!({ "data": [
+            { "id": "gpt-a", "model": "gpt-a", "isDefault": true, "supportedReasoningEfforts": efforts },
+            { "id": "gpt-b", "model": "gpt-b", "isDefault": false, "supportedReasoningEfforts": efforts },
+        ] }))
+    });
+    d.on_hub_message(HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            qwen: None,
+            antigravity: None,
+            claude: None,
+            codex: Some(AgentDefault {
+                model: Some("gpt-b".into()),
+                effort: Some("low".into()),
+            }),
+        },
+    });
+    let launch = async |model: Option<&str>, effort: Option<&str>| {
+        let r = d
+            .launch_for_plugin(gasho_wasm_host::core::LaunchOptions {
+                cwd: folder.clone(),
+                agent: Some("codex".into()),
+                model: model.map(String::from),
+                effort: effort.map(String::from),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(THREAD), "{r:?}");
+        r.warning
+    };
+    assert_eq!(launch(None, None).await, None);
+    assert_eq!(launch(Some("gpt-a"), Some("high")).await, None);
+    assert_eq!(
+        launch(Some("gpt-gone"), None).await.as_deref(),
+        Some("モデル「gpt-gone」は、この working server の Codex にないため、使わずに起動しました。")
+    );
+    let started: Vec<(Value, Value)> = f
+        .server
+        .called("thread/start")
+        .iter()
+        .map(|p| (p["model"].clone(), p["config"]["model_reasoning_effort"].clone()))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (json!("gpt-b"), json!("low")),
+            (json!("gpt-a"), json!("high")),
+            (Value::Null, json!("low")),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
     let f = Fixture::new();
@@ -2456,4 +2520,70 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
     assert_eq!(configs.len(), 2, "{configs:?}");
     assert!(configs[0].is_some(), "the chat: {configs:?}");
     assert!(configs[1].is_none(), "not a chat: {configs:?}");
+}
+
+// ---- a worktree a thread is starting in (worktrees.remove-unused, 4rtofl/Gasho.Daemon#475, 14) ----
+
+/// Has `method` answered with `answer` only once the sender is dropped. In a runtime of several threads.
+fn held(f: &Fixture, method: &str, answer: Value) -> std::sync::mpsc::Sender<()> {
+    let (go, gone) = std::sync::mpsc::channel();
+    let gone = std::sync::Mutex::new(gone);
+    f.server.handle(method, move |_, _| {
+        let _ = tokio::task::block_in_place(|| gone.lock().unwrap().recv_timeout(Duration::from_secs(20)));
+        Ok(answer.clone())
+    });
+    go
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_told_to_have_a_session_starting() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    d.refresh_wait().await;
+    let folder = f.folder.to_string_lossy().into_owned();
+    let top = std::fs::canonicalize(&f.folder).unwrap();
+    let starting = async || {
+        let why = d.worktree_in_use(&top, Duration::ZERO).await;
+        why.is_some_and(|w| w.contains("起動している途中"))
+    };
+    let thread = |id: &str| json!({ "id": id, "cwd": folder, "status": { "type": "idle" }, "name": null });
+    let answer = |id: &str| json!({ "thread": thread(id), "model": "gpt-test" });
+    assert!(!starting().await);
+
+    let go = held(&f, "thread/start", answer(THREAD));
+    let (at, cwd) = (d.clone(), folder.clone());
+    let started = tokio::spawn(async move {
+        let (kind, name) = (AgentKind::Codex, Some("調査"));
+        at.launch_agent(kind, &cwd, name, None, None, None, None, None, None, false, false)
+            .await
+    });
+    until("the start", 10_000, || !f.server.called("thread/start").is_empty()).await;
+    assert!(starting().await);
+    drop(go);
+    let r = started.await.unwrap();
+    assert!(r.ok, "{r:?}");
+    assert!(!starting().await);
+
+    let go = held(&f, "thread/fork", answer("fork-1"));
+    let at = d.clone();
+    let forked = tokio::spawn(async move { at.fork(THREAD, None, None, None).await });
+    until("the fork", 10_000, || !f.server.called("thread/fork").is_empty()).await;
+    assert!(starting().await);
+    drop(go);
+    let r = forked.await.unwrap();
+    assert!(r.ok, "{r:?}");
+    assert!(!starting().await);
+
+    // Codex tells the folder of a thread it has kept.
+    let read = json!({ "thread": thread("old") });
+    f.server.handle("thread/read", move |_, _| Ok(read.clone()));
+    let go = held(&f, "thread/resume", answer("old"));
+    let at = d.clone();
+    let opened = tokio::spawn(async move { at.resume("old", None).await });
+    until("the opening", 10_000, || !f.server.called("thread/resume").is_empty()).await;
+    assert!(starting().await);
+    drop(go);
+    let r = opened.await.unwrap();
+    assert!(r.ok, "{r:?}");
+    assert!(!starting().await);
 }
