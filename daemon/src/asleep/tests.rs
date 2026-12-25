@@ -970,19 +970,23 @@ fn a_subtask_of_claude_code_starts_in_the_mode_of_the_session_that_gives_it_and_
             subscription_type: Some("max".into()),
             version: Some("2.1.358".into()),
         });
+        s.d.accounts.set_catalog_for_tests(
+            crate::accounts::HOME,
+            Some(crate::model_catalog::tests::catalog_2_1_353()),
+        );
         s.d.managed().get_mut(SID).unwrap().orchestration = true;
         s.d.bind_screen_key("k", SID);
         s.term.t().footer = "  ⏵⏵ accept edits on (shift+tab to cycle)".into();
         *s.term.listed_as.lock().unwrap() = FORK.into();
         let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
-            { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "agent": "claude", "model": "haiku", "effort": "high" },
+            { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "agent": "claude", "model": "claude-haiku-4-5-20251001", "effort": "high" },
         ] } });
         let r = s.d.on_control(call).await;
         let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        // Haiku has no effort levels: none is set.
+        // Haiku 4.5 has no effort levels: none is set.
         assert_eq!(
             told["tasks"][0],
-            json!({ "name": "調査", "status": "started", "session": FORK, "agent": "claude", "model": "haiku", "isolation": "read" })
+            json!({ "name": "調査", "status": "started", "session": FORK, "agent": "claude", "model": "claude-haiku-4-5-20251001", "isolation": "read" })
         );
         let start = s.term.t().started[0].clone();
         assert_eq!(start.cwd, s.folder);
@@ -991,7 +995,7 @@ fn a_subtask_of_claude_code_starts_in_the_mode_of_the_session_that_gives_it_and_
             start.args.get(at + 1).cloned()
         };
         assert_eq!(after("--permission-mode").as_deref(), Some("acceptEdits"));
-        assert_eq!(after("--model").as_deref(), Some("haiku"));
+        assert_eq!(after("--model").as_deref(), Some("claude-haiku-4-5-20251001"));
         assert!(start.args.iter().any(|a| a == "--disallowedTools=Edit,Write,NotebookEdit"));
         // It is Claude Code's session that gives it: the settings of both are the same.
         assert!(!start.args.iter().any(|a| a == "--restricted" || a == "--effort" || a.contains("orchestration")), "{:?}", start.args);

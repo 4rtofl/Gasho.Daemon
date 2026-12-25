@@ -2485,7 +2485,7 @@ async fn a_conversation_has_the_orchestration_tools_when_its_start_asks_and_agai
 }
 
 #[tokio::test]
-async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_is_opened_again_and_is_forked() {
+async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_and_when_it_is_opened_again() {
     let mut s = Setup::new();
     let kept = Subtask {
         access: Access::Edit,
@@ -2512,14 +2512,10 @@ async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_is_opened_aga
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     s.agy.world.lock().unwrap().conversations.get_mut(&id).unwrap().mode = "auto".into();
     s.start_again().await;
-    assert_eq!(s.sessions.subtask(&id), Some(kept.clone()));
+    assert_eq!(s.sessions.subtask(&id), Some(kept));
     s.sessions.wake(&id);
     until(|| s.info(&id).hibernation.is_none()).await;
     assert_eq!(mode_of(&s, &id), "accept-edits");
-
-    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
-    assert_eq!(mode_of(&s, &fork), "accept-edits");
-    assert_eq!(s.sessions.subtask(&fork), Some(kept));
 }
 
 #[tokio::test]

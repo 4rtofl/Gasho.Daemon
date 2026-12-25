@@ -498,7 +498,7 @@ pub(crate) mod tests {
             );
             assert!(v.cwd.join("a.txt").exists());
 
-            for a in [&w, &v] {
+            for a in [&v, &w] {
                 assert_eq!(remove_worktree(&a.worktree, true, true).await, Ok(None));
                 assert!(!Path::new(&a.worktree.path).exists());
             }

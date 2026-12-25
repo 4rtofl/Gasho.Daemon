@@ -21,6 +21,8 @@ use crate::acp_rpc::tests::until;
 use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch};
 use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::session_args::Tools;
 
 /// Each process started: (its folder, the account it runs with, the rule given to it).
@@ -1357,6 +1359,34 @@ async fn a_fork_is_made_with_session_fork_at_the_end_of_the_last_turn_and_goes_o
         s.acp.world.lock().unwrap().forked.last(),
         Some(&(id.clone(), asleep.clone()))
     );
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_subtask_and_its_fork_are_put_in_the_mode_it_is_kept_to() {
+    let s = Setup::new();
+    let kept = Subtask {
+        access: Access::Ask,
+        isolation: Isolation::Worktree,
+        foreign: false,
+        base: Some("c0ffee".into()),
+    };
+    let options = StartOptions {
+        subtask: Some(kept.clone()),
+        ..StartOptions::default()
+    };
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(warning, None);
+    let mode = |id: &str| s.acp.thread(id).unwrap().mode;
+    assert_eq!(mode(&id).as_deref(), Some("read-only"));
+    s.answered(&id, "一つめ").await;
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(mode(&fork).as_deref(), Some("read-only"));
+    assert_eq!(s.sessions.subtask(&fork), Some(kept));
 }
 
 // 4
