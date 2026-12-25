@@ -1258,7 +1258,14 @@ fn the_work_of_a_claude_code_at_its_limit_goes_on_in_a_new_one_in_the_mode_it_wa
 #[test]
 fn the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_instead() {
     rt().block_on(async {
-        for (noted, mode) in [(Some("auto"), "auto"), (Some("default"), "manual"), (None, "plan")] {
+        for (noted, told, mode) in [
+            (Some("auto"), None, "auto"),
+            (Some("default"), None, "manual"),
+            (Some("auto"), Some("default"), "manual"),
+            (None, Some("auto"), "auto"),
+            (Some("auto"), Some("a new mode"), "plan"),
+            (None, None, "plan"),
+        ] {
             let s = setup().await;
             s.term.t().footer = AT_LIMIT.into();
             if let Some(m) = noted {
@@ -1268,13 +1275,16 @@ fn the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_in
                     &[json!({ "type": "permission-mode", "permissionMode": m, "sessionId": SID })],
                 );
             }
+            if let Some(m) = told {
+                hook_in(&s, m, None);
+            }
             let h = asked_at_opus(&s).await;
             *s.term.listed_as.lock().unwrap() = FORK.into();
             let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
             assert!(r.ok, "{r:?}");
             let args = s.term.t().started[0].args.clone();
             let at = args.iter().position(|a| a == "--permission-mode").unwrap();
-            assert_eq!(args[at + 1], mode, "{noted:?}");
+            assert_eq!(args[at + 1], mode, "{noted:?}, {told:?}");
         }
     });
 }
