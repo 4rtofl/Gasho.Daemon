@@ -29,6 +29,7 @@ pub(crate) mod scheduled;
 pub(crate) mod screen;
 mod session_run;
 mod sessions_sent;
+pub(crate) mod starting;
 mod stopped;
 mod stopping;
 mod trial;

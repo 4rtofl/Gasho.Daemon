@@ -19,12 +19,17 @@ use serde_json::json;
 use super::Daemon;
 use crate::accounts::Agent;
 use crate::launch::{launch_model, word};
+use crate::managed::is_alive;
+use crate::sessions::{RegistryInfo, read_running};
 use crate::util::{is_inside, now_ms};
 
 /// Why a worktree is taken to be used when gasho-daemon cannot tell.
 const NOT_CONNECTED: &str = "Gasho サーバーとつながっていないので、どの画面に出ているか分かりません。";
 const JUST_CONNECTED: &str = "Gasho サーバーとつながり直したばかりなので、どの画面に出ているか分かりません。";
 const NOT_LISTED: &str = "セッションの一覧を読めなかったので、使っているか分かりません。";
+
+/// Why a worktree is used while a session starts in it.
+pub(crate) const STARTING: &str = "この worktree でセッションを起動している途中です。";
 
 /// How long after gasho-daemon has connected the screens' questions may not have come again.
 const ASKED_AGAIN: Duration = Duration::from_secs(30);
@@ -74,24 +79,66 @@ pub(crate) fn used_by(
 }
 
 impl Daemon {
-    /// Why the worktree whose top folder is `top` is used, by what the sessions in it are told to be now; also when
-    /// gasho-daemon cannot tell that it is not.
-    pub(crate) fn worktree_in_use(&self, top: &Path, unused_for: Duration) -> Option<String> {
+    /// Why the worktree whose top folder is `top` is used, by what the sessions in it are told to be now, and by those
+    /// that start or run there and are not listed; also when gasho-daemon cannot tell that it is not.
+    pub(crate) async fn worktree_in_use(&self, top: &Path, unused_for: Duration) -> Option<String> {
+        // Read first: the rest is looked at in one go.
+        let running = read_running(&self.cfg.claude_dir).await;
         // Neither the plugin's refresh nor the screens' questions get through: it counts none that show the worktree.
         match self.hub.connected_for() {
             None => return Some(NOT_CONNECTED.into()),
             Some(t) if t < ASKED_AGAIN => return Some(JUST_CONNECTED.into()),
             Some(_) => {}
         }
-        if !self.state.lock().unwrap().listed_last {
+        let listed = self.state.lock().unwrap().listed_last;
+        let Some(running) = running.ok().filter(|_| listed) else {
             return Some(NOT_LISTED.into());
+        };
+        if self.launched.starting.inside(top) {
+            return Some(STARTING.into());
         }
         let scheduled = self.scheduled_messages();
         let now = now_ms();
-        self.plugin_sessions()
+        let sessions = self.plugin_sessions();
+        sessions
             .iter()
             .filter(|i| is_inside(Path::new(&i.cwd), top))
             .find_map(|i| used_by(i, &scheduled, unused_for, now))
+            .or_else(|| {
+                let name = self.runs_unlisted(top, &running, &sessions)?;
+                Some(format!(
+                    "動いているのにセッションの一覧に出ていないセッション「{name}」があります。"
+                ))
+            })
+    }
+
+    /// The name of a Claude Code that runs in `top` and that `claude agents` left out: one of `running` (by Claude Code's
+    /// files), or one Gasho started, whose file may not be readable. `sessions`: those Gasho shows, among them those
+    /// left out a short while ago (kept_unlisted), which count as left out.
+    fn runs_unlisted(&self, top: &Path, running: &[(i64, RegistryInfo)], sessions: &[SessionInfo]) -> Option<String> {
+        let left_out: Vec<String> = self.state.lock().unwrap().unlisted.keys().cloned().collect();
+        let listed = |pid: i64, id: Option<&str>| {
+            sessions
+                .iter()
+                .filter(|i| !left_out.contains(&i.session_id))
+                .any(|i| match i.pid {
+                    Some(p) => p.0 == pid,
+                    // A hibernated one has no process: what runs its conversation was opened outside Gasho.
+                    None => i.hibernation.is_none() && id == Some(i.session_id.as_str()),
+                })
+        };
+        let theirs = running.iter().find(|(pid, r)| {
+            r.cwd.as_deref().is_some_and(|c| is_inside(Path::new(c), top)) && !listed(*pid, r.session_id.as_deref())
+        });
+        if let Some((pid, r)) = theirs {
+            let name = r.name.clone().filter(|n| !n.is_empty()).or(r.session_id.clone());
+            return Some(name.unwrap_or_else(|| pid.to_string()));
+        }
+        self.managed()
+            .all()
+            .filter(|m| m.hibernated.is_none() && is_inside(Path::new(&m.cwd), top))
+            .find(|m| is_alive(m.pid.0) && !listed(m.pid.0, Some(&m.session_id)))
+            .map(|m| m.name.clone())
     }
 
     /// Removes a worktree as worktree.remove does, when it is not used: by what (Err), otherwise.

@@ -31,6 +31,7 @@ use crate::claude_tmp::{
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
 use crate::daemon::busy::SwitchError;
+use crate::daemon::plugin_work::STARTING;
 use crate::git::worktree_of;
 use crate::log;
 use crate::managed::{
@@ -179,6 +180,8 @@ pub struct Launched {
     pub pins: crate::daemon::pins::Pins,
     /// The messages sent to a session at a time (daemon/scheduled.rs), kept beside managed.json.
     pub scheduled: crate::daemon::scheduled::Scheduled,
+    /// The folders a session is starting in (daemon/starting.rs).
+    pub(crate) starting: crate::daemon::starting::Starting,
 }
 
 impl Launched {
@@ -219,6 +222,7 @@ impl Launched {
             enter_wait: ENTER_WAIT,
             end_wait: REMOVE_WAIT,
             asleep: crate::asleep::Asleep::default(),
+            starting: Default::default(),
         }
     }
 }
@@ -852,6 +856,7 @@ impl Daemon {
         if profile == Some(SessionProfile::Unrecognized) {
             return error(UNKNOWN_PROFILE);
         }
+        let _starting = self.l().starting.begin(cwd);
         let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
         let account = match self.account_to_start(Some(kind), account, None) {
             Ok(a) => a,
@@ -946,6 +951,7 @@ impl Daemon {
                 .await
             };
         }
+        let _starting = self.l().starting.begin(cwd);
         let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
@@ -3291,8 +3297,13 @@ impl Daemon {
             Ok(w) => w,
             Err(e) => return Ok(error(e)),
         };
-        let used = || unused_for.and_then(|d| self.worktree_in_use(Path::new(&w.path), d));
-        if let Some(why) = used() {
+        let used = || async {
+            match unused_for {
+                Some(d) => self.worktree_in_use(Path::new(&w.path), d).await,
+                None => None,
+            }
+        };
+        if let Some(why) = used().await {
             return Err(why);
         }
         if let Some(b) = branch
@@ -3317,8 +3328,12 @@ impl Daemon {
         if let Some(refused) = check().await {
             return Ok(refused);
         }
-        // Looked at again right before the sessions are ended: counting the changes took a while.
-        if let Some(why) = used() {
+        // Looked at again right before the sessions are ended: counting the changes took a while. One left out of the
+        // list meanwhile would be taken as ended below.
+        if unused_for.is_some() {
+            self.refresh_wait().await;
+        }
+        if let Some(why) = used().await {
             return Err(why);
         }
         let top = Path::new(&w.path);
@@ -3384,6 +3399,14 @@ impl Daemon {
         }
         if let Some(late) = check().await {
             return Ok(with_ended(late, &ended));
+        }
+        // One began to start while the others were ended.
+        if unused_for.is_some() && self.l().starting.inside(top) {
+            if ended.is_empty() {
+                return Err(STARTING.into());
+            }
+            let why = format!("{STARTING} worktree は削除していません。");
+            return Ok(with_ended(error(why), &ended));
         }
         let warning = match remove_worktree(&w, force, branch.is_some()).await {
             Ok(w) => w,

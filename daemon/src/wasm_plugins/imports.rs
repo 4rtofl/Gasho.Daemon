@@ -860,7 +860,7 @@ async fn start<T: Send + 'static>(
 ) -> Result<Result<sessions::Started, sessions::LaunchError>> {
     let (ctx, o) = accessor.with(|mut a| {
         let s = a.get();
-        (s.ctx.clone(), s.core.table.get(&options).cloned())
+        (s.ctx.clone(), s.core.table.delete(options))
     });
     let o = o?;
     let origin = Origin::now(&ctx);
@@ -992,7 +992,7 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<sessions::InputResult, PluginError>>> + Send {
         let (ctx, o) = accessor.with(|mut a| {
             let s = a.get();
-            (s.ctx.clone(), s.core.table.get(&options).cloned())
+            (s.ctx.clone(), s.core.table.delete(options))
         });
         let origin = Origin::now(&ctx);
         async move {
