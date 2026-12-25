@@ -17,6 +17,7 @@ use super::Daemon;
 use crate::accounts::Agent;
 use crate::antigravity::AgySessions;
 use crate::log;
+use crate::model_catalog::default_effort;
 use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
@@ -36,6 +37,10 @@ struct Offer {
     name: String,
     /// Lowest first; none for a model without effort levels.
     efforts: Vec<String>,
+    /// What to ask for when no level is: Claude Code would take the one the person saved for their own sessions. None
+    /// for one not known, and for the other agents, whose subtasks start at their models' own (codex_sessions.rs,
+    /// antigravity.rs).
+    default_effort: Option<String>,
     /// An API connection of Claude Code's: the account that runs it, and no other model.
     account: Option<String>,
 }
@@ -262,12 +267,18 @@ impl Daemon {
         if let Some(c) = &claude {
             if c.status == AgentStatus::Available {
                 match self.accounts.catalog(&self.accounts.default_id(Agent::Claude)) {
-                    Some(models) => offered.extend(models.into_iter().map(|m| Offer {
-                        agent: AgentKind::Claude,
-                        efforts: m.effort_levels.iter().flatten().map(|e| e.to_string()).collect(),
-                        model: m.value,
-                        name: m.display_name,
-                        account: None,
+                    Some(models) => offered.extend(models.into_iter().map(|m| {
+                        Offer {
+                            agent: AgentKind::Claude,
+                            efforts: m.effort_levels.iter().flatten().map(|e| e.to_string()).collect(),
+                            default_effort: m
+                                .resolved_model
+                                .and_then(|id| default_effort(&id))
+                                .map(|e| e.to_string()),
+                            model: m.value,
+                            name: m.display_name,
+                            account: None,
+                        }
                     })),
                     // Not read yet: the /model picker's, which take any effort level (Claude Code sets one they have).
                     None => offered.extend(
@@ -279,6 +290,7 @@ impl Daemon {
                                 model: m.id.0,
                                 name: m.name,
                                 efforts: EFFORTS.map(String::from).to_vec(),
+                                default_effort: None,
                                 account: None,
                             }),
                     ),
@@ -294,6 +306,7 @@ impl Daemon {
                     model: api.model,
                     name: api.name,
                     efforts: Vec::new(),
+                    default_effort: None,
                     account: Some(a.id),
                 })
             }));
@@ -308,6 +321,7 @@ impl Daemon {
                 model: m.id,
                 name: m.name,
                 efforts: m.efforts,
+                default_effort: None,
                 account: None,
             }));
         }

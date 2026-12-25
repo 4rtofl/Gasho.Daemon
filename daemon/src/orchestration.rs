@@ -116,7 +116,7 @@ pub fn list() -> Vec<Value> {
                                 "agent": { "type": "string", "enum": ["claude", "codex", "antigravity", "qwen"], "description": "エージェントを選ぶとき" },
                                 "model": { "type": "string", "description": "モデルを選ぶとき（orchestration_roster の model）。agent と一緒に渡す" },
                                 "account": { "type": "string", "description": "orchestration_roster のモデルに account があるとき、その値" },
-                                "effort": { "type": "string", "enum": EFFORTS, "description": "希望する Effort。役割の effort が recommended のときや、役割を渡さないときに、作業の難しさに合わせて選ぶ（軽い作業は低く、難しい設計や調査は高く）。モデルに無い段階は、近い段階にする。省けばモデルの既定。利用者が役割か候補に固定した段階があれば、そちらで起動し、答えの fixedEffort に固定された段階が入る" }
+                                "effort": { "type": "string", "enum": EFFORTS, "description": "希望する Effort。役割の effort が recommended のときや、役割を渡さないときに、作業の難しさに合わせて選ぶ（軽い作業は低く、難しい設計や調査は高く）。モデルに無い段階は、近い段階にする。省けばモデルの既定（Claude Code の API 接続や、既定の分からないモデルでは、利用者が Claude Code に保存した段階）。利用者が役割か候補に固定した段階があれば、そちらで起動し、答えの fixedEffort に固定された段階が入る" }
                             },
                             "required": ["prompt", "isolation"],
                             "additionalProperties": false
