@@ -4595,6 +4595,67 @@ fn a_session_is_given_the_browser_tools_only_when_its_launch_asks() {
     });
 }
 
+// 4rtofl/Gasho.Daemon#521, 16: html_show is given to a session only when its start asks for it (session.launch's `html`),
+// and kept with it. Neither a chat nor the sessions it starts have it.
+#[test]
+fn a_session_is_given_the_tool_for_html_only_when_its_launch_asks() {
+    rt().block_on(async {
+        for (asked, chat, given) in [
+            (Some(true), false, true),
+            (None, false, false),
+            (Some(false), false, false),
+            (Some(true), true, false),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut launch = json!({ "type": "session.launch", "requestId": "r", "cwd": folder_of(&f), "name": "HTML",
+                "trust": true });
+            if let Some(b) = asked {
+                launch["html"] = json!(b);
+            }
+            if chat {
+                launch["profile"] = json!("chat");
+            }
+            d.on_hub_message(serde_json::from_value(launch).unwrap());
+            let r = loop {
+                let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if v["type"] == "command.result" && v["requestId"] == "r" {
+                    break v["result"].clone();
+                }
+            };
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.join("\n");
+            assert_eq!(
+                args.contains(r#""visuals,steps,html""#),
+                given,
+                "{asked:?} {chat}: {args}"
+            );
+            assert_eq!(
+                args.contains("mcp__gasho__html_show"),
+                given,
+                "{asked:?} {chat}: {args}"
+            );
+            assert_eq!(d.has_html(SID), given, "{asked:?} {chat}");
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+            assert_eq!(saved[0].get("html") == Some(&json!(true)), given, "{asked:?} {chat}");
+        }
+
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+        parent.html = true;
+        d.managed().add(parent);
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!d.has_html(SID));
+    });
+}
+
 // ---- where the sessions of an account besides "home" keep their memory (accounts/memory.rs, 4rtofl/Gasho.Epic#1744) ----
 
 fn git(dir: &Path, args: &[&str]) {

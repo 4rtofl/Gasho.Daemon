@@ -191,6 +191,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;
@@ -441,6 +442,7 @@ async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;
@@ -591,6 +593,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         account: None,
         tables: None,
         browser: None,
+        html: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
     // Before the models are read, Codex's sessions switch nothing.
@@ -806,6 +809,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;
@@ -876,6 +880,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;
@@ -1172,6 +1177,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;
@@ -1383,6 +1389,7 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;
@@ -1455,6 +1462,7 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
         account: account.map(String::from),
         tables: None,
         browser: None,
+        html: None,
     };
 
     // Also before the Gasho server tells any Beta feature (Stable).
@@ -1596,6 +1604,7 @@ fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
         account: account.map(String::from),
         tables: None,
         browser: None,
+        html: None,
     }
 }
 
@@ -1664,7 +1673,7 @@ async fn with_the_setting_codex_acp_on_a_session_of_codex_runs_over_codex_acp_an
             .page(&id, None, 100)
             .0
             .iter()
-            .any(|e| e.blocks.iter().any(|b| matches!(b, gasho_protocol::TranscriptBlock::Text { text } if text.starts_with("<bash-stdout>ここ"))))
+            .any(|e| e.blocks.iter().any(|b| matches!(b, gasho_protocol::TranscriptBlock::Text { text, .. } if text.starts_with("<bash-stdout>ここ"))))
     })
     .await;
     assert_eq!(acp.params("session/prompt").len(), 1);
@@ -1817,7 +1826,7 @@ fn texts_of(d: &Daemon, id: &str) -> Vec<String> {
         .into_iter()
         .flat_map(|e| e.blocks)
         .filter_map(|b| match b {
-            gasho_protocol::TranscriptBlock::Text { text } => Some(text),
+            gasho_protocol::TranscriptBlock::Text { text, .. } => Some(text),
             _ => None,
         })
         .collect()
@@ -2320,6 +2329,7 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;

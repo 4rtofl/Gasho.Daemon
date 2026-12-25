@@ -343,3 +343,21 @@ fn the_browser_tools_are_served_with_browser_alone() {
     // Started again: its own, whatever one started now has.
     assert!(on.again(Tools::ALL).browser && !Tools::ALL.again(on).browser);
 }
+
+// 4rtofl/Gasho.Daemon#521, 16: with "html" alone, and not by itself
+#[test]
+fn the_tool_for_html_is_served_with_html_alone() {
+    use crate::reply_html::tools as html;
+    let on = Tools { html: true, ..VISUALS };
+    assert_eq!(on.words(), "visuals,html");
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    assert!(on.rule().ends_with(html::RULE_TEXT) && !Tools::ALL.rule().contains(html::RULE_TEXT));
+    let served = |tools: Tools| {
+        let a = ask_of(tools, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        a["result"]["tools"].to_string().contains(html::HTML_SHOW)
+    };
+    assert!(served(on) && !served(Tools::ALL));
+    assert!(on.claude_tool_names().contains(&"mcp__gasho__html_show".to_string()));
+    // Started again: its own, whatever one started now has.
+    assert!(on.again(Tools::ALL).html && !Tools::ALL.again(on).html);
+}

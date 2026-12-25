@@ -291,6 +291,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             account: None,
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await;
@@ -748,6 +749,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             account: account.map(String::from),
             tables: None,
             browser: None,
+            html: None,
         },
     )
     .await
