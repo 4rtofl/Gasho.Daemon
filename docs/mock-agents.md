@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # エージェントのモック
 
-gasho-daemon は、Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックを動かせます（4rtofl/Gasho.Daemon#197）。AI を呼ばず、ログインも API キーも要らず、外のネットワークに出ません。検証ステージ（4rtofl/Gasho.Epic#614）で、会話の画面（送信、返事、ツールの呼び出し、許可の確認、エラー、使用量）と、アカウントの一覧と登録（下の「アカウントとログイン」）を触って確かめるためのものです。
+gasho-daemon は、Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックを動かせます（4rtofl/Gasho.Daemon#197）。AI を呼ばず、ログインも API キーも要らず、外のネットワークに出ません。会話の画面（送信、返事、ツールの呼び出し、許可の確認、エラー、使用量）と、アカウントの一覧と登録（下の「アカウントとログイン」）を触って確かめるためのものです。
 
 Gasho の画面と Gasho サーバーからは、本物と同じ `claude`・`codex`・`antigravity` のエージェントに見えます。
 
@@ -240,7 +240,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 ### 古いページの失敗
 
-`/mock:older-page-error` は、Gasho.Web のめくる形の画面で、古いページの読み込みに失敗したときの出し方（「会話を読み込めませんでした：<理由>」と「もう一度」。4rtofl/Gasho.Epic#1004）を、検証ステージで触って確かめるためのものです。
+`/mock:older-page-error` は、Gasho.Web のめくる形の画面で、古いページの読み込みに失敗したときの出し方（「会話を読み込めませんでした：<理由>」と「もう一度」。4rtofl/Gasho.Epic#1004）を、触って確かめるためのものです。
 
 #### 確かめる手順
 
@@ -287,7 +287,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 ### 画面の道具と仮の Senju
 
-画面のシナリオ（`/mock:screen`・`/mock:screen-operate`・`/mock:screen-refused`）は、Beta 機能 `senju`（4rtofl/Gasho.Epic#782）の画面、つまり問いのカード、セッションのカードの画面の許可、端末の画面の Senju の節を、検証ステージで触って確かめるためのものです（4rtofl/Gasho.Daemon#246）。
+画面のシナリオ（`/mock:screen`・`/mock:screen-operate`・`/mock:screen-refused`）は、Beta 機能 `senju`（4rtofl/Gasho.Epic#782）の画面、つまり問いのカード、セッションのカードの画面の許可、端末の画面の Senju の節を、触って確かめるためのものです（4rtofl/Gasho.Daemon#246）。
 
 #### 確かめる手順
 
@@ -334,14 +334,14 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 本物の Senju は、人が Gasho で出した登録のコードで登録しますが、仮の Senju は、Gasho サーバーの CLI の `gasho-hub pair` でコードを出し、`POST /api/pair`（`kind: "senju"`）で登録します。登録した端末の id と token は、モックのフォルダーの `senju.json` に置き、次の起動からはそれでつなぎます。
 
-- `gasho-hub` は、`GASHO_MOCK_SENJU_HUB` があればそれ、無ければ gasho-daemon の実行ファイルのフォルダーの隣の `hub/gasho-hub` です。検証ステージ（Gasho.Epic の `infra/staging/container/entrypoint.sh`）が、gasho-daemon を `/opt/gasho/daemon/gasho-daemon`、gasho-hub を `/opt/gasho/hub/gasho-hub` に置くことに寄りかかっています
-- `gasho-hub pair` は、Gasho サーバーと同じ hub.db（`GASHO_DB`）を読みます。検証ステージでは、entrypoint が `GASHO_DB` を export しているので、gasho-daemon にも同じ値が渡ります
+- `gasho-hub` は、`GASHO_MOCK_SENJU_HUB` があればそれ、無ければ gasho-daemon の実行ファイルのフォルダーの隣の `hub/gasho-hub` です
+- `gasho-hub pair` は、Gasho サーバーと同じ hub.db（`GASHO_DB`）を読みます。Gasho サーバーに `GASHO_DB` を渡しているときは、gasho-daemon にも同じ値を渡します
 - コードは、`gasho-hub pair` の出力の `registration code: <コード>` の行から読みます（Gasho.Hub の `go/internal/app/pair.go`）。この出力の形にも寄りかかっています
 - `gasho-hub` が見つからないとき、`pair` や登録が失敗したときは、ログに 1 行書き（`mock senju: …`）、仮の Senju なしで続けます。理由はモックのフォルダーの `senju-missing.txt` に書き、モックのエージェントが画面のシナリオで言います
 
 ### オーケストレーション
 
-オーケストレーションのシナリオ（`/mock:orchestrate-read`・`/mock:orchestrate-worktree`・`/mock:orchestrate-ask`）は、1 つのセッション（司令塔）が、ほかのエージェントとモデルに作業を並列で任せる動き（4rtofl/Gasho.Epic#1735）を、検証ステージで触って確かめるためのものです（4rtofl/Gasho.Daemon#501）。道具は本当に呼ぶので、gasho-daemon は、任せた数だけモックのセッションを起動します。セッションの一覧、司令塔とのつながり（`launchedBy`）、確認のカード、worktree は、本物のときと同じに出ます。
+オーケストレーションのシナリオ（`/mock:orchestrate-read`・`/mock:orchestrate-worktree`・`/mock:orchestrate-ask`）は、1 つのセッション（司令塔）が、ほかのエージェントとモデルに作業を並列で任せる動き（4rtofl/Gasho.Epic#1735）を、触って確かめるためのものです（4rtofl/Gasho.Daemon#501）。道具は本当に呼ぶので、gasho-daemon は、任せた数だけモックのセッションを起動します。セッションの一覧、司令塔とのつながり（`launchedBy`）、確認のカード、worktree は、本物のときと同じに出ます。
 
 #### 確かめる手順
 
@@ -368,7 +368,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 ## アカウントとログイン
 
-モックは、本物と同じ口でアカウントのログインに答えます（4rtofl/Gasho.Daemon#232、`daemon/src/mock_agents/login.rs`）。gasho-daemon のアカウントの処理（`daemon/src/accounts.rs`、`docs/accounts.md`）は、本物のときと同じに動くので、検証ステージで、アカウントの「＋」から Claude Code・Codex・Antigravity・API 接続を足し、「…」から既定にする・ログアウトするまでを触れます。Antigravity のアカウントと API 接続を画面から足せるのは、Beta 機能 `unified-accounts` が有効なときです（gasho-daemon の側で分けています。モックは分けません）。
+モックは、本物と同じ口でアカウントのログインに答えます（4rtofl/Gasho.Daemon#232、`daemon/src/mock_agents/login.rs`）。gasho-daemon のアカウントの処理（`daemon/src/accounts.rs`、`docs/accounts.md`）は、本物のときと同じに動くので、アカウントの「＋」から Claude Code・Codex・Antigravity・API 接続を足し、「…」から既定にする・ログアウトするまでを触れます。Antigravity のアカウントと API 接続を画面から足せるのは、Beta 機能 `unified-accounts` が有効なときです（gasho-daemon の側で分けています。モックは分けません）。
 
 | エージェント | ログイン | 状態・ログアウト |
 |---|---|---|
@@ -386,11 +386,11 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 - アカウントは、gasho-daemon が渡すフォルダー（Claude Code の `CLAUDE_CONFIG_DIR`、Codex の `CODEX_HOME`、agy の `HOME`）で分けます。ログインは、本物の CLI と同じ所のファイル（`.credentials.json`・`auth.json`・`.gemini/antigravity-cli/antigravity-oauth-token`）に、作り物のメールアドレスとプランを書きます。トークンは書きません
 - そのフォルダーがモックのフォルダー（`mock-agents/`）の外なら、`home` とみなし、読みも書きもしません。本物の `~/.claude`・`~/.codex`・`~/.gemini` に触れないためです
 - モックを有効にすると、gasho-daemon は、アカウントの一覧（`accounts.json`・`accounts/`）を、本物のものと分けて `mock-agents/` に置きます。Codex と Antigravity の `home` も、`mock-agents/codex/` と `mock-agents/agy-home/` にします。アカウントのフォルダーは `home` の中へのリンクを持つので、どれもモックのフォルダーの中を指します。モックを有効にしていないときは、どれも変わりません
-- アカウントの切り替え（Beta 機能 `session-account-switch`。`docs/accounts.md` の「セッションのアカウントの切り替え」）も、本物と同じに動きます。切り替えは、休止の前と同じ許可のモードで起こすために、そのモードを画面から読みます。モックの Claude Code は、本物（2.1.327）と同じ形で、起動したときの `--permission-mode` のモードを入力欄の下に出します。`--permission-mode` が無いとき（Gasho から起動したとき）は `⏸ manual mode on · ? for shortcuts`、`auto` なら `⏵⏵ auto mode on (shift+tab to cycle)` です。検証ステージでは、次のように確かめます
+- アカウントの切り替え（Beta 機能 `session-account-switch`。`docs/accounts.md` の「セッションのアカウントの切り替え」）も、本物と同じに動きます。切り替えは、休止の前と同じ許可のモードで起こすために、そのモードを画面から読みます。モックの Claude Code は、本物（2.1.327）と同じ形で、起動したときの `--permission-mode` のモードを入力欄の下に出します。`--permission-mode` が無いとき（Gasho から起動したとき）は `⏸ manual mode on · ? for shortcuts`、`auto` なら `⏵⏵ auto mode on (shift+tab to cycle)` です。次のように確かめます
   1. Beta 機能の画面で「セッションのアカウントの切り替え」を On にし、アカウントの「＋」から Claude Code のアカウントを 1 つ足す
   2. Claude Code のモックのセッションを起動し、何か 1 つ送る（`/mock:plain` など）。まだ会話が無いセッションは断られる
   3. 待ち状態になったら、入力欄の「＋」→「アカウントを切り替え」で、足したアカウントを選んで切り替える。同じ会話が、同じセッションとして続き、セッションのアカウントが新しいものになる
-  4. ターンの最中に断られることは、`/mock:ask`（許可）を送り、権限の確認を待っているあいだに「＋」を開いて確かめる。「アカウントを切り替え」が薄くなり、「ターンの最中は、アカウントを切り替えられません。…」が出る。`/mock:long` は、検証ステージでは 2 秒ほどで書き終わるので、その最中に「＋」を開くのは難しい
+  4. ターンの最中に断られることは、`/mock:ask`（許可）を送り、権限の確認を待っているあいだに「＋」を開いて確かめる。「アカウントを切り替え」が薄くなり、「ターンの最中は、アカウントを切り替えられません。…」が出る。`/mock:long` は、`GASHO_MOCK_AGENTS_DELAY_MS` が短いとすぐ書き終わるので、その最中に「＋」を開くのは難しい
 - 会話は、どのアカウントでも、モックの同じ所（`claude/`・`codex/mock-threads/`・`agy/sessions/`）に書きます。本物でも、アカウントのフォルダーは `home` の会話へのリンクを持つので、同じに見えます。Codex の app-server は、アカウントごとに、そのアカウントのフォルダーの socket で動きます
 
 ## 作り

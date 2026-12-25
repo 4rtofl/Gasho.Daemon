@@ -22,6 +22,7 @@ pub(crate) mod codex;
 pub(crate) mod conversation;
 mod orchestration;
 pub(crate) mod pins;
+pub(crate) mod plugin_work;
 mod reactions;
 mod reads;
 mod said;
@@ -29,6 +30,7 @@ pub(crate) mod scheduled;
 pub(crate) mod screen;
 mod session_run;
 mod sessions_sent;
+pub(crate) mod starting;
 mod stopped;
 mod stopping;
 mod trial;
@@ -71,6 +73,7 @@ use crate::sessions::{
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
+use crate::wasm_plugins::VIEW_WAIT;
 use conversation::{Reading, claude_state, registry_state};
 
 /// The sessions one read of the states or of the screens is for: None for all of them.
@@ -226,6 +229,9 @@ pub struct State {
     pub(crate) unlisted: HashMap<String, (u32, Instant)>,
     /// How many rows `claude agents` printed last.
     listed: usize,
+    /// Whether the last refresh to end had read them, or there is no Claude Code here to have any: else what is tracked
+    /// is older, or nothing yet.
+    pub(crate) listed_last: bool,
     /// The callers waiting for the first refresh to end (see first_refresh).
     first_refresh_waiters: Vec<oneshot::Sender<()>>,
 }
@@ -890,6 +896,8 @@ impl Daemon {
         // Said again by this connection's Gasho server, if it relays them (hub.features).
         if let Some(w) = self.plugins.component_host() {
             w.relays_hub_calls(false);
+            let hub = self.hub.clone();
+            w.connected(move || hub.connected_for().is_some_and(|t| t >= VIEW_WAIT));
         }
     }
 
@@ -1240,8 +1248,12 @@ impl Daemon {
                 self.count_tokens(None).await;
                 self.emit_sessions();
                 self.refreshed();
+                self.state.lock().unwrap().listed_last = true;
             }
-            Err(e) => log!("refresh failed {e}"),
+            Err(e) => {
+                self.state.lock().unwrap().listed_last = !machine::found(&self.cfg.claude_bin);
+                log!("refresh failed {e}");
+            }
         }
         if self.launched.following_new_ids.swap(false, Ordering::SeqCst) {
             self.emit_sessions();
@@ -1459,6 +1471,13 @@ impl Daemon {
             return;
         }
         let mut sessions = self.sessions_view(tracked);
+        if let Some(w) = self.plugins.components() {
+            w.sessions_now(|| {
+                let json = sessions.iter().filter_map(|i| serde_json::to_value(i).ok());
+                json.map(|v| crate::wasm_plugins::session_of(&self.cfg.machine_id, &v))
+                    .collect()
+            });
+        }
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         if !self.hub.connected() {
@@ -1947,6 +1966,8 @@ impl Daemon {
             | H::PluginViewContributions { .. }
             | H::PluginViewEvent { .. }
             | H::PluginViewClose { .. }
+            | H::PluginAssetGet { .. }
+            | H::MachineName { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
@@ -1994,6 +2015,8 @@ fn plugin_parts(
         }),
         github: github.clone(),
         attachments: crate::wasm_plugins::Attachments::new(github.clone()),
+        // Not a plugin's id either.
+        assets: crate::wasm_plugins::Assets::new(cfg.plugin_cache_dir.join("_images")),
         changed: {
             let runner = runner.clone();
             Arc::new(move || {
