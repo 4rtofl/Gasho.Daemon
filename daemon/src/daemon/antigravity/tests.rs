@@ -1088,8 +1088,10 @@ async fn the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_
         .flat_map(|a| crate::acp_rpc::tests::MODELS.map(|(id, _)| (a.to_string(), id.to_string())))
         .collect::<Vec<_>>();
     assert_eq!(rostered().await, listed);
-    // Each opened a conversation to say them, which is closed, and no session of Gasho's.
+    // Each opened a conversation to say them, which is closed, and no session of Gasho's. It is not among the past
+    // conversations of the folder worked in.
     assert_eq!(f.agy.received("session/new").len(), asked + 2);
+    assert!(d.antigravity.history(&f.folder, true).await.is_empty());
     assert_eq!(f.agy.received("session/close").len(), 2);
     assert!(d.antigravity.sessions().is_empty() && d.qwen.sessions().is_empty());
     until(|| f.agy.world.lock().unwrap().running == 0).await;
