@@ -71,6 +71,28 @@ ael.Invariant("browser_records_no_typed_text") {
     scope = [ref.component("integrated_browser"), ref.component("daemon_core")]
 }
 
+ael.Invariant("reply_html_reaches_nothing") {
+    title = "返答の HTML から外へ出さない"
+    category = "security"
+    statement = "返答の HTML のページからは、読み込み・接続・移動・フォーム・別窓・WebRTC・名前解決のどれでも、working server の中も含めて、ほかのアドレスに届かない。移ろうとしたページは、元のまま残る。"
+    description = "各ファイルのヘッダー（CSP と Connection-Allowlist）と、Chromium の側（起動の旗と、すべての求めを止める Fetch）の 2 段で止める（docs/reply-html.md、4rtofl/Gasho.Epic#1787）。"
+    scope = [ref.component("reply_html")]
+}
+
+ael.Invariant("reply_html_is_read_from_its_copy") {
+    title = "返答の HTML は写しの中だけを読む"
+    category = "security"
+    statement = "返答の HTML のページは、札が指す写しのファイルだけを読む。写すのは、セッションのフォルダーの中のファイルだけで、シンボリックリンクはたどらない。札は、それを出したセッションと、その fork だけが開ける。"
+    scope = [ref.component("reply_html")]
+}
+
+ael.Invariant("reply_html_keeps_nothing_between_views") {
+    title = "返答の HTML は見る口ごとに分ける"
+    category = "security"
+    statement = "返答の HTML が cookie や保存したデータに書いたものは、ほかの見る口からも、IntegratedBrowser からも読めず、見る口が終わると消える。"
+    scope = [ref.component("reply_html")]
+}
+
 ael.Invariant("copies_leave_nothing") {
     title = "写しに聞いた跡を残さない"
     category = "safety"
@@ -109,6 +131,7 @@ ael.Component("daemon_core") {
         ref.component("workspace_tools")
         ref.component("agent_tools")
         ref.component("integrated_browser")
+        ref.component("reply_html")
         ref.component("daemon_foundation")
         ref.component("wasm_host")
         ael.Use(ref.component("mock_agents")) {purpose = "GASHO_MOCK_AGENTS=1 か --mock-agents のときだけ、本物のエージェントの代わりにモックを用意する。"}
@@ -343,13 +366,14 @@ impl.Bind(ref.component("workspace_tools")) {
 
 ael.Component("agent_tools") {
     title = "エージェントに渡す道具"
-    statement = "セッションのエージェントに渡す MCP のサーバー（返答の中の図・作業の工程・ブラウザーの道具）と、gasho-senju への画面の命令を受け持つ。"
+    statement = "セッションのエージェントに渡す MCP のサーバー（返答の中の図・作業の工程・ブラウザーの道具・返答に HTML を置く道具）と、gasho-senju への画面の命令を受け持つ。"
     parent = ref.component("daemon")
     uses = [
         ref.component("protocol")
         ref.component("daemon_core")
         ref.component("claude_sessions")
         ael.Use(ref.component("integrated_browser")) {purpose = "ブラウザーの道具の名前・引数の形・決まりの文を、MCP のサーバーで出す。"}
+        ael.Use(ref.component("reply_html")) {purpose = "返答に HTML を置く道具の名前・引数の形・決まりの文を、MCP のサーバーで出す。"}
         ref.component("daemon_foundation")
     ]
     forbids = [
@@ -397,6 +421,33 @@ impl.Bind(ref.component("integrated_browser")) {
     ]
 }
 
+ael.Component("reply_html") {
+    title = "返答の中の HTML"
+    statement = "エージェントが渡した HTML を写して札を返し、アプリが札で開いたページを、外への通信を止めた Chromium で描いて、見えている範囲の画面を送り、入力を届ける。"
+    parent = ref.component("daemon")
+    satisfies = [ref.requirement("operate_html_in_replies")]
+    preserves = [
+        ref.invariant("reply_html_reaches_nothing")
+        ref.invariant("reply_html_is_read_from_its_copy")
+        ref.invariant("reply_html_keeps_nothing_between_views")
+    ]
+    uses = [
+        ref.component("protocol")
+        ael.Use(ref.component("integrated_browser")) {purpose = "Chromium を探して起動する、DevTools Protocol で話す、マウスとキーを届ける、画面の大きさを読む部品を使う。プロセスとデータは分ける。"}
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("reply_html")) {
+    owns = [
+        impl.glob("daemon/src/reply_html.rs")
+        impl.glob("daemon/src/reply_html/**")
+    ]
+}
+
 ael.Component("mock_agents") {
     title = "エージェントのモック"
     statement = "Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックと、見本の会話・Reaction・仮の Senju を動かす。"
@@ -411,6 +462,7 @@ ael.Component("mock_agents") {
         ref.component("plugins_automations")
         ref.component("workspace_tools")
         ref.component("agent_tools")
+        ael.Use(ref.component("reply_html")) {purpose = "返答に HTML を置く道具の名前を知る。"}
         ref.component("daemon_foundation")
     ]
 }
@@ -486,6 +538,37 @@ impl.Bind(ref.invariant("state_kept_to_its_owner")) {
 impl.Bind(ref.invariant("credentials_left_to_the_clis")) {
     unverified = [
         impl.Gap {reason = "gasho-daemon が認証情報のファイルを読まない・写さない・送らないことを確かめる試験は無い。読むコードを足しても、落ちる試験は無い。"}
+    ]
+}
+
+impl.Bind(ref.invariant("reply_html_reaches_nothing")) {
+    verified_by = [
+        impl.symbol("nothing_of_a_page_goes_out", "daemon/src/reply_html/tests/leaks.rs", "本物の Chromium で、外に届こうとする手口の表を、手元の待ち受け（TCP・UDP・名前解決）に向けて流し、1 つも届かないことを確かめる。")
+        impl.symbol("chromium_alone_keeps_a_page_without_the_headers_in", "daemon/src/reply_html/tests/leaks.rs", "ヘッダーを外しても、Chromium の側だけで 1 つも届かないことを確かめる。")
+        impl.symbol("a_policy_of_the_machine_lets_nothing_out", "daemon/src/reply_html/tests/leaks.rs", "機械の管理のポリシーが勝つ旗（プロキシと WebRTC）を外しても、1 つも届かないことを確かめる。")
+        impl.symbol("without_the_wall_the_same_pages_reach_the_listeners", "daemon/src/reply_html/tests/leaks.rs", "止める仕組みを外すと、同じページが待ち受けに届くこと（試験が確かめられていること）を確かめる。")
+        impl.symbol("a_page_that_goes_elsewhere_stays_as_it_was", "daemon/src/reply_html/tests/leaks.rs", "移動・フォーム・別窓で、ページが元のまま残ることを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "管理のポリシーは、試験では旗を外して代えている。Linux のポリシーのファイルを置いた Chrome では手で確かめた。macOS の構成プロファイルと、ポリシーで強制的に入る拡張は、確かめていない。"}
+        impl.Gap {reason = "手口の表に無い、新しい Web の API から出る通信は、試験では見ていない。"}
+    ]
+}
+
+impl.Bind(ref.invariant("reply_html_is_read_from_its_copy")) {
+    verified_by = [
+        impl.symbol("what_is_outside_of_the_sessions_folder_is_refused", "daemon/src/reply_html/store/tests.rs", "セッションのフォルダーの外を指す相対・絶対の場所を断ることを確かめる。")
+        impl.symbol("a_link_is_followed_nowhere", "daemon/src/reply_html/store/tests.rs", "シンボリックリンクを、直に渡しても、フォルダーの中にあっても、たどらないことを確かめる。")
+        impl.symbol("a_list_names_no_file_outside_of_its_folder", "daemon/src/reply_html/store/tests.rs", "views.json の一覧が、フォルダーの外のファイルを指せないことを確かめる。")
+        impl.symbol("a_ticket_is_its_sessions_and_goes_with_the_last_that_has_it", "daemon/src/reply_html/store/tests.rs", "ほかのセッションが札を開けないことと、fork が引き継ぐことを確かめる。")
+        impl.symbol("an_address_names_a_file_of_its_ticket_alone", "daemon/src/reply_html/wall.rs", "ページが頼むアドレスが、写しの一覧の名前としてだけ読まれることを確かめる。")
+    ]
+}
+
+impl.Bind(ref.invariant("reply_html_keeps_nothing_between_views")) {
+    verified_by = [
+        impl.symbol("what_a_page_keeps_is_its_views_alone", "daemon/src/reply_html/tests/leaks.rs", "cookie・localStorage・Cache・IndexedDB に書いたものが、同じ札のほかの見る口からも、開き直した見る口からも読めないことを確かめる。")
+        impl.symbol("a_session_that_is_over_takes_its_html_and_its_chromium_with_it", "daemon/src/reply_html/tests/lives.rs", "セッションを消すと、写しと Chromium のデータとプロセスが残らないことを確かめる。")
     ]
 }
 

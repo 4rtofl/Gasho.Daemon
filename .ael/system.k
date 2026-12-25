@@ -45,6 +45,11 @@ ael.Requirement("browse_pages") {
     statement = "Gasho の画面から、working server の上のブラウザーでページを開き、見て、マウスとキーで操作できる（4rtofl/Gasho.Epic#1554）。"
 }
 
+ael.Requirement("operate_html_in_replies") {
+    title = "返答の中の HTML を操作する"
+    statement = "エージェントが作った HTML のページを、返答の中でそのまま見て操作できる。ページから外への通信は、すべて止める（4rtofl/Gasho.Epic#1787）。"
+}
+
 ael.Constraint("protocol_is_generated") {
     title = "protocol の型は作ったもの"
     category = "compatibility"
