@@ -25,15 +25,13 @@ use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{CallContext, Core, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
-use gasho_wasm_host::errors::cut;
+use gasho_wasm_host::errors::{Why, cut};
 use gasho_wasm_host::screens::Later;
 use gasho_wasm_host::turns::Turns;
 use gasho_wasm_host::views::{self, Drawn, Tree, Ui};
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker};
 use gasho_wasm_host::wasmtime::{self, Store};
-use gasho_wasm_host::watch::{
-    COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
-};
+use gasho_wasm_host::watch::{HANDLE_LIMIT, RENDER_LIMIT, TIMED_OUT, Watch};
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -494,7 +492,7 @@ impl HubParts {
         let sha = start.sha256.clone();
         let started = match self.instantiate(&start, serial).await {
             Ok(s) => s,
-            Err(e) => return self.fail(&id, serial, &sha, &e),
+            Err(e) => return self.fail(&id, serial, &sha, e),
         };
         let (part, run) = started;
         let part = Arc::new(part);
@@ -551,23 +549,17 @@ impl HubParts {
 
     /// Compiles (or loads the compiled code of) the component, and starts its store: the part once init answered,
     /// and its run, which gives why it ended.
-    async fn instantiate(
-        self: &Arc<Self>,
-        start: &Start,
-        serial: u64,
-    ) -> Result<(Part, BoxFuture<'static, String>), String> {
+    async fn instantiate(self: &Arc<Self>, start: &Start, serial: u64) -> Result<(Part, BoxFuture<'static, Why>), Why> {
         if !gasho_wasm_host::serves(&start.api) {
             return Err(format!(
                 "この gasho-plugin-host は plugin API {} の hub part を動かせません（{} まで）。",
                 start.api,
                 gasho_wasm_host::API
-            ));
+            )
+            .into());
         }
         if !start.data_dir.is_absolute() {
-            return Err(format!(
-                "dataDir が絶対パスではありません：{}",
-                start.data_dir.display()
-            ));
+            return Err(format!("dataDir が絶対パスではありません：{}", start.data_dir.display()).into());
         }
         let (engine, linker) = self.engine()?;
         let bytes = Self::component_bytes(start.path.clone(), start.sha256.clone()).await?;
@@ -633,7 +625,7 @@ impl HubParts {
         let watch = Watch::new();
         watch.install(&mut store, |s: &mut PartState| &mut s.core.limits);
         let exceeded = store.data().core.limits.exceeded();
-        let cannot = |e: wasmtime::Error| format!("component を始められませんでした：{e:#}");
+        let cannot = |e: wasmtime::Error| Why::not_started(&e, exceeded.load(Ordering::Relaxed), watch.cut());
         let pre = linker.instantiate_pre(&component.component).map_err(cannot)?;
         let instance = pre.instantiate_async(&mut store).await.map_err(cannot)?;
         let guest = |e: wasmtime::Error| format!("{e:#}");
@@ -658,7 +650,7 @@ impl HubParts {
         let (run_tx, run_rx) = oneshot::channel();
         tokio::spawn(async move {
             let why = serve.run(store, rx, ready_tx).await;
-            let _ = ended_tx.send(Some(why.clone()));
+            let _ = ended_tx.send(Some(why.said.clone()));
             let _ = run_tx.send(why);
         });
         // Running once init has answered.
@@ -682,9 +674,9 @@ impl HubParts {
         ))
     }
 
-    fn fail(&self, id: &str, serial: u64, sha: &str, error: &str) {
-        let error = cut(error);
-        log!("plugin {id}: its hub part does not run: {error}");
+    fn fail(&self, id: &str, serial: u64, sha: &str, why: Why) {
+        let error = cut(&why.said);
+        log!("plugin {id}: its hub part does not run: {}", cut(&why.logged));
         let old = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -705,8 +697,8 @@ impl HubParts {
     }
 
     /// The part ended: failed with why, and started again later, unless it was stopped or replaced.
-    fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: String) {
-        let why = cut(&why);
+    fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: Why) {
+        let (error, logged) = (cut(&why.said), cut(&why.logged));
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -719,12 +711,12 @@ impl HubParts {
             let now = Instant::now();
             slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             slot.crashes.push(now);
-            log!("plugin {id}: its hub part stopped: {why}");
+            log!("plugin {id}: its hub part stopped: {logged}");
             if slot.crashes.len() >= MAX_CRASHES {
-                slot.failed = Some((part.sha256.clone(), format!("{why} {TOO_MANY_CRASHES}"), false));
+                slot.failed = Some((part.sha256.clone(), format!("{error} {TOO_MANY_CRASHES}"), false));
                 false
             } else {
-                slot.failed = Some((part.sha256.clone(), why.into(), true));
+                slot.failed = Some((part.sha256.clone(), error.into(), true));
                 true
             }
         };
@@ -1016,24 +1008,16 @@ struct Serve {
 
 impl Serve {
     /// Why it ended.
-    fn why(&self, e: &wasmtime::Error) -> String {
-        if self.exceeded.load(Ordering::Relaxed) {
-            MEMORY_EXCEEDED.into()
-        } else if self.watch.cut() {
-            TIMED_OUT.into()
-        } else if copied_too_much(e) {
-            COPIED_TOO_MUCH.into()
-        } else {
-            format!("{e:#}")
-        }
+    fn why(&self, e: &wasmtime::Error) -> Why {
+        Why::ended(e, self.exceeded.load(Ordering::Relaxed), self.watch.cut())
     }
 
     async fn run(
         self,
         mut store: Store<PartState>,
         mut rx: mpsc::UnboundedReceiver<Req>,
-        ready: oneshot::Sender<Result<(), String>>,
-    ) -> String {
+        ready: oneshot::Sender<Result<(), Why>>,
+    ) -> Why {
         let me = &self;
         let r = store
             .run_concurrent(
@@ -1046,7 +1030,7 @@ impl Serve {
                                 let _ = ready.send(Ok(()));
                             }
                             Ok(Err(e)) => {
-                                let _ = ready.send(Err(Fail::of(e).error));
+                                let _ = ready.send(Err(Fail::of(e).error.into()));
                                 return Ok(STOPPED.into());
                             }
                             Err(e) => {
@@ -1083,7 +1067,7 @@ impl Serve {
             )
             .await;
         match r {
-            Ok(Ok(why)) => why,
+            Ok(Ok(why)) => why.into(),
             Ok(Err(e)) | Err(e) => self.why(&e),
         }
     }
@@ -1096,7 +1080,7 @@ impl Serve {
                 Ok(())
             }
             Err(e) => {
-                let _ = reply.send(Err(Fail::user(self.why(&e))));
+                let _ = reply.send(Err(Fail::user(self.why(&e).said)));
                 Err(e)
             }
         }
@@ -1118,7 +1102,7 @@ impl Serve {
                         let _ = reply.send(r.map_err(Fail::of));
                     }
                     Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        let _ = reply.send(Err(Fail::user(self.why(&e).said)));
                         return Err(e);
                     }
                 }

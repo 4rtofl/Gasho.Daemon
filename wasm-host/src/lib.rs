@@ -19,7 +19,7 @@
 //! - `asked`: which views the screens asked for and have not closed, in the order the messages came.
 //! - `screens`: what a part asks of a screen, and how much it may.
 //! - `streams`: the streams of the commands a part talks with.
-//! - `errors`: how much of a plugin's error the hosts keep.
+//! - `errors`: why a part stopped, for the person and for the log, and how much of it the hosts keep.
 //! - `groups`: which call an import comes from (whether it may write).
 //! - `bindings`: world gasho:plugin/daemon-plugin, gasho:plugin/hub-plugin (`bindings::hub`), and the views of the parts
 //!   built for plugin API 2.0 and 2.1 (`bindings::ui_1`).

@@ -47,7 +47,7 @@ use gasho_wasm_host::core::{
     AppInfo, AskOptions, CallContext, Core, LaunchOptions, Message, Screen, Session, ViewContext, Worktree,
 };
 use gasho_wasm_host::engine::HostEngine;
-use gasho_wasm_host::errors::cut;
+use gasho_wasm_host::errors::{Why, cut};
 use gasho_wasm_host::groups::{Groups, Write};
 use gasho_wasm_host::screens::Later;
 use gasho_wasm_host::tree_2;
@@ -55,9 +55,7 @@ use gasho_wasm_host::turns::Turns;
 use gasho_wasm_host::views::{self, Drawn, Tree, Ui};
 use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, TypedFunc};
 use gasho_wasm_host::wasmtime::{self, Store};
-use gasho_wasm_host::watch::{
-    COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
-};
+use gasho_wasm_host::watch::{HANDLE_LIMIT, RENDER_LIMIT, TIMED_OUT, Watch};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -752,16 +750,16 @@ impl WasmPlugins {
             return;
         };
         let (Some(version), Some(c)) = (Version::of(&entry), daemon_component(&entry)) else {
-            return self.fail(&id, serial, start, NO_COMPONENT, false);
+            return self.fail(&id, serial, start, NO_COMPONENT.into(), false);
         };
         let bytes = match self.component_bytes(&id, &version.sha256, c.size.0).await {
             Ok(b) => b,
-            Err((e, retry)) => return self.fail(&id, serial, start, &e, retry),
+            Err((e, retry)) => return self.fail(&id, serial, start, e.into(), retry),
         };
         let started = self.instantiate(&entry, &version, bytes).await;
         let (part, run) = match started {
             Ok(s) => s,
-            Err(e) => return self.fail(&id, serial, start, &e, false),
+            Err(e) => return self.fail(&id, serial, start, e, false),
         };
         let part = Arc::new(part);
         let before = {
@@ -800,7 +798,7 @@ impl WasmPlugins {
             }
             tokio::spawn(async move { Self::stop_part(&b, true).await });
         }
-        let why = run.await.unwrap_or_else(|e| e.to_string());
+        let why = run.await;
         self.ended(&id, serial, &part, why);
     }
 
@@ -841,7 +839,7 @@ impl WasmPlugins {
         entry: &DaemonPluginEntry,
         version: &Version,
         bytes: Vec<u8>,
-    ) -> Result<(Part, BoxFuture<'static, Result<String, String>>), String> {
+    ) -> Result<(Part, BoxFuture<'static, Why>), Why> {
         let (engine, linker) = self.engine()?;
         let cache = ComponentCache::new(self.opts.cache_dir.clone());
         // One that is not wanted any more is dropped with its task (give_up_start), and its place in the line with it.
@@ -907,7 +905,7 @@ impl WasmPlugins {
         watch.install(&mut store, |s: &mut PartState| &mut s.core.limits);
         store.task_group_hook(ctx.groups.hook());
         let exceeded = store.data().core.limits.exceeded();
-        let cannot = |e: wasmtime::Error| format!("component を始められませんでした：{e:#}");
+        let cannot = |e: wasmtime::Error| Why::not_started(&e, exceeded.load(Ordering::Relaxed), watch.cut());
         let pre = linker.instantiate_pre(&component.component).map_err(cannot)?;
         let instance = pre.instantiate_async(&mut store).await.map_err(cannot)?;
         let guest = |e: wasmtime::Error| format!("{e:#}");
@@ -931,10 +929,10 @@ impl WasmPlugins {
             groups: ctx.groups.clone(),
             exceeded,
         };
-        let run: BoxFuture<'static, Result<String, String>> = Box::pin(async move {
+        let run: BoxFuture<'static, Why> = Box::pin(async move {
             let why = serve.run(store, rx, ready_tx).await;
-            let _ = ended_tx.send(Some(why.clone()));
-            Ok(why)
+            let _ = ended_tx.send(Some(why.said.clone()));
+            why
         });
         let (run_tx, run_rx) = oneshot::channel();
         tokio::spawn(async move {
@@ -944,7 +942,7 @@ impl WasmPlugins {
         match ready.await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(e),
-            Err(_) => return Err(run_rx.await.ok().and_then(Result::ok).unwrap_or_else(|| STOPPED.into())),
+            Err(_) => return Err(run_rx.await.unwrap_or_else(|_| STOPPED.into())),
         }
         let part = Part {
             version: version.clone(),
@@ -955,12 +953,12 @@ impl WasmPlugins {
         };
         Ok((
             part,
-            Box::pin(async move { run_rx.await.unwrap_or_else(|_| Ok(STOPPED.into())) }),
+            Box::pin(async move { run_rx.await.unwrap_or_else(|_| STOPPED.into()) }),
         ))
     }
 
-    fn fail(&self, id: &str, serial: u64, start: u64, error: &str, retry: bool) {
-        let error = cut(error);
+    fn fail(&self, id: &str, serial: u64, start: u64, why: Why, retry: bool) {
+        let error = cut(&why.said);
         {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -974,7 +972,7 @@ impl WasmPlugins {
             slot.failed = Some((s.version, error.into(), retry));
             slot.refuse_waiting(error);
         }
-        log!("plugin {id}: its component does not run: {error}");
+        log!("plugin {id}: its component does not run: {}", cut(&why.logged));
         if retry {
             self.restart_later(id, serial);
         }
@@ -982,8 +980,8 @@ impl WasmPlugins {
     }
 
     /// The part ended: failed with why, and started again later, unless it was stopped.
-    fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: String) {
-        let why = cut(&why);
+    fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: Why) {
+        let (error, logged) = (cut(&why.said), cut(&why.logged));
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -997,19 +995,19 @@ impl WasmPlugins {
             slot.part = None;
             if !wanted {
                 // Another version is made ready, or could not be: that one is started, not this.
-                log!("plugin {id}: the component before stopped: {why}");
+                log!("plugin {id}: the component before stopped: {logged}");
                 drop(inner);
                 return (self.opts.changed)();
             }
             let now = Instant::now();
             slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             slot.crashes.push(now);
-            log!("plugin {id}: its component stopped: {why}");
+            log!("plugin {id}: its component stopped: {logged}");
             if slot.crashes.len() >= MAX_CRASHES {
-                slot.failed = Some((Some(part.version.clone()), format!("{why} {TOO_MANY_CRASHES}"), false));
+                slot.failed = Some((Some(part.version.clone()), format!("{error} {TOO_MANY_CRASHES}"), false));
                 false
             } else {
-                slot.failed = Some((Some(part.version.clone()), why.into(), true));
+                slot.failed = Some((Some(part.version.clone()), error.into(), true));
                 true
             }
         };
@@ -1546,24 +1544,16 @@ struct Serve {
 
 impl Serve {
     /// Why it ended.
-    fn why(&self, e: &wasmtime::Error) -> String {
-        if self.exceeded.load(Ordering::Relaxed) {
-            MEMORY_EXCEEDED.into()
-        } else if self.watch.cut() {
-            TIMED_OUT.into()
-        } else if copied_too_much(e) {
-            COPIED_TOO_MUCH.into()
-        } else {
-            format!("{e:#}")
-        }
+    fn why(&self, e: &wasmtime::Error) -> Why {
+        Why::ended(e, self.exceeded.load(Ordering::Relaxed), self.watch.cut())
     }
 
     async fn run(
         self,
         mut store: Store<PartState>,
         mut rx: mpsc::UnboundedReceiver<Req>,
-        ready: oneshot::Sender<Result<(), String>>,
-    ) -> String {
+        ready: oneshot::Sender<Result<(), Why>>,
+    ) -> Why {
         let me = &self;
         let r = store
             .run_concurrent(
@@ -1576,7 +1566,7 @@ impl Serve {
                                 let _ = ready.send(Ok(()));
                             }
                             Ok(Err(e)) => {
-                                let _ = ready.send(Err(Fail::of(e).error));
+                                let _ = ready.send(Err(Fail::of(e).error.into()));
                                 return Ok(STOPPED.into());
                             }
                             Err(e) => {
@@ -1639,7 +1629,7 @@ impl Serve {
             )
             .await;
         match r {
-            Ok(Ok(why)) => why,
+            Ok(Ok(why)) => why.into(),
             Ok(Err(e)) | Err(e) => self.why(&e),
         }
     }
@@ -1652,7 +1642,7 @@ impl Serve {
                 Ok(())
             }
             Err(e) => {
-                let _ = reply.send(Err(Fail::user(self.why(&e))));
+                let _ = reply.send(Err(Fail::user(self.why(&e).said)));
                 Err(e)
             }
         }
@@ -1680,7 +1670,7 @@ impl Serve {
                         let _ = reply.send(r.map_err(Fail::of));
                     }
                     Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        let _ = reply.send(Err(Fail::user(self.why(&e).said)));
                         return Err(e);
                     }
                 }
@@ -1693,7 +1683,7 @@ impl Serve {
                         let _ = reply.send(Ok(n.map(|n| (n.title, n.body))));
                     }
                     Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        let _ = reply.send(Err(Fail::user(self.why(&e).said)));
                         return Err(e);
                     }
                 }
