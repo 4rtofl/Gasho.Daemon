@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::limits::Limit;
 use super::orchestration::SUBTASKS;
 
 /// The files of scenarios/, by name, as build.rs embeds them.
@@ -103,6 +104,9 @@ pub enum Step {
     /// message, once (only Claude Code's scenarios): the mock leaves a mark that gasho-daemon, with the mocks on, takes
     /// (mock_agents::fail_older_page). Not shown.
     OlderPageError(String),
+    /// The usage limit of the model is marked as nearly used up, or the turn stops at it as the agent's do, unless
+    /// another's is used up already (mock_agents/limits.rs).
+    Limit(Limit),
     /// The turn fails with this message.
     Fail(String),
 }
@@ -153,7 +157,7 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 16] = [
+const KINDS: [(&str, &[&str]); 17] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
@@ -169,6 +173,7 @@ const KINDS: [(&str, &[&str]); 16] = [
     ("subagent", &["type", "prompt", "result", "in_background"]),
     ("image", &[]),
     ("older_page_error", &[]),
+    ("limit", &[]),
     ("fail", &[]),
 ];
 
@@ -486,6 +491,11 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             Step::Image(rel)
         }
         "older_page_error" => Step::OlderPageError(needed("older_page_error")?),
+        "limit" => match text("limit")?.as_str() {
+            "near" => Step::Limit(Limit::Near),
+            "reached" => Step::Limit(Limit::Reached),
+            other => return Err(format!("limit は near か reached です：{other:?}")),
+        },
         "fail" => Step::Fail(text("fail")?),
         _ => unreachable!("a kind of KINDS"),
     })
@@ -508,6 +518,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Subagent(_) => "subagent",
         Step::Image(_) => "image",
         Step::OlderPageError(_) => "older_page_error",
+        Step::Limit(_) => "limit",
         Step::Fail(_) => "fail",
     })
 }
@@ -597,11 +608,12 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Image(_)
                 | Step::Call { .. }
                 | Step::OlderPageError(_)
+                | Step::Limit(_)
         )
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・limit の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -1194,7 +1206,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 23] = [
+    const IDS: [&str; 26] = [
         "plain",
         "ask",
         "error",
@@ -1218,6 +1230,9 @@ mod tests {
         "orchestrate-read",
         "orchestrate-worktree",
         "orchestrate-ask",
+        "orchestrate-limit",
+        "limit",
+        "limit-near",
     ];
 
     fn figures() -> &'static str {
@@ -1547,6 +1562,7 @@ mod tests {
             Step::Subagent(a) => json!({ "subagent": a.description, "type": a.kind, "prompt": a.prompt,
                                          "result": a.result, "in_background": a.background }),
             Step::OlderPageError(m) => json!({ "older_page_error": m }),
+            Step::Limit(l) => json!({ "limit": l }),
             Step::Fail(m) => json!({ "fail": m }),
         }
     }
