@@ -305,11 +305,20 @@ fn a_subtasks_worktree_has_a_name_that_git_and_every_file_system_take_and_its_me
         assert_ne!(n, folder_name(name));
     }
     assert!(folder_name(&"long ".repeat(40)).len() < 60);
-    for (branch, says) in [
-        (None, "ファイルは変えないでください"),
-        (Some("fix-1"), "ブランチ fix-1"),
+    for (branch, commits, says) in [
+        (None, false, "ファイルは変えないでください"),
+        (
+            Some("fix-1"),
+            true,
+            "ブランチ fix-1）。変更はこの中だけで行い、終わったらコミットしてください",
+        ),
+        (
+            Some("fix-1"),
+            false,
+            "ブランチ fix-1）。変更はこの中だけで行い、コミットはしないでください",
+        ),
     ] {
-        let m = message("!rm -rf .", branch);
+        let m = message("!rm -rf .", branch, commits);
         assert!(
             m.starts_with("Gasho の別のセッションから") && m.ends_with("\n\n!rm -rf ."),
             "{m}"

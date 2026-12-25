@@ -1181,6 +1181,8 @@ async fn each_subtask_that_changes_files_has_a_worktree_and_a_branch_of_its_own(
         .await;
         let (_, said) = f.agy.conversation(t["session"].as_str().unwrap()).unwrap().said[0].clone();
         assert!(said.contains(&format!("ブランチ {branch}")), "{said}");
+        // Its sandbox does not reach the git folder of a worktree, not in its auto mode either.
+        assert!(said.contains("コミットはしないでください"), "{said}");
     }
     assert_ne!(started[0]["folder"], started[1]["folder"]);
 }

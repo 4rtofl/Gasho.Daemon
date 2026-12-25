@@ -33,7 +33,7 @@ pub const MAX_WAIT_SECONDS: u64 = 100;
 pub const SHORT_WAIT_SECONDS: u64 = 45;
 
 /// The paragraph of the rule on the orchestration tools.
-pub const RULE_TEXT: &str = "このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。任せる前に orchestration_roster で、使える役割・モデル・特徴・Effort を見る。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
+pub const RULE_TEXT: &str = "このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。任せる前に orchestration_roster で、使える役割・モデル・特徴・Effort を見る。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
 
 /// How a subtask is kept apart from the session that gives it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -111,7 +111,7 @@ pub fn list() -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "prompt": { "type": "string", "description": "指示文。任された側はこの会話を知らないので、目的・見るファイル・守ること・返してほしい答えを書く" },
-                                "isolation": { "type": "string", "enum": ["read", "worktree"], "description": "read：同じフォルダーで動く。ファイルを変えない作業に。worktree：今のコミットから新しい worktree とブランチを作り、その中で動く。ファイルを変える作業に" },
+                                "isolation": { "type": "string", "enum": ["read", "worktree"], "description": "read：同じフォルダーで動く。ファイルを変えない作業に。worktree：今のコミットから新しい worktree とブランチを作り、その中で動く。ファイルを変える作業に。コミットに利用者の確認が要る設定では、変更をコミットせずに worktree に残す" },
                                 "name": { "type": "string", "description": "サブタスクの短い名前。画面のセッションの名前と、worktree とブランチの名前になる" },
                                 "role": { "type": "string", "enum": roles, "description": "役割。その役割の候補のうち、最初の使えるモデルで起動する。agent と model を渡すなら省ける" },
                                 "agent": { "type": "string", "enum": ["claude", "codex", "antigravity", "qwen"], "description": "エージェントを選ぶとき" },
@@ -132,7 +132,7 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": COLLECT,
             "title": "任せたサブタスクの結果を受け取る",
-            "description": format!("任せたサブタスクが終わるのを待ち、それぞれの状態（完了・作業中・確認待ち・失敗）と最後の返答を返す。worktree のものには、ブランチと変更の要約も付く。すべて終わるか、どれかが確認待ちになるか、待つ時間（長くて {MAX_WAIT_SECONDS} 秒）が過ぎると返る。作業中のものが残っていたら、もう一度呼ぶ。"),
+            "description": format!("任せたサブタスクが終わるのを待ち、それぞれの状態（完了・作業中・確認待ち・失敗）と最後の返答を返す。worktree のものには、ブランチと変更の要約（コミット、差分、コミットせずに残した変更）も付く。すべて終わるか、どれかが確認待ちになるか、待つ時間（長くて {MAX_WAIT_SECONDS} 秒）が過ぎると返る。作業中のものが残っていたら、もう一度呼ぶ。"),
             "inputSchema": {
                 "type": "object",
                 "properties": {

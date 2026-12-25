@@ -184,7 +184,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 
 - `orchestration_roster`：いま使えるモデル（未導入・未ログインのエージェントのものは入らない）と、その特徴・Effort・役割、役割ごとの候補を返す。特徴と候補は `orchestration/profiles.rs` の表にあり、特徴は各社の公式の説明にあるものだけを書く
 - `orchestration_delegate`：サブタスク（1 回に 8 つまで）ごとに子を起動し、指示文を送って、すぐ返す。`isolation: "read"` は司令塔と同じフォルダー、`"worktree"` は今のコミットから `<リポジトリ>-worktrees/<名前>` に作る worktree とブランチで動く。起動できなかったものは、理由つきで返す
-- `orchestration_collect`：子が終わるのを待ち、状態（`done`・`working`・`waiting`・`failed`）と最後の返答を返す。`worktree` の子には、コミットと差分の要約も付ける。待つのは長くて 100 秒（codex-acp の Codex では 45 秒）。確認待ちの子があれば、待たずに返す。子は、セッションの記録（`launchedBy` と `subtask`）から引くので、gasho-daemon の再起動のあとも続きを待てる
+- `orchestration_collect`：子が終わるのを待ち、状態（`done`・`working`・`waiting`・`failed`）と最後の返答を返す。`worktree` の子には、変更の要約（コミット、差分、コミットせずに残した変更）も付ける。待つのは長くて 100 秒（codex-acp の Codex では 45 秒）。確認待ちの子があれば、待たずに返す。子は、セッションの記録（`launchedBy` と `subtask`）から引くので、gasho-daemon の再起動のあとも続きを待てる
 
 呼び出しは、画面の道具と同じく control socket（`orchestration.call`）を通り、セッションを鍵で見分けます。エージェントの承認なしで呼べるので、起動するフォルダーや権限は引数に無く、gasho-daemon が司令塔から決めます。子には、オーケストレーションの道具も画面の道具も渡しません。
 
@@ -198,6 +198,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 | 安全なコマンドも聞かない | Claude Code の auto・bypassPermissions、Codex の danger-full-access、Antigravity の auto | Claude Code・Antigravity・Qwen Code は auto、Codex は workspace-write |
 
 - `read` の子は、Claude Code では書き込みの道具を外し、Codex では read-only のサンドボックスで承認を求めずに動かす。Claude Code の Bash からの書き込みは、auto のときは指示文だけで止めている。Antigravity と Qwen Code には書き込みを拒むモードが無いので、変更のたびに利用者に聞く default と指示文にする
+- `worktree` の子にコミットまで頼むのは、auto で動いている Claude Code だけ。ほかの子は、最後のコミットが利用者の確認で止まるか、止まらないことを確かめられていないので、コミットせずに変更を残して終えるよう頼む。worktree の git のデータは元のリポジトリの `.git` にあり、Codex のサンドボックスでは書き込めず、Antigravity のサンドボックスからは見えない。書き込める範囲を `.git` まで広げることはしない
 - 司令塔と違うエージェントの子は、利用者がそのエージェントに前もって許可したものを使えない（司令塔が上の 3 段までのとき）。Claude Code は `--restricted` で設定を読まずに起動し、Codex は利用者の MCP サーバーとアプリを外す。外せない許可（Codex の `rules`、Antigravity と Qwen Code の許可の一覧、フォルダーにあるそのエージェントの設定、設定 codex-acp）があれば、起動せずに理由を返す
 
 ### Claude Code の会話の記録での Stop の hook の止め（4rtofl/Gasho.Epic#469）
