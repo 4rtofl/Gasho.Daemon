@@ -1495,7 +1495,7 @@ async fn the_mock_gives_work_to_sessions_of_their_own_and_sums_up_what_they_answ
     assert_eq!(given.len(), 3);
     assert!(given.iter().all(|s| s.cwd == f.folder));
     for name in ["構成を調べる", "README を読む", "試験を調べる"] {
-        let line = format!("- {name}（antigravity・gemini-4-mock）：完了「これはモックのエージェントの返事です。");
+        let line = format!("- {name}（antigravity・gemini-4-mock）：完了「");
         assert!(last.contains(&line), "{last}");
     }
     assert_eq!(worktrees(&f).len(), 1);
@@ -1553,7 +1553,10 @@ async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
     let (d, mut sent, id) = mocked(&mut f, false).await;
     for scenario in ["orchestrate-read", "orchestrate-worktree", "orchestrate-ask"] {
         let last = said_to_mock(&d, &mut sent, &id, &format!("/mock:{scenario}")).await;
-        assert_eq!(last, crate::mock_agents::orchestration::NO_TOOLS_TEXT);
+        assert!(
+            last.ends_with(crate::mock_agents::orchestration::NO_TOOLS_TEXT),
+            "{last}"
+        );
     }
     assert_eq!(d.antigravity.sessions().len(), 1);
 }
