@@ -143,6 +143,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - どの呼び出しから来たかは、wasmtime の task group で見分ける。許しは、メソッドが答えたとき（成功でも誤りでも）か `timeoutSeconds` が過ぎたとき、画面の操作では `handle`・`contribution-event` が答えたときか 60 秒が過ぎたときに終わり、残った task からは断る。その前に始めた書き込みは、終わるまで続けて結果を返す
 - 操作の記録のために `plugin.operation` を送る。画面の操作からの書き込みは、そのすべて。kind が write のメソッドからは `write-noted` だけ（呼び出しそのものは、Gasho サーバーが記録する）。gh を動かす直前に送るので、失敗した書き込みも残る。`requestId` は、元の `plugin.view.event` か `plugin.request` のもの
 - `summary` は、`write-noted` の文か、gh のコマンドを 1 行にしたもの（引数は 60 文字ずつ、全部で 200 文字まで）
+- gasho-daemon のログにも書く。Gasho サーバーにつながっていないあいだのものは、ログにだけ残る。書くのは `write-noted` の文で、文が無ければ、どの操作をどのリポジトリにしたか（`gh issue edit（o/r）`）だけ。題やコメントの文は書かない
 
 ### 操作の記録（`plugin.operation`、2.2）
 
@@ -195,7 +196,14 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - `lifecycle`：起動で `init`、続けて `run`。止めるときに `stop`（5 秒まで。受けていた呼び出しは、`stop` のあとも動くことがある）。`run` は `stop` で終わらせる。設定・shared・フォルダー（2.2 ではセッションも）が変わると `changed`。起動している途中に変わった設定と shared は、`init` が答えたあとに渡して `changed` を呼ぶ。新しいバージョンを用意しているあいだと、用意できなかったあとは、答え続けている前の component にも渡して `changed` を呼ぶ
 - `methods`：`plugin.request` を `methods.call` に渡す（caller は `plugin.request` の `caller`。無ければ `app`。hub part の `daemons.call` は `hub`。kind は write か read）。答えと誤りは `plugin.response` で返す
 - `hooks`：Gasho から始めたセッションのターンが終わると `session-stopped` を聞く（5 秒まで）。最初の答えを通知にする
-- `ui-2`（2.2 の component）と `ui`（2.0・2.1 の component）：どちらを export しているかで、部品の組（`revision` 2 と 1）を見分ける。`plugin.view.render` で view を作って（無ければ）`render`、`plugin.view.event` で `handle`（画面への操作を `plugin.view.result` の `screen` で返す）、`plugin.view.contributions` で `contributions`、`plugin.view.close` で view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。木は確かめてから送り、だめな木（前でない node を指す、1 つの node が 2 か所、10000 node か 4 MiB を超える、入れ子が 64 段より深い）は誤りで返す。view は gasho-daemon がつなぎ直すと無くなり、次の render で作り直す
+- `ui-2`（2.2 の component）と `ui`（2.0・2.1 の component）：どちらを export しているかで、部品の組（`revision` 2 と 1）を見分ける。`plugin.view.render` で view を作って（無ければ）`render`、`plugin.view.event` で `handle`（画面への操作を `plugin.view.result` の `screen` で返す）、`plugin.view.contributions` で `contributions`、`plugin.view.close` で view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。木は確かめてから送り、だめな木（前でない node を指す、1 つの node が 2 か所、10000 node か 4 MiB を超える、入れ子が 64 段より深い）は誤りで返す
+
+### 画面から外れた view
+
+view を捨てる合図は `plugin.view.close` だけなので、届かなかったときと、追い越されたときも、残さないようにします（4rtofl/Gasho.Daemon#475）。
+
+- Gasho サーバーとつながり直したら、持っている view のうち、60 秒のあいだに `plugin.view.render` が来なかったものを閉じる（Gasho サーバーが起動し直した、切れているあいだに画面が閉じた、など）。来たものは、同じ view のまま続ける。60 秒のあいだにまた切れたら、次につながったときから数え直す
+- `plugin.view.render` と `plugin.view.close` は、届いた順に効く。描く前に `plugin.view.close` が届いた view は作らず、「この view は閉じられました。」の誤りで返す。`plugin.view.close` のあとに届いた `plugin.view.render` は、新しい view を作る
 
 ### 部品の 2 つめの組（`ui-2`）
 

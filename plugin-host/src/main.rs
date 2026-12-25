@@ -349,9 +349,11 @@ fn on_message(parts: &Arc<HubParts>, send: &Arc<dyn Fn(PluginHostToHub) + Send +
             request_id,
             view,
         } => {
+            // Now, and not in the task: a plugin.view.close that comes next holds for this one.
+            let asked = parts.asked(&plugin, &instance);
             tokio::spawn(async move {
                 let view = view_of(&parts.world.lock().unwrap(), machine.as_deref(), &view);
-                let r = parts.render(&plugin, instance, view).await;
+                let r = parts.draw(asked, view).await;
                 send(tree_message(request_id, r));
             });
         }

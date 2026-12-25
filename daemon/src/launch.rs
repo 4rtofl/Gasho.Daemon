@@ -39,10 +39,10 @@ use crate::managed::{
 };
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
-    prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds, prompt_in_shell_mode,
-    prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown, screen_lines, status_line,
-    switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
+    home_trust_question, idle_resume_question, mcp_question_open, model_picker_options, notice_key,
+    permission_prompt_re, prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds,
+    prompt_in_shell_mode, prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown,
+    screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
@@ -1291,13 +1291,29 @@ impl Daemon {
             // their words above it, so only a dialog that has the keys counts.
             let screen = terminals.screen(terminal).await.map(|s| s.plain).unwrap_or_default();
             let question = trust_question(&screen);
-            if question.is_some() || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15)) {
+            // Its "Yes, …" trusts more than the folder asked about.
+            let home = if question.is_none() {
+                home_trust_question(&screen)
+            } else {
+                None
+            };
+            if question.is_some()
+                || home.is_some()
+                || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15))
+            {
                 if !o.trust {
                     terminals.kill(terminal).await;
                     return Err(StartFailed {
                         error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
-                        needs_trust: Some(question.map(|q| q.warnings).unwrap_or_default()),
+                        needs_trust: Some(question.or(home).map(|q| q.warnings).unwrap_or_default()),
                     });
+                }
+                if home.is_some() {
+                    terminals.kill(terminal).await;
+                    log!("\"{rc_name}\": did not trust {dir}, as Claude Code asked to trust the home folder with it");
+                    return Err(fail(
+                        "Claude Code が、このリポジトリと一緒にホームのフォルダーも信頼するかを尋ねました。頼まれたフォルダーより広く信頼することになるので、答えずに終わりました。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
+                    ));
                 }
                 if question.is_none() || self.answer_trust(terminal).await.is_err() {
                     terminals.kill(terminal).await;
@@ -1449,8 +1465,9 @@ impl Daemon {
     }
 
     /// Answers Claude Code's question whether to trust the folder with "Yes, I trust this folder" (and its repository,
-    /// for a folder in a git repository): the cursor is moved there one key at a time, reading the screen after each,
-    /// and Enter is pressed only once it is there, and only once. Fails when the question does not take the answer.
+    /// for a folder in a git repository) or "Yes, I trust this repository" (from 2.1.358): the cursor is moved there one
+    /// key at a time, reading the screen after each, and Enter is pressed only once it is there, and only once. Fails
+    /// when the question does not take the answer.
     async fn answer_trust(&self, terminal: &str) -> Result<(), String> {
         let t = &self.l().terminals;
         let step = Duration::from_millis(200);
@@ -1482,7 +1499,7 @@ impl Daemon {
             )
             .await;
         }
-        Err("the cursor did not reach \"Yes, I trust this folder\"".into())
+        Err("the cursor did not reach \"Yes, I trust this …\"".into())
     }
 
     /// Answers Claude Code's question about resuming an old, long conversation so that the conversation goes on as it

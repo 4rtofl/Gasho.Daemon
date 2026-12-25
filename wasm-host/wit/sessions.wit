@@ -192,7 +192,9 @@ interface worktrees {
   /// `remove`, only when the worktree is not used, which gasho-daemon looks at right before it removes it: no session in
   /// it works, waits for an answer, has a message waiting (for it to become idle, or for the time it is to be sent at) or
   /// a task in the background, waits for something to go on, or did anything in the last `unused-for-ms`. Whether someone
-  /// looks at it does not count: ui-2.contributions tells the plugin that.
+  /// looks at it does not count: ui-2.contributions tells the plugin that. It is `in-use` too, and nothing is removed,
+  /// while gasho-daemon is not connected to the Gasho server (and right after it connects), and when gasho-daemon could
+  /// not read the list of sessions.
   @since(version = 2.2.0)
   remove-unused: async func(path: string, options: remove-options, unused-for-ms: u64) -> result<removed, remove-unused-error>;
 }

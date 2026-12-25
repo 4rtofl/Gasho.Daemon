@@ -26,13 +26,14 @@ use super::redraws::GATHER;
 use super::*;
 use crate::wasm_plugins::testing::fake_gh;
 
+mod asked_2;
 mod github_2;
 mod operations_2;
 mod parts_2;
 mod sessions_2;
 
 /// The tests' component; none (and a note) where it was not built.
-fn probe() -> Option<Vec<u8>> {
+pub(crate) fn probe() -> Option<Vec<u8>> {
     built("GASHO_WASM_PROBE")
 }
 
@@ -60,6 +61,16 @@ fn built(var: &str) -> Option<Vec<u8>> {
             None
         }
     }
+}
+
+/// Moves tokio's clock on by `d` (in a test of one thread), and lets the tasks run whose time has come. The clock runs
+/// again at once: left paused, it would run ahead of what the components do.
+pub(crate) async fn time_passes(d: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(d).await;
+    tokio::time::resume();
+    // The timers that are over are seen to when the runtime waits next, the earliest first: before this one.
+    tokio::time::sleep(Duration::from_millis(10)).await;
 }
 
 struct FakeHost {
@@ -277,7 +288,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
 }
 
 /// An entry of a plugin built for the plugin API `api`.
-fn entry_for(api: &str, id: &str, sha: &str, permissions: &[&str]) -> DaemonPluginEntry {
+pub(crate) fn entry_for(api: &str, id: &str, sha: &str, permissions: &[&str]) -> DaemonPluginEntry {
     let mut e = entry(id, sha, permissions, &[]);
     e.wasm.as_mut().unwrap().api = api.into();
     e
@@ -1112,7 +1123,8 @@ async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends(
     }
 }
 
-// 4rtofl/Gasho.Epic#1652: so is a view closed while it is drawn for the first time.
+// 4rtofl/Gasho.Epic#1652: so is a view closed while it is drawn for the first time; one whose drawing had not begun is
+// not made (4rtofl/Gasho.Daemon#475, 12).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_closed_while_it_is_first_drawn_is_dropped() {
     for bytes in [probe_2_1(), probe()] {
@@ -1124,8 +1136,15 @@ async fn a_view_closed_while_it_is_first_drawn_is_dropped() {
         // Polled once, it has asked the part; the close comes right behind.
         assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
         h.plugins.close("probe", "v1".into());
-        drawing.await.unwrap();
-        h.answers("dropped", json!(["v1"])).await;
+        let made = match drawing.await {
+            Ok(_) => json!(["v1"]),
+            Err(e) => {
+                assert_eq!(e, CLOSED);
+                json!([])
+            }
+        };
+        assert_eq!(h.event("v1", "toast").await.unwrap(), Err(NO_VIEW.into()));
+        h.answers("dropped", made).await;
     }
 }
 
@@ -1759,7 +1778,7 @@ async fn a_component_that_waits_to_be_compiled_is_not_once_its_plugin_is_removed
 }
 
 // 完了の条件 3: so do a view's render, its events and the contributions, in the order they came: a view closed meanwhile
-// is not left behind.
+// is not made (4rtofl/Gasho.Daemon#475, 12).
 #[tokio::test(flavor = "multi_thread")]
 async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_order() {
     let Some(bytes) = probe() else { return };
@@ -1772,24 +1791,24 @@ async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     let toast = json!({"action": "toast", "key": "k", "value": {"tag": "none"}});
     let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
+    let mut other = Box::pin(h.plugins.render("probe", "v2".into(), h.view("ok")));
     let mut pressing = Box::pin(h.plugins.event("r1", "probe", Some("v1".into()), None, &toast));
     let mut listing = Box::pin(h.plugins.contributions("probe", "worktree-tabs".into(), None, None, 2));
     // Polled once, each has been asked.
     assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
+    assert!(futures_util::FutureExt::now_or_never(&mut other).is_none());
     assert!(futures_util::FutureExt::now_or_never(&mut pressing).is_none());
     assert!(futures_util::FutureExt::now_or_never(&mut listing).is_none());
     h.plugins.close("probe", "v1".into());
-    assert_eq!(h.waiting("probe"), 4);
+    assert_eq!(h.waiting("probe"), 5);
     h.gate.add_permits(1);
-    let (drawn, pressed, listed) = tokio::join!(drawing, pressing, listing);
-    assert_eq!(drawn.unwrap().tree["nodes"][1]["part"]["val"]["text"], "instance v1");
-    // The view may still be drawn for the first time.
-    assert!(
-        matches!(&pressed, Ok(s) if s[0]["message"] == "probe: k") || pressed == Err(NO_VIEW.into()),
-        "{pressed:?}"
-    );
+    let (drawn, other, pressed, listed) = tokio::join!(drawing, other, pressing, listing);
+    assert_eq!(drawn, Err(CLOSED.into()));
+    assert_eq!(other.unwrap().tree["nodes"][1]["part"]["val"]["text"], "instance v2");
+    assert_eq!(pressed, Err(NO_VIEW.into()));
     assert_eq!(listed.unwrap().tree["nodes"][0]["part"]["val"]["view"], "pr");
-    h.answers("dropped", json!(["v1"])).await;
+    h.plugins.close("probe", "v2".into());
+    h.answers("dropped", json!(["v2"])).await;
 }
 
 // 完了の条件 4 and 5: the version before answers until the new one is ready; then the new one takes the calls, and the

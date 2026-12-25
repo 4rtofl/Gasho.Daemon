@@ -66,15 +66,13 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let server = FakeAppServer::start(tmp.path().join("s.sock"));
         let codex = tmp.path().join("codex");
-        std::fs::write(
+        crate::util::write_program(
             &codex,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) echo '{}';;\nesac\n",
                 json!({ "status": "started", "socketPath": server.socket })
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         let folder = tmp.path().join("work");
         std::fs::create_dir(&folder).unwrap();
         Fixture {
@@ -1470,15 +1468,14 @@ fn with_work(f: &Fixture) -> FakeAppServer {
     let saved = json!({ "codex": { "default": "home", "accounts": [WORK] } });
     std::fs::write(dir.join("accounts.json"), saved.to_string()).unwrap();
     let codex = dir.join("codex");
-    std::fs::write(
+    crate::util::write_program(
         &codex,
-        format!(
+        &format!(
             "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) case \"$CODEX_HOME\" in *{WORK}) echo '{}';; *) echo '{}';; esac;;\nesac\n",
             json!({ "status": "started", "socketPath": work.socket }),
             json!({ "status": "started", "socketPath": f.server.socket }),
         ),
-    )
-    .unwrap();
+    );
     work
 }
 

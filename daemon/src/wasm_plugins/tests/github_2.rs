@@ -154,6 +154,33 @@ async fn what_a_screen_wrote_to_github_is_told_for_the_operations_log() {
     assert!(h.operations().is_empty());
 }
 
+// 2: each is in gasho-daemon's own log too, as what is written while the Gasho server cannot be reached is told nowhere
+// else; of what the plugin says nothing about, only which command it was and of which repository.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_written_to_github_is_in_the_log_too_without_the_texts_it_wrote() {
+    let Some(h) = running(probe(), "2.2", &WRITES).await else {
+        return;
+    };
+    h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
+    for (request, action) in [("e1", "write"), ("e2", "write-noted"), ("e3", "write-fails")] {
+        h.act(request, action).await;
+    }
+    let noted = "切断中の書き込み（4rtofl/Gasho.Daemon#476）";
+    let title = "a title of the log's test";
+    let args = json!({
+        "args": ["issue", "edit", "1", "--repo", "o/r", "--title", title], "repo": "o/r", "summary": noted,
+    });
+    h.call("probe", "gh-write-noted", args, true).await.unwrap();
+    let logged = crate::util::LOGGED.lock().unwrap().clone();
+    for line in ["gh issue edit（o/r）", "#17 のラベルを変える", "失敗する", noted] {
+        let line = format!("plugin probe: {line}");
+        assert!(logged.contains(&line), "{line}");
+    }
+    for text in ["--title handle", title] {
+        assert!(!logged.iter().any(|l| l.contains(text)), "{text}");
+    }
+}
+
 // 3: the Gasho server logs the call of a "write" method itself: only what the plugin says of a write is added.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_method_adds_to_the_operations_log_only_what_it_notes() {

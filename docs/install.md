@@ -9,7 +9,7 @@ SPDX-License-Identifier: MPL-2.0
 gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。
 
 ```sh
-curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7740 --code <登録コード>
+curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7742 --code <登録コード>
 ```
 
 - `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません。`http://` の URL を使ってよい場面は、下の「Gasho サーバーの URL」にあります
@@ -48,7 +48,7 @@ Linux では、ログアウトしているあいだも動かすために、`logi
 登録コードを付けずに流したときは、置くだけで常駐は始めません。あとで登録すると、常駐を始めます。
 
 ```sh
-gasho-daemon register --server http://<Gasho サーバー>:7740 --code <登録コード>
+gasho-daemon register --server http://<Gasho サーバー>:7742 --code <登録コード>
 ```
 
 ### 登録コードを環境変数で渡す
@@ -56,8 +56,8 @@ gasho-daemon register --server http://<Gasho サーバー>:7740 --code <登録�
 `--code` の代わりに、環境変数 `GASHO_CODE` で登録コードを渡せます。登録コードは、install.sh と gasho-daemon の引数に入りません。
 
 ```sh
-curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=<登録コード> sh -s -- --server http://<Gasho サーバー>:7740
-GASHO_CODE=<登録コード> gasho-daemon register --server http://<Gasho サーバー>:7740
+curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=<登録コード> sh -s -- --server http://<Gasho サーバー>:7742
+GASHO_CODE=<登録コード> gasho-daemon register --server http://<Gasho サーバー>:7742
 ```
 
 - `GASHO_CODE` は `sh`（install.sh を流す側）に付けます。`curl` に付けても届きません

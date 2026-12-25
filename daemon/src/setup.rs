@@ -156,7 +156,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
             "登録",
             format!("{} がありません", file.display()),
             Some(format!(
-                "Gasho サーバーで登録コードを出し、{daemon} register --server http://<Gasho サーバー>:7740 --code <コード>"
+                "Gasho サーバーで登録コードを出し、{daemon} register --server http://<Gasho サーバー>:7742 --code <コード>"
             )),
         )),
         Ok(creds) => {
