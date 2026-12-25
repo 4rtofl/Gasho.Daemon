@@ -165,7 +165,8 @@ pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<PathBuf, Med
         match tokio::try_join!(tokio::fs::canonicalize(&dir), tokio::fs::canonicalize(&asked)) {
             // Also by another path of the folder: one through a link to it, or one of other letters macOS takes for it.
             Ok((real_dir, real)) if real.starts_with(&real_dir) => return Some(Ok(real)),
-            // Whether a file is there is told of one in the folder alone.
+            // Whether a file is there is told of a path in the folder alone, one through a link out of it too, as file.get
+            // tells it.
             Err(e) if asked.starts_with(&dir) => failed = Some(Err(failed_by(&e))),
             _ => {}
         }

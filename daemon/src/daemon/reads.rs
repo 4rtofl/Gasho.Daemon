@@ -280,7 +280,8 @@ impl Daemon {
             return file;
         }
         // As send_transcript_page: what the conversation sent is known once it is followed. The folder of a session of
-        // Claude Code is known then too, and before its transcript is read, which sent_file waits for.
+        // Claude Code not started from Gasho is known then too, and before its transcript is read, which sent_file waits
+        // for.
         if self.reading.get(session_id).is_none() {
             self.first_refresh().await;
         }
@@ -291,7 +292,7 @@ impl Daemon {
         if sent == Some(true) {
             return Ok(path.into());
         }
-        let known = sent.is_some() || self.known_folder(session_id).is_some();
+        let known = sent.is_some() || self.media_folder(session_id).is_some();
         Err(MediaFailed {
             error: if known { NOT_SHOWN } else { NO_SESSION }.into(),
             not_found: !known,
@@ -301,8 +302,15 @@ impl Daemon {
     /// As media_file, of the attachment folders and the folder of the session, as far as they are known now.
     async fn file_in_folders(&self, session_id: &str, path: &str) -> Option<Result<PathBuf, MediaFailed>> {
         let mut dirs = self.attachment_dirs(session_id);
-        dirs.extend(self.known_folder(session_id));
+        dirs.extend(self.media_folder(session_id));
         file_in(&dirs, path).await
+    }
+
+    /// As known_folder, and of a session started from Gasho that is not followed yet, or no more by the id it had before
+    /// /clear, the folder it was started in.
+    fn media_folder(&self, session_id: &str) -> Option<PathBuf> {
+        self.known_folder(session_id)
+            .or_else(|| self.managed().find(session_id).map(|m| PathBuf::from(&m.cwd)))
     }
 
     /// The folder of a session this daemon knows, of either agent.
