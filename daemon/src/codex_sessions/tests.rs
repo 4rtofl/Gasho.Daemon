@@ -1454,6 +1454,25 @@ async fn a_message_the_conversation_has_cut_is_read_again_whole() {
     assert_eq!(whole["m1"], said);
 }
 
+// 4rtofl/Gasho.Daemon#410: a thread that ran over codex-acp has what was told with a message in it.
+#[tokio::test]
+async fn a_message_read_again_whole_is_without_the_note_told_with_it() {
+    let t = Setup::new();
+    t.launch().await;
+    let long = "あ".repeat(50_000);
+    let sent = format!("{long}終わり\n\n{}", crate::g2::simplify::note());
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "t1", "status": "completed" }], "nextCursor": null }))
+    });
+    t.server.handle("thread/items/list", move |_, _| {
+        Ok(json!({ "data": [
+            { "turnId": "t1", "item": { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": sent }] } }
+        ], "nextCursor": null }))
+    });
+    let whole = t.sessions.whole_texts(THREAD, &["u1".to_string()]).await.unwrap();
+    assert_eq!(whole["u1"], format!("{long}終わり"));
+}
+
 #[tokio::test]
 async fn the_turns_of_a_conversation_read_are_known_a_message_after_begins_one_and_a_completed_turn_is_told() {
     let t = Setup::new();

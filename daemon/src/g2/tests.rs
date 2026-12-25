@@ -97,6 +97,18 @@ fn the_guide_has_every_part_attribute_function_and_limit_of_the_crate_and_its_ex
     }
 }
 
+/// What the crate refuses or does while the card is used is said before the text is written, and as it does it.
+#[test]
+fn the_guide_says_what_cannot_be_sent_how_far_a_range_goes_and_what_a_checklist_keeps() {
+    let guide = guide();
+    let line = |has: &[&str]| guide.lines().any(|l| has.iter().all(|h| l.contains(h)));
+    assert!(g2rusl::refused_send("!ls").is_some());
+    assert!(line(&["Send", "「!」で始まる文は送れない", "シェルのコマンド"]));
+    assert!(line(&["Slider", "Step", "9,007,199,254,740,991"]));
+    assert_eq!(limits::RANGE, 9_007_199_254_740_991.0);
+    assert!(line(&["Checklist", "消えた項目だけ"]));
+}
+
 #[test]
 fn the_rule_says_when_and_in_what_order_and_leaves_the_language_to_the_guide() {
     for said in [GUIDE, CHECK, "[g2:", "ToolSearch", "1 枚だけ"] {
@@ -156,6 +168,53 @@ fn a_wrong_text_gets_the_line_and_column_of_what_is_wrong_how_to_put_it_right_an
     assert!(n >= 50, "{n}");
 }
 
+/// 4rtofl/Gasho.Epic#1460: what is sent goes to a session as the person's input, which runs one with "!" in the shell.
+#[test]
+fn a_text_that_sends_a_command_for_the_shell_is_told_and_gets_no_ticket() {
+    for sent in ["\"!ls\"", "{\"!\" + \"ls\"}"] {
+        let (said, told) = answer(&format!(
+            "<Card title=\"t\">\n  <Send text={sent}>送る</Send>\n</Card>\n"
+        ));
+        assert_eq!(told["ok"], false, "{said}");
+        assert_eq!(
+            (&told["diagnostics"][0]["code"], &told["diagnostics"][0]["line"]),
+            (&json!("D21"), &json!(2))
+        );
+        assert!(!said.contains("[g2:"), "{said}");
+    }
+}
+
+/// A text that the crate stops reading is an answer as any other: soon, and an error.
+#[test]
+fn a_text_that_cannot_be_read_to_its_end_is_told_as_an_error_and_soon() {
+    let start = std::time::Instant::now();
+    for times in [25, 39, 1_000] {
+        let (said, told) = answer(&format!("{}<A>", "<A x={/*}*/()=>".repeat(times)));
+        assert_eq!(told["ok"], false, "{said}");
+        assert!(told.get("ticket").is_none() && !said.contains("[g2:"), "{said}");
+        assert_eq!(told["diagnostics"][0]["level"], "error", "{said}");
+    }
+    // Each `{ }` is wrong at its end, and is gone over to there: more than is read (limits::READING).
+    let mut nested = format!("<Text>{}</Text>", "a".repeat(30_000));
+    for _ in 0..35 {
+        nested = format!("<A x={{()=>{nested} b}}/>");
+    }
+    let (said, told) = answer(&format!("<Card title=\"t\">{nested}</Card>"));
+    assert_eq!(told["ok"], false, "{said}");
+    let codes: Vec<&Value> = told["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| &d["code"])
+        .collect();
+    assert!(codes.contains(&&json!("D09")), "{said}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 /// Four numbers with a source: enough for a figure without a warning.
 const BARS: &str = r#"[{ label: "月", n: 1 }, { label: "火", n: 2 }, { label: "水", n: 3 }, { label: "木", n: 4 }]"#;
 
@@ -192,6 +251,34 @@ fn what_is_wrong_in_a_figure_is_told_at_its_tag_and_attribute_in_the_text() {
     let negative = source.replace("n: 4 }", r#"n: 4 }, { label: "金", n: 0 - 4 }"#);
     let passed = check(&negative).unwrap();
     assert_eq!(passed.found.iter().map(|d| d.code).collect::<Vec<_>>(), ["F02"]);
+}
+
+/// Comments, and strings in either quote, are gone over on the way to the attribute.
+#[test]
+fn what_is_wrong_in_a_figure_is_told_at_its_attribute_past_comments_and_strings() {
+    for before in [
+        r#"title={/* } " */ "下"}"#,
+        "title={// }\n    \"下\"}",
+        "title='a > b'",
+        "/* > series */ title=\"下\"",
+        "title=\"下\" // > series\n   ",
+    ] {
+        let source = format!(
+            "<Card title=\"件数\" source=\"見本の数\">\n  <BarChart {before} series={{[{{ key: \"n\", label: \"件\" }}, {{ key: \"n\", label: \"本\" }}]}} data={{{BARS}}} />\n</Card>\n"
+        );
+        let at = source.find("series={").unwrap();
+        let line = 1 + source[..at].matches('\n').count();
+        let column = 1 + source[..at].rsplit('\n').next().unwrap().chars().count();
+        let found = check(&source).unwrap_err();
+        assert_eq!(
+            found
+                .iter()
+                .map(|d| (d.code, d.line as usize, d.column as usize))
+                .collect::<Vec<_>>(),
+            [("F01", line, column)],
+            "{before}: {found:?}"
+        );
+    }
 }
 
 // ---- the cards of a reply ----

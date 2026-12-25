@@ -540,7 +540,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
             &f.dir.join("hooks-0.sock"),
         ));
         hooks.extend(crate::session_args::prompt_hooks(
-            &[HOST.into(), "question-hook".into()],
+            &[HOST.into(), "prompt-hook".into()],
             &f.dir.join("hooks-0.sock"),
         ));
         assert_eq!(
