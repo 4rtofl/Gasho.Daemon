@@ -63,12 +63,14 @@ fn built(var: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Moves tokio's clock on by `d` (in a test of one thread). It runs again at once: left paused, it would run ahead of
-/// what the components do.
+/// Moves tokio's clock on by `d` (in a test of one thread), and lets the tasks run whose time has come. The clock runs
+/// again at once: left paused, it would run ahead of what the components do.
 pub(crate) async fn time_passes(d: Duration) {
     tokio::time::pause();
     tokio::time::advance(d).await;
     tokio::time::resume();
+    // The timers that are over are seen to when the runtime waits next, the earliest first: before this one.
+    tokio::time::sleep(Duration::from_millis(10)).await;
 }
 
 struct FakeHost {
