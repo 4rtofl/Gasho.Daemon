@@ -180,7 +180,8 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             trust: Some(true),
             agent: Some(AgentKind::Codex),
             effort: None,
-            model: None,
+            // An alias of Claude Code's, as a plugin may send with any agent: left, as before.
+            model: Some(SessionModel("opus".into())),
             profile: None,
             account: None,
             tables: None,
@@ -973,6 +974,10 @@ async fn a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_co
     assert_eq!(r["ok"], false, "{r}");
     let said = r["error"].as_str().unwrap();
     assert!(said.contains("「gpt-gone」") && said.contains("gpt-a・gpt-b"), "{said}");
+    // An alias of Claude Code's is none of Codex's either (only a screen's is left: a plugin may send one with any agent).
+    let r = control("opus", None).await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("「opus」"), "{r}");
     let r = ask(&d, &mut sent, &mut seen, screen("gone", "gpt-gone")).await;
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap().contains("「gpt-gone」"), "{r}");
