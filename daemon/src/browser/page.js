@@ -380,6 +380,35 @@
     return el.localName === "fencedframe" || !!el.contentWindow;
   };
 
+  // Keeps a frame's element from having the focus, or else a press, till unbar. A press passes through it: the focus is
+  // left alone, as what is pressed may move it. Whether anything had to be done.
+  const PRESSES = "pointer-events";
+  const bars = new WeakMap();
+  const bar = (el, press) => {
+    if (press) {
+      const s = el.style;
+      bars.set(el, [el.hasAttribute("style"), s.getPropertyValue(PRESSES), s.getPropertyPriority(PRESSES)]);
+      s.setProperty(PRESSES, "none", "important");
+      return true;
+    }
+    if (el.inert) return false;
+    return (el.inert = true);
+  };
+  const unbar = (el) => {
+    const was = bars.get(el);
+    if (!was) {
+      el.inert = false;
+      return;
+    }
+    bars.delete(el);
+    const [styled, value, priority] = was;
+    const s = el.style;
+    // What the page has said of it since then stays.
+    if (s.getPropertyValue(PRESSES) === "none" && s.getPropertyPriority(PRESSES)) s.setProperty(PRESSES, value, priority);
+    // Chromium writes the attribute only once it is read: until then there is none to remove, and later an empty one.
+    if (!styled && el.getAttribute("style") === "") el.removeAttribute("style");
+  };
+
   // Chooses in a <select> by the words of its options (or their values), without opening its list. Gives why not.
   const pick = (from, wanted) => {
     const el = from.closest?.("select");
@@ -425,7 +454,7 @@
     });
 
   globalThis.gasho = {
-    at, choose, describe, focused, pick, reaches, rects, reveal, secret, selection, settled, shut, typing,
+    at, bar, choose, describe, focused, pick, reaches, rects, reveal, secret, selection, settled, shut, typing, unbar,
   };
 
   // The page's title, once it has one and whenever it changes.

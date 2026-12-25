@@ -53,6 +53,8 @@ const SLOW: &str = "時間がかかりすぎたので、やめました。browse
 const OVER: &str = "ターンが終わったので、ブラウザーの操作をやめました。";
 const EMPTY_TAB: &str = "このタブには、まだページがありません。browser_open で開きます。";
 const TO_A_FRAME: &str = "ページが途中で、利用者が許していない別のサイトの枠（iframe）か、読めない枠にフォーカスを移したので、そこでやめました。";
+const UNDER_A_FRAME: &str =
+    "押す場所に、途中で、利用者が許していない別のサイトの枠（iframe）か、読めない枠が来たので、そこでやめました。";
 const RESTLESS_PAGE: &str =
     "ページが動き続けているので、操作できませんでした。browser_read で読み直してから、もう一度呼びます。";
 
@@ -206,10 +208,10 @@ fn mouse(action: BrowserInputAction, button: MouseButton, clicks: i64, (x, y): (
     }
 }
 
-/// A press as a hand makes it: each click of a double one tells which it is.
-fn presses(at: (f64, f64), button: MouseButton, count: i64) -> Vec<BrowserInput> {
+/// A press as a hand makes it: each click of a double one tells which it is. `done`: how many were made already.
+fn presses(at: (f64, f64), button: MouseButton, done: i64, count: i64) -> Vec<BrowserInput> {
     let mut out = vec![mouse(BrowserInputAction::Move, button, 1, at)];
-    for n in 1..=count {
+    for n in done + 1..=count {
         out.push(mouse(BrowserInputAction::Down, button, n, at));
         out.push(mouse(BrowserInputAction::Up, button, n, at));
     }
@@ -420,9 +422,14 @@ impl Hands<'_> {
         }
     }
 
-    /// Types in the page (Deed::Type). Gives how many of the inputs are left: 0 once nothing is but to let go of a key.
+    /// Types or presses in the page (Deed::Type). Gives how many of the inputs are left: 0 once nothing is but to let go
+    /// of a key or a button.
     async fn type_in(&self, doc: &Doc, inputs: Vec<BrowserInput>) -> Result<usize, Stop> {
-        let up = |i: &BrowserInput| matches!(i, BrowserInput::Key { action, .. } if *action == BrowserInputAction::Up);
+        let up = |i: &BrowserInput| {
+            matches!(i, BrowserInput::Key { action, .. } | BrowserInput::Mouse { action, .. }
+                if *action == BrowserInputAction::Up)
+        };
+        let press = matches!(inputs.first(), Some(BrowserInput::Mouse { .. }));
         let (all, needed) = (inputs.len(), inputs.iter().rposition(|i| !up(i)).map_or(0, |n| n + 1));
         let deed = Deed::Type {
             doc: doc.clone(),
@@ -433,6 +440,10 @@ impl Hands<'_> {
         };
         // Without an answer, the page is as slow as it is: the rest goes on by itself.
         let sent = typed["sent"].as_u64().map_or(all, |n| n as usize);
+        // A button that was let go of elsewhere pressed nothing.
+        if typed["shut"] == true && press {
+            return Err(Stop::new(UNDER_A_FRAME));
+        }
         if sent >= needed {
             return Ok(0);
         }
@@ -599,8 +610,15 @@ impl Hands<'_> {
     }
 
     async fn press(&mut self, to: Place, button: MouseButton, count: i64) -> Result<(), Stop> {
+        let (mut done, mut begun) = (0, None);
         for _ in 0..TRIES {
             let doc = self.enter().await?;
+            // Clicks that are left are for the page that had the others.
+            if begun.is_some_and(|world| world != doc.main) {
+                return Err(Stop::new(format!(
+                    "ページが移ったので、{count} 回のうち {done} 回でやめました。"
+                )));
+            }
             let at = match to {
                 Place::Number(n) => {
                     let node = self.node(n)?;
@@ -617,8 +635,17 @@ impl Hands<'_> {
                     (x, y)
                 }
             };
-            if self.act(&doc, Deed::Input(presses(at, button, count))).await?.is_some() {
+            let steps = presses(at, button, done, count);
+            let all = steps.len();
+            let rest = self.type_in(&doc, steps).await?;
+            if rest == 0 {
                 return Ok(());
+            }
+            // The mouse moves there first; then each click is two.
+            let clicks = ((all - rest) / 2) as i64;
+            if clicks > 0 {
+                done += clicks;
+                begun = Some(doc.main);
             }
         }
         Err(Stop::new(RESTLESS_PAGE))

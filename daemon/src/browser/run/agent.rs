@@ -104,8 +104,8 @@ pub enum Want {
 
 pub enum Deed {
     Input(Vec<BrowserInput>),
-    /// Types, one input after the other, for as long as the focus is where the agent may type (input::Typing). Told
-    /// how far it came: input::Typed.
+    /// Types or presses, one input after the other, for as long as each goes where the agent may type and press
+    /// (input::Typing). Told how far it came: input::Typed.
     Type {
         doc: Doc,
         inputs: Vec<BrowserInput>,

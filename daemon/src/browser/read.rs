@@ -287,9 +287,14 @@ impl Doc {
     /// The frames, and where those are that are not open.
     async fn shut(&self) -> Result<(Vec<Frame>, Vec<Edges>), String> {
         let frames = self.frames().await?;
+        let boxes = self.boxes_of_shut(&frames).await;
+        Ok((frames, boxes))
+    }
+
+    async fn boxes_of_shut(&self, frames: &[Frame]) -> Vec<Edges> {
         let owners = frames.iter().filter(|f| !f.open).filter_map(|f| f.owner);
         let boxes = join_all(owners.map(|n| self.boxes(json!({ "backendNodeId": n })))).await;
-        Ok((frames, boxes.into_iter().flatten().collect()))
+        boxes.into_iter().flatten().collect()
     }
 
     /// The page as it is drawn, a pixel for each of its coordinates: a PNG in base64, and its size.
@@ -374,20 +379,26 @@ impl Doc {
                 size.0 as i64, size.1 as i64
             ));
         }
-        let (frames, shut) = self.shut().await?;
+        let frames = self.frames().await?;
+        if self.is_clear(&frames, at, scroll).await {
+            Ok(())
+        } else {
+            Err(SHUT.into())
+        }
+    }
+
+    /// Whether none of these frames that is not open is at a place.
+    async fn is_clear(&self, frames: &[Frame], at: (f64, f64), scroll: (f64, f64)) -> bool {
+        let shut = self.boxes_of_shut(frames).await;
         if shut
             .iter()
             .any(|e| at.0 >= e.0 && at.0 < e.2 && at.1 >= e.1 && at.1 < e.3)
         {
-            return Err(SHUT.into());
+            return false;
         }
-        // Whatever is drawn there: one that moved, or a frame that is gone by now.
-        match self.hit(at, scroll).await {
-            Some((node, frame)) if is_open(&frames, node, &frame) => Ok(()),
-            // Nothing is there but the page itself.
-            None => Ok(()),
-            Some(_) => Err(SHUT.into()),
-        }
+        // Whatever is drawn there: one that moved, or a frame that is gone by now. None: nothing but the page itself.
+        let hit = self.hit(at, scroll).await;
+        hit.is_none_or(|(node, frame)| is_open(frames, node, &frame))
     }
 
     /// Finds where an element that was read of this page is now. `scroll`: it is brought into the picture first.
@@ -497,24 +508,26 @@ impl Doc {
         Err(MOVING.into())
     }
 
-    /// Keeps the page from giving the focus to its frames that are not open, those that came since the last time too,
-    /// and tells whether the keys go where the agent may type. The last thing asked is where the focus is.
-    pub async fn bar(&self, barred: &mut Barred) -> Result<bool, String> {
-        const BAR: &str = "function () { const bars = !this.inert; if (bars) this.inert = true; return bars; }";
+    /// Keeps the frames of the page that are not open, those that came since the last time too, from having the focus,
+    /// or a press `at` a place; and tells whether the keys, or the press, go where the agent may type and press. That is
+    /// the last thing asked. A press leaves the focus alone: what it does may be to move it.
+    pub async fn bar(&self, barred: &mut Barred, at: Option<(f64, f64)>) -> Result<bool, String> {
+        const BAR: &str = "function (press) { return gasho.bar(this, press); }";
         let frames = self.frames().await?;
         for f in &frames {
             if f.open || barred.seen.contains(&f.id) {
                 continue;
             }
             let Some(owner) = f.owner else { return Ok(false) };
-            // Not of GROUP, which is let go of with the call: these are, once the frames are as they were.
-            let params = json!({ "backendNodeId": owner });
-            let r = self.call("DOM.resolveNode", params).await?;
-            let object = text(&r["object"]["objectId"]).ok_or(MOVING)?;
-            if self.ask(&object, BAR, json!([])).await? == Value::Bool(true) {
+            let object = self.in_a_world(&frames, owner).await?;
+            if self.ask(&object, BAR, json!([{ "value": at.is_some() }])).await? == Value::Bool(true) {
                 barred.by_us.push(object);
             }
             barred.seen.insert(f.id.clone());
+        }
+        if let Some(at) = at {
+            let (_, scroll) = self.viewport().await?;
+            return Ok(self.is_clear(&frames, at, scroll).await);
         }
         let Some((world, _)) = self.focus_in(&frames).await? else {
             return Ok(false);
@@ -522,12 +535,24 @@ impl Doc {
         Ok(self.evaluate(world, "gasho.shut(gasho.focused())").await? == Value::Bool(false))
     }
 
+    /// The element of a frame, in the world of page.js in the frame around it, whichever of these that is.
+    async fn in_a_world(&self, frames: &[Frame], owner: i64) -> Result<String, String> {
+        for f in frames.iter().filter(|f| f.open) {
+            // Not of GROUP, which is let go of with the call: these are, once the frames are as they were.
+            let params = json!({ "backendNodeId": owner, "executionContextId": self.world(&f.id).await? });
+            if let Ok(r) = self.call("DOM.resolveNode", params).await
+                && let Some(object) = text(&r["object"]["objectId"])
+            {
+                return Ok(object);
+            }
+        }
+        Err(MOVING.into())
+    }
+
     /// Leaves the frames as they were.
     pub async fn unbar(&self, barred: Barred) {
         for object in barred.by_us {
-            let _ = self
-                .ask(&object, "function () { this.inert = false; }", json!([]))
-                .await;
+            let _ = self.ask(&object, "function () { gasho.unbar(this); }", json!([])).await;
             self.release(&object);
         }
     }
@@ -547,7 +572,7 @@ impl Doc {
     }
 }
 
-/// The frames that are kept from having the focus (Doc::bar).
+/// The frames that are kept from having the focus, or a press (Doc::bar).
 #[derive(Default)]
 pub struct Barred {
     seen: HashSet<String>,

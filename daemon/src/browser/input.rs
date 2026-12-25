@@ -31,10 +31,11 @@ pub enum Step {
     Type(Box<Typing>),
 }
 
-/// What an agent types. The keys go wherever the focus is, and a page may move it as each comes: into a frame that the
-/// agent may not see, too. So such frames are kept from having it meanwhile (Doc::bar), and before each input the focus
-/// is looked at anew. What is left is a frame that takes the focus by itself, or one that the page lets have it again,
-/// in the moment between that look and the input.
+/// What an agent types, or presses in one place. The keys go wherever the focus is, and a press to whatever is under the
+/// mouse, and a page may change either as each input comes: to a frame that the agent may not see, too. So such frames
+/// are kept from having them meanwhile (Doc::bar), and before each input it is looked at anew where it goes. What is
+/// left is a frame that takes the focus by itself, or one that the page lets have them again, in the moment between that
+/// look and the input.
 pub struct Typing {
     pub doc: Doc,
     pub inputs: Vec<BrowserInput>,
@@ -46,7 +47,7 @@ pub struct Typing {
 pub struct Typed {
     /// How many of the inputs were sent.
     pub sent: usize,
-    /// It ended as such a frame had the focus.
+    /// It ended as such a frame had the focus, or was under the mouse.
     pub shut: bool,
 }
 
@@ -59,14 +60,29 @@ impl std::fmt::Debug for Typing {
 impl Typing {
     async fn go(self, cdp: &Cdp, session: &str, hand: &mut Hand) {
         let (mut barred, mut typed) = (Barred::default(), Typed { sent: 0, shut: false });
-        for i in self.inputs {
-            let open = self.doc.bar(&mut barred).await;
-            if open != Ok(true) || !self.goes_on.load(Ordering::Relaxed) {
+        for mut i in self.inputs {
+            let at = match i {
+                BrowserInput::Mouse { x, y, .. } => Some((x, y)),
+                _ => None,
+            };
+            let open = self.doc.bar(&mut barred, at).await;
+            // A button that is down is let go of whatever comes: out of the page, if not where it was pressed.
+            let lets_go = matches!(&i, BrowserInput::Mouse { action, .. } if *action == Action::Up);
+            let stops = open != Ok(true) || (!lets_go && !self.goes_on.load(Ordering::Relaxed));
+            if stops {
                 typed.shut = open == Ok(false);
-                break;
+                if !lets_go {
+                    break;
+                }
+                if let BrowserInput::Mouse { x, y, .. } = &mut i {
+                    (*x, *y) = (-1.0, -1.0);
+                }
             }
             for (method, params) in hand.commands(i) {
                 let _ = cdp.call_within(WAIT, Some(session), method, params).await;
+            }
+            if stops {
+                break;
             }
             typed.sent += 1;
         }
