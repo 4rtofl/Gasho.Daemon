@@ -9,10 +9,12 @@ use serde_json::{Value, json};
 
 use super::super::Daemon;
 use super::super::trial::tests::make;
+use super::delegate::{folder_name, message, pick};
 use super::{Offer, candidates, roster};
 use crate::accounts::{ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
 use crate::managed::ManagedSession;
+use crate::orchestration::Task;
 use crate::orchestration::profiles::role;
 
 const SID: &str = "s-1";
@@ -210,4 +212,106 @@ async fn the_models_of_claude_code_are_offered_while_it_is_logged_in_here() {
     // Not installed: nothing of it.
     d.state.lock().unwrap().claude = None;
     assert!(rostered(&d).await.is_empty());
+}
+
+fn task(more: Value) -> Task {
+    let mut t = json!({ "prompt": "x", "isolation": "read" });
+    t.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    serde_json::from_value(t).unwrap()
+}
+
+#[test]
+fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_nearest_effort_level() {
+    let offered = [
+        offer(AgentKind::Antigravity, "gemini-4-carbon", &["low", "medium", "high"]),
+        offer(AgentKind::Claude, "opus", &["low", "medium", "high", "xhigh", "max"]),
+        offer(AgentKind::Claude, "haiku", &[]),
+        offer(
+            AgentKind::Codex,
+            "gpt-6.2-sol",
+            &["minimal", "medium", "xhigh", "ultra"],
+        ),
+        api("qwen"),
+    ];
+    let picked = |more: Value| {
+        let p = pick(&task(more.clone()), &offered).unwrap_or_else(|e| panic!("{more}: {e}"));
+        (p.offer.model, p.effort)
+    };
+    let e = |s: &str| Some(s.to_string());
+    // A role alone: its first candidate that can be used now.
+    assert_eq!(
+        picked(json!({ "role": "設計・調査" })),
+        ("gemini-4-carbon".into(), None)
+    );
+    assert_eq!(
+        picked(json!({ "role": "設計・調査", "agent": "claude", "effort": "high" })),
+        ("opus".into(), e("high"))
+    );
+    // An agent and a model: that one, whatever the role says of it.
+    let haiku = json!({ "agent": "claude", "model": "haiku", "role": "設計・調査", "effort": "max" });
+    // It has no effort levels: none is set.
+    assert_eq!(picked(haiku), ("haiku".into(), None));
+    // The nearest level below the one asked for, else the lowest.
+    let carbon =
+        |effort: &str| picked(json!({ "agent": "antigravity", "model": "gemini-4-carbon", "effort": effort })).1;
+    assert_eq!(
+        (carbon("max"), carbon("xhigh"), carbon("low")),
+        (e("high"), e("high"), e("low"))
+    );
+    let sol = |effort: &str| picked(json!({ "agent": "codex", "model": "gpt-6.2-sol", "effort": effort })).1;
+    assert_eq!(
+        (sol("max"), sol("high"), sol("low")),
+        (e("xhigh"), e("medium"), e("minimal"))
+    );
+    // An API connection, by its account.
+    assert_eq!(
+        picked(json!({ "account": "api-1", "effort": "high" })),
+        ("qwen".into(), None)
+    );
+
+    let refused = |more: Value| pick(&task(more.clone()), &offered).expect_err(&more.to_string());
+    for (more, why) in [
+        (json!({}), "role か"),
+        (json!({ "agent": "claude" }), "role か"),
+        (json!({ "model": "opus" }), "agent と一緒に"),
+        (json!({ "agent": "codex", "model": "opus" }), "opus"),
+        // Its API's model is not Claude Code's own.
+        (json!({ "agent": "claude", "model": "qwen" }), "qwen"),
+        (json!({ "account": "api-2" }), "api-2"),
+        (json!({ "agent": "codex", "account": "api-1" }), "api-1"),
+        (json!({ "role": "作文" }), "作文"),
+        (json!({ "role": "軽量作業", "agent": "qwen" }), "軽量作業"),
+        (json!({ "role": "実装", "effort": "ultra" }), "ultra"),
+    ] {
+        let e = refused(more.clone());
+        assert!(e.contains(why), "{more}: {e}");
+    }
+}
+
+#[test]
+fn a_subtasks_worktree_has_a_name_that_git_and_every_file_system_take_and_its_message_is_no_command() {
+    for (name, start) in [
+        ("Fix the parser!", "fix-the-parser-"),
+        ("../../etc/passwd", "etc-passwd-"),
+        ("--force", "force-"),
+        ("画面の部品", "subtask-"),
+        ("", "subtask-"),
+    ] {
+        let n = folder_name(name);
+        assert!(n.starts_with(start), "{n}");
+        assert!(n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "{n}");
+        assert_ne!(n, folder_name(name));
+    }
+    assert!(folder_name(&"long ".repeat(40)).len() < 60);
+    for (branch, says) in [
+        (None, "ファイルは変えないでください"),
+        (Some("fix-1"), "ブランチ fix-1"),
+    ] {
+        let m = message("!rm -rf .", branch);
+        assert!(
+            m.starts_with("Gasho の別のセッションから") && m.ends_with("\n\n!rm -rf ."),
+            "{m}"
+        );
+        assert!(m.contains(says), "{m}");
+    }
 }

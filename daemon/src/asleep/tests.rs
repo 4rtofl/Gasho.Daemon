@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::config::DaemonConfig;
 use crate::launch::{Launched, Switches};
-use crate::machine::Models;
+use crate::machine::{ClaudeInfo, Models};
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::screen::{Screen, plain_screen};
 use crate::terminal::{BoxFuture as TBoxFuture, SessionTerminal, TerminalStart};
 
@@ -955,6 +957,81 @@ fn a_session_with_the_orchestration_tools_has_them_again_when_it_comes_back_and_
         let r = d.fork(SID, None, None, None).await;
         assert!(r.ok, "{r:?}");
         has(1, FORK).await;
+    });
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[test]
+fn a_subtask_of_claude_code_starts_in_the_mode_of_the_session_that_gives_it_and_is_sent_its_instructions() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+            status: gasho_protocol::AgentStatus::Available,
+            subscription_type: Some("max".into()),
+            version: Some("2.1.358".into()),
+        });
+        s.d.managed().get_mut(SID).unwrap().orchestration = true;
+        s.d.bind_screen_key("k", SID);
+        s.term.t().footer = "  ⏵⏵ accept edits on (shift+tab to cycle)".into();
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+            { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "agent": "claude", "model": "haiku", "effort": "high" },
+        ] } });
+        let r = s.d.on_control(call).await;
+        let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        // Haiku has no effort levels: none is set.
+        assert_eq!(
+            told["tasks"][0],
+            json!({ "name": "調査", "status": "started", "session": FORK, "agent": "claude", "model": "haiku", "isolation": "read" })
+        );
+        let start = s.term.t().started[0].clone();
+        assert_eq!(start.cwd, s.folder);
+        let after = |flag: &str| {
+            let at = start.args.iter().position(|a| a == flag)?;
+            start.args.get(at + 1).cloned()
+        };
+        assert_eq!(after("--permission-mode").as_deref(), Some("acceptEdits"));
+        assert_eq!(after("--model").as_deref(), Some("haiku"));
+        assert!(start.args.iter().any(|a| a == "--disallowedTools=Edit,Write,NotebookEdit"));
+        // It is Claude Code's session that gives it: the settings of both are the same.
+        assert!(!start.args.iter().any(|a| a == "--restricted" || a == "--effort" || a.contains("orchestration")), "{:?}", start.args);
+        let entered = s.term.entered();
+        assert!(entered.len() == 1 && entered[0].ends_with("入口を調べる"), "{entered:?}");
+        let m = s.d.managed().get(FORK).unwrap().clone();
+        assert_eq!(m.launched_by.unwrap().session_id, SID);
+        assert_eq!(m.subtask.unwrap().isolation, Isolation::Read);
+    });
+}
+
+#[test]
+fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was_last_in() {
+    rt().block_on(async {
+        let s = setup().await;
+        // It is in auto mode when it hibernates.
+        s.d.managed().get_mut(SID).unwrap().subtask = Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Worktree,
+            foreign: true,
+            base: None,
+        });
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.refresh_wait().await;
+        assert!(input(&d, SID, "続き").await.ok);
+        waking(&d).await;
+        let args = s.term.t().started[0].args.clone();
+        let modes: Vec<&String> = args
+            .iter()
+            .skip_while(|a| *a != "--permission-mode")
+            .skip(1)
+            .take(1)
+            .collect();
+        assert_eq!(modes, ["manual"], "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--permission-mode").count(), 1);
+        assert!(args.contains(&"--restricted".to_string()), "{args:?}");
+        assert!(args.iter().any(|a| a == "--resume"), "{args:?}");
     });
 }
 

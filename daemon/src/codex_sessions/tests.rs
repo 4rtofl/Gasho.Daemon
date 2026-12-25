@@ -19,6 +19,8 @@ use tokio::sync::Notify;
 use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::mcp::StartOptions;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::session_args::Tools;
 use crate::util::now_ms;
 
@@ -3714,4 +3716,88 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
     assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
     assert_eq!(t.server.called("thread/fork")[0]["config"]["mcp_servers.gasho"], server);
     assert!(again.orchestrates("fork-1"));
+}
+
+#[tokio::test]
+async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_and_is_forked() {
+    let mut t = Setup::new();
+    t.server.handle("config/read", |_, _| {
+        Ok(json!({ "config": { "mcp_servers": { "github": { "command": "x" } } } }))
+    });
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Edit,
+            isolation: Isolation::Worktree,
+            foreign: true,
+            base: None,
+        }),
+        ..StartOptions::default()
+    };
+    t.sessions
+        .launch("/work", None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    let kept = |params: &Value| {
+        assert_eq!(params["sandbox"], "workspace-write", "{params}");
+        assert_eq!(
+            (&params["approvalPolicy"], &params["approvalsReviewer"]),
+            (&json!("on-request"), &json!("user"))
+        );
+        assert_eq!(params["config"]["mcp_servers.github.enabled"], false);
+        assert_eq!(params["config"]["sandbox_workspace_write.network_access"], false);
+    };
+    kept(&t.server.called("thread/start")[0]);
+
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    t.sessions = t.make();
+    t.sessions.load().await;
+    t.sessions.input(THREAD, said("続き")).await;
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    kept(&t.server.called("thread/resume")[0]);
+    assert_eq!(t.sessions.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
+    kept(&t.server.called("thread/fork")[0]);
+    assert_eq!(t.sessions.subtask("fork-1"), options.subtask);
+}
+
+#[tokio::test]
+async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_without() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("no config".into()));
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Read,
+            isolation: Isolation::Read,
+            foreign: true,
+            base: None,
+        }),
+        ..StartOptions::default()
+    };
+    let r = t
+        .sessions
+        .launch("/work", None, None, None, None, None, false, &options, None)
+        .await;
+    assert!(r.unwrap_err().contains("no config"));
+    assert!(t.server.called("thread/start").is_empty());
+}
+
+#[tokio::test]
+async fn how_far_a_thread_goes_is_what_codex_says_of_its_sandbox_now() {
+    let t = Setup::new();
+    t.server.handle("thread/start", |_, _| {
+        Ok(
+            json!({ "thread": { "id": THREAD, "status": { "type": "idle" } }, "model": "gpt-test",
+            "sandbox": { "type": "workspaceWrite" }, "approvalPolicy": "on-request" }),
+        )
+    });
+    assert_eq!(t.sessions.access(THREAD), Access::Read);
+    t.launch().await;
+    assert_eq!(t.sessions.access(THREAD), Access::Edit);
+    let settings = |sandbox: &str| json!({ "threadSettings": { "sandboxPolicy": { "type": sandbox }, "approvalPolicy": "never" } });
+    for (sandbox, access) in [("dangerFullAccess", Access::Auto), ("readOnly", Access::Read)] {
+        t.server.notify("thread/settings/updated", settings(sandbox));
+        until("the settings", 5000, || t.sessions.access(THREAD) == access).await;
+    }
 }

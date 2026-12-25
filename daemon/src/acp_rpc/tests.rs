@@ -251,6 +251,17 @@ impl FakeAgy {
         }
     }
 
+    /// Puts a conversation of its latest process in `mode`, as the person does in agy's own screen.
+    pub fn switch(&self, session: &str, mode: &str) {
+        let mut w = self.world.lock().unwrap();
+        w.conversations.get_mut(session).unwrap().mode = mode.into();
+        let update = json!({ "sessionUpdate": "config_option_update", "configOptions": config_of(&w, session) });
+        let m = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } });
+        if let Some(out) = w.outs.last() {
+            let _ = out.send(format!("{m}\n"));
+        }
+    }
+
     /// Asks the client `method` from its latest process, by the request id `id`: what the client answers is in
     /// `received`.
     pub fn ask(&self, id: &str, method: &str, params: Value) {
@@ -342,27 +353,7 @@ impl Conn {
     }
 
     fn config(&self, session: &str) -> Value {
-        let w = self.world.lock().unwrap();
-        let c = &w.conversations[session];
-        let models: Vec<Value> = MODELS.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect();
-        let levels: Vec<Value> = levels_of(&c.model)
-            .iter()
-            .map(|l| json!({ "value": l, "name": if *l == "xhigh" { "Extra".to_string() } else { capital(l) } }))
-            .collect();
-        let mut config = Vec::new();
-        if !w.without_models {
-            config.push(json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models }));
-        }
-        // A model without thinking levels has no thought_level.
-        if !levels.is_empty() {
-            config.push(json!({ "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels }));
-        }
-        let modes: Vec<Value> = modes(&w)
-            .iter()
-            .map(|(v, n, _)| json!({ "value": v, "name": n }))
-            .collect();
-        config.push(json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": c.mode, "options": modes }));
-        json!(config)
+        config_of(&self.world.lock().unwrap(), session)
     }
 
     /// What follows a conversation's start: its commands, and the size of its context.
@@ -397,6 +388,30 @@ impl Conn {
             "_meta": { "antigravity": { "tier": {} } },
         })
     }
+}
+
+/// The options of a conversation, as agy tells them.
+fn config_of(w: &World, session: &str) -> Value {
+    let c = &w.conversations[session];
+    let models: Vec<Value> = MODELS.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect();
+    let levels: Vec<Value> = levels_of(&c.model)
+        .iter()
+        .map(|l| json!({ "value": l, "name": if *l == "xhigh" { "Extra".to_string() } else { capital(l) } }))
+        .collect();
+    let mut config = Vec::new();
+    if !w.without_models {
+        config.push(json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models }));
+    }
+    // A model without thinking levels has no thought_level.
+    if !levels.is_empty() {
+        config.push(json!({ "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels }));
+    }
+    let modes: Vec<Value> = modes(w)
+        .iter()
+        .map(|(v, n, _)| json!({ "value": v, "name": n }))
+        .collect();
+    config.push(json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": c.mode, "options": modes }));
+    json!(config)
 }
 
 /// The modes agy 1.5.32 offers: (id, name, description).

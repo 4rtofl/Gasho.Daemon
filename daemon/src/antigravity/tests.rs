@@ -25,6 +25,8 @@ use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::session_args::Tools;
 
 struct Setup {
@@ -2480,4 +2482,64 @@ async fn a_conversation_has_the_orchestration_tools_when_its_start_asks_and_agai
     let of = |id: &str| opened.iter().find(|m| m["params"]["sessionId"] == id).unwrap()["params"]["mcpServers"].clone();
     assert_eq!(of(&on), server);
     assert_eq!(of(&off), json!([]));
+}
+
+#[tokio::test]
+async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_is_opened_again_and_is_forked() {
+    let mut s = Setup::new();
+    let kept = Subtask {
+        access: Access::Edit,
+        isolation: Isolation::Worktree,
+        foreign: false,
+        base: Some("c0ffee".into()),
+    };
+    let options = StartOptions {
+        subtask: Some(kept.clone()),
+        ..StartOptions::default()
+    };
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!((mode_of(&s, &id).as_str(), warning), ("accept-edits", None));
+    assert_eq!(s.sessions.access(&id), Access::Edit);
+
+    // agy keeps the mode it was last in, a wider one; the record keeps the subtask's.
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.agy.world.lock().unwrap().conversations.get_mut(&id).unwrap().mode = "auto".into();
+    s.start_again().await;
+    assert_eq!(s.sessions.subtask(&id), Some(kept.clone()));
+    s.sessions.wake(&id);
+    until(|| s.info(&id).hibernation.is_none()).await;
+    assert_eq!(mode_of(&s, &id), "accept-edits");
+
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(mode_of(&s, &fork), "accept-edits");
+    assert_eq!(s.sessions.subtask(&fork), Some(kept));
+}
+
+#[tokio::test]
+async fn a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks() {
+    let s = Setup::new();
+    s.agy.world.lock().unwrap().refuse_auto = true;
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Auto,
+            isolation: Isolation::Worktree,
+            foreign: false,
+            base: None,
+        }),
+        ..StartOptions::default()
+    };
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(mode_of(&s, &id), "default");
+    assert!(warning.unwrap().contains("既定のモードのまま"));
 }
