@@ -2215,6 +2215,19 @@ impl CodexSessions {
         }
     }
 
+    /// Reads the models Codex offers before any session of it has run, over the default account's app-server, which is
+    /// left again (see leave_if_unused).
+    pub async fn read_models_now(self: &Arc<Self>) -> Result<(), String> {
+        let hold = self.hold();
+        let connected = self.ensure(&(self.o.default_account)()).await;
+        if let Ok(rpc) = &connected {
+            self.read_models(rpc).await;
+        }
+        drop(hold);
+        self.leave_if_unused().await;
+        connected.map(|_| ())
+    }
+
     fn connect_in_background(self: &Arc<Self>, account: &str) {
         let me = self.clone();
         let account = account.to_string();

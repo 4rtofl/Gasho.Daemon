@@ -1627,11 +1627,11 @@ impl AgySessions {
         }
     }
 
-    /// Reads the models the agent offers in `folder` before any session runs (session/options, Flavor::options), with
-    /// the account `account`: they are learnt as a session's are.
+    /// Reads the models the agent offers in `folder` before any session runs, with the account `account` (session/options,
+    /// Flavor::options; else as a conversation opens, one opened for it): they are learnt as a session's are.
     pub async fn read_models(&self, folder: &str, account: Option<&str>) -> Result<(), String> {
         if !self.o.flavor.options {
-            return Ok(());
+            return self.read_opened_models(folder, account).await;
         }
         let (starting, caps) = self.process(account, false).await?;
         if !offers(&caps, "options") {
@@ -1652,6 +1652,39 @@ impl AgySessions {
         );
         if learnt {
             self.models_learnt();
+        }
+        Ok(())
+    }
+
+    /// The models of an agent that says them only as a conversation opens: one in which nothing is said is opened in a
+    /// process started for it, and closed.
+    async fn read_opened_models(&self, folder: &str, account: Option<&str>) -> Result<(), String> {
+        let rpc = (self.o.start)(folder, false, account, "", Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+        // Closed also when the reading is given up on (its future dropped by a timeout).
+        let _closing = CloseOnDrop::new(&rpc);
+        let opened = async {
+            rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
+                .await?;
+            let params = json!({ "cwd": folder, "mcpServers": [] });
+            rpc.request("session/new", params, Some(OPEN_TIMEOUT)).await
+        }
+        .await
+        .map_err(|e: RpcError| {
+            if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
+                (self.o.logged_out)(account);
+            }
+            message_of(self.o.flavor, &e)
+        })?;
+        let learnt = learn(
+            &mut self.lock().models,
+            opened.get("configOptions").unwrap_or(&Value::Null),
+            true,
+        );
+        if learnt {
+            self.models_learnt();
+        }
+        if let Some(id) = str_at(&opened, "sessionId") {
+            self.let_go(id, rpc.clone(), true).await;
         }
         Ok(())
     }
@@ -1742,7 +1775,8 @@ impl AgySessions {
         })
     }
 
-    /// The models agy offers to switch to, as its sessions told them; None until one has run on this working server.
+    /// The models agy offers to switch to, as its sessions told them; None until one has run on this working server, or
+    /// they were read without one (read_models).
     pub fn models(&self) -> Option<Vec<AgentModel>> {
         let inner = self.lock();
         (!inner.models.is_empty()).then(|| {

@@ -258,6 +258,7 @@ impl Daemon {
             agent: self.agent_of(me),
             access: self.access_of(me).await,
         };
+        self.read_unknown_models(me).await;
         let offered = self.offered();
         let starts: Vec<_> = call
             .tasks
