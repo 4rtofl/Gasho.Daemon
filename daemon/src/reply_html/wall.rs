@@ -79,14 +79,14 @@ pub fn file_of(url: &str, host: &str) -> Option<String> {
     let place = rest.split(['?', '#']).next().unwrap_or_default();
     let place = place.strip_prefix('/').unwrap_or(place);
     let mut bytes = Vec::with_capacity(place.len());
-    let mut it = place.bytes();
-    while let Some(b) = it.next() {
-        let hex = it.as_slice().get(..2).filter(|_| b == b'%');
+    let mut rest = place.as_bytes();
+    while let [b, after @ ..] = rest {
+        let hex = after
+            .get(..2)
+            .filter(|h| *b == b'%' && h.iter().all(u8::is_ascii_hexdigit));
         let read = hex.and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-        if read.is_some() {
-            it.nth(1);
-        }
-        bytes.push(read.unwrap_or(b));
+        bytes.push(read.unwrap_or(*b));
+        rest = if read.is_some() { &after[2..] } else { after };
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }

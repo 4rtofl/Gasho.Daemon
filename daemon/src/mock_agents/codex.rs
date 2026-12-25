@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 use super::login::{self, Account, Cli, Identity};
 use super::scenario::{self, Agent, Conversation, Event, Outcome, Step, Store, Turn, Usage};
 use crate::managed::random_uuid;
+use crate::reply_html::tools::HTML_SHOW;
 use crate::util::now_ms;
 
 pub const VERSION: &str = "codex-cli 0.170.0";
@@ -725,6 +726,8 @@ impl Server {
         let item = |turn: &Turn| format!("{}-{}", turn.id, turn.events.len());
         let mut outcome = Outcome::Completed;
         let mut answer: Option<String> = None;
+        // The line of the HTML that was put out last.
+        let mut html: Option<String> = None;
         // The commands left running in the background, by their item's id.
         let mut left: Vec<(String, scenario::Background)> = Vec::new();
         for step in steps {
@@ -735,7 +738,7 @@ impl Server {
             }
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = scenario::answered(&text, answer.as_deref(), html.as_deref());
                     let id = item(&turn);
                     let started = json!({ "type": "agentMessage", "id": id, "text": "" });
                     self.notify(
@@ -926,12 +929,18 @@ impl Server {
                         json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                     );
                 }
-                Step::Screen {
-                    tool,
-                    input,
-                    may_refuse,
-                } => {
+                step @ (Step::Screen { .. } | Step::Html(_)) => {
+                    let (tool, input, may_refuse, pages) = match step {
+                        Step::Screen {
+                            tool,
+                            input,
+                            may_refuse,
+                        } => (tool, input, may_refuse, None),
+                        Step::Html(p) => (HTML_SHOW.to_string(), p.input(), false, Some(p)),
+                        _ => unreachable!("one of the two"),
+                    };
                     let env = self.screens.lock().unwrap().get(&thread).cloned();
+                    let env = env.filter(|e| e.gives(&tool));
                     let ended = |turn: &mut Turn, text: &str| {
                         let id = item(turn);
                         turn.events.push(Event::Text { id, text: text.into() });
@@ -943,7 +952,10 @@ impl Server {
                     };
                     if env.is_none() {
                         // Codex has no such tool: the thread was not given it.
-                        ended(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        ended(
+                            &mut turn,
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
+                        );
                         break;
                     }
                     let id = item(&turn);
@@ -953,12 +965,11 @@ impl Server {
                         json!({ "threadId": thread, "turnId": turn_id, "item": running }),
                     );
                     // As Codex calls it: approved (default_tools_approval_mode), and waited for.
-                    let (t, i) = (tool.clone(), input.clone());
-                    let called = tokio::task::spawn_blocking(move || super::screen::call(env.as_ref(), &t, &i))
-                        .await
-                        .ok()
-                        .flatten();
+                    let (t, i, at) = (tool.clone(), input.clone(), cwd.clone());
+                    let call = move || super::html::call(env.as_ref(), pages.as_ref(), &at, pace, &t, &i);
+                    let called = tokio::task::spawn_blocking(call).await.ok().flatten();
                     let Some(called) = called else { break };
+                    html = super::html::line_of(&called).or(html);
                     let done = screen_item(&id, &tool, &input, &called);
                     turn.events.push(Event::Tool {
                         id,

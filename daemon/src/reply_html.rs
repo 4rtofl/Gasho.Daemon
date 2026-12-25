@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{DaemonToHub, HtmlEndReason as Reason, HtmlLayout, HtmlTheme, HubToDaemon, TranscriptBlock};
+use gasho_protocol::{DaemonToHub, HtmlEndReason as Reason, HtmlTheme, HubToDaemon, TranscriptBlock};
 use indexmap::IndexMap;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -35,7 +35,8 @@ mod wall;
 #[cfg(test)]
 mod tests;
 
-use run::{Layout, Msg, Open, Run};
+pub use run::Layout;
+use run::{Msg, Open, Run};
 use store::Store;
 use wall::Wall;
 
@@ -175,7 +176,7 @@ pub struct Asked {
     pub session: String,
     pub ticket: String,
     pub page: Option<String>,
-    pub layout: HtmlLayout,
+    pub layout: Layout,
     pub theme: HtmlTheme,
 }
 
@@ -268,14 +269,6 @@ impl ReplyHtmls {
             self.refuse(view, Reason::Gone, GONE);
             return true;
         }
-        let layout = Layout::new(
-            layout.layout,
-            layout.place,
-            layout.width,
-            layout.height,
-            layout.scale,
-            layout.range,
-        );
         let tx = runs.entry(session).or_insert_with(|| {
             let (tx, rx) = mpsc::unbounded_channel();
             tokio::spawn(Run::new(self.ctx.clone(), tx.clone(), rx).run());

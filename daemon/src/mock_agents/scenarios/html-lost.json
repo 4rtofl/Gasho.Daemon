@@ -1,0 +1,26 @@
+{
+  "id": "html-lost",
+  "name": "返答の HTML（開けなかったとき）",
+  "description": "返答に置いたあとで写しが無くなった HTML。開けない理由が出る",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 174,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。前に作ったページを置きます。"
+    },
+    {
+      "html": "gasho-mock-html/lost.html",
+      "files": [
+        "html-explain-1.html"
+      ],
+      "lose": true
+    },
+    {
+      "text": "このページは、写しが残っていないので開けません（モックが、置いたあとで写しを消しました）。\n\n{html}"
+    }
+  ]
+}

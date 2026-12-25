@@ -1,0 +1,26 @@
+{
+  "id": "html-making",
+  "name": "返答の HTML（作っている途中）",
+  "description": "HTML を返答に置く道具が終わるまで、しばらくかかる。途中の表示を見る",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 173,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。ページを作るので、少し待ってください。"
+    },
+    {
+      "html": "gasho-mock-html/making.html",
+      "files": [
+        "html-explain-1.html"
+      ],
+      "hold": 100
+    },
+    {
+      "text": "できました。\n\n{html}"
+    }
+  ]
+}

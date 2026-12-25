@@ -737,15 +737,13 @@ impl Run {
             self.ping_due = None;
             return;
         };
-        let live = self
-            .views
-            .values_mut()
-            .flat_map(|v| &mut v.pages)
-            .filter_map(|p| p.live.as_mut());
-        let asked: Vec<String> = live
-            .filter(|l| l.went && !std::mem::replace(&mut l.pinged, true))
-            .map(|l| l.session.clone())
-            .collect();
+        let mut asked = Vec::new();
+        let pages = self.views.values_mut().flat_map(|v| &mut v.pages);
+        for l in pages.filter_map(|p| p.live.as_mut()) {
+            if l.went && !std::mem::replace(&mut l.pinged, true) {
+                asked.push(l.session.clone());
+            }
+        }
         for session in asked {
             let cdp = cdp.clone();
             self.beside(async move {
@@ -1535,8 +1533,9 @@ impl Run {
             // In a panel the page is as tall as in the card it was in last.
             if v.layout.card && p.height != Some(height) {
                 p.height = Some(height);
+                let shown = v.page == n;
                 self.changed();
-                if v.page == n {
+                if shown {
                     self.fit(view);
                 }
             }

@@ -22,6 +22,7 @@ fn env() -> ScreenEnv {
     ScreenEnv {
         key: "key-1".into(),
         socket: "/s/control.sock".into(),
+        kinds: vec!["screen".into()],
     }
 }
 
@@ -96,12 +97,15 @@ fn a_step_names_a_screen_tool_with_an_input_its_command_reads() {
 #[test]
 fn a_session_without_the_tools_says_why_there_are_no_mock_senjus() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(no_tools_text(Some(dir.path())).contains("チャネルを Beta"));
-    assert!(no_tools_text(None).contains("チャネルを Beta"));
+    assert!(no_tools_text("screen_click", Some(dir.path())).contains("チャネルを Beta"));
+    assert!(no_tools_text("screen_click", None).contains("チャネルを Beta"));
     std::fs::write(
         dir.path().join(crate::mock_agents::senju::MISSING_FILE),
         "gasho-hub が見つからない",
     )
     .unwrap();
-    assert!(no_tools_text(Some(dir.path())).starts_with("仮の Senju がありません（gasho-hub が見つからない）。"));
+    assert!(
+        no_tools_text("screen_click", Some(dir.path()))
+            .starts_with("仮の Senju がありません（gasho-hub が見つからない）。")
+    );
 }

@@ -1,0 +1,44 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>外のものを使うページ</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1d2330; --soft: #5b6475; --line: #d5dae3; --back: #fff; --fill: #f2f5fa; --main: #2459c4; --on: #fff }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e7eaf0; --soft: #a3acbd; --line: #3a4252; --back: #171b23; --fill: #212733; --main: #8db1ff; --on: #10141c }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; padding: 20px; background: var(--back); color: var(--ink); font: 15px/1.7 system-ui, sans-serif }
+  h1 { margin: 0 0 4px; font-size: 20px; line-height: 1.4 }
+  h2 { margin: 24px 0 8px; font-size: 16px }
+  p { margin: 0 0 12px }
+  .soft { color: var(--soft) }
+  button, input, select { font: inherit; color: inherit; min-height: 36px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--back) }
+  button { cursor: pointer }
+  button.main, button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: var(--on) }
+  :focus-visible { outline: 2px solid var(--main); outline-offset: 2px }
+  img { display: block; width: 100%; height: 90px; border: 1px dashed var(--line); border-radius: 8px }
+</style>
+<link rel="stylesheet" href="https://cdn.example/style.css">
+<h1>外のものを使うページ</h1>
+<p class="soft">画像・スタイル・データを外から読もうとします。どれも止まり、ページのほかの所は動きます。</p>
+<img src="https://images.example/cover.png" alt="読めない画像">
+<h2>押して試す</h2>
+<p><button id="ask" class="main">データを読む</button> <button id="go">外のページへ移る</button></p>
+<p id="said" role="status">まだ押していません。</p>
+<script src="https://cdn.example/chart.js"></script>
+<script>
+  ask.onclick = async () => {
+    said.textContent = await fetch("https://api.example/loans?key=1").then(() => "読めました。", () => "データは読めませんでした。");
+  };
+  go.onclick = () => {
+    said.textContent = "移ろうとしました。ページはそのままです。";
+    location.href = "https://www.example/";
+  };
+</script>

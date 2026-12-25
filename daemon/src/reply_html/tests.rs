@@ -170,17 +170,29 @@ impl Rig {
     /// Asks for a view of the ticket of the session `s`, with `more`: 700 by 400, a card of which the top 400 px are
     /// seen, dark.
     fn open_as(&self, view: &str, ticket: &str, more: Value) {
-        let mut m = json!({ "layout": 1, "place": "card", "width": 700, "height": 400, "scale": 1,
+        let mut m = json!({ "type": "html.layout", "view": view, "layout": 1, "place": "card", "width": 700, "height": 400, "scale": 1,
             "range": { "top": 0, "height": 400 } });
         for (k, v) in more.as_object().unwrap() {
             m[k] = v.clone();
         }
+        let HubToDaemon::HtmlLayout {
+            height,
+            layout,
+            place,
+            range,
+            scale,
+            width,
+            ..
+        } = serde_json::from_value(m).unwrap()
+        else {
+            panic!("not a layout");
+        };
         let there = self.htmls.open(Asked {
             view: view.into(),
             session: "s".into(),
             ticket: ticket.into(),
             page: None,
-            layout: serde_json::from_value(m).unwrap(),
+            layout: Layout::new(layout, place, width, height, scale, range),
             theme: HtmlTheme::Dark,
         });
         assert!(there, "no such ticket");

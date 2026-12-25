@@ -7,13 +7,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gasho_protocol::{HtmlLayout, HubToDaemon};
+use gasho_protocol::HubToDaemon;
 use serde_json::Value;
 
 use super::Daemon;
 use crate::config::DaemonConfig;
 use crate::hub_client::Hub;
-use crate::reply_html::{Asked, ReplyHtmls, tools};
+use crate::reply_html::{Asked, Layout, ReplyHtmls, tools};
 use crate::senju::tools::text_answer;
 
 pub(super) fn reply_htmls(cfg: &DaemonConfig, hub: &Hub) -> Arc<ReplyHtmls> {
@@ -58,14 +58,7 @@ impl Daemon {
             session: session_id.clone(),
             ticket,
             page,
-            layout: HtmlLayout {
-                height,
-                layout,
-                place,
-                range,
-                scale,
-                width,
-            },
+            layout: Layout::new(layout, place, width, height, scale, range),
             theme,
         };
         if self.reply_htmls.open(asked) {

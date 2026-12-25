@@ -11,6 +11,7 @@
 // sends it to the Gasho server. Only the stdio of `gasho-daemon mcp` is left out: the mock does not start the server.
 use serde_json::{Value, json};
 
+use crate::reply_html::tools::HTML_SHOW;
 use crate::senju::tools::{self, KEY_ENV, SOCKET_ENV};
 
 /// What a session was given for the screen tools: its key and gasho-daemon's control socket.
@@ -18,11 +19,27 @@ use crate::senju::tools::{self, KEY_ENV, SOCKET_ENV};
 pub struct ScreenEnv {
     pub key: String,
     pub socket: String,
+    /// The kinds of tools that go to gasho-daemon (mcp.rs: `screen`, `html`), of those it was given.
+    pub kinds: Vec<String>,
+}
+
+impl ScreenEnv {
+    /// Whether the session was given this tool.
+    pub fn gives(&self, tool: &str) -> bool {
+        self.kinds.iter().any(|k| *k == kind_of(tool))
+    }
+}
+
+fn kind_of(tool: &str) -> &'static str {
+    if tool == HTML_SHOW { "html" } else { "screen" }
 }
 
 /// What the mock says when its session has no screen tools, and the turn ends: why there are no mock Senjus, when the
-/// mocks' folder `home` says it (senju::MISSING_FILE), else how a session is given them.
-pub fn no_tools_text(home: Option<&std::path::Path>) -> String {
+/// mocks' folder `home` says it (senju::MISSING_FILE), else how a session is given them. The same for html_show.
+pub fn no_tools_text(tool: &str, home: Option<&std::path::Path>) -> String {
+    if tool == HTML_SHOW {
+        return "このセッションには、返答に HTML を置く道具がありません。道具は、アプリが HTML の表示を頼んで（session.launch の html）起動したセッションにだけ渡ります。Beta 機能を On にした Gasho.GPUI から新しいセッションを起動して、もう一度選んでください。ここで止めます。".into();
+    }
     match home.and_then(super::senju::missing_reason) {
         Some(why) => format!(
             "仮の Senju がありません（{why}）。このセッションには、Gasho の画面の道具がありません。ここで止めます。"
@@ -44,7 +61,13 @@ pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
         .skip_while(|a| a.as_str() != Some(crate::mcp::TOOLS_OPTION))
         .nth(1)
         .and_then(Value::as_str)?;
-    if !tools.split(',').any(|t| t.trim() == "screen") {
+    let kinds: Vec<String> = tools
+        .split(',')
+        .map(str::trim)
+        .filter(|t| matches!(*t, "screen" | "html"))
+        .map(String::from)
+        .collect();
+    if kinds.is_empty() {
         return None;
     }
     let var = |name: &str| -> Option<String> {
@@ -62,6 +85,7 @@ pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
     Some(ScreenEnv {
         key: var(KEY_ENV).filter(|k| !k.is_empty())?,
         socket: var(SOCKET_ENV).filter(|s| !s.is_empty())?,
+        kinds,
     })
 }
 
@@ -171,9 +195,9 @@ impl Called {
 }
 
 /// Calls the screen tool `tool` with `input` as `gasho-daemon mcp` does, by what the session was given (`env`): None
-/// when it was given no screen tools (the agent has no such tool; NO_TOOLS_TEXT).
+/// when it was not given the tool (the agent has no such tool; no_tools_text).
 pub fn call(env: Option<&ScreenEnv>, tool: &str, input: &Value) -> Option<Called> {
-    let env = env?;
+    let env = env.filter(|e| e.gives(tool))?;
     let var = |k: &str| match k {
         KEY_ENV => Some(env.key.clone()),
         SOCKET_ENV => Some(env.socket.clone()),
@@ -249,6 +273,7 @@ pub mod testing {
             env: ScreenEnv {
                 key: "key-1".into(),
                 socket: socket.to_string_lossy().into_owned(),
+                kinds: vec!["screen".into(), "html".into()],
             },
             _dir: dir,
             asked,

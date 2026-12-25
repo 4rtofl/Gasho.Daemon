@@ -1,0 +1,57 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>貸し出しの流れ</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1d2330; --soft: #5b6475; --line: #d5dae3; --back: #fff; --fill: #f2f5fa; --main: #2459c4; --on: #fff }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e7eaf0; --soft: #a3acbd; --line: #3a4252; --back: #171b23; --fill: #212733; --main: #8db1ff; --on: #10141c }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; padding: 20px; background: var(--back); color: var(--ink); font: 15px/1.7 system-ui, sans-serif }
+  h1 { margin: 0 0 4px; font-size: 20px; line-height: 1.4 }
+  h2 { margin: 24px 0 8px; font-size: 16px }
+  p { margin: 0 0 12px }
+  .soft { color: var(--soft) }
+  button, input, select { font: inherit; color: inherit; min-height: 36px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--back) }
+  button { cursor: pointer }
+  button.main, button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: var(--on) }
+  :focus-visible { outline: 2px solid var(--main); outline-offset: 2px }
+  ol { list-style: none; margin: 16px 0; padding: 0 }
+  li { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; color: var(--soft) }
+  li + li { margin-top: 8px }
+  li[aria-current] { border-color: var(--main); background: var(--fill); color: var(--ink) }
+  li b { display: block; color: var(--ink) }
+</style>
+<h1>貸し出しの流れ</h1>
+<p class="soft">本を借りてから返すまでを、4 つの段階でたどります。</p>
+<ol id="steps">
+  <li><b>本を選ぶ</b>棚か検索で本を選びます。貸し出し中の本は、予約の列に並べます。</li>
+  <li><b>カウンターで借りる</b>利用者カードと本の番号を読み取ると、返す日が決まります。</li>
+  <li><b>期限の前に知らせる</b>返す日の 3 日前に、メールを 1 通だけ送ります。</li>
+  <li><b>返す</b>本の番号を読み取ると、貸し出しが終わります。予約があれば、次の人に知らせます。</li>
+</ol>
+<p><button id="back">前へ</button> <button id="next" class="main">次へ</button> <span id="where" class="soft" role="status"></span></p>
+<h2>決まっていること</h2>
+<p>1 人が同時に借りられるのは 5 冊まで、期間は 14 日です。予約が無ければ、1 回だけ延ばせます。</p>
+<h2>まだ決まっていないこと</h2>
+<p>返す日が休館日に当たるときの扱いです。次の開館日に延ばす案があります。</p>
+<script>
+  const all = [...steps.children];
+  let at = 0;
+  const show = () => {
+    all.forEach((s, i) => s.toggleAttribute("aria-current", i === at));
+    back.disabled = at === 0;
+    next.disabled = at === all.length - 1;
+    where.textContent = `${at + 1} / ${all.length}`;
+  };
+  back.onclick = () => { at--; show(); };
+  next.onclick = () => { at++; show(); };
+  show();
+</script>

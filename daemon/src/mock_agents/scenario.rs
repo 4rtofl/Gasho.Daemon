@@ -96,6 +96,9 @@ pub enum Step {
         input: Value,
         may_refuse: bool,
     },
+    /// Sample pages written in the session's folder and handed over with html_show (mock_agents/html.rs), called as a
+    /// step Screen calls its tool. The texts after it have html::LINE replaced with the line for the reply.
+    Html(super::html::Pages),
     /// The session's next read of an older page of its conversation (transcript.get with before) fails with this
     /// message, once (only Claude Code's scenarios): the mock leaves a mark that gasho-daemon, with the mocks on, takes
     /// (mock_agents::fail_older_page). Not shown.
@@ -150,12 +153,13 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 15] = [
+const KINDS: [(&str, &[&str]); 16] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
     ("screen", &["input", "may_refuse"]),
+    ("html", &["files", "hold", "lose"]),
     ("wait", &["then"]),
     ("automation", &[]),
     ("question", &["header", "options"]),
@@ -210,12 +214,13 @@ pub fn wait_output(session_id: &str, waits_for: &str, then: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A text after a question, with what was answered to it.
-pub fn answered(text: &str, answer: Option<&str>) -> String {
-    match answer {
-        Some(a) => text.replace(ANSWER, a),
-        None => text.to_string(),
-    }
+/// A text after a question, with what was answered to it, and after a step Html, with the line that it gave (`html`).
+pub fn answered(text: &str, answer: Option<&str>, html: Option<&str>) -> String {
+    let put = |text: String, mark: &str, with: Option<&str>| match with {
+        Some(w) => text.replace(mark, w),
+        None => text,
+    };
+    put(put(text.to_string(), ANSWER, answer), super::html::LINE, html)
 }
 
 /// The PNG that a step Image writes: bars of four colours in a checked frame, 192 × 120.
@@ -396,6 +401,19 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
                 may_refuse: flag("may_refuse")?,
             }
         }
+        "html" => {
+            let names = step.get("files").cloned().unwrap_or_default();
+            let hold = step.get("hold").map_or(Some(0), Value::as_u64);
+            let pages = super::html::Pages {
+                path: text("html")?,
+                files: serde_json::from_value(names)
+                    .map_err(|_| "html の files は、scenarios/ のファイルの名前の並びです".to_string())?,
+                hold: hold.ok_or("html の hold は、0 以上の整数です")?,
+                lose: flag("lose")?,
+            };
+            pages.check(files)?;
+            Step::Html(pages)
+        }
         "wait" => {
             let (waits_for, then) = (text("wait")?, text("then")?);
             if waits_for.trim().is_empty() || then.trim().is_empty() {
@@ -484,6 +502,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Command { .. } => "command",
         Step::Tool { .. } => "tool",
         Step::Screen { .. } => "screen",
+        Step::Html(_) => "html",
         Step::Wait { .. } => "wait",
         Step::Automation(_) => "automation",
         Step::Question(_) => "question",
@@ -541,6 +560,16 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
             "{ANSWER} は、question の歩みより後の文にだけ書けます（steps[{i}]）"
         ));
     }
+    let shown = steps.iter().position(|s| matches!(s, Step::Html(_)));
+    let named = |s: &Step| matches!(s, Step::Text(t) if t.contains(super::html::LINE));
+    if let Some(i) = steps.iter().position(named)
+        && shown.is_none_or(|h| h > i)
+    {
+        return Err(format!(
+            "{} は、html の歩みより後の文にだけ書けます（steps[{i}]）",
+            super::html::LINE
+        ));
+    }
     if let Some(kind) = steps.iter().filter_map(kind_of).find(|k| CLAUDE_ONLY.contains(k))
         && f.agents != [Agent::Claude]
     {
@@ -563,12 +592,13 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Subagent(_)
                 | Step::Image(_)
                 | Step::Screen { .. }
+                | Step::Html(_)
                 | Step::OlderPageError(_)
         )
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・html・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -952,7 +982,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
         match step {
             Step::Text(text) => events.push(Event::Text {
                 id,
-                text: answered(&text, answer.as_deref()),
+                text: answered(&text, answer.as_deref(), None),
             }),
             Step::Wait { waits_for, then } => events.push(Event::Command {
                 id: id.clone(),
@@ -975,6 +1005,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Subagent(_)
             | Step::Image(_)
             | Step::Screen { .. }
+            | Step::Html(_)
             | Step::Automation(_)
             | Step::OlderPageError(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
@@ -1161,7 +1192,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 20] = [
+    const IDS: [&str; 25] = [
         "plain",
         "ask",
         "error",
@@ -1182,6 +1213,11 @@ mod tests {
         "screen-operate",
         "screen-refused",
         "older-page-error",
+        "html",
+        "html-plan",
+        "html-blocked",
+        "html-making",
+        "html-lost",
     ];
 
     fn figures() -> &'static str {
@@ -1221,9 +1257,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 20);
-        assert_eq!(all().offered(Agent::Codex).count(), 15);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 14);
+        assert_eq!(all().offered(Agent::Claude).count(), 25);
+        assert_eq!(all().offered(Agent::Codex).count(), 20);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 19);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
@@ -1291,6 +1327,16 @@ mod tests {
                 "sample",
             ),
             (one("x", r#", "steps": [{ "image": "/tmp/a.png" }]"#), "image"),
+            (one("x", r#", "steps": [{ "html": "a" }]"#), "files"),
+            (one("x", r#", "steps": [{ "html": "../a", "files": ["html-plan.html"] }]"#), "相対パス"),
+            (
+                one("x", r#", "steps": [{ "html": "a", "files": ["html-plan.html"], "hold": "1" }]"#),
+                "hold",
+            ),
+            (
+                one("x", r#", "steps": [{ "text": "{html}" }, { "html": "a", "files": ["html-plan.html"] }]"#),
+                "{html}",
+            ),
             (one("x", r#", "steps": [{ "image": "../a.png" }]"#), "image"),
             (one("x", r#", "steps": [{ "image": "a//b.png" }]"#), "image"),
             (one("x", r#", "steps": [{ "image": "a.txt" }]"#), "image"),
@@ -1725,7 +1771,7 @@ mod tests {
             for s in &steps[at + 1..] {
                 if let Step::Text(t) = s {
                     assert!(t.contains(ANSWER), "{t}");
-                    assert!(answered(t, Some("表")).contains("「表」"), "{t}");
+                    assert!(answered(t, Some("表"), None).contains("「表」"), "{t}");
                 }
             }
         }
