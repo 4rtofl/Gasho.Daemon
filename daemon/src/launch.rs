@@ -1111,6 +1111,10 @@ impl Daemon {
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
+        // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
+        if let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
+            more.insert(crate::accounts::MEMORY_SETTING.into(), Value::String(memory));
+        }
         let (status_args, status_env) = status_line_launch(
             &hook_socket,
             self.cfg.hook_secret.as_deref(),
