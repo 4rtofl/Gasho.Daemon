@@ -23,7 +23,7 @@ use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
 use crate::orchestration::access::{Access, Subtask};
-use crate::session_args::Tools;
+use crate::session_args::{ScreenKeys, Tools};
 
 /// Each process started: (its folder, the account it runs with, the rule given to it).
 type Starts = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
@@ -42,6 +42,8 @@ struct Setup {
     relayed: bool,
     relays: PathBuf,
     keep: Option<u64>,
+    /// With the keys that the orchestration tools are given with (AgyOptions::screen_keys).
+    keyed: bool,
 }
 
 impl Setup {
@@ -62,6 +64,7 @@ impl Setup {
             relayed: false,
             relays: PathBuf::new(),
             keep: None,
+            keyed: false,
         };
         s.relays = s._dir.path().join("acp-relays").join("codex");
         s.sessions = s.make();
@@ -124,7 +127,9 @@ impl Setup {
                 steps: true,
                 ..Tools::default()
             }),
-            screen_keys: None,
+            screen_keys: self
+                .keyed
+                .then(|| Arc::new(crate::session_args::tests::OneKey::default()) as Arc<dyn ScreenKeys>),
             start: Arc::new(move |cwd, _chat, account, instructions, handler| {
                 starts
                     .lock()
@@ -525,9 +530,19 @@ async fn allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options(
 
 // 4rtofl/Gasho.Daemon#500: as over the app-server, where Gasho's MCP server is given as approved.
 #[tokio::test]
-async fn a_call_of_gashos_mcp_server_is_allowed_once_without_a_card_and_another_servers_is_asked_for() {
-    let s = Setup::new();
-    let id = s.launch().await;
+async fn with_the_orchestration_tools_a_call_of_gashos_mcp_server_is_allowed_once_and_another_servers_is_asked_for() {
+    let mut s = Setup::new();
+    s.keyed = true;
+    s.sessions = s.make();
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
     s.send(&id, "権限が要る gasho の道具").await;
     until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_once")).await;
     s.idle(&id).await;
@@ -543,6 +558,34 @@ async fn a_call_of_gashos_mcp_server_is_allowed_once_without_a_card_and_another_
         s.sessions.answer(&id, &permission, PermissionDecision::Deny, None),
         None
     );
+    s.idle(&id).await;
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools change nothing in a session started without them, also beside one
+// that has them (one codex-acp runs both).
+#[tokio::test]
+async fn without_the_orchestration_tools_the_person_is_asked_about_a_call_of_gashos_mcp_server() {
+    let mut s = Setup::new();
+    s.keyed = true;
+    s.sessions = s.make();
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    s.sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    let id = s.launch().await;
+    s.send(&id, "権限が要る gasho の道具").await;
+    let permission = s.waiting(&id).await;
+    let asked = s.info(&id).permission_requests.unwrap()[0].clone();
+    assert_eq!(asked.tool_name, "mcp__gasho__orchestration_delegate");
+    assert_eq!(
+        s.sessions.answer(&id, &permission, PermissionDecision::Allow, None),
+        None
+    );
+    until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_once")).await;
     s.idle(&id).await;
 }
 
