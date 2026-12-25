@@ -51,6 +51,11 @@ fn a_subtask_is_told_in_a_line_with_what_it_changed_or_why_it_did_not_start() {
         ),
         "- fix（codex・m）：完了「直しました。 終わり」。ブランチ `fix-1a2b3c`、コミットしていない変更 1 件"
     );
+    // Cut in the middle of what the reply quotes: the branch after it is quoted still.
+    let long = format!("{}`docs/mock-agents.md` を見ました。", "あ".repeat(REPLY_SHOWN - 5));
+    let told = line(json!({ "name": "fix", "status": "done", "reply": long, "changes": { "branch": "fix-1a2b3c" } }));
+    assert!(told.ends_with("docs/…」。ブランチ `fix-1a2b3c`"), "{told}");
+    assert_eq!(told.matches('`').count(), 2);
     assert_eq!(
         line(json!({ "name": "fix", "status": "failed", "error": "git のリポジトリではない" })),
         "- fix：失敗（git のリポジトリではない）"

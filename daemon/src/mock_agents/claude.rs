@@ -2628,6 +2628,19 @@ mod tests {
     }
 
     #[test]
+    fn the_models_are_answered_as_claude_code_does_so_that_they_are_known_before_any_session_has_run() {
+        let request: Value = serde_json::from_str(&crate::model_catalog::request()).unwrap();
+        let catalog = crate::model_catalog::catalog_of(&control_answer(&request).to_string()).unwrap();
+        let values: Vec<&str> = catalog.iter().map(|m| m.value.as_str()).collect();
+        assert_eq!(values, crate::model_catalog::ALIASES);
+        for m in &catalog[1..] {
+            // A session started on it is on the model of that name.
+            assert_eq!(model_of(Some(&m.value)).1, m.display_name);
+            assert!(m.effort_levels.is_some());
+        }
+    }
+
+    #[test]
     fn auth_login_gives_the_url_asks_again_after_a_short_code_and_logs_the_account_in_as_gasho_daemon_reads_it() {
         let (_t, mocks, dir) = mocks_with_account();
         let account = Account::of(Cli::Claude, &mocks, Some(&dir));
