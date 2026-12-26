@@ -2344,7 +2344,7 @@ export interface PluginAppInfo {
   kind: string;
   /**
    * The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an
-   * error that says to update Gasho.
+   * error that says what to do: to update Gasho, or in Gasho.Web (kind "web") to open Gasho Canary.
    */
   revision: Int;
   /** A narrow screen (a phone). */

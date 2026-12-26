@@ -7,6 +7,7 @@
 use gasho_protocol::DaemonPluginStatusState;
 use gasho_wasm_host::asked::CLOSED;
 use gasho_wasm_host::cache::{ComponentCache, sha256_hex};
+use gasho_wasm_host::views::{NOT_ON_WEB, OLD_APP};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
@@ -122,6 +123,22 @@ async fn a_close_that_comes_right_after_a_render_leaves_no_view() {
     let again = f.render("v2");
     assert!(f.answer(&again).await["tree"].is_object());
     assert!(f.shows("v2").await);
+}
+
+// 4rtofl/Gasho.Daemon#522, 1 and 3: which app asks is read from both messages.
+#[tokio::test]
+async fn an_app_that_draws_only_the_first_parts_is_told_what_to_open() {
+    let Some(mut f) = Fixture::new().await else { return };
+    for (kind, said) in [("web", NOT_ON_WEB), ("gpui", OLD_APP)] {
+        let app = json!({"kind": kind, "revision": 1, "narrow": false, "settings": {}});
+        let view = json!({"slot": "session-panel", "id": "ok", "app": app});
+        let drawn = f.say(json!({"type": "plugin.view.render", "instance": "v1", "view": view}));
+        let added = f.say(json!({"type": "plugin.view.contributions", "place": "session-header", "app": app}));
+        for id in [drawn, added] {
+            let m = f.answer(&id).await;
+            assert_eq!((&m["error"], m.get("tree")), (&json!(said), None), "{kind}: {m}");
+        }
+    }
 }
 
 // (a) gasho-daemon connects again, and is asked for one of the two views.

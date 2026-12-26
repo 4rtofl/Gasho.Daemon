@@ -155,11 +155,15 @@ fn sessions_sent(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec
 /// A process standing in for Claude Code, reaped once it ends (so that it is gone, not a zombie). With `stays`, it
 /// does not end on SIGTERM.
 fn child(stays: bool) -> (i64, Arc<Mutex<Child>>) {
-    let script = if stays {
+    child_running(if stays {
         "trap '' TERM; echo ready; while :; do sleep 1; done"
     } else {
         "echo ready; exec sleep 600"
-    };
+    })
+}
+
+/// The same, running the shell's `script`, which says "ready" once it runs.
+fn child_running(script: &str) -> (i64, Arc<Mutex<Child>>) {
     let mut c = Command::new("sh")
         .args(["-c", script])
         .stdout(Stdio::piped())

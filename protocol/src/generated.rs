@@ -12572,7 +12572,7 @@ impl ::std::convert::From<PluginTree2> for PluginAnyTree {
 ///      "type": "boolean"
 ///    },
 ///    "revision": {
-///      "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho.",
+///      "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind \"web\") to open Gasho Canary.",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "settings": {
@@ -12603,7 +12603,7 @@ pub struct PluginAppInfo {
     pub kind: ::std::string::String,
     ///A narrow screen (a phone).
     pub narrow: bool,
-    ///The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho.
+    ///The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind "web") to open Gasho Canary.
     pub revision: crate::int::Int,
     ///The values of the plugin's settings with scope "app" (the screen's own, scope "browser" of plugin API 1).
     pub settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,

@@ -1282,7 +1282,12 @@ impl Host {
 
 /// A view of the page `id`, in an app that draws the parts up to `revision`.
 fn page(id: &str, revision: u32) -> Value {
-    json!({"slot": "page", "id": id, "app": {"kind": "web", "revision": revision, "narrow": false, "settings": {}}})
+    page_in("web", id, revision)
+}
+
+/// The same, in an app of `kind`.
+fn page_in(kind: &str, id: &str, revision: u32) -> Value {
+    json!({"slot": "page", "id": id, "app": {"kind": kind, "revision": revision, "narrow": false, "settings": {}}})
 }
 
 // 4rtofl/Gasho.Daemon#474, 1 to 3: a hub part of plugin API 2.2 draws with the parts of revision 2, as one of 2.1 with
@@ -1294,7 +1299,7 @@ async fn hub_parts_draw_with_the_parts_they_were_built_with() {
         let (mut h, _) = running_probe(&bytes).await;
         let t = h.draw("v", &page("ok", 2)).await;
         assert_eq!((&t["revision"], t.get("error")), (&json!(revision), None), "{t}");
-        let old = h.draw("old", &page("ok", 1)).await;
+        let old = h.draw("old", &page_in("gpui", "ok", 1)).await;
         if revision == 1 {
             assert!(old["tree"].is_object(), "{old}");
             continue;
@@ -1305,7 +1310,7 @@ async fn hub_parts_draw_with_the_parts_they_were_built_with() {
             let id = h.request_id();
             h.send(json!({
                 "type": "plugin.view.contributions", "requestId": id, "plugin": "probe", "place": "sidebar-badges",
-                "app": page("", revision)["app"],
+                "app": page_in("gpui", "", revision)["app"],
             }))
             .await;
             let t = h.view_answer(&id).await;
@@ -1315,6 +1320,37 @@ async fn hub_parts_draw_with_the_parts_they_were_built_with() {
         assert!(bad["error"].is_string() && bad.get("tree").is_none(), "{bad}");
         let none = h.draw("none", &page("none", 2)).await;
         assert_eq!(none["tree"], json!({"nodes": [], "fill": false}), "{none}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#522, 2 and 4: Gasho.Web, which stays with revision 1, is told to open Gasho Canary for a hub part
+// of 2.2; one of 2.1 is drawn there as in an app that draws both revisions.
+#[tokio::test(flavor = "multi_thread")]
+async fn gasho_web_is_told_to_open_gasho_canary_for_the_second_parts_only() {
+    const NOT_ON_WEB: &str = "このプラグインの画面は、Gasho.Web では出せません。Gasho Canary で開いてください。";
+    for (bytes, drawn) in [(probe_2_1(), true), (probe(), false)] {
+        let Some(bytes) = bytes else { return };
+        let (mut h, _) = running_probe(&bytes).await;
+        let mut answers = Vec::new();
+        for (kind, revision) in [("web", 1), ("gpui", 2)] {
+            let view = page_in(kind, "ok", revision);
+            let id = h.request_id();
+            h.send(json!({
+                "type": "plugin.view.contributions", "requestId": id, "plugin": "probe", "place": "session-categories",
+                "app": view["app"],
+            }))
+            .await;
+            let added = h.view_answer(&id).await;
+            let view = h.draw("v", &view).await;
+            answers.push([added, view].map(|t| (t["revision"].clone(), t["tree"].clone(), t["error"].clone())));
+        }
+        if drawn {
+            assert!(answers[0].iter().all(|(_, tree, _)| tree.is_object()), "{answers:?}");
+            assert_eq!(answers[0], answers[1]);
+        } else {
+            let said = (Value::Null, Value::Null, json!(NOT_ON_WEB));
+            assert_eq!(answers[0], [said.clone(), said]);
+        }
     }
 }
 
