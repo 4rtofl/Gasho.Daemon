@@ -49,6 +49,8 @@ pub(crate) struct Drawn<'a> {
     /// The texts of the Sends that something would run.
     pub commands: Vec<(Span, Runs)>,
     pub outsides: Vec<Outside<'a>>,
+    /// The drawings and the scenes that are held to TALL.
+    pub talls: Vec<&'a Element>,
 }
 
 /// Draws `root`. `art`: the card has a drawing, a scene, a plot or a sound, so it has a theme.
@@ -77,6 +79,9 @@ pub(crate) fn draw<'a>(evaluator: &mut Evaluator<'a>, root: &'a Element, state: 
 
 /// Coordinates and sizes stay within this, so that no app overflows on them.
 const FAR: f64 = 1e7;
+/// The size of a drawing or a scene that says none, and the most it may be.
+pub(crate) const SIZE: (f64, f64) = (400.0, 200.0);
+const LARGEST: f64 = 10_000.0;
 /// The values one step compares.
 const COMPARED: usize = 16;
 
@@ -629,9 +634,10 @@ impl<'a> Builder<'_, 'a> {
             "Canvas" => {
                 let mut shapes = Vec::new();
                 let omitted = self.shapes(el, &mut shapes)?;
+                let (width, height) = self.drawing(el)?;
                 Part::Canvas(Canvas {
-                    width: self.place(el, "width", 400.0)?.clamp(1.0, 10_000.0),
-                    height: self.place(el, "height", 200.0)?.clamp(1.0, 10_000.0),
+                    width,
+                    height,
                     label: self.needed_text(el, "label")?,
                     shapes,
                     omitted,
@@ -640,9 +646,10 @@ impl<'a> Builder<'_, 'a> {
             "Scene" => {
                 let mut solids = Vec::new();
                 let omitted = self.solids(el, &mut solids)?;
+                let (width, height) = self.drawing(el)?;
                 Part::Scene(Scene {
-                    width: self.place(el, "width", 400.0)?.clamp(1.0, 10_000.0),
-                    height: self.place(el, "height", 200.0)?.clamp(1.0, 10_000.0),
+                    width,
+                    height,
                     size: self.place(el, "size", 100.0)?.max(1e-6),
                     yaw: self.turn(el, "yaw", 30.0)?,
                     pitch: self.turn(el, "pitch", 20.0)?,
@@ -847,6 +854,18 @@ impl<'a> Builder<'_, 'a> {
     }
 
     // ---- drawings ----
+
+    /// The width and the height of a drawing or a scene.
+    fn drawing(&mut self, el: &'a Element) -> Run<(f64, f64)> {
+        let width = self.place(el, "width", SIZE.0)?.clamp(1.0, LARGEST);
+        let height = self.place(el, "height", SIZE.1)?.clamp(1.0, LARGEST);
+        let most = width * limits::TALL;
+        // One that says no height only takes what there is.
+        if height > most && el.attribute("height").is_some() {
+            self.drawn.talls.push(el);
+        }
+        Ok((width, height.min(most)))
+    }
 
     fn count_shape(&mut self, span: Span) -> Run<()> {
         self.shapes += 1;

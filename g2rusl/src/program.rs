@@ -18,7 +18,7 @@ use crate::reach::{Unread, Used, reached};
 use crate::state::{Slot, State};
 use crate::syntax::*;
 use crate::tree::{Part, Tree};
-use crate::types::{self, Bounds, Facts};
+use crate::types::{self, Bounds, Facts, too_tall};
 use crate::value::Value;
 
 /// Why a tree is not made: the values make the text go over a limit (D09). The app keeps the last tree and says it.
@@ -436,6 +436,7 @@ impl Program {
         let mut seen = HashSet::new();
         let mut omitted = HashSet::new();
         let mut commands = HashSet::new();
+        let mut talls = HashSet::new();
         let mut steps = 0;
         let mut one = |state: &mut State, now: &Now, when: &str, problems: &mut Vec<Problem>| -> Option<Drawn<'_>> {
             if steps > limits::TRY_STEPS {
@@ -463,6 +464,16 @@ impl Program {
                         if commands.insert(*span) {
                             let (message, hint) = runs.problem();
                             problems.push(Problem::error("D21", *span, format!("{message}（{when}）"), hint));
+                        }
+                    }
+                    for el in &drawn.talls {
+                        if talls.insert(el.span) {
+                            let message = format!(
+                                "<{}> の height が width の {} 倍を超えるので、そこまでの高さで出します（{when}）。",
+                                el.name,
+                                limits::TALL
+                            );
+                            problems.push(Problem::warning("D02", el.span, message, too_tall()));
                         }
                     }
                     look(&drawn.tree, when, &mut seen, problems);

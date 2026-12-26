@@ -33,6 +33,9 @@ pub const UNIT: usize = 40;
 pub const SEQUENCE: usize = 1000;
 /// How far from 0 a range (`min` and `max` of a Slider or a Step) goes: up to here each whole number is one.
 pub const RANGE: f64 = 9_007_199_254_740_991.0;
+/// How many times its width a drawing or a scene may be high: a card is as wide as the conversation, and one a thousand
+/// times as high could not be scrolled past.
+pub const TALL: f64 = 5.0;
 /// How deep lists and records are nested in a value.
 pub const VALUE_DEPTH: u8 = 16;
 /// The bytes of a text the person's value may be.

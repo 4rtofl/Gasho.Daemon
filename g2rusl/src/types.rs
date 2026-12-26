@@ -18,7 +18,7 @@ use crate::value::Value;
 mod rules;
 mod uses;
 
-pub(crate) use rules::is_path;
+pub(crate) use rules::{is_path, too_tall};
 
 /// What the checks learned of a text without errors.
 #[derive(Debug, Default)]

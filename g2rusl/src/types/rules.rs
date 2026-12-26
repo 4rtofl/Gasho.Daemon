@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::*;
+use crate::draw::SIZE;
 use crate::send::{Opening, Runs};
 use crate::tree::{Color, pitch};
 
@@ -317,6 +318,22 @@ impl<'a> Checker<'a, '_> {
                             "初めの値を範囲に入れるか、min・max を広げます",
                         );
                     }
+                }
+            }
+            "Canvas" | "Scene" => {
+                let width = match el.attribute("width") {
+                    Some(_) => number("width"),
+                    None => Some(SIZE.0),
+                };
+                if let (Some(width), Some(height), Some(at)) = (width, number("height"), el.attribute("height"))
+                    && height > width.max(1.0) * limits::TALL
+                {
+                    let message = format!(
+                        "<{}> の height（{height}）が、width（{width}）の {} 倍を超えています。",
+                        part.name,
+                        limits::TALL
+                    );
+                    self.error("D02", at.span, message, too_tall());
                 }
             }
             "Choice" | "Select" | "Segment" => self.options(el, part, bound),
@@ -680,6 +697,14 @@ impl<'a> Checker<'a, '_> {
             self.warn("D19", span, message, hint);
         }
     }
+}
+
+/// How to mend a drawing that is higher than TALL.
+pub(crate) fn too_tall() -> String {
+    format!(
+        "height を width の {} 倍までにします。長い一覧は、絵でなく Rows か DataTable で書きます",
+        limits::TALL
+    )
 }
 
 type Found<'a> = Vec<(Span, Name, &'a str)>;
