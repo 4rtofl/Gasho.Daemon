@@ -120,6 +120,15 @@ pub fn catalog_of(stdout: &str) -> Option<Vec<CatalogModel>> {
     None
 }
 
+/// Whether an account offered `models` is taken to be in the Cyber Verification Program (4rtofl/Gasho.Epic#1442): it is
+/// offered a model of Claude Mythos, which every tier of the program includes and other accounts are not offered.
+pub fn has_mythos(models: &[CatalogModel]) -> bool {
+    let mythos = |id: &str| id.starts_with("claude-mythos");
+    models
+        .iter()
+        .any(|m| mythos(&m.value) || m.resolved_model.as_deref().is_some_and(mythos))
+}
+
 /// Asks Claude Code (`bin`, with the account's `env`) for the models it offers, in the empty folder `cwd`.
 pub async fn read(bin: &str, env: &[(String, String)], cwd: &Path) -> Result<Vec<CatalogModel>, String> {
     if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(cwd) {

@@ -125,7 +125,7 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///      "additionalProperties": false
 ///    },
 ///    "cvp": {
-///      "description": "Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.",
+///      "description": "Claude Code's accounts but API connections: whether gasho-daemon takes the account to be in the Cyber Verification Program, by whether the models Claude Code offers it (modelCatalog) have Claude Mythos (4rtofl/Gasho.Epic#1442). Its sessions show it (SessionInfo.cvp). Kept on the working server as last judged, which is told until the models are read, and while they cannot be. Absent for the other accounts. A gasho-daemon before 4rtofl/Gasho.Epic#1442 tells what the person set.",
 ///      "type": "boolean"
 ///    },
 ///    "default": {
@@ -165,7 +165,7 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 pub struct AgentAccount {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub api: ::std::option::Option<AgentAccountApi>,
-    ///Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.
+    ///Claude Code's accounts but API connections: whether gasho-daemon takes the account to be in the Cyber Verification Program, by whether the models Claude Code offers it (modelCatalog) have Claude Mythos (4rtofl/Gasho.Epic#1442). Its sessions show it (SessionInfo.cvp). Kept on the working server as last judged, which is told until the models are read, and while they cannot be. Absent for the other accounts. A gasho-daemon before 4rtofl/Gasho.Epic#1442 tells what the person set.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cvp: ::std::option::Option<bool>,
     ///The working server's default: the sessions started from now on use it. Sessions already running keep theirs.
@@ -2755,13 +2755,13 @@ impl ::std::convert::From<&ContextWindow> for ContextWindow {
         value.clone()
     }
 }
-///Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. "refusal" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only "account" for now, without a tier.
+///Where a session's Cyber Verification Program status comes from. account: that of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the account's for this session only and never changes it. "refusal" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only "account" for now, without a tier.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
+///  "description": "Where a session's Cyber Verification Program status comes from. account: that of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the account's for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
 ///  "type": "string",
 ///  "enum": [
 ///    "account",
@@ -3394,10 +3394,6 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "canSenju": {
 ///          "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
-///          "type": "boolean"
-///        },
-///        "canSetAccountCvp": {
-///          "description": "Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.",
 ///          "type": "boolean"
 ///        },
 ///        "canSwitchAccount": {
@@ -4404,13 +4400,6 @@ pub enum DaemonToHub {
         ///Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).
         #[serde(rename = "canSenju", default, skip_serializing_if = "::std::option::Option::is_none")]
         can_senju: ::std::option::Option<bool>,
-        ///Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.
-        #[serde(
-            rename = "canSetAccountCvp",
-            default,
-            skip_serializing_if = "::std::option::Option::is_none"
-        )]
-        can_set_account_cvp: ::std::option::Option<bool>,
         ///Answers session.switchAccount.
         #[serde(
             rename = "canSwitchAccount",
@@ -8629,35 +8618,6 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
-///        "account",
-///        "agent",
-///        "enabled",
-///        "requestId",
-///        "type"
-///      ],
-///      "properties": {
-///        "account": {
-///          "type": "string"
-///        },
-///        "agent": {
-///          "$ref": "#/definitions/AgentKind"
-///        },
-///        "enabled": {
-///          "type": "boolean"
-///        },
-///        "requestId": {
-///          "type": "string"
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "account.cvp.set"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
 ///        "key",
 ///        "model",
 ///        "name",
@@ -9805,14 +9765,6 @@ pub enum HubToDaemon {
     AccountDefaultSet {
         account: ::std::string::String,
         agent: AgentKind,
-        #[serde(rename = "requestId")]
-        request_id: ::std::string::String,
-    },
-    #[serde(rename = "account.cvp.set")]
-    AccountCvpSet {
-        account: ::std::string::String,
-        agent: AgentKind,
-        enabled: bool,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
@@ -23515,7 +23467,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///  ],
 ///  "properties": {
 ///    "enabled": {
-///      "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.",
+///      "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's, whatever the model.",
 ///      "type": "boolean"
 ///    },
 ///    "source": {
@@ -23533,7 +23485,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCvp {
-    ///Whether the program covers the session. The screens decide where it shows: "CVP" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.
+    ///Whether the program covers the session. The screens decide where it shows: "CVP" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's, whatever the model.
     pub enabled: bool,
     pub source: CvpSource,
     ///The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know. Sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends none for now.
@@ -23603,7 +23555,7 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///      "type": "number"
 ///    },
 ///    "cvp": {
-///      "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080.",
+///      "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account is in it (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added. Sent again when the account's changes. The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080.",
 ///      "$ref": "#/definitions/SessionCvp"
 ///    },
 ///    "cwd": {
@@ -23829,7 +23781,7 @@ pub struct SessionInfo {
     pub context: ::std::option::Option<ContextWindow>,
     #[serde(rename = "costUSD", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cost_usd: ::std::option::Option<f64>,
-    ///Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source "refusal", with its tier) comes with 4rtofl/Gasho.Epic#1080.
+    ///Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account is in it (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added. Sent again when the account's changes. The status read from a refusal of the API (source "refusal", with its tier) comes with 4rtofl/Gasho.Epic#1080.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cvp: ::std::option::Option<SessionCvp>,
     pub cwd: ::std::string::String,
