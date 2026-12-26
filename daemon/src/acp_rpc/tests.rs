@@ -788,7 +788,12 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                 *conn.active.lock().unwrap() = None;
                 return finish(String::new(), "cancelled");
             }
-            _ = conn.steer.notified() => {}
+            // Not one that came to an earlier turn: it was answered there, but may still be told here.
+            _ = async {
+                while conn.steered.lock().unwrap().is_none() {
+                    conn.steer.notified().await;
+                }
+            } => {}
         }
         "書きおわり。".to_string()
     } else {
