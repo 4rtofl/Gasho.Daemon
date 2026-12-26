@@ -152,6 +152,15 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 セッションごとに画面なしの Chromium を動かし、アプリのパネルにページの画面を送り、マウスとキーを届けます（4rtofl/Gasho.Epic#1554）。capabilities に `canBrowser: true` を言います。Chromium の探し方・データの置き場・開かないアドレスは [docs/browser.md](docs/browser.md) にあります。
 
+### 起動するときのモデル（#499）
+
+`session.launch` の `model` と `gasho-daemon session launch --model` で、始めるモデルを選べます（4rtofl/Gasho.Epic#1735）。
+
+- Claude Code は `claude --model` に渡し、Claude Code が確かめる。Codex・Antigravity・Qwen Code は、そのエージェントのモデルの ID を受け、起動するアカウントで選べるモデルの一覧と照らす。無いモデルと、一覧を読めないときは、起動せずに理由を返す（既定のモデルが一覧に無いときは、今までどおり、使わずに起動して `warning` に書く）
+- 一覧は、起動のたびにエージェントから読む：Codex は app-server の `model/list`（codex-acp では `session/options`）、Antigravity と Qwen Code は `session/new` の答えの `configOptions`。この 2 つは、会話を開くまで一覧を言わないので、無いモデルのときは、開いた会話を閉じてプロセスを終わらせ、セッションには残さない
+- capabilities に `canLaunchAgentModel: true` を、`daemon.status` の `launchOptions` に `agentModel` を言う。画面と CLI は、それを言う gasho-daemon にだけ、Claude Code のほかのモデルを送る
+- 画面からの `model` が Claude Code の別名（`opus` など）でエージェントがほかのものなら、今までどおり使わずに起動する（前からのプラグインが、どのエージェントにも同じ `model` を付けることがあるため）
+
 ### 返答の中の図の MCP のサーバー（#201）
 
 Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の MCP のサーバー `gasho-daemon mcp`（stdio）をつなぎ、決まりの文に段落（`visuals.rs` の `RULE_TEXT`）を足します。エージェントは、返答の文中に `gasho-ui` のコードブロック（中身は JSON）を置き、Gasho の画面がそれを図にします。

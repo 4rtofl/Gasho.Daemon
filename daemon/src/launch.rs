@@ -632,7 +632,13 @@ impl Daemon {
                     .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
                     .as_ref()
                     .and_then(word);
-                let model = launch_model(model);
+                let model = if matches!(agent, None | Some(AgentKind::Claude)) {
+                    launch_model(model)
+                } else {
+                    // One of the agent's own models. An alias of Claude Code's names none of them, and is left as it was
+                    // before a launch took them (canLaunchAgentModel): a plugin may send one with any agent.
+                    model.filter(|m| crate::model_catalog::alias(m).is_none()).map(|m| m.0)
+                };
                 (
                     request_id,
                     Box::pin(async move {
@@ -837,8 +843,8 @@ impl Daemon {
         self.l().launch_defaults.lock().unwrap().clone()
     }
 
-    /// A session of Codex, Antigravity or Qwen Code (`kind`), at `effort` if given, else on the `defaults` that it
-    /// offers. The rest is as launch_with_profile takes it.
+    /// A session of Codex, Antigravity or Qwen Code (`kind`), on `model` and at `effort` if given (nothing starts with a
+    /// `model` it does not offer), else on the `defaults` that it offers. The rest is as launch_with_profile takes it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_agent(
         self: &Arc<Self>,
@@ -846,6 +852,7 @@ impl Daemon {
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<AgentDefault>,
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
@@ -870,6 +877,7 @@ impl Daemon {
                     cwd,
                     name,
                     effort,
+                    model,
                     defaults,
                     launched_by,
                     chat,
@@ -886,6 +894,7 @@ impl Daemon {
             cwd,
             name,
             effort,
+            model,
             defaults,
             launched_by,
             chat,
@@ -897,7 +906,8 @@ impl Daemon {
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
+    /// its model. `model`: Claude Code's as its --model takes it (an alias such as sonnet, or a model's name), another
+    /// agent's by the id it lists it under: with one it does not list, nothing starts.
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     /// `tables`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`); one
@@ -934,13 +944,13 @@ impl Daemon {
                     ),
                 })
             } else {
-                // Claude Code's models are not theirs: a launch's `model` is left.
                 let defaults = self.agent_default(kind);
                 self.launch_agent(
                     kind,
                     cwd,
                     name,
                     effort,
+                    model,
                     defaults,
                     launched_by,
                     profile,
@@ -3505,7 +3515,13 @@ impl Daemon {
                         .as_ref()
                         .and_then(word)
                 });
-                let model = s("model").or_else(|| default_model.as_ref().and_then(word));
+                // So is its default model.
+                let model = s("model").or_else(|| {
+                    default_model
+                        .filter(|_| matches!(agent, None | Some(AgentKind::Claude)))
+                        .as_ref()
+                        .and_then(word)
+                });
                 answer(
                     self.launch_with_profile(
                         &cwd,

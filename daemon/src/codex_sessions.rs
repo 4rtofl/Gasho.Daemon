@@ -841,17 +841,18 @@ impl CodexSessions {
         Hold(self.clone())
     }
 
-    /// Starts a thread in `cwd`: at `effort` if given (refused when the thread's model does not offer it), and with the
-    /// defaults of agent.defaults that Codex offers there. The others are left out, and the warning says why.
-    /// `launched_by` is the session that started it, as its parent is remembered. A `chat` (chat.rs) has neither Gasho's
-    /// rule (it has no tool to start a session with) nor the person's sandbox and approvals. It runs with `account`, else
-    /// with the default.
+    /// Starts a thread in `cwd`: at `effort` and on `model` if given (refused when the thread's model does not offer the
+    /// one, or Codex the other), and with the defaults of agent.defaults that Codex offers there. The others are left
+    /// out, and the warning says why. `launched_by` is the session that started it, as its parent is remembered. A
+    /// `chat` (chat.rs) has neither Gasho's rule (it has no tool to start a session with) nor the person's sandbox and
+    /// approvals. It runs with `account`, else with the default.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<SessionParent>,
         chat: bool,
@@ -862,8 +863,9 @@ impl CodexSessions {
         let _hold = self.hold();
         let account = account.unwrap_or_else(|| (self.o.default_account)());
         let rpc = self.ensure(&account).await?;
-        let mut model = defaults.and_then(|d| d.model.as_deref());
-        // An effort level asked for goes before the default one.
+        // A model and an effort level asked for go before the default ones.
+        let asked = model;
+        let mut model = asked.or_else(|| defaults.and_then(|d| d.model.as_deref()));
         let mut default_effort = defaults.and_then(|d| d.effort.as_deref()).filter(|_| effort.is_none());
         let mut warning = None;
         // config/read is read once here; what else the thread starts with from the person's config takes this too.
@@ -879,13 +881,23 @@ impl CodexSessions {
             };
             match offer {
                 Ok((config, models)) => {
+                    if let Some(problem) =
+                        asked.and_then(|m| model_problem("Codex", m, models.iter().map(|x| x.id.as_str())))
+                    {
+                        return Err(problem);
+                    }
                     let configured = config.pointer("/config/model").and_then(Value::as_str);
                     (model, default_effort, warning) = usable(&models, configured, model, default_effort);
                     if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
                         return Err(problem);
                     }
                 }
-                Err(e) if effort.is_some() => return Err(e),
+                Err(e) if effort.is_some() || asked.is_some() => {
+                    return Err(match asked {
+                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{e}"),
+                        None => e,
+                    });
+                }
                 // The defaults go as they are, rather than a launch failing on them.
                 Err(e) => log!("could not check the defaults of Codex {e}"),
             }
@@ -3293,6 +3305,22 @@ fn efforts_on<'a>(models: &'a [CodexModel], model: Option<&'a str>) -> (&'a str,
         .or_else(|| chosen.map(|m| m.id.as_str()))
         .unwrap_or("既定のモデル");
     (shown, offered)
+}
+
+/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`.
+pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator<Item = &'a str>) -> Option<String> {
+    let offered: Vec<&str> = offered.collect();
+    if offered.contains(&model) {
+        return None;
+    }
+    Some(if offered.is_empty() {
+        format!("{agent} がモデルの一覧を返さなかったので、モデル「{model}」があるか分かりません。")
+    } else {
+        format!(
+            "モデル「{model}」は、この working server の {agent} にありません。あるのは {} です。",
+            offered.join("・")
+        )
+    })
 }
 
 /// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers.

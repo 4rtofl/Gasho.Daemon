@@ -1651,32 +1651,38 @@ impl AgySessions {
         Ok(())
     }
 
-    /// The configOptions a session starts with (Flavor::options): the model of `defaults` and the thinking level nearest
-    /// to `effort` (else to the default one), as session/options lists them for the folder, which are learnt as the
-    /// models. What it does not list is left out (start says why).
+    /// The configOptions a session starts with (Flavor::options): `model`, else that of `defaults`, and the thinking
+    /// level nearest to `effort` (else to the default one), as session/options lists them for the folder, which are
+    /// learnt as the models. A `model` it does not list is refused; what else it does not list is left out (start says
+    /// why).
     async fn initial_options(
         &self,
         rpc: &Arc<AcpRpc>,
         cwd: &str,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
-    ) -> Vec<Value> {
+    ) -> Result<Vec<Value>, String> {
         let listed = match rpc
             .request("session/options", json!({ "cwd": cwd }), Some(REQUEST_TIMEOUT))
             .await
         {
             Ok(a) => a.get("configOptions").cloned().unwrap_or(Value::Null),
             Err(e) => {
+                // A model asked for is then looked for once the conversation opens (start).
                 log!("could not read the options of {} {e}", self.o.flavor.name);
-                return Vec::new();
+                return Ok(Vec::new());
             }
         };
         let learnt = learn(&mut self.lock().models, &listed, true);
         if learnt {
             self.models_learnt();
         }
+        if let Some(problem) = model.and_then(|m| self.model_problem(m, &listed)) {
+            return Err(problem);
+        }
         let Some(list) = listed.as_array() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let id_of = |category: &str| {
             list.iter()
@@ -1686,9 +1692,10 @@ impl AgySessions {
         };
         let mut entries = Vec::new();
         let model = select_of(list, "model").and_then(|(_, choices)| {
-            defaults
-                .and_then(|d| d.model.clone())
+            model
+                .or_else(|| defaults.and_then(|d| d.model.as_deref()))
                 .filter(|m| choices.iter().any(|(v, _)| v == m))
+                .map(String::from)
         });
         if let (Some(m), Some(config)) = (&model, id_of("model")) {
             entries.push(json!({ "configId": config, "value": m }));
@@ -1708,7 +1715,17 @@ impl AgySessions {
                 entries.push(json!({ "configId": config, "value": v }));
             }
         }
-        entries
+        Ok(entries)
+    }
+
+    /// Why a session cannot start on `model`, given the configOptions (`config`) the agent offers.
+    fn model_problem(&self, model: &str, config: &Value) -> Option<String> {
+        let offered = config
+            .as_array()
+            .and_then(|list| select_of(list, "model"))
+            .map(|(_, choices)| choices)
+            .unwrap_or_default();
+        crate::codex_sessions::model_problem(self.o.flavor.name, model, offered.iter().map(|(v, _)| v.as_str()))
     }
 
     /// Where agy's models are kept, beside the sessions.
@@ -2170,16 +2187,17 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent, false, false, false, None)
+        self.start(cwd, name, effort, None, None, parent, false, false, false, None)
             .await
             .map(|(id, _)| id)
     }
 
     /// Starts a session in `cwd`: a process of agy, and a new conversation of it, with the rule of the sessions Gasho
-    /// starts. It runs on the model of `defaults` (agent.defaults) when agy offers it, at the thinking level nearest to
-    /// `effort` (one of Claude Code's), else to the default one. Returns the session's id, and a warning when a default
-    /// was left out or the model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web
-    /// only and is started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
+    /// starts. It runs on `model` if given (when agy does not offer it, or does not switch to it, no session starts), else
+    /// on the model of `defaults` (agent.defaults) when agy offers it, at the thinking level nearest to `effort` (one of
+    /// Claude Code's), else to the default one. Returns the session's id, and a warning when a default was left out or the
+    /// default model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web only and is
+    /// started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
     /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
     #[allow(clippy::too_many_arguments)]
     pub async fn start(
@@ -2187,6 +2205,7 @@ impl AgySessions {
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
         chat: bool,
@@ -2263,7 +2282,7 @@ impl AgySessions {
                 params["systemPrompt"] = system_prompt(&instructions);
             }
             if self.o.flavor.options && offers(&caps, "options") {
-                let entries = self.initial_options(&rpc, cwd, effort, defaults).await;
+                let entries = self.initial_options(&rpc, cwd, effort, model, defaults).await?;
                 if !entries.is_empty() {
                     params["configOptions"] = json!(entries);
                 }
@@ -2282,6 +2301,25 @@ impl AgySessions {
             Some(id) => Ok((id.to_string(), o)),
             None => Err(format!("{} がセッションの ID を返しませんでした。", self.o.flavor.name)),
         });
+        // An agent without session/options says which models it offers only as a conversation opens: one opened in vain
+        // is closed again.
+        let opened = match opened {
+            Ok((id, o)) => {
+                let config = o.get("configOptions").unwrap_or(&Value::Null);
+                match model.and_then(|m| self.model_problem(m, config)) {
+                    Some(problem) => {
+                        let learnt = learn(&mut self.lock().models, config, true);
+                        if learnt {
+                            self.models_learnt();
+                        }
+                        self.let_go(&id, rpc.clone(), true).await;
+                        Err(problem)
+                    }
+                    None => Ok((id, o)),
+                }
+            }
+            Err(e) => Err(e),
+        };
         let (id, opened) = match opened {
             Ok(o) => o,
             Err(e) => {
@@ -2348,15 +2386,18 @@ impl AgySessions {
         }
         // The defaults agy does not offer are left out, and the warning says why.
         let mut why = Vec::new();
-        let model = defaults.and_then(|d| d.model.as_deref()).filter(|m| {
-            let listed = offered.iter().any(|o| o == m);
-            if !listed {
-                why.push(format!(
-                    "既定のモデル「{m}」は、この working server の {} にないため、使わずに起動しました。",
-                    self.o.flavor.name
-                ));
-            }
-            listed
+        let asked = model;
+        let model = asked.or_else(|| {
+            defaults.and_then(|d| d.model.as_deref()).filter(|m| {
+                let listed = offered.iter().any(|o| o == m);
+                if !listed {
+                    why.push(format!(
+                        "既定のモデル「{m}」は、この working server の {} にないため、使わずに起動しました。",
+                        self.o.flavor.name
+                    ));
+                }
+                listed
+            })
         });
         // An effort level asked for goes before the default one.
         let level = effort.or_else(|| {
@@ -2374,6 +2415,10 @@ impl AgySessions {
         let (model_set, level_set) = self.switch(&id, serial, model, level, effort.is_some()).await;
         if let Err(e) = model_set {
             log!("could not set the model of {}'s session {id} {e}", self.o.flavor.name);
+            if let Some(m) = asked {
+                self.remove(&id).await;
+                return Err(format!("モデル「{m}」に切り替えられませんでした：{e}"));
+            }
             why.push(format!(
                 "モデルを設定できず、{} の既定のモデルで起動しました：{e}",
                 self.o.flavor.name

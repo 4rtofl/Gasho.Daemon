@@ -2862,6 +2862,10 @@
             "canLaunch": {
               "type": "boolean"
             },
+            "canLaunchAgentModel": {
+              "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
+              "type": "boolean"
+            },
             "canLaunchTables": {
               "description": "Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
               "type": "boolean"

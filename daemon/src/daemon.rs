@@ -1764,6 +1764,7 @@ impl Daemon {
             can_switch_account: Some(true),
             can_browser: Some(true),
             can_launch_tables: Some(true),
+            can_launch_agent_model: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,

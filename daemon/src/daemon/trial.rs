@@ -436,6 +436,16 @@ pub(super) mod tests {
         assert!(last_of(&mut sent, "capabilities").get("modelCatalog").is_none());
     }
 
+    // 4rtofl/Gasho.Daemon#499: an app sends a model of Codex's, Antigravity's or Qwen Code's only to a gasho-daemon that
+    // says it takes one.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_that_a_launch_takes_a_model_of_every_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchAgentModel"], true);
+    }
+
     // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
     // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
     // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.
@@ -614,7 +624,8 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
                 "qwen",
                 "model",
                 "noScreen",
-                "tables"
+                "tables",
+                "agentModel"
             ])
         );
         let started = d
