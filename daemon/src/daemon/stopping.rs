@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use super::Daemon;
 use super::busy::{failed, warned};
+use crate::antigravity::NOT_WORKING;
 use crate::dialogs::{
     TaskRow, TasksDialog, agent_row_focused, task_row_active, task_row_kind, task_row_shows, tasks_dialog,
     tasks_item_focused, waiting_for_background, waits_for_reset,
@@ -31,6 +32,12 @@ const INTERRUPT_REPEAT: Duration = Duration::from_secs(3);
 /// How many tasks one stop goes through at most, and how many keys move the cursor to one.
 const MAX_TASK_STOPS: usize = 20;
 const MAX_TASK_MOVES: usize = 30;
+/// How long a session whose work is handed on has to stop, and how often it is looked at.
+const HANDED_ON_WAIT: Duration = Duration::from_secs(5);
+const HANDED_ON_STEP: Duration = Duration::from_millis(200);
+const ONLY_BACKGROUND: &str =
+    "Claude の作業は終わっています。バックグラウンドで動いているものは、その一覧の「止める」で止めてください。";
+const UNSURE_STOPPED: &str = "前のセッションが止まっているかを、確かめられませんでした。同じフォルダーで作業を続けていないか、前のセッションを見てください。";
 const STOP_BUSY_TYPING: &str =
     "いま端末に入力しているため、止められませんでした。少し待ってから、もう一度押してください。";
 
@@ -56,7 +63,7 @@ impl Daemon {
             return failed("このセッションは Gasho から止められません。公式アプリで止めてください。");
         };
         if hibernated {
-            return failed("作業中ではありません。");
+            return failed(NOT_WORKING);
         }
         let recently = self
             .busy
@@ -82,11 +89,7 @@ impl Daemon {
                 .tracked
                 .get(session_id)
                 .is_some_and(|i| i.background.as_ref().is_some_and(|b| !b.is_empty()));
-            return failed(if running {
-                "Claude の作業は終わっています。バックグラウンドで動いているものは、その一覧の「止める」で止めてください。"
-            } else {
-                "作業中ではありません。"
-            });
+            return failed(if running { ONLY_BACKGROUND } else { NOT_WORKING });
         }
         let at = Instant::now();
         self.busy.last_stop.lock().unwrap().insert(session_id.into(), at);
@@ -133,9 +136,10 @@ impl Daemon {
         result(true)
     }
 
-    /// Stops the session `id`, whose work another one goes on with: its turn, or Claude Code's wait to go on by itself
-    /// once its usage limit is reset. One that does nothing is left as it is.
-    pub(crate) async fn stop_handed_on(self: &Arc<Self>, id: &str) {
+    /// Stops the session `id`, whose work another one is to go on with in the same folder: its turn, or Claude Code's
+    /// wait to go on by itself once its usage limit is reset. One that does nothing is left as it is. What may have it go
+    /// on later all the same, for the person; or why it may still work.
+    pub(crate) async fn stop_handed_on(self: &Arc<Self>, id: &str) -> Result<Option<String>, String> {
         let r = if self.codex.has(id) {
             self.codex.interrupt(id).await
         } else if let Some(acp) = self.acp_of(id) {
@@ -143,15 +147,85 @@ impl Daemon {
         } else {
             self.interrupt(id).await
         };
-        let Some(terminal) = self.managed().get(id).map(|m| m.terminal.clone()).filter(|_| !r.ok) else {
-            return;
-        };
-        let screen = self.l().terminals.screen(&terminal).await;
-        if screen.is_ok_and(|s| waits_for_reset(&s.plain))
-            && let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await
-        {
-            log!("{id} may go on once its usage limit is reset: could not press Esc {e}");
+        let background = r.error.as_deref() == Some(ONLY_BACKGROUND);
+        let idle = [NOT_WORKING, ONLY_BACKGROUND];
+        if let Some(why) = r.error.filter(|e| !idle.contains(&e.as_str())).or(r.warning) {
+            return Err(why);
         }
+        // An interrupt is only asked for: the turn ends later, and an input that waits starts another.
+        let until = Instant::now() + HANDED_ON_WAIT;
+        let status = loop {
+            let info = self.info_of(id);
+            let claude = self
+                .managed()
+                .get(id)
+                .filter(|m| m.hibernated.is_none())
+                .map(|m| m.pid.0);
+            let status = match claude {
+                Some(pid) => self.current_status(pid).await,
+                None => info.as_ref().map(|i| i.status),
+            };
+            let waits = info.is_some_and(|i| i.pending_inputs.is_some_and(|n| n.0 > 0));
+            if status != Some(SessionStatus::Busy) && !waits {
+                break status;
+            }
+            if Instant::now() >= until {
+                return Err("止めようとしましたが、まだ作業中か、待っている入力があります。".into());
+            }
+            tokio::time::sleep(HANDED_ON_STEP).await;
+        };
+        let asleep = self.managed().get(id).is_none_or(|m| m.hibernated.is_some());
+        if !asleep && !self.stop_waiting_for_reset(id).await? {
+            return Ok(Some(UNSURE_STOPPED.into()));
+        }
+        let awaits = self.awaiting_of(id).map(|a| a.for_);
+        Ok(match (status, awaits) {
+            (_, Some(what)) => Some(format!(
+                "前のセッションは「{what}」を待っていて、終わると自分で作業を続けます。続けさせないときは、前のセッションを削除してください。"
+            )),
+            (Some(SessionStatus::Waiting), _) => Some(
+                "前のセッションは、確認を待ったまま残っています。答えると作業を続けるので、答えないでください。".into(),
+            ),
+            _ if background => Some(
+                "前のセッションがバックグラウンドで動かしているものは、止めていません。終わると、前のセッションが作業を続けることがあります。".into(),
+            ),
+            (Some(SessionStatus::Idle), _) => None,
+            _ if asleep => None,
+            _ => Some(UNSURE_STOPPED.into()),
+        })
+    }
+
+    /// Has the Claude Code of the session `id` no longer wait for its usage limit to be reset, if it does. False: its
+    /// screen could not be read.
+    async fn stop_waiting_for_reset(&self, id: &str) -> Result<bool, String> {
+        const LEFT: &str = "利用枠がリセットされると、自分で作業を続けます。";
+        let Some(terminal) = self.managed().get(id).map(|m| m.terminal.clone()) else {
+            return Ok(true);
+        };
+        let waits = async || {
+            let screen = self.l().terminals.screen(&terminal).await;
+            screen.map(|s| waits_for_reset(&s.plain))
+        };
+        match waits().await {
+            Ok(true) => {}
+            Ok(false) => return Ok(true),
+            Err(e) => {
+                log!("{id}: could not read whether it goes on once its usage limit is reset {e}");
+                return Ok(false);
+            }
+        }
+        if let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await {
+            log!("{id} goes on once its usage limit is reset: could not press Esc {e}");
+            return Err(LEFT.into());
+        }
+        let until = Instant::now() + HANDED_ON_WAIT;
+        while Instant::now() < until {
+            if waits().await == Ok(false) {
+                return Ok(true);
+            }
+            tokio::time::sleep(HANDED_ON_STEP).await;
+        }
+        Err(LEFT.into())
     }
 
     /// The stop recorded `at` failed: it may be asked for again at once. (Unless another was recorded meanwhile.)

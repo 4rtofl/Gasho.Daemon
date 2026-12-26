@@ -62,6 +62,8 @@ struct Kept {
     answered: HashMap<String, Vec<Asked>>,
     /// What the work was for, of the sessions that went on with another's: their first message is Gasho's.
     goals: HashMap<String, String>,
+    /// The session that went on with the work of each.
+    next: HashMap<String, String>,
 }
 
 impl Kept {
@@ -119,6 +121,11 @@ impl Handoffs {
             }
         }
         changed
+    }
+
+    /// The session that went on with the work of `id`, if one did.
+    pub(super) fn next(&self, id: &str) -> Option<String> {
+        self.kept.lock().unwrap().next.get(id).cloned()
     }
 
     fn asked(&self, id: &str, now: i64) -> Option<SessionHandoff> {
@@ -187,7 +194,7 @@ impl Daemon {
         let ids: HashSet<String> = {
             let k = self.handoffs.kept.lock().unwrap();
             let ids = k.asked.keys().chain(k.answered.keys()).chain(k.goals.keys());
-            ids.cloned().collect()
+            ids.chain(k.next.keys()).cloned().collect()
         };
         let gone: Vec<String> = ids.into_iter().filter(|id| !self.is_known(id)).collect();
         if !gone.is_empty() {
@@ -195,12 +202,13 @@ impl Daemon {
                 k.asked.retain(|id, _| !gone.contains(id));
                 k.answered.retain(|id, _| !gone.contains(id));
                 k.goals.retain(|id, _| !gone.contains(id));
+                k.next.retain(|id, _| !gone.contains(id));
                 true
             });
         }
     }
 
-    fn info_of(&self, id: &str) -> Option<SessionInfo> {
+    pub(in crate::daemon) fn info_of(&self, id: &str) -> Option<SessionInfo> {
         self.plugin_sessions().into_iter().find(|s| s.session_id == id)
     }
 
@@ -244,9 +252,17 @@ impl Daemon {
         Some((limit, next.iter().map(model_of).collect()))
     }
 
-    /// The model that the person starts the sessions with the orchestration tools with, among those `offered`.
+    /// The model that the person starts the sessions with the orchestration tools with, among those `offered`. None when
+    /// they chose an account that is not on this machine: the settings are the same for every working server, and the
+    /// usual account is not the one they chose.
     fn started_with<'a>(&self, guide: &Guide, offered: &'a [Offer]) -> Option<&'a Offer> {
         let c = guide.commander.as_ref()?;
+        if let (Some(account), Some(agent)) = (&c.account, Agent::of(c.agent))
+            && !self.accounts.has(agent, account)
+            && !(agent == Agent::Claude && self.accounts.is_api(account))
+        {
+            return None;
+        }
         let api = c.account.as_ref().filter(|a| self.accounts.is_api(a));
         let of_it = || {
             offered
@@ -326,7 +342,7 @@ impl Daemon {
     }
 
     /// Hands the work of the session `id` on to a new one on `to`. Nothing of `id` changes before the new one has
-    /// started and has its first message.
+    /// started, which has its first message only once `id` has stopped: both would work in the same folder.
     async fn hand_on(
         self: &Arc<Self>,
         id: &str,
@@ -400,6 +416,15 @@ impl Daemon {
         let Some(new) = started.session_id.filter(|_| started.ok) else {
             return Err(started.error.unwrap_or_else(|| "起動できませんでした。".into()));
         };
+        let left = match self.stop_handed_on(id).await {
+            Ok(left) => left,
+            Err(why) => {
+                self.remove(&new).await;
+                return Err(format!(
+                    "前のセッションを止められなかったので、引き継いでいません。{why}"
+                ));
+            }
+        };
         let sent = self
             .input_from(
                 &format!("handoff-{}", random_hex(8)),
@@ -413,7 +438,7 @@ impl Daemon {
         if !sent.ok {
             self.remove(&new).await;
             return Err(format!(
-                "引き継ぎの文を送れませんでした：{}",
+                "引き継ぎの文を送れなかったので、引き継いでいません。前のセッションの作業は止めてあります：{}",
                 sent.error.unwrap_or_default()
             ));
         }
@@ -423,14 +448,15 @@ impl Daemon {
             if let Some(g) = goal {
                 k.goals.insert(new.clone(), g);
             }
+            k.next.insert(id.into(), new.clone());
             true
         });
-        self.stop_handed_on(id).await;
         log!("{new} goes on with the work of {id} ({})", called(to));
         self.emit_sessions();
+        let warnings: Vec<String> = started.warning.into_iter().chain(left).collect();
         Ok(CommandResult {
             session_id: Some(new),
-            warning: started.warning,
+            warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
             ..result(true)
         })
     }

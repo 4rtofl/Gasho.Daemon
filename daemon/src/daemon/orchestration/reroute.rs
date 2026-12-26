@@ -186,9 +186,12 @@ impl Daemon {
         self.managed().has(id) || self.codex.has(id) || self.acp_has(id)
     }
 
-    /// The session that went on with the subtask of `id`, if one did.
+    /// The session that went on with the subtask of `id`, or with its work, if one did.
     pub(crate) fn handed_to(&self, id: &str) -> Option<String> {
-        Some(self.reroutes.now(id)).filter(|now| now != id)
+        let rerouted = Some(self.reroutes.now(id)).filter(|now| now != id);
+        rerouted
+            .or_else(|| self.handoffs.next(id))
+            .filter(|now| self.is_known(now))
     }
 
     /// Keeps what the session `id` was given, and no longer what sessions that are gone were.
