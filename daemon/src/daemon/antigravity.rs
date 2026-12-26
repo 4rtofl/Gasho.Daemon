@@ -17,7 +17,7 @@ use gasho_protocol::{
 };
 
 use super::{Daemon, every, spawn};
-use crate::acp_relay::{AgentCommand, Relays, process_launch};
+use crate::acp_relay::{AgentCommand, Launch, Relays, process_launch};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{
     AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN, QWEN_NO_KEY,
@@ -100,6 +100,25 @@ pub(crate) static TEST_CODEX_ACP_ACCOUNTS: std::sync::Mutex<Vec<TestAccountStart
 /// codex-acp's bin, and the environment a process of an account was started with.
 #[cfg(test)]
 pub(crate) type TestAccountStart = (String, Vec<(String, String)>);
+
+/// The relay of a stand-in for agy runs in the test's process. Another agent has no relay in a test, and runs as
+/// gasho-daemon's child: a process of its own would be the test's program.
+#[cfg(test)]
+fn test_launch(_: Launch) -> Launch {
+    use crate::acp_relay::{RelayConfig, Speaks, tests::fake_launch};
+    Arc::new(|cfg: RelayConfig| {
+        let agy = TEST_AGY
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(b, _)| *b == cfg.bin)
+            .map(|(_, f)| f.clone());
+        Box::pin(async move {
+            let agy = agy.ok_or("no relay in a test")?;
+            fake_launch(agy, Arc::new(std::sync::Mutex::new(Speaks::this())))(cfg).await
+        })
+    })
+}
 
 /// codex-acp as Codex's accounts are read and logged in with (accounts/codex_acp.rs): started with an account's
 /// environment while the setting codex-acp is on and codex-acp is found, in no folder of a session's.
@@ -226,6 +245,17 @@ pub(super) fn acp_parts(
             ))
         },
     );
+    // A relay is started from this release's gasho-daemon, in a systemd scope of its own as the terminals are.
+    let launch: Launch = process_launch(
+        crate::install::this_release_program(),
+        own_clean_env(),
+        Arc::new(move |name: String, command: Vec<String>| {
+            let terminals = terminals.clone();
+            Box::pin(async move { terminals.in_own_scope(&name, command).await })
+        }),
+    );
+    #[cfg(test)]
+    let launch = test_launch(launch);
     AgySessions::new(AgyOptions {
         flavor,
         file: cfg.state_dir.join(match flavor.kind {
@@ -307,8 +337,7 @@ pub(super) fn acp_parts(
                 },
             )
         },
-        // With the setting acp-relay, in a relay of its own (acp_relay.rs): started from this release's gasho-daemon,
-        // in a systemd scope of its own as the terminals are.
+        // With the setting acp-relay (on unless it is turned off), in a relay of its own (acp_relay.rs).
         relay: Some(AgyRelay {
             relays: Arc::new(Relays::new(
                 cfg.state_dir.join("acp-relays").join(match flavor.kind {
@@ -316,14 +345,7 @@ pub(super) fn acp_parts(
                     AgentKind::Codex => "codex",
                     _ => "antigravity",
                 }),
-                process_launch(
-                    crate::install::this_release_program(),
-                    own_clean_env(),
-                    Arc::new(move |name: String, command: Vec<String>| {
-                        let terminals = terminals.clone();
-                        Box::pin(async move { terminals.in_own_scope(&name, command).await })
-                    }),
-                ),
+                launch,
             )),
             on: {
                 let state_dir = cfg.state_dir.clone();
@@ -378,7 +400,7 @@ pub(super) fn acp_parts(
         },
         append: {
             let hub = hub.clone();
-            Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
+            Arc::new(move |session_id, entries| hub.send_gained(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
         turn: {
             let daemon = daemon.clone();
