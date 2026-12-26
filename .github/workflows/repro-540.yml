@@ -58,3 +58,30 @@ jobs:
           test "$(wc -l < bins)" -eq 1
           echo "BIN=$(cat bins)" >> "$GITHUB_ENV"
       - run: .github/repro-540/repeat.sh "${{ matrix.code }}-${{ matrix.order }}" "$BIN" ${{ matrix.times }} ${{ matrix.at_once }}
+
+  # The added test, against the stand-in as it was before each correction (it fails), and as it is now (it passes).
+  added:
+    name: added test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, at: 8a540a8, ends: fails }
+          - { name: before the permit's, at: 4cdb4a6b8050, ends: fails }
+          - { name: after, at: HEAD, ends: passes }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: repro-540
+          save-if: false
+      - run: git checkout "${{ matrix.at }}" -- daemon/src/acp_rpc/tests.rs
+      - name: test
+        run: |
+          set -uo pipefail
+          cargo test -p gasho-daemon --bin gasho-daemon --locked -- --exact acp_rpc::tests::a_prompt_sent_right_after_another_is_answered_too 2>&1 | tee out
+          grep -q 'test result: ${{ matrix.ends == 'passes' && 'ok. 1 passed' || 'FAILED. 0 passed; 1 failed' }}' out
