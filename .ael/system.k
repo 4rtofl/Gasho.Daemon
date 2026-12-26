@@ -52,7 +52,7 @@ ael.Constraint("legacy_terminal_protocol") {
     title = "TS 版と同じ端末の protocol"
     category = "compatibility"
     statement = "gasho-terminal-host は、Gasho.Legacy の terminal-host.ts と同じ socket の protocol（HOST_PROTOCOL 1）と設定のファイルを使う。"
-    description = "Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho.Legacy の側をビルドして使う。Gasho.Legacy の側を直したときは、terminal-host/ にも同じ直しを入れる（docs/development.md）。"
+    description = "Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho.Legacy の側をビルドして使う。Gasho.Legacy の側を直したときは、terminal-host/ にも同じ直しを入れる（README.md）。"
     scope = [ref.component("terminal_host"), ref.interface("terminal_host_socket")]
 }
 
