@@ -1709,6 +1709,12 @@ export interface FileContent {
   /** The text as it is in the file, with its line endings and byte order mark. */
   text?: string;
   image?: { mime: string; data: string };
+  /**
+   * An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too. The other fields say of it what they
+   * say of any file (over 1 MB, `tooLarge` is true), for a screen that does not know this one. Absent from a
+   * gasho-daemon before 4rtofl/Gasho.Daemon#377.
+   */
+  otherImage?: { mime: string; data: string };
   binary?: boolean;
   tooLarge?: boolean;
   /** gasho-daemon may write it (the file's permissions). */

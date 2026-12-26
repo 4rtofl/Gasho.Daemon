@@ -30,9 +30,10 @@ pub const MAX_MEDIA_PART: i64 = 1024 * 1024;
 const OTHER_MIME: &str = "application/octet-stream";
 
 /// Images and videos, by the extension of their names, and the type a browser is told. SVG is shown as an image too
-/// (it runs no script there). Any other file is told as bytes only (OTHER_MIME), for a browser to download.
+/// (it runs no script there). An ICO, a TIFF and a HEIC say their type, but are listed as files to save: not every screen
+/// draws them. Any other file is told as bytes only (OTHER_MIME), for a browser to download.
 fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
-    use SentFileKind::{Image, Video};
+    use SentFileKind::{File, Image, Video};
     Some(match extname(file).to_lowercase().as_str() {
         ".png" => (Image, "image/png"),
         ".jpg" | ".jpeg" => (Image, "image/jpeg"),
@@ -41,6 +42,10 @@ fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
         ".avif" => (Image, "image/avif"),
         ".bmp" => (Image, "image/bmp"),
         ".svg" => (Image, "image/svg+xml"),
+        ".ico" => (File, "image/x-icon"),
+        ".tif" | ".tiff" => (File, "image/tiff"),
+        ".heic" => (File, "image/heic"),
+        ".heif" => (File, "image/heif"),
         ".mp4" | ".m4v" => (Video, "video/mp4"),
         ".mov" => (Video, "video/quicktime"),
         ".webm" => (Video, "video/webm"),
@@ -301,6 +306,24 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.not_found);
+        // These say what they are too, but are listed as files to save: not every screen draws them.
+        for (name, mime) in [
+            ("a.ico", "image/x-icon"),
+            ("a.tif", "image/tiff"),
+            ("a.tiff", "image/tiff"),
+            ("a.heic", "image/heic"),
+            ("a.heif", "image/heif"),
+            ("B.ICO", "image/x-icon"),
+            ("B.TIFF", "image/tiff"),
+            ("B.HEIC", "image/heic"),
+        ] {
+            let image = dir.path().join(name);
+            std::fs::write(&image, b"xyz").unwrap();
+            let image = image.to_str().unwrap();
+            let p = read_media_part(image, Int(1), Int(5)).await.unwrap();
+            assert_eq!((p.data.as_str(), p.mime.as_str()), ("eXo=", mime), "{name}");
+            assert_eq!(sent_file_kind(image), SentFileKind::File, "{name}");
+        }
         // Any other file is read too, as bytes only.
         for name in ["a.txt", "b.zip", "c.pdf", "d.csv", "noext"] {
             let other = dir.path().join(name);
