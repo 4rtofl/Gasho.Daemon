@@ -370,7 +370,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 | エージェント | モックが答える口 |
 |---|---|
 | Claude Code | セッションの端末に、本物と同じ形の画面（バナー、入力の箱、その下の許可のモード、許可のダイアログ）を描く。`sessions/<pid>.json` と会話の記録（`projects/<フォルダー>/<id>.jsonl`）を書く。設定のフック（`hooks relay`）と `--settings` のステータス行を、本物と同じに走らせる。`--version`・`auth status`・`auth login`・`auth logout`・`agents --json`・`-p` にも答える |
-| Codex | `--version`・`login status`・`logout`、stdio の `app-server`（アカウントの読み取りとログイン）、`app-server daemon start`・`stop`。daemon start は、Unix socket の上の WebSocket で JSON-RPC を話す app-server を、切り離して起動する |
+| Codex | `--version`・`login status`・`logout`、stdio の `app-server`（アカウントの読み取りとログイン）、`app-server daemon start`・`stop`。daemon start は、Unix socket の上の WebSocket で JSON-RPC を話す app-server を、切り離して起動する。本物と同じく、gasho-daemon が終わっても動き続ける |
 | Antigravity | `--version`・`models`・`login --no-browser`・`login --status`・`logout`、`acp`（ACP を標準入出力で話す）。`session/load` で、過去の会話を流し直す |
 
 ### 書く場所
