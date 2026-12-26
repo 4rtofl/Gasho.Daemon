@@ -68,6 +68,7 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
             data_dir: dir.join("data/check"),
             settings: Default::default(),
             shared: Default::default(),
+            permissions: Vec::new(),
         });
         let started = Instant::now();
         loop {
@@ -105,13 +106,13 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
             id: "ok".into(),
             app: AppInfo {
                 kind: "check".into(),
-                revision: gasho_wasm_host::tree::REVISION,
-                narrow: false,
+                revision: gasho_wasm_host::tree_2::REVISION,
                 settings: "{}".into(),
+                ..Default::default()
             },
             ..Default::default()
         };
-        let tree = parts.render("check", "check".into(), view).await?;
+        let tree = parts.draw(parts.asked("check", "check"), view).await?.tree;
         parts.stop_all().await;
         Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
     });

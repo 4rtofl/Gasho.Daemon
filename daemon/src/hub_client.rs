@@ -47,6 +47,8 @@ pub enum HubEvent {
 #[derive(Clone)]
 pub struct Hub {
     ready: Arc<AtomicBool>,
+    /// When the Gasho server last welcomed gasho-daemon.
+    since: Arc<Mutex<Option<Instant>>>,
     out: mpsc::UnboundedSender<String>,
     queue: Arc<Mutex<VecDeque<DaemonToHub>>>,
     /// The bytes sent and not yet written to the connection: the terminals' output waits while it is much
@@ -65,6 +67,19 @@ impl Hub {
 
     pub fn connected(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
+    }
+
+    /// How long it has been connected; None when it is not.
+    pub fn connected_for(&self) -> Option<Duration> {
+        // In this order: `since` is set before `ready`. It is None only in the tests, for one that was always there.
+        self.connected()
+            .then(|| self.since.lock().unwrap().map_or(Duration::MAX, |at| at.elapsed()))
+    }
+
+    #[cfg(test)]
+    pub fn set_connected_for_tests(&self, since: Option<Duration>) {
+        *self.since.lock().unwrap() = since.map(|d| Instant::now() - d);
+        self.ready.store(since.is_some(), Ordering::SeqCst);
     }
 
     /// The command.result of the command with `request_id`, once it is answered (Hub::send).
@@ -239,6 +254,7 @@ pub fn new() -> (Hub, Connector) {
     let (out_tx, out) = mpsc::unbounded_channel::<String>();
     let hub = Hub {
         ready: Arc::new(AtomicBool::new(false)),
+        since: Arc::default(),
         out: out_tx,
         queue: Arc::new(Mutex::new(VecDeque::new())),
         pending: Arc::new(AtomicUsize::new(0)),
@@ -325,6 +341,7 @@ pub fn connect(
                                                 // Anything still in the channel belongs to the connection before.
                                                 while out_rx.try_recv().is_ok() {}
                                                 h.pending.store(0, Ordering::SeqCst);
+                                                *h.since.lock().unwrap() = Some(Instant::now());
                                                 h.ready.store(true, Ordering::SeqCst);
                                                 backoff = Duration::from_secs(1);
                                                 told = None;
@@ -620,13 +637,16 @@ mod tests {
         let (hub_url, said, _) = fake_hub(vec![Answer::Welcome]).await;
         let (hub, mut rx, _) = start(&hub_url);
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        let just_now = || hub.connected_for().is_some_and(|t| t < Duration::from_secs(60));
+        assert!(just_now());
 
         time_passes(Duration::from_secs(120)).await;
         until("the silent connection to be left", || !hub.connected()).await;
+        assert_eq!(hub.connected_for(), None);
         hub.send(hook("kept".into()));
 
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
-        assert!(hub.connected());
+        assert!(hub.connected() && just_now());
         hub.flush_queued();
         until("the hook event kept", || said.lock().unwrap().len() >= 3).await;
         let said = said.lock().unwrap();
@@ -763,7 +783,7 @@ mod tests {
             let answer = ws.next().await;
             assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
         }
-        assert!(hub.connected());
+        assert!(hub.connected_for().is_some_and(|t| t >= Duration::from_secs(205)));
     }
 
     // 4rtofl/Gasho.Daemon#423, 3

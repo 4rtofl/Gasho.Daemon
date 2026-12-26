@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// The parts of a view's tree (revision 1), and what the person does with them. gasho-daemon and gasho-plugin-host
 /// check a tree, and each app (Gasho.Web, Gasho.GPUI) draws it with its own parts.

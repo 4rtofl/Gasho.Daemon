@@ -841,6 +841,8 @@ impl Daemon {
         if m.hibernated.is_none() {
             return asleep_result(session_id);
         }
+        // Also from when it is no longer shown as coming back until it is listed.
+        let _starting = self.launched.starting.begin(&m.cwd);
         if let Some(h) = self.managed().get_mut(session_id).and_then(|m| m.hibernated.as_mut()) {
             h.resume_error = None;
         }
@@ -1115,6 +1117,7 @@ impl Daemon {
                 "このセッションはフォークできません。フォークできるのは、Gasho が起動したセッションだけです。",
             );
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
         }
@@ -1352,6 +1355,7 @@ impl Daemon {
         let Some(facts) = facts else {
             return error(NO_RECORD);
         };
+        let _starting = self.launched.starting.begin(&facts.cwd);
         if !tokio::fs::metadata(&facts.cwd).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("会話のフォルダーがありません：{}", facts.cwd));
         }
