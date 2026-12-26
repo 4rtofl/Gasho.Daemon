@@ -1384,29 +1384,36 @@ fn the_new_session_has_the_subtasks_by_the_time_it_reads_its_first_message() {
         let d = s.d.clone();
         let starting = tokio::spawn(async move { d.on_control(call).await });
         until("the instructions", || s.term.entered().len() == 1).await;
+        // The stand-in's list has only the one started last.
+        let pid = pid_of(s.term.t().procs.last().unwrap());
+        s.term
+            .agents(json!([row(s.first.0, SID, &s.folder), row(pid, STARTING, &s.folder)]));
+        s.d.refresh_wait().await;
 
         let taken = hold(FORK);
         let (d, id, to) = (s.d.clone(), h.id.clone(), h.candidates[0].clone());
         let handing = tokio::spawn(async move { d.answer_handoff(SID, &id, Some(to)).await });
         until("the first message", || s.term.entered().len() == 2).await;
         s.d.bind_screen_key("next", FORK);
-        let subtasks = async || {
-            let call = json!({ "op": "orchestration.call", "key": "next", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+        let subtasks = async |arguments: Value| {
+            let call = json!({ "op": "orchestration.call", "key": "next", "tool": "orchestration_collect", "arguments": arguments });
             let r = s.d.on_control(call).await;
             let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
             let all = r["subtasks"].as_array().unwrap().iter();
             all.map(|t| json!([t["name"], t["status"], t["reply"]])).collect::<Vec<_>>()
         };
         let both = [json!(["調査", "done", "調べました"]), json!(["起動中", "working", null])];
-        let now = subtasks().await;
+        let now = subtasks(json!({ "waitSeconds": 0 })).await;
         assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
+        // Asked for by its id, it is not refused as another's.
+        assert_eq!(subtasks(json!({ "sessions": [ENDED] })).await, both[..1]);
         assert!(!handing.is_finished());
 
         // They are its own from then on, the one that has started since too.
         taken.notify_one();
         let r = handing.await.unwrap();
         assert!(r.ok, "{r:?}");
-        let now = subtasks().await;
+        let now = subtasks(json!({ "waitSeconds": 0 })).await;
         assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
         started.notify_one();
         starting.await.unwrap();
