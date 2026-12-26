@@ -1869,10 +1869,11 @@ impl AgySessions {
                     if !std::mem::take(&mut s.saved.turn) || s.rpc.is_some() {
                         return None;
                     }
+                    // Marked as interrupted: Gasho shows no other word of a turn's end in its conversation.
                     let said = s.record(
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text { text: why.clone() }],
-                        false,
+                        true,
                     );
                     let event = hook_event(id, &s.info.cwd, "StopFailure", Some(why.clone()), None);
                     Some((id, said, event))

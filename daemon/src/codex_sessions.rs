@@ -2323,11 +2323,18 @@ impl CodexSessions {
             self.save().await;
         }
         let switched = self.lock().switched.remove(id);
+        // Codex's mark of a turn that was cut, or its error: a conversation open in a browser is not read again.
+        if let Some(turn) = &ended {
+            let marks = self
+                .lock()
+                .thread(id, serial)
+                .map(|t| t.add_entries(entries_of_turn_end(turn)));
+            self.appended(id, serial, marks.unwrap_or_default());
+        }
         if stopped {
             let status = ended.as_ref().and_then(|t| str_at(t, "status"));
             let (event, summary) = match status {
                 _ if switched => ("StopFailure", event_summary(Some(STOPPED_BY_SWITCH))),
-                // The conversation has Codex's own mark of it (entries_of_turn_end).
                 Some("interrupted") => ("StopFailure", event_summary(Some(TURN_CUT))),
                 Some("failed") => ("StopFailure", event_summary(ended.as_ref().and_then(error_message))),
                 _ => ("Stop", said),
