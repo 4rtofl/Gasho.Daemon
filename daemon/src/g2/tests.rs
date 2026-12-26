@@ -4,14 +4,16 @@
 
 // G2RUSL in a session (4rtofl/Gasho.Daemon#410), with the crate's own fixtures (g2rusl/fixtures).
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use g2rusl::catalog::{Function, GITHUB, PARTS, SESSION};
-use g2rusl::{Level, limits};
+use g2rusl::catalog::{Function, GITHUB, Holds, PARTS, SESSION, Within};
+use g2rusl::tree::Part;
+use g2rusl::{Level, Now, limits};
 use gasho_protocol::{TranscriptBlock, TranscriptEntry, TranscriptEntryRole};
 use serde_json::{Value, json};
 
 use super::cards::{assistant_for_tests, is_check, tickets};
-use super::check::{MAX_WORDS, answer, check};
+use super::check::{MAX_WORDS, answer, check, remembered};
 use super::guide::{EXAMPLES, figure_of, guide};
 use super::simplify::{TOLD, note, without_note};
 use super::{CHECK, Cards, GUIDE, RULE_TEXT, line_of, placed};
@@ -102,11 +104,220 @@ fn the_guide_has_every_part_attribute_function_and_limit_of_the_crate_and_its_ex
 fn the_guide_says_what_cannot_be_sent_how_far_a_range_goes_and_what_a_checklist_keeps() {
     let guide = guide();
     let line = |has: &[&str]| guide.lines().any(|l| has.iter().all(|h| l.contains(h)));
-    assert!(g2rusl::refused_send("!ls").is_some());
-    assert!(line(&["Send", "「!」で始まる文は送れない", "シェルのコマンド"]));
+    assert!(line(&["Send", "「!」か「/」で始まる文は送れない", "/clear", "/home/"]));
+    for (sent, refused) in [("!ls", true), ("/clear", true), ("/home/me/a.txt を読む", false)] {
+        assert_eq!(g2rusl::refused_send(sent).is_some(), refused, "{sent}");
+    }
     assert!(line(&["Slider", "Step", "9,007,199,254,740,991"]));
     assert_eq!(limits::RANGE, 9_007_199_254_740_991.0);
     assert!(line(&["Checklist", "消えた項目だけ"]));
+}
+
+/// `inner` in the part `name`, that part where it may be. What else the parts need is left out.
+fn inside(name: &str, inner: &str) -> String {
+    let own = format!("<{name}>{inner}</{name}>");
+    match g2rusl::catalog::find(name).unwrap().within {
+        Within::Root => own,
+        Within::Canvas => inside("Canvas", &own),
+        Within::Scene => inside("Scene", &own),
+        Within::Only(of) => inside(of[0], &own),
+        _ => inside("Card", &own),
+    }
+}
+
+#[test]
+fn the_guide_says_where_a_repetition_and_a_condition_may_be_as_the_check_has_it() {
+    let guide = guide();
+    let holders: Vec<&str> = PARTS
+        .iter()
+        .filter(|p| p.within != Within::Anywhere && !matches!(p.holds, Holds::Nothing | Holds::Words))
+        .map(|p| p.name)
+        .collect();
+    assert!(holders.len() > 10, "{holders:?}");
+    for (name, tag) in [("Each", "<Each of={[1]} as=\"p\" />"), ("If", "<If test={true} />")] {
+        let start = format!("- <{name}> を置ける所：");
+        let line = guide.lines().find(|l| l.starts_with(&start)).expect(name);
+        let except: Vec<&str> = line
+            .split_once('（')
+            .and_then(|(_, rest)| rest.split_once(" の中には置けない"))
+            .map_or_else(Vec::new, |(names, _)| names.split('・').collect());
+        for holder in &holders {
+            let refused = format!("<{holder}> の中に <{name}> は置けません");
+            let found = g2rusl::check(&inside(holder, tag)).diagnostics;
+            assert_eq!(
+                found.iter().any(|d| d.message.contains(&refused)),
+                except.contains(holder),
+                "{line}: {found:?}"
+            );
+        }
+    }
+}
+
+/// What the guide writes as an example in a sentence, put in a text: its words replaced, and the text around it (`@`
+/// is where it goes).
+#[test]
+fn what_the_guide_writes_in_its_sentences_passes_as_it_is() {
+    type Case = (&'static str, &'static [(&'static str, &'static str)], &'static str);
+    let cases: [Case; 14] = [
+        (
+            "<Text>合わせて {count(slow)} 本です。</Text>",
+            &[],
+            "data slow = [1, 2]\n<Card title=\"t\">@</Card>",
+        ),
+        (
+            "<Each of={並び} as=\"p\">…</Each>",
+            &[("並び", "[1, 2]"), ("…", "<Text>{p_index} {p}</Text>")],
+            "<Card title=\"t\">@</Card>",
+        ),
+        (
+            "<If test={条件}>…</If>",
+            &[("条件", "n > 1"), ("…", "<Text>多い</Text>")],
+            "data n = 2\n<Card title=\"t\">@</Card>",
+        ),
+        (
+            "`文 ${式}`",
+            &[("式", "n")],
+            "data n = 2\n<Card title=\"t\"><Text>{@}</Text></Card>",
+        ),
+        (
+            ".filter(x => 条件)",
+            &[("条件", "x > 1")],
+            "data all = [1, 2]\n<Card title=\"t\"><Text>{count(all@)}</Text></Card>",
+        ),
+        (
+            ".map((x, i) => 値)",
+            &[("値", "x + i")],
+            "data all = [1, 2]\n<Card title=\"t\"><Text>{sum(all@)}</Text></Card>",
+        ),
+        (
+            "let gear = (x, n) => <Group x={x}>…</Group>",
+            &[("…", "<Label x={0} y={20}>{n}</Label>")],
+            "@\n<Card title=\"t\"><Canvas width={400} height={100} label=\"l\">{gear(100, 12)}</Canvas></Card>",
+        ),
+        (
+            "{gear(100, 12)}",
+            &[],
+            "let gear = (x, n) => <Label x={x} y={20}>{n}</Label>\n<Card title=\"t\"><Canvas width={400} height={100} label=\"l\">@</Canvas></Card>",
+        ),
+        (
+            "range(0, 回数).scan(初めの値, (前, i) => 次の値)",
+            &[("回数", "3"), ("初めの値", "1"), ("前", "p"), ("次の値", "p * 2 + i")],
+            "<Card title=\"t\"><Text>{sum(@)}</Text></Card>",
+        ),
+        (
+            "live t = clock(moving ? 1 : 0)",
+            &[],
+            "state moving = false\n@\n<Card title=\"t\"><Play bind={moving} label=\"動かす\" /><Canvas width={400} height={100} label=\"l\"><Circle x={100 + t} y={50} r={10} /></Canvas></Card>",
+        ),
+        (
+            "stats={[ … ]}",
+            &[("…", "{ label: \"件\", value: 3 }")],
+            "<Card title=\"t\" source=\"見本\"><StatCard @ /></Card>",
+        ),
+        (
+            "<Text style=\"small\">",
+            &[],
+            "<Card title=\"t\">@合計 = 1 + 2</Text></Card>",
+        ),
+        (
+            "state port = \"8080\"",
+            &[],
+            "@\n<Card title=\"t\"><Field bind={port} label=\"ポート\" kind=\"text\" /><Send text={`ポートは ${port}`}>送る</Send></Card>",
+        ),
+        (
+            "<Field bind={port} label=\"ポート\" kind=\"text\" />",
+            &[],
+            "state port = \"8080\"\n<Card title=\"t\">@<Send text={`ポートは ${port}`}>送る</Send></Card>",
+        ),
+    ];
+    let guide = guide();
+    for (written, with, around) in cases {
+        assert!(guide.contains(written), "{written}");
+        let snippet = with
+            .iter()
+            .fold(written.to_string(), |s, (from, to)| s.replace(from, to));
+        let source = around.replace('@', &snippet);
+        let found = check(&source);
+        assert!(found.is_ok(), "{source}\n{found:?}");
+    }
+}
+
+/// What the guide says is wrong is what the check refuses.
+#[test]
+fn what_the_guide_says_cannot_be_written_is_an_error() {
+    const TWO: &str = "<Option value=\"a\" /><Option value=\"b\" />";
+    let choice = |options: &str, after: &str| {
+        format!("state n = \"\"\n<Card title=\"t\"><Choice bind={{n}} label=\"案\">{options}</Choice>{after}</Card>")
+    };
+    let card = |inner: &str| format!("<Card title=\"t\">{inner}</Card>");
+    let guide = guide();
+    for (said, source, code) in [
+        (
+            "Choice は 2〜5 個",
+            choice("<Option value=\"a\" />", "<Send text={n}>送る</Send>"),
+            "D03",
+        ),
+        (
+            "主の Send は 1 つ",
+            card("<Send text=\"はい\">はい</Send><Send text=\"いいえ\">いいえ</Send>"),
+            "D04",
+        ),
+        (
+            "引いて送る形になる。1 枚に 1 つ",
+            card("<Send text=\"はい\" starts>はい</Send><Send text=\"いいえ\" style=\"secondary\" starts>いいえ</Send>"),
+            "D04",
+        ),
+        ("どちらも無いと誤りになる", choice(TWO, ""), "D10"),
+        ("Link は https だけ", card("<Link href=\"http://a.b\">x</Link>"), "D05"),
+        (
+            "Sound の bind は false から始まる state",
+            "state p = true\n<Card title=\"t\"><Sound bind={p} label=\"音\"><Note pitch=\"C4\" length={1} /></Sound></Card>"
+                .into(),
+            "D17",
+        ),
+        ("className は書けない", card("<Text className=\"a\">x</Text>"), "T09"),
+        ("イベント（onClick など）", card("<Text onClick=\"a\">x</Text>"), "T09"),
+        ("「!」か「/」で始まる文は送れない", card("<Send text=\"!ls\">送る</Send>"), "D21"),
+        ("「!」か「/」で始まる文は送れない", card("<Send text=\"/clear\">送る</Send>"), "D21"),
+    ] {
+        assert!(guide.contains(said), "{said}");
+        let found = check(&source).unwrap_err();
+        assert!(
+            found.iter().any(|d| d.level == Level::Error && d.code == code),
+            "{source}\n{found:?}"
+        );
+    }
+}
+
+/// A number in a text is written to be read, in what is sent as well: one that is to stay as it is, is a text.
+#[test]
+fn the_guide_says_how_a_number_is_written_in_a_text_and_what_keeps_its_digits() {
+    let guide = guide();
+    let source = "state port = \"8080\"\ndata many = 1234567\ndata fine = 3.14159\n<Card title=\"t\"><Field bind={port} label=\"ポート\" kind=\"text\" /><Send text={`${many}・${fine}・${port}`}>送る</Send></Card>";
+    let program = g2rusl::check(source).program.expect("a right text");
+    let tree = program.run(&mut program.start(), &Now::default()).expect("a tree");
+    let sent: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.part {
+            Part::Send(s) => Some(&*s.text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["1,234,567・3.14・8080"]);
+    let line = guide
+        .lines()
+        .find(|l| l.contains("桁区切り") && l.contains("Send"))
+        .expect("the line on numbers");
+    for said in [
+        "1234567 は 1,234,567",
+        "3.14159 は 3.14",
+        "ID",
+        "ポート番号",
+        "文字列の state",
+    ] {
+        assert!(line.contains(said), "{said}: {line}");
+    }
 }
 
 #[test]
@@ -168,10 +379,11 @@ fn a_wrong_text_gets_the_line_and_column_of_what_is_wrong_how_to_put_it_right_an
     assert!(n >= 50, "{n}");
 }
 
-/// 4rtofl/Gasho.Epic#1460: what is sent goes to a session as the person's input, which runs one with "!" in the shell.
+/// 4rtofl/Gasho.Epic#1460: what is sent goes to a session as the person's input, which runs one with "!" in the shell,
+/// and one with "/" as a command of the agent's.
 #[test]
-fn a_text_that_sends_a_command_for_the_shell_is_told_and_gets_no_ticket() {
-    for sent in ["\"!ls\"", "{\"!\" + \"ls\"}"] {
+fn a_text_that_sends_a_command_is_told_and_gets_no_ticket() {
+    for sent in ["\"!ls\"", "{\"!\" + \"ls\"}", "\"/clear\"", "\"/model opus\""] {
         let (said, told) = answer(&format!(
             "<Card title=\"t\">\n  <Send text={sent}>送る</Send>\n</Card>\n"
         ));
@@ -182,6 +394,9 @@ fn a_text_that_sends_a_command_for_the_shell_is_told_and_gets_no_ticket() {
         );
         assert!(!said.contains("[g2:"), "{said}");
     }
+    // A path is no command.
+    let (said, told) = answer("<Card title=\"t\"><Send text=\"/home/me/a.txt の中身は？\">聞く</Send></Card>");
+    assert_eq!(told["ok"], true, "{said}");
 }
 
 /// A text that the crate stops reading is an answer as any other: soon, and an error.
@@ -281,6 +496,50 @@ fn what_is_wrong_in_a_figure_is_told_at_its_attribute_past_comments_and_strings(
     }
 }
 
+/// A figure that is not there at first is checked as well, and what is wrong is told where that figure is written, not
+/// at another of the same name nor at one in a string.
+#[test]
+fn what_is_wrong_in_a_figure_that_shows_later_is_told_at_that_figure() {
+    let chart = |title: &str, second: &str| {
+        format!(
+            r#"<BarChart title="{title}" series={{[{{ key: "n", label: "件" }}, {{ key: "{second}", label: "本" }}]}} data={{rows}} />"#
+        )
+    };
+    let rows = r#"data rows = [{ label: "月", n: 1, m: 1 }, { label: "火", n: 2, m: 2 }, { label: "水", n: 3, m: 3 }]"#;
+    let (good, wrong) = (chart("上", "m"), chart("下", "n"));
+    for (states, inner) in [
+        ("", format!("{good}\n  {wrong}")),
+        ("", format!("<If test={{false}}>{good}</If>\n  {wrong}")),
+        ("", format!("<Text>{{\"<BarChart />\"}}</Text>\n  {wrong}")),
+        (
+            "state on = false\n",
+            format!("<Checkbox bind={{on}} label=\"出す\" />\n  {good}\n  <If test={{on}}>{wrong}</If>"),
+        ),
+        (
+            "state kind = \"a\"\n",
+            format!(
+                "<Segment bind={{kind}} label=\"種類\"><Option value=\"a\" /><Option value=\"b\" /></Segment>\n  <If test={{kind == \"a\"}}>{good}</If>\n  <If test={{kind == \"b\"}}>{wrong}</If>"
+            ),
+        ),
+    ] {
+        let source = format!("{rows}\n{states}<Card title=\"件数\" source=\"見本の数\">\n  {inner}\n</Card>\n");
+        let tag = source.find(&wrong).unwrap();
+        let at = tag + wrong.find("series={").unwrap();
+        let line = 1 + source[..at].matches('\n').count();
+        let column = 1 + source[..at].rsplit('\n').next().unwrap().chars().count();
+        let found = check(&source).expect_err(&source);
+        assert_eq!(
+            found
+                .iter()
+                .filter(|d| d.level == Level::Error)
+                .map(|d| (d.code, d.line as usize, d.column as usize))
+                .collect::<Vec<_>>(),
+            [("F01", line, column)],
+            "{source}\n{found:?}"
+        );
+    }
+}
+
 // ---- the cards of a reply ----
 
 #[test]
@@ -319,6 +578,27 @@ fn a_reply_gets_the_whole_text_its_session_passed_and_nothing_for_another_ticket
     own.called("c2", Some(&json!({ "source": CHOOSE })));
     own.answered("c2", true);
     assert_eq!(attached(&mut own, &reply(CHOOSE)), []);
+}
+
+/// The texts are looked for with the session at hand (its manager's lock is held), and checked without it: once for
+/// every session that places them.
+#[test]
+fn a_text_is_checked_after_it_is_looked_for_and_once_for_every_session() {
+    let source = CHOOSE.replace("この案で進める", "1 度だけ確かめる案で進める");
+    let mut own = Cards::default();
+    own.add(source.clone());
+    let mut entries = [assistant_for_tests(vec![text(&reply(&source))])];
+    let placed = own.placed(&entries);
+    assert!(remembered(&source).is_none());
+    placed.attach(&mut entries);
+    let words = remembered(&source).flatten().expect("what it says");
+    assert_eq!(*words, *check(&source).unwrap().words);
+    assert_eq!(cards_of(&entries[0]), [(source.clone(), words.to_string())]);
+
+    let mut fork = Cards::default();
+    fork.add(source.clone());
+    assert_eq!(attached(&mut fork, &reply(&source)).len(), 1);
+    assert!(Arc::ptr_eq(&words, &remembered(&source).flatten().unwrap()));
 }
 
 #[test]
