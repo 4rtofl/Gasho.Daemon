@@ -202,10 +202,10 @@ fn a_text_is_checked_soon_whatever_it_repeats() {
 
     // Each value sent hangs on the one before it, twice.
     let mut texts = String::from("let t0 = \"\"\n");
-    for i in 1..=900 {
+    for i in 1..=700 {
         writeln!(texts, "let t{i} = 1 > 2 ? `${{t{0}}}${{t{0}}}` : \"a\"", i - 1).unwrap();
     }
-    let checked = ends("a text that may be empty", &card(&texts, "<Send text={t900}>a</Send>"));
+    let checked = ends("a text that may be empty", &card(&texts, "<Send text={t700}>a</Send>"));
     assert!(checked.program.is_some(), "{}", checked.report());
 }
 

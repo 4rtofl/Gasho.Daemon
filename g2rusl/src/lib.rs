@@ -19,6 +19,7 @@
 //! - `tree`, `draw`: the tree of the screen, and making it.
 //! - `look`: what is hard to read in a drawing.
 //! - `send`: what a card may not send.
+//! - `reach`: what changes with what.
 //! - `state`: the person's values.
 //! - `program`: a checked text, run with the person's values and what the app knows now.
 //! - `words`: the tree in words.

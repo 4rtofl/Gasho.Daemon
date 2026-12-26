@@ -5,9 +5,7 @@
 //! The rules of the parts: what an attribute may be beyond its type, and how the parts are used together.
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::uses::Uses;
 use super::*;
-use crate::diagnostic::near;
 use crate::send::{Opening, Runs};
 use crate::tree::{Color, pitch};
 
@@ -207,11 +205,11 @@ impl<'a> Checker<'a, '_> {
                 ends(&a.value, &mut all);
                 for e in all {
                     if let Some(word) = e.literal_text().filter(|w| !words.contains(w)) {
-                        let hint = match near(word, words.iter().copied()) {
-                            Some(near) => format!("{near} のことですか"),
-                            None => format!("{} から選びます", words.join("・")),
-                        };
-                        self.error("T11", e.span, format!("{name} に「{word}」はありません。"), hint);
+                        let message = format!("{name} に「{}」はありません。", shown(word));
+                        self.error_with("T11", e.span, message, |c| {
+                            let otherwise = format!("{} から選びます", words.join("・"));
+                            c.perhaps(word, words.to_vec(), e.span, otherwise)
+                        });
                     }
                 }
             }
@@ -225,7 +223,7 @@ impl<'a> Checker<'a, '_> {
                         self.error(
                             "T11",
                             e.span,
-                            format!("{name} に「{word}」という色はありません。"),
+                            format!("{name} に「{}」という色はありません。", shown(word)),
                             hint,
                         );
                     }
@@ -378,9 +376,15 @@ impl<'a> Checker<'a, '_> {
             && count > 0
             && !values.contains(&first)
         {
-            let message = format!("「{}」の初めの値「{first}」が、選択肢にありません。", self.text(d.name));
-            let hint = perhaps(first, values, "選んでいない状態で始めるなら \"\" にします");
-            self.error("D03", d.value.span, message, hint);
+            let message = format!(
+                "「{}」の初めの値「{}」が、選択肢にありません。",
+                self.text(d.name),
+                shown(first)
+            );
+            self.error_with("D03", d.value.span, message, |c| {
+                let otherwise = "選んでいない状態で始めるなら \"\" にします".to_owned();
+                c.perhaps(first, values, d.value.span, otherwise)
+            });
         }
     }
 
@@ -400,7 +404,10 @@ impl<'a> Checker<'a, '_> {
                 message,
                 "選ぶものは Choice にまとめ、送るボタンは 1 つにします",
             );
-        } else if primary(el) && self.sends.iter().filter(|e| primary(e)).count() > 1 {
+            // Its text is not looked through: there may be as many as there are steps.
+            return;
+        }
+        if primary(el) && self.sends.iter().filter(|e| primary(e)).count() > 1 {
             self.error(
                 "D04",
                 el.span,
@@ -544,7 +551,11 @@ impl<'a> Checker<'a, '_> {
             "FunnelChart" => el.value("stages"),
             _ => None,
         };
-        if let Some(count) = data.and_then(|e| self.numbers(e)).filter(|n| *n <= 3) {
+        let count = match data {
+            Some(e) => self.numbers(e),
+            None => None,
+        };
+        if let Some(count) = count.filter(|n| *n <= 3) {
             let message = format!("数が {count} つだけの図です。");
             self.warn("D06", el.span, message, "3 つ以下なら文か Value で書きます");
         }
@@ -555,12 +566,15 @@ impl<'a> Checker<'a, '_> {
     }
 
     /// How many numbers a written list of records has.
-    fn numbers(&self, e: &'a Expr) -> Option<usize> {
+    fn numbers(&mut self, e: &'a Expr) -> Option<usize> {
         let e = match e.kind {
             ExprKind::Name(name) => &self.declared(name)?.value,
             _ => e,
         };
         let ExprKind::List(items) = &e.kind else { return None };
+        if !self.spend_on(items.len() * FIELDS_STEP, e.span) {
+            return None;
+        }
         let mut count = 0;
         for item in items {
             let ExprKind::Record(fields) = &item.kind else {
@@ -601,7 +615,7 @@ impl<'a> Checker<'a, '_> {
         if self.document.lost || astray {
             return;
         }
-        let reached = Uses::new(self.document).reached(root);
+        let reached = self.uses.reached(root);
         let mut said = HashSet::new();
         let mut unused = Vec::new();
         for input in &self.inputs {

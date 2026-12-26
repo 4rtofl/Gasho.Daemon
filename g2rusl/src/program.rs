@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A text that is checked, and running it with the person's values and what the app knows now.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -18,7 +18,7 @@ use crate::reach::reached;
 use crate::state::{Slot, State};
 use crate::syntax::*;
 use crate::tree::{Part, Tree};
-use crate::types::{self, Facts};
+use crate::types::{self, Bounds, Facts};
 use crate::value::Value;
 
 /// Why a tree is not made: the values make the text go over a limit (D09). The app keeps the last tree and says it.
@@ -192,11 +192,15 @@ impl Program {
     fn new(source: &str, document: Document, facts: Facts) -> Run<Program> {
         let mut settled = vec![None; document.declarations.len()];
         let mut slots = Vec::new();
+        let mut bounds: HashMap<Name, Vec<&Bounds>> = HashMap::new();
+        for b in &facts.bounds {
+            bounds.entry(b.state).or_default().push(b);
+        }
         let mut evaluator = Evaluator::new(&document);
         for (i, (d, steady)) in document.declarations.iter().zip(steady(&document)).enumerate() {
             if d.keyword == Keyword::State {
                 let first = evaluator.value(&d.value)?;
-                let bounds: Vec<_> = facts.bounds.iter().filter(|b| b.state == d.name).collect();
+                let bounds = bounds.remove(&d.name).unwrap_or_default();
                 slots.push(Slot {
                     name: document.text(d.name).into(),
                     id: d.name,

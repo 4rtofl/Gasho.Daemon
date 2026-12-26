@@ -4,12 +4,13 @@
 
 //! The checks of a text that is read: its names, its types, and the rules of its parts. Nothing is calculated here;
 //! what only shows when it is, `program::check` tries.
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::catalog::{self, Function, Group, Holds, Part, Takes, Within};
-use crate::diagnostic::{self, Problem, perhaps};
+use crate::diagnostic::{self, Problem, clipped};
 use crate::limits;
 use crate::syntax::*;
 use crate::value::Value;
@@ -54,8 +55,10 @@ pub(crate) fn check(document: &Document, problems: &mut Vec<Problem>) -> Facts {
         busy: Vec::new(),
         part_calls: 0,
         inputs: Vec::new(),
+        bound: HashSet::new(),
         sends: Vec::new(),
         art: false,
+        uses: uses::Uses::new(document),
     };
     for (i, declaration) in document.declarations.iter().enumerate() {
         checker.declaration(i, declaration);
@@ -226,6 +229,14 @@ struct Place {
 
 /// The fields one step looks through.
 const FIELDS_STEP: usize = 16;
+/// The steps a diagnostic takes: its words are made each time, also where it is told already.
+const TOLD_STEPS: u32 = 8;
+/// The characters of a name a message has: one as long as the text would be copied each time.
+const SHOWN: usize = 80;
+
+fn shown(name: &str) -> Cow<'_, str> {
+    clipped(name, SHOWN)
+}
 
 struct Checker<'a, 'p> {
     document: &'a Document,
@@ -245,17 +256,45 @@ struct Checker<'a, 'p> {
     busy: Vec<Name>,
     part_calls: usize,
     inputs: Vec<Input<'a>>,
+    /// The states of the inputs, the shapes that are pressed apart.
+    bound: HashSet<Name>,
     sends: Vec<&'a Element>,
     art: bool,
+    uses: uses::Uses<'a>,
 }
 
 impl<'a> Checker<'a, '_> {
     fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>, hint: impl Into<String>) {
-        diagnostic::add(self.problems, Problem::error(code, span, message, hint));
+        self.tell(Problem::error(code, span, message, hint));
+    }
+
+    /// An error whose hint is looked for among what there is: only for one that is kept.
+    fn error_with(&mut self, code: &'static str, span: Span, message: String, hint: impl FnOnce(&mut Self) -> String) {
+        let problem = Problem::error(code, span, message, "");
+        if diagnostic::keeps(self.problems, &problem) {
+            let hint = hint(self);
+            self.tell(problem.hinted(&hint));
+        } else {
+            self.steps = self.steps.saturating_add(TOLD_STEPS);
+        }
+    }
+
+    fn tell(&mut self, problem: Problem) {
+        self.steps = self.steps.saturating_add(TOLD_STEPS);
+        diagnostic::add(self.problems, problem);
+    }
+
+    /// "〜 のことですか" for the one of `all` nearest to `name`, or `otherwise`. Each one is a step.
+    fn perhaps(&mut self, name: &str, all: Vec<&str>, span: Span, otherwise: String) -> String {
+        if self.spend_on(all.len() * FIELDS_STEP, span) {
+            diagnostic::perhaps(name, all, otherwise)
+        } else {
+            otherwise
+        }
     }
 
     fn warn(&mut self, code: &'static str, span: Span, message: impl Into<String>, hint: impl Into<String>) {
-        diagnostic::add(self.problems, Problem::warning(code, span, message, hint));
+        self.tell(Problem::warning(code, span, message, hint));
     }
 
     fn text(&self, name: Name) -> &'a str {
@@ -335,7 +374,7 @@ impl<'a> Checker<'a, '_> {
 
     /// What `data` and `state` say is there before anything is calculated.
     fn only_data(&mut self, d: &'a Declaration) {
-        for name in uses::Uses::new(self.document).of(&d.value) {
+        for name in self.uses.of(&d.value) {
             if let Some(used) = self.declared(name).filter(|u| u.keyword != Keyword::Data) {
                 let message = match used.lambda() {
                     Some(_) => format!(
@@ -550,7 +589,7 @@ impl<'a> Checker<'a, '_> {
                 if Rc::ptr_eq(&a, &b) {
                     return Type::Record(a);
                 }
-                if !self.spend_on(a.fields.len() * b.fields.len(), Span::default()) {
+                if !self.spend_on((a.fields.len() + 1) * (b.fields.len() + 1), Span::default()) {
                     return Type::Any;
                 }
                 let mut fields = a.fields.clone();
@@ -574,7 +613,7 @@ impl<'a> Checker<'a, '_> {
         let text = self.text(name);
         if let Some(d) = self.declared(name) {
             if let Some(lambda) = d.lambda() {
-                let message = format!("「{text}」は関数です。");
+                let message = format!("「{}」は関数です。", shown(text));
                 let hint = format!("{} と呼びます", self.shown_call(name, lambda));
                 self.error("T04", span, message, hint);
                 return Type::Any;
@@ -584,18 +623,21 @@ impl<'a> Checker<'a, '_> {
         if self.missing.insert(name) {
             let later = self.document.declarations.iter().any(|d| d.name == name);
             if later {
-                let message = format!("「{text}」は、ここより後で宣言しています。");
-                self.error("T01", span, message, format!("{text} の宣言を、使う所より前に移します"));
+                let message = format!("「{}」は、ここより後で宣言しています。", shown(text));
+                let hint = format!("{} の宣言を、使う所より前に移します", shown(text));
+                self.error("T01", span, message, hint);
             } else {
-                let hint = self.names_near(text, |_| true, "先に data・state・let で宣言します");
-                self.error("T01", span, format!("「{text}」という名前はありません。"), hint);
+                let message = format!("「{}」という名前はありません。", shown(text));
+                self.error_with("T01", span, message, |c| {
+                    c.names_near(text, span, |_| true, "先に data・state・let で宣言します".to_owned())
+                });
             }
         }
         Type::Any
     }
 
     /// A hint to the name nearest to `text` of those seen here.
-    fn names_near(&self, text: &str, keep: impl Fn(&Declaration) -> bool, otherwise: &str) -> String {
+    fn names_near(&mut self, text: &str, span: Span, keep: impl Fn(&Declaration) -> bool, otherwise: String) -> String {
         let declared = self
             .document
             .declarations
@@ -603,12 +645,13 @@ impl<'a> Checker<'a, '_> {
             .filter(|d| keep(d) && self.declared(d.name).is_some())
             .map(|d| self.text(d.name));
         let locals = self.locals[self.frame..].iter().map(|l| self.text(l.name));
-        perhaps(text, declared.chain(locals), otherwise)
+        let all = declared.chain(locals).collect();
+        self.perhaps(text, all, span, otherwise)
     }
 
     fn shown_call(&self, name: Name, lambda: &Lambda) -> String {
-        let parameters: Vec<&str> = lambda.parameters.iter().map(|p| self.text(*p)).collect();
-        format!("{}({})", self.text(name), parameters.join(", "))
+        let parameters: Vec<_> = lambda.parameters.iter().map(|p| shown(self.text(*p))).collect();
+        format!("{}({})", shown(self.text(name)), parameters.join(", "))
     }
 
     fn field(&mut self, of: &Type, name: &str, span: Span) -> Type {
@@ -629,10 +672,13 @@ impl<'a> Checker<'a, '_> {
                 Some(ty) if list => Type::list(ty.clone()),
                 Some(ty) => ty.clone(),
                 None => {
-                    let all: Vec<&str> = r.fields.iter().map(|(n, _)| &**n).collect();
-                    let first = all.iter().take(8).copied().collect::<Vec<_>>().join("・");
-                    let hint = perhaps(name, all, format!("あるのは {first} です"));
-                    self.error("T02", span, format!("「{name}」という項目はありません。"), hint);
+                    let message = format!("「{}」という項目はありません。", shown(name));
+                    self.error_with("T02", span, message, |c| {
+                        let all: Vec<&str> = r.fields.iter().map(|(n, _)| &**n).collect();
+                        let first: Vec<_> = all.iter().take(8).map(|n| shown(n)).collect();
+                        let otherwise = format!("あるのは {} です", first.join("・"));
+                        c.perhaps(name, all, span, otherwise)
+                    });
                     Type::Any
                 }
             },
@@ -645,7 +691,7 @@ impl<'a> Checker<'a, '_> {
                 self.error(
                     "T02",
                     span,
-                    format!("{what}に「{name}」という項目はありません。"),
+                    format!("{what}に「{}」という項目はありません。", shown(name)),
                     "{ 名前: 値 } の値から引きます",
                 );
                 Type::Any
@@ -732,7 +778,7 @@ impl<'a> Checker<'a, '_> {
 
     /// Whether as many values are given as `lambda` takes, and it is not calling itself.
     fn callable(&mut self, call: &Call, lambda: &Lambda, span: Span) -> bool {
-        let text = self.text(call.name);
+        let text = shown(self.text(call.name));
         if self.busy.contains(&call.name) {
             self.error(
                 "T04",
@@ -793,8 +839,8 @@ impl<'a> Checker<'a, '_> {
                 self.error(
                     "T04",
                     span,
-                    format!("「{text}」は部品を返す関数です。値としては使えません。"),
-                    format!("部品を並べる所に {{{text}(…)}} と書きます"),
+                    format!("「{}」は部品を返す関数です。値としては使えません。", shown(text)),
+                    format!("部品を並べる所に {{{}(…)}} と書きます", shown(text)),
                 );
                 return Type::Any;
             };
@@ -815,15 +861,14 @@ impl<'a> Checker<'a, '_> {
             return Type::Any;
         }
         let Some(function) = call.function else {
-            let all = format!("使えるのは {} です", Function::NAMES.join("・"));
-            let own = self
-                .document
-                .declarations
-                .iter()
-                .filter(|d| d.lambda().is_some())
-                .map(|d| self.text(d.name));
-            let hint = perhaps(text, Function::NAMES.iter().copied().chain(own), all);
-            self.error("T04", span, format!("「{text}」という関数はありません。"), hint);
+            let message = format!("「{}」という関数はありません。", shown(text));
+            self.error_with("T04", span, message, |c| {
+                let own = c.document.declarations.iter().filter(|d| d.lambda().is_some());
+                let own = own.map(|d| c.text(d.name));
+                let all = Function::NAMES.iter().copied().chain(own).collect();
+                let otherwise = format!("使えるのは {} です", Function::NAMES.join("・"));
+                c.perhaps(text, all, span, otherwise)
+            });
             return Type::Any;
         };
         self.function(function, &given, &call.arguments, span)
@@ -881,7 +926,8 @@ impl<'a> Checker<'a, '_> {
                     Some(_) => format!("{name}(…) と書きます"),
                     None => format!("使えるのは {} です", Function::NAMES.join("・")),
                 };
-                self.error("T04", span, format!("{object_text}.{name}() は使えません。"), hint);
+                let message = format!("{object_text}.{}() は使えません。", shown(name));
+                self.error("T04", span, message, hint);
                 self.arguments_only(arguments);
                 return Type::Any;
             }
@@ -895,7 +941,7 @@ impl<'a> Checker<'a, '_> {
             self.error(
                 "T04",
                 span,
-                format!("「.{name}()」は使えません。"),
+                format!("「.{}()」は使えません。", shown(name)),
                 catalog::method_hint(name),
             );
             self.arguments_only(arguments);
@@ -991,18 +1037,15 @@ impl<'a> Checker<'a, '_> {
             return;
         }
         let Some(part) = el.part else {
-            let hint = match catalog::part_hint(&el.name) {
+            let message = format!("<{}> という部品はありません。", shown(&el.name));
+            self.error_with("T08", el.span, message, |c| match catalog::part_hint(&el.name) {
                 Some(hint) => format!("{hint} を使います"),
-                None => perhaps(
-                    &el.name,
-                    catalog::PARTS.iter().map(|p| p.name),
-                    format!(
-                        "使えるのは {} です",
-                        catalog::names(|p| fits(p, place.container).is_none())
-                    ),
-                ),
-            };
-            self.error("T08", el.span, format!("<{}> という部品はありません。", el.name), hint);
+                None => {
+                    let all = catalog::PARTS.iter().map(|p| p.name).collect();
+                    let fitting = catalog::names(|p| fits(p, place.container).is_none());
+                    c.perhaps(&el.name, all, el.span, format!("使えるのは {fitting} です"))
+                }
+            });
             for child in el.parts() {
                 self.element(
                     child,
@@ -1020,11 +1063,16 @@ impl<'a> Checker<'a, '_> {
         if matches!(part.name, "Canvas" | "Scene" | "Plot" | "Sound") {
             self.art = true;
         }
+        // Each attribute is looked for among those before it.
+        if !self.spend_on(el.attributes.len() * el.attributes.len() / 4, el.span) {
+            return;
+        }
         let mut of = Type::Any;
         let mut chosen = None;
         for (i, a) in el.attributes.iter().enumerate() {
             if el.attributes[..i].iter().any(|b| b.name == a.name) {
-                self.error("T09", a.span, format!("{} が 2 回あります。", a.name), "1 つにします");
+                let message = format!("{} が 2 回あります。", shown(&a.name));
+                self.error("T09", a.span, message, "1 つにします");
             }
             let Some(attribute) = part.attribute(&a.name) else {
                 self.no_attribute(part, a);
@@ -1175,22 +1223,18 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn no_attribute(&mut self, part: &'static Part, a: &'a Attribute) {
-        let all: Vec<&str> = part.attributes().map(|a| a.name).collect();
-        let hint = match catalog::attribute_hint(&a.name) {
+        let message = format!("<{}> に {} という属性はありません。", part.name, shown(&a.name));
+        self.error_with("T09", a.span, message, |c| match catalog::attribute_hint(&a.name) {
             Some(hint) => hint.to_owned(),
-            None if all.is_empty() => "この部品に属性はありません。消します".to_owned(),
-            None => perhaps(
-                &a.name,
-                all.iter().copied(),
-                format!("使えるのは {} です", all.join("・")),
-            ),
-        };
-        self.error(
-            "T09",
-            a.span,
-            format!("<{}> に {} という属性はありません。", part.name, a.name),
-            hint,
-        );
+            None => {
+                let all: Vec<&str> = part.attributes().map(|a| a.name).collect();
+                if all.is_empty() {
+                    return "この部品に属性はありません。消します".to_owned();
+                }
+                let otherwise = format!("使えるのは {} です", all.join("・"));
+                c.perhaps(&a.name, all, a.span, otherwise)
+            }
+        });
         if !matches!(a.value.kind, ExprKind::Lambda(_)) {
             self.ty(&a.value);
         }
@@ -1203,14 +1247,16 @@ impl<'a> Checker<'a, '_> {
             ExprKind::Lost => return None,
             ExprKind::Name(name) => *name,
             ExprKind::Literal(v) => {
-                let hint = match v
-                    .as_text()
-                    .filter(|t| self.document.declarations.iter().any(|d| self.text(d.name) == *t))
-                {
-                    Some(text) => format!("bind={{{text}}} と書きます"),
-                    None => "bind={state の名前} と書きます".to_owned(),
-                };
-                self.error("T10", span, "bind に渡すのは、値でなく state の名前です。", hint);
+                let message = "bind に渡すのは、値でなく state の名前です。".to_owned();
+                self.error_with("T10", span, message, |c| {
+                    let declarations = &c.document.declarations;
+                    let looked = c.spend_on(declarations.len(), span);
+                    let there = |t: &&str| looked && declarations.iter().any(|d| c.text(d.name) == *t);
+                    match v.as_text().filter(there) {
+                        Some(text) => format!("bind={{{text}}} と書きます"),
+                        None => "bind={state の名前} と書きます".to_owned(),
+                    }
+                });
                 return None;
             }
             _ => {
@@ -1235,9 +1281,11 @@ impl<'a> Checker<'a, '_> {
                 );
                 self.error("T10", span, message, format!("state {text} = 初めの値 と宣言します"));
             } else {
-                let otherwise = format!("state {text} = 初めの値 を先に書きます");
-                let hint = self.names_near(text, |d| d.keyword == Keyword::State, &otherwise);
-                self.error("T10", span, format!("「{text}」という state がありません。"), hint);
+                let message = format!("「{}」という state がありません。", shown(text));
+                self.error_with("T10", span, message, |c| {
+                    let otherwise = format!("state {} = 初めの値 を先に書きます", shown(text));
+                    c.names_near(text, span, |d| d.keyword == Keyword::State, otherwise)
+                });
             }
             return None;
         };
@@ -1257,7 +1305,7 @@ impl<'a> Checker<'a, '_> {
                 format!("state {} の初めの値の種類を変えます", self.text(state)),
             );
         }
-        if part.is_input() && self.inputs.iter().any(|i| i.state == state && is_input(i.element)) {
+        if part.is_input() && !self.bound.insert(state) {
             let message = format!("「{}」に 2 つの部品がつながっています。", self.text(state));
             self.error("T10", span, message, "部品ごとに別の state を用意します");
         }
@@ -1295,10 +1343,6 @@ impl<'a> Checker<'a, '_> {
             _ => {}
         }
     }
-}
-
-fn is_input(el: &Element) -> bool {
-    el.part.is_some_and(Part::is_input)
 }
 
 /// What only a `live` declaration calls.

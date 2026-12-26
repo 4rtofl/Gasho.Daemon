@@ -5,27 +5,29 @@
 //! Which names a value or a part uses: what a change of a state reaches.
 use std::collections::{HashMap, HashSet};
 
+use crate::limits;
 use crate::syntax::*;
 
 pub(super) struct Uses<'a> {
-    document: &'a Document,
-    /// The functions the text makes, by name.
-    functions: HashMap<Name, &'a Lambda>,
-    /// Whether a function that returns parts uses what it is given (its place) otherwise than to bind it.
-    given: HashMap<(Name, usize), bool>,
+    /// What is declared by a name: twice by an error.
+    declared: HashMap<Name, Vec<&'a Declaration>>,
+    /// What a function that returns parts uses otherwise than to bind it, what it is given among it. None while it is
+    /// looked for.
+    within: HashMap<Name, Option<HashSet<Name>>>,
+    /// The functions being looked through.
+    depth: u32,
 }
 
 impl<'a> Uses<'a> {
     pub fn new(document: &'a Document) -> Uses<'a> {
-        let functions = document
-            .declarations
-            .iter()
-            .filter_map(|d| Some((d.name, d.lambda()?)))
-            .collect();
+        let mut declared: HashMap<Name, Vec<&'a Declaration>> = HashMap::new();
+        for d in &document.declarations {
+            declared.entry(d.name).or_default().push(d);
+        }
         Uses {
-            document,
-            functions,
-            given: HashMap::new(),
+            declared,
+            within: HashMap::new(),
+            depth: 0,
         }
     }
 
@@ -42,7 +44,7 @@ impl<'a> Uses<'a> {
         self.element(root, &mut Vec::new(), &mut out);
         let mut left: Vec<Name> = out.iter().copied().collect();
         while let Some(name) = left.pop() {
-            for d in self.document.declarations.iter().filter(|d| d.name == name) {
+            for d in self.declared.get(&name).cloned().unwrap_or_default() {
                 for used in self.of(&d.value) {
                     if out.insert(used) {
                         left.push(used);
@@ -53,13 +55,18 @@ impl<'a> Uses<'a> {
         out
     }
 
+    /// The function the text makes of this name: the last one, where there are two.
+    fn function(&self, name: Name) -> Option<&'a Lambda> {
+        self.declared.get(&name)?.iter().rev().find_map(|d| d.lambda())
+    }
+
     fn expr(&mut self, e: &'a Expr, bound: &mut Vec<Name>, out: &mut HashSet<Name>) {
         match &e.kind {
             ExprKind::Name(name) if !bound.contains(name) => {
                 out.insert(*name);
             }
             ExprKind::Call(call) => {
-                if self.functions.contains_key(&call.name) {
+                if self.function(call.name).is_some() {
                     out.insert(call.name);
                 }
             }
@@ -108,27 +115,29 @@ impl<'a> Uses<'a> {
     }
 
     fn returns_parts(&self, function: Name) -> bool {
-        self.functions
-            .get(&function)
-            .is_some_and(|l| matches!(l.body, Body::Part(_)))
+        self.function(function).is_some_and(|l| matches!(l.body, Body::Part(_)))
     }
 
     fn uses_given(&mut self, function: Name, place: usize) -> bool {
-        if let Some(known) = self.given.get(&(function, place)) {
-            return *known;
-        }
-        // Of a function that calls itself (an error of its own), the answer while it is looked for.
-        self.given.insert((function, place), true);
-        let Some(lambda) = self.functions.get(&function).copied() else {
+        let Some(lambda) = self.function(function) else {
             return true;
         };
         let (Body::Part(body), Some(name)) = (&lambda.body, lambda.parameters.get(place)) else {
             return true;
         };
-        let mut out = HashSet::new();
-        self.element(body, &mut Vec::new(), &mut out);
-        let uses = out.contains(name);
-        self.given.insert((function, place), uses);
-        uses
+        if !self.within.contains_key(&function) {
+            // Functions go through as many others as there are.
+            if self.depth >= limits::CALLS {
+                return true;
+            }
+            self.within.insert(function, None);
+            let mut used = HashSet::new();
+            self.depth += 1;
+            self.element(body, &mut Vec::new(), &mut used);
+            self.depth -= 1;
+            self.within.insert(function, Some(used));
+        }
+        // Of a function that calls itself (an error of its own), it is while it is looked for.
+        self.within[&function].as_ref().is_none_or(|used| used.contains(name))
     }
 }
