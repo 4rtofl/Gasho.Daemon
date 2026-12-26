@@ -1344,3 +1344,59 @@ fn the_figures_of_a_text_are_told_with_their_places() {
     now.github.insert("4rtofl/Gasho.GPUI#636".into(), pull);
     assert_eq!(titles(&now), expected(4));
 }
+
+/// The agent reads the file an "@" names, wherever it is in what is sent: a card reaches none.
+#[test]
+fn a_file_is_not_named_to_the_agent() {
+    let named = [
+        "@src/main.rs",
+        " @a",
+        "案 @~/.ssh/config",
+        "案\n@a を見て",
+        "案\u{3000}@a",
+        "案\u{200b}@a",
+        "案\u{1b}@a",
+        "\u{feff}@a",
+        "@server:uri",
+        "@agent-x",
+        "@types/node",
+        "@@a",
+        "a@example.com と @a",
+        "@\u{1b}a",
+        "@\"a b\"",
+        "見て@\"a b\"",
+        "見て@\u{1b}\"a b\"",
+    ];
+    for text in named {
+        assert!(refused_send(text).is_some_and(|why| why.contains("「@」")), "{text:?}");
+        let source = card("", &format!("<Send text={{`{text}`}}>送る</Send>"));
+        assert_eq!(errors(&source), ["D21"], "{text:?}");
+    }
+    for text in [
+        "a@example.com",
+        "見て@src",
+        "＠src",
+        "案 ＠src",
+        "@",
+        "案 @",
+        "@ のあと",
+        "案 @\u{3000}a",
+        "@\n",
+    ] {
+        assert_eq!(refused_send(text), None, "{text:?}");
+        let source = card("", &format!("<Send text={{`{text}`}}>送る</Send>"));
+        assert_eq!(errors(&source), Vec::<&str>::new(), "{text:?}");
+    }
+    // As a value makes it.
+    let select = "<Select bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"@b\" /></Select>";
+    let source = card(
+        "state n = \"a\"",
+        &format!("{select}<Send text={{`案 ${{n}}`}}>送る</Send>"),
+    );
+    assert_eq!(errors(&source), ["D21"]);
+    // How to mend it is told apart.
+    let found = |text: &str| check(&card("", &format!("<Send text=\"{text}\">送る</Send>"))).diagnostics[0].clone();
+    let file = found("@a");
+    assert!(file.message.contains("「@」"), "{}", file.message);
+    assert!([found("!ls"), found("/clear")].iter().all(|d| d.hint != file.hint));
+}
