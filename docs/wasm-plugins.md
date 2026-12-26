@@ -208,7 +208,7 @@ view を捨てる合図は `plugin.view.close` だけなので、届かなかっ
 
 ### 部品の 2 つめの組（`ui-2`）
 
-- 画面が描ける組（`app.revision`）が component の組より古いと、component には聞かずに、Gasho を更新するよう言う誤りを返す
+- 画面が描ける組（`app.revision`）が component の組より古いと、component には聞かずに、Gasho を更新するよう言う誤りを返す。Gasho.Web（`app.kind` が `web`）は、最後のバージョンまで 1 つめの組だけを描くので、代わりに Gasho Canary で開くよう言う（4rtofl/Gasho.Daemon#522）
 - 木の確かめに、見出し（`header.actions`）が指す node と、`card.menu`・`row.menu` の指す先が `menu` か `popover` であることが加わる。node の無い木は「見せるものが無い」という答えで、view でもそのまま送る（`ui` の view では今までどおり誤り）
 - 開いている view の context（params・セッション・worktree・`app`・下書きなど）が前と違う `plugin.view.render` では、`render` の前に `update` を 1 回呼ぶ。セッションと worktree は、同じものを指しているかだけを見る。JSON の項目の順番の違いは数えない
 

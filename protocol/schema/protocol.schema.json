@@ -6623,7 +6623,7 @@
         },
         "revision": {
           "$ref": "#/definitions/Int",
-          "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho."
+          "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind \"web\") to open Gasho Canary."
         },
         "settings": {
           "additionalProperties": {},

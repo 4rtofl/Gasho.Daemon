@@ -808,21 +808,14 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                 *conn.active.lock().unwrap() = None;
                 return finish(String::new(), "cancelled");
             }
-            _ = conn.steer.notified() => {}
+            // Not one that came to an earlier turn: it was answered there, but may still be told here.
+            _ = async {
+                while conn.steered.lock().unwrap().is_none() {
+                    conn.steer.notified().await;
+                }
+            } => {}
         }
-        // The text being written is written to its end; then the prompt sent meanwhile is answered.
-        conn.chunk(&session, "agent_message_chunk", "書きおわり。");
-        let Some((second, more)) = conn.steered.lock().unwrap().take() else {
-            return;
-        };
-        *conn.active.lock().unwrap() = None;
-        conn.chunk(&session, "agent_message_chunk", &format!("足された発言：{more}"));
-        conn.update(
-            &session,
-            json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
-        );
-        conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
-        return;
+        "書きおわり。".to_string()
     } else {
         let kinds: Vec<&str> = params
             .get("prompt")
@@ -831,8 +824,18 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             .unwrap_or_default();
         format!("応答：{text}（{}）", kinds.join(","))
     };
+    let steered = conn.steered.lock().unwrap().take();
     *conn.active.lock().unwrap() = None;
-    finish(reply, "end_turn");
+    let Some((second, more)) = steered else {
+        return finish(reply, "end_turn");
+    };
+    // The text being written is written to its end; then the prompt sent meanwhile is answered.
+    conn.chunk(&session, "agent_message_chunk", &format!("{reply}足された発言：{more}"));
+    conn.update(
+        &session,
+        json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
+    );
+    conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
 }
 
 // ---- the connection itself ----
@@ -901,6 +904,38 @@ async fn a_request_is_answered_by_its_number_and_the_agents_own_requests_keep_th
     let done = asking.await.unwrap().unwrap();
     assert_eq!(done["stopReason"], json!("end_turn"));
     assert_eq!(done["usage"]["totalTokens"], json!(19461));
+}
+
+/// As the inputs that waited for agy to run are sent (AgySessions::send_waiting), one right after the other: the second
+/// comes before the turn of the first has begun.
+#[tokio::test]
+async fn a_prompt_sent_right_after_another_is_answered_too() {
+    let agy = FakeAgy::new();
+    let (handler, heard) = hearing();
+    let rpc = agy.connect(handler);
+    let made = rpc
+        .request("session/new", json!({ "cwd": "/w", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    let prompt = |text: &str| {
+        let params = json!({ "sessionId": made["sessionId"], "prompt": [{ "type": "text", "text": text }] });
+        rpc.request("session/prompt", params, Some(Duration::from_secs(5)))
+    };
+    let (first, second) = tokio::join!(prompt("起きて"), prompt("続けて"));
+    assert_eq!(first.unwrap()["stopReason"], json!("end_turn"));
+    assert_eq!(second.unwrap()["stopReason"], json!("end_turn"));
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("応答：起きて") && said.contains("続けて"), "{said}");
+
+    // A later turn that goes on until a prompt comes still waits for one of its own.
+    let joining = async {
+        until(|| format!("{:?}", heard.lock().unwrap()).contains("書きはじめ。")).await;
+        prompt("足して").await
+    };
+    let (long, joined) = tokio::join!(prompt("長く"), joining);
+    assert!(long.is_ok() && joined.is_ok(), "{long:?} {joined:?}");
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("足された発言：足して"), "{said}");
 }
 
 #[tokio::test]
