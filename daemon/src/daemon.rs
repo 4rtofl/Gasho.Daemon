@@ -779,15 +779,14 @@ impl Daemon {
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
-    /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too, and the copies of sessions being asked (ask_copy.rs). The agents
-    /// that run in relays (acp_relay.rs) do not.
+    /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
+    /// asked (ask_copy.rs) stop too. The app-servers of Codex and the agents that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
-        self.codex.stop_all().await;
-        // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
+        // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
+        self.codex.detach_all();
         tokio::join!(
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
