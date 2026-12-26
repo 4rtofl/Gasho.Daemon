@@ -541,6 +541,53 @@ fn what_is_wrong_in_a_figure_that_shows_later_is_told_at_that_figure() {
     }
 }
 
+/// What is told of the figures is cut, but never what is wrong for what could be better: a text with a wrong figure gets
+/// no ticket, however many warnings come before it. What is the same at many values is told once.
+#[test]
+fn what_is_wrong_in_a_figure_is_told_before_the_warnings_and_once() {
+    let chart = |second: &str| {
+        format!(
+            r#"<BarChart title="件" series={{[{{ key: "n", label: "件" }}, {{ key: "{second}", label: "本" }}]}} data={{rows}} />"#
+        )
+    };
+    let warned = r#"<BarChart title="負" series={[{ key: "n", label: "件" }]} data={minus} />"#;
+    let of = |inner: &str| {
+        format!(
+            "data rows = [{{ label: \"月\", n: 1, m: 1 }}, {{ label: \"火\", n: 2, m: 2 }}, {{ label: \"水\", n: 3, m: 3 }}]\ndata minus = [{{ label: \"月\", n: 0 - 1 }}, {{ label: \"火\", n: 2 }}, {{ label: \"水\", n: 3 }}]\nstate n = 1\n<Card title=\"件数\" source=\"見本の数\">\n<Step bind={{n}} label=\"番号\" min={{1}} max={{9}} /><Text>{{n}}</Text>\n{inner}\n</Card>\n"
+        )
+    };
+    let errors = |source: &str| {
+        let found = check(source).expect_err(source);
+        found.iter().filter(|d| d.level == Level::Error).count()
+    };
+    let many = format!("{warned}\n").repeat(30);
+    assert!(check(&of(&many)).is_ok(), "{:?}", check(&of(&many)));
+    assert_eq!(errors(&of(&format!("{many}{}", chart("n")))), 1);
+    // Another figure at each step, wrong in the same way at the same place.
+    let moving = chart("n").replace("data={rows}", "data={rows.map(r => ({ label: r.label, n: r.n * n }))}");
+    assert_eq!(errors(&of(&moving)), 1);
+}
+
+/// A figure of what is live is looked at with it, when it shows later as well.
+#[test]
+fn a_figure_of_what_is_live_that_shows_later_is_looked_at_as_it_will_be() {
+    let source = |second: &str| {
+        format!(
+            r#"live pr = github("4rtofl/Gasho.Daemon#421")
+state on = false
+<Card title="変更" source="GitHub">
+  <Checkbox bind={{on}} label="出す" />
+  <If test={{on}}><BarChart title="行" series={{[{{ key: "n", label: "行" }}, {{ key: "{second}", label: "前" }}]}} data={{[{{ label: "足した", n: pr.additions, m: 1 }}, {{ label: "消した", n: pr.deletions, m: 1 }}, {{ label: "ファイル", n: pr.changedFiles, m: 1 }}]}} /></If>
+</Card>
+"#
+        )
+    };
+    let good = check(&source("m")).expect("a right text");
+    assert!(!good.found.iter().any(|d| d.code.starts_with('F')), "{:?}", good.found);
+    let found = check(&source("n")).unwrap_err();
+    assert_eq!(found.iter().map(|d| (d.code, d.line)).collect::<Vec<_>>(), [("F01", 5)]);
+}
+
 // ---- the cards of a reply ----
 
 #[test]
