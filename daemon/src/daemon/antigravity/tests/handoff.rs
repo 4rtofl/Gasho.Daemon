@@ -484,6 +484,48 @@ async fn the_session_before_no_longer_works_once_its_work_was_handed_on() {
     tokio::time::sleep(QUIET).await;
     assert_eq!(asked(&d, &old), None);
     assert_eq!(d.plugin_sessions().len(), 2);
+
+    // Nor does anything but the person have it go on, also when gasho-daemon has started again.
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.antigravity.load().await;
+    for (from, taken) in [
+        (InputFrom::Automation, false),
+        (InputFrom::Control, false),
+        (InputFrom::Screen, true),
+    ] {
+        let r = d
+            .input_from("late", &old, "続けて", Switches::default(), Vec::new(), from)
+            .await;
+        assert_eq!(r.ok, taken, "{r:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_work_of_a_session_that_does_not_stop_is_not_handed_on() {
+    let mut f = Fixture::new();
+    let (d, mut sent, old, key) = commander(&mut f).await;
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "実装" }]);
+    delegated(&d, &key, task).await;
+    collected(&d, &key, json!({})).await.unwrap();
+    let given = ids(&started_by(&d, &old));
+    agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+    let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+    let input = json!({ "type": "session.input", "requestId": "in", "sessionId": old, "text": "区切り：直す" });
+    let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(input).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    until(|| told(&d, &old).status == gasho_protocol::SessionStatus::Busy).await;
+    // agy does not take the stop.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    f.agy.world.lock().unwrap().hold.insert("session/cancel", gate);
+    let prompts = f.agy.received("session/prompt").len();
+    let r = answer(&d, &mut sent, &old, &h.id, Some(&h.candidates[0])).await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("止められなかった"), "{r}");
+    // No other session works in its folder, its subtasks are its own, and it can be answered again.
+    assert_eq!(f.agy.received("session/prompt").len(), prompts);
+    assert_eq!(d.plugin_sessions().len(), 1 + given.len());
+    assert_eq!(ids(&started_by(&d, &old)), given);
+    assert_eq!(asked(&d, &old), Some(h));
 }
 
 #[tokio::test]

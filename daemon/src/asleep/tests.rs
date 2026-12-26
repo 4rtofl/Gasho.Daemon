@@ -58,6 +58,14 @@ fn claude_process() -> (i64, Arc<Mutex<Child>>) {
     (pid, c)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Esc {
+    #[default]
+    Taken,
+    Ignored,
+    Fails,
+}
+
 /// The terminal of the session: its prompt box, what was entered into it, and whether ultracode and fast mode are on.
 #[derive(Default)]
 struct Term {
@@ -71,6 +79,8 @@ struct Term {
     footer: String,
     /// The footer once a Claude Code was started; the same when none.
     footer_started: Option<String>,
+    /// Esc does not reach the Claude Code, or changes nothing.
+    esc: Esc,
     killed: Vec<String>,
     started: Vec<TerminalStart>,
     fail_start: bool,
@@ -172,6 +182,8 @@ impl SessionTerminal for FakeTerm {
         let mut t = self.t();
         for k in keys {
             match *k {
+                "Esc" if t.esc == Esc::Fails => return Box::pin(async { Err("no terminal".to_string()) }),
+                "Esc" if t.esc == Esc::Taken && t.footer == AT_LIMIT => t.footer = "  ? for shortcuts".into(),
                 "Ctrl u" | "Backspace" => t.typed.clear(),
                 "Enter" => {
                     let typed = std::mem::take(&mut t.typed);
@@ -1285,6 +1297,59 @@ fn the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_in
             let args = s.term.t().started[0].args.clone();
             let at = args.iter().position(|a| a == "--permission-mode").unwrap();
             assert_eq!(args[at + 1], mode, "{noted:?}, {told:?}");
+        }
+    });
+}
+
+// Both would change the same folder once the limit is reset.
+#[test]
+fn the_work_of_a_claude_code_that_cannot_be_kept_from_going_on_by_itself_is_not_handed_on() {
+    rt().block_on(async {
+        for esc in [Esc::Fails, Esc::Ignored] {
+            let s = setup().await;
+            s.term.t().footer = AT_LIMIT.into();
+            let h = asked_at_opus(&s).await;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            s.term.t().esc = esc;
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            let e = r.error.clone().unwrap_or_default();
+            assert!(!r.ok && e.contains("止められなかった"), "{esc:?}: {r:?}");
+            assert!(s.term.entered().is_empty(), "{esc:?}");
+            assert!(s.d.managed().has(SID) && !s.d.managed().has(FORK));
+            // The stand-in's list has only the one started last.
+            s.term.agents(json!([row(s.first.0, SID, &s.folder)]));
+            s.d.refresh_wait().await;
+            assert_eq!(asked(&s), Some(h.clone()));
+
+            // Once it can be, it is: the same question is still there to answer.
+            s.term.t().esc = Esc::Taken;
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            assert!(r.ok, "{esc:?}: {r:?}");
+            assert_eq!(s.term.entered().len(), 1);
+        }
+    });
+}
+
+// The settings are the same for every working server, and the API connections are not.
+#[test]
+fn an_account_that_is_not_on_this_machine_is_not_taken_for_the_usual_one() {
+    const HAIKU: &str = "claude-haiku-4-5-20251001";
+    rt().block_on(async {
+        for (account, models) in [
+            (json!("api-elsewhere"), &["fable", "sonnet"][..]),
+            (json!("home"), &[HAIKU, "fable", "sonnet"]),
+            (Value::Null, &[HAIKU, "fable", "sonnet"]),
+        ] {
+            let s = setup().await;
+            let mut commander = json!({ "agent": "claude", "model": HAIKU });
+            if !account.is_null() {
+                commander["account"] = account.clone();
+            }
+            let m = json!({ "type": "orchestration.settings", "settings": { "commander": commander } });
+            s.d.on_hub_message(serde_json::from_value(m).unwrap());
+            let h = asked_at_opus(&s).await;
+            let offered: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
+            assert_eq!(offered, models, "{account}");
         }
     });
 }
