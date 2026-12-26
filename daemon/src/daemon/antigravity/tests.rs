@@ -5,7 +5,7 @@
 // A session of Antigravity as the Gasho server and the control socket use it, against the stand-in for `agy acp`
 // (acp_rpc/tests.rs): never the real agy. Finding agy is tried with a stand-in `agy` script.
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +22,8 @@ use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::config::DaemonConfig;
 use crate::daemon::Daemon;
 use crate::launch::Launched;
+use crate::mcp::StartOptions;
+use crate::orchestration::access::Access;
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
@@ -59,6 +61,8 @@ struct Fixture {
     bin: String,
     /// The daemon's qwen_bin: none by default (with_qwen makes one).
     qwen: String,
+    /// The program of Gasho's MCP server: none by default.
+    mcp_program: Option<PathBuf>,
     folder: String,
 }
 
@@ -83,6 +87,7 @@ impl Fixture {
             agy,
             bin,
             qwen: "/nonexistent/gasho-test-qwen".into(),
+            mcp_program: None,
             folder,
         }
     }
@@ -173,12 +178,13 @@ impl Fixture {
         };
         // Gasho's hook is in agy's hooks file already, as after the first launch (see a_launch_puts_gashos_hook_…).
         crate::agy_hooks::install(&cfg.agy_hooks_file, &super::agy_hook_program(), false).unwrap();
-        let launched = Launched::new(
+        let mut launched = Launched::new(
             Arc::new(NoTerminals),
             dir.join("managed.json"),
             "/x/gasho-terminal-host".into(),
             Some(dir.join("claude-plugin")),
         );
+        launched.mcp_program.clone_from(&self.mcp_program);
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(cfg, launched, hub);
         {
@@ -357,6 +363,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             profile: None,
             account: None,
             tables: None,
+            orchestration: None,
         },
     )
     .await;
@@ -893,6 +900,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             profile: None,
             account: account.map(String::from),
             tables: None,
+            orchestration: None,
         },
     )
     .await
@@ -1017,6 +1025,544 @@ async fn a_session_of_antigravity_is_not_switched_to_another_account() {
     );
 }
 
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_session_of_antigravity_started_with_orchestration_is_told_its_models_while_it_is_logged_in_here() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let mut seen = Vec::new();
+    let mut launch = json!({ "type": "session.launch", "requestId": "off", "cwd": f.folder, "agent": "antigravity" });
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        serde_json::from_value(launch.clone()).unwrap(),
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    launch["requestId"] = json!("on");
+    launch["orchestration"] = json!(true);
+    let r = ask(&d, &mut sent, &mut seen, serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let new = f.agy.received("session/new");
+    let of = |i: usize| new[i]["params"]["mcpServers"][0].clone();
+    let rule = |i: usize| {
+        new[i]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(of(0)["args"], json!(["mcp", "--tools", "visuals,steps"]));
+    assert_eq!(of(0)["env"], json!([]));
+    assert_eq!(of(1)["args"], json!(["mcp", "--tools", "visuals,steps,orchestration"]));
+    assert_eq!(rule(1), format!("{}{}", rule(0), crate::orchestration::RULE_TEXT));
+
+    let key = of(1)["env"][0]["value"].clone();
+    let models = async || -> Vec<Value> {
+        let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+        let r = d.on_control(call).await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let text: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        text["models"].as_array().unwrap().clone()
+    };
+    let listed = models().await;
+    assert!(listed.iter().all(|m| m["agent"] == "antigravity"), "{listed:?}");
+    let ids: Vec<&str> = listed.iter().map(|m| m["model"].as_str().unwrap()).collect();
+    assert_eq!(ids, crate::acp_rpc::tests::MODELS.map(|(id, _)| id));
+    assert!(listed[0]["note"].as_str().is_some(), "{}", listed[0]);
+    // Logged out, or gone: none of it is offered.
+    for status in [AgentStatus::LoginRequired, AgentStatus::Unknown] {
+        d.state.lock().unwrap().antigravity.as_mut().unwrap().status = status;
+        assert!(models().await.is_empty());
+    }
+    d.state.lock().unwrap().antigravity = None;
+    assert!(models().await.is_empty());
+}
+
+/// A session of Antigravity with the orchestration tools: its id, and their server's key.
+async fn giver(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>) -> (String, Value) {
+    let launch = json!({ "type": "session.launch", "requestId": "giver", "cwd": f.folder, "agent": "antigravity", "orchestration": true });
+    let r = ask(d, sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let key = f.agy.received("session/new")[0]["params"]["mcpServers"][0]["env"][0]["value"].clone();
+    (r["sessionId"].as_str().unwrap().to_string(), key)
+}
+
+/// The answer to orchestration_delegate with `tasks`: one for each, in their order.
+async fn delegated(d: &Arc<Daemon>, key: &Value, tasks: Value) -> Vec<Value> {
+    let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+    let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    answer["tasks"].as_array().unwrap().clone()
+}
+
+/// A session of Claude Code with the orchestration tools, so that none of agy has run: their server's key.
+fn claude_giver(f: &Fixture, d: &Arc<Daemon>) -> Value {
+    let mut m = crate::managed::ManagedSession::new("claude-1", "t-1", 1, &f.folder, "作業");
+    m.orchestration = true;
+    d.managed().add(m);
+    d.bind_screen_key("claude-key", "claude-1");
+    json!("claude-key")
+}
+
+#[tokio::test]
+async fn the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_any_session_of_theirs_has_run() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.refresh_qwen().await;
+    let key = claude_giver(&f, &d);
+    let answered = async |tool: &str, arguments: Value| -> Value {
+        let call = json!({ "op": "orchestration.call", "key": key, "tool": tool, "arguments": arguments });
+        let r = d.on_control(call).await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let models_of = |answer: &Value| -> Vec<(String, String)> {
+        let s = |v: &Value| v.as_str().unwrap().to_string();
+        let models = answer["models"].as_array().unwrap();
+        models.iter().map(|m| (s(&m["agent"]), s(&m["model"]))).collect()
+    };
+    // Neither says its models: the answers say which could not be read, and why.
+    f.agy.world.lock().unwrap().logged_in = false;
+    let told = answered("orchestration_roster", json!({})).await;
+    assert!(models_of(&told).is_empty());
+    let unread = told["unread"].as_array().unwrap();
+    assert_eq!(unread.len(), 2, "{told}");
+    for (u, agent, why) in [(&unread[0], "antigravity", "agy"), (&unread[1], "qwen", "Qwen")] {
+        assert_eq!(u["agent"], agent);
+        assert!(u["reason"].as_str().unwrap().contains(why), "{u}");
+    }
+    d.refresh_qwen().await;
+    let tasks = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "role": "設計・調査" }] });
+    let told = answered("orchestration_delegate", tasks).await;
+    assert_eq!(told["tasks"][0]["status"], "failed", "{told}");
+    assert_eq!(told["unread"][0]["agent"], "qwen", "{told}");
+    f.agy.world.lock().unwrap().logged_in = true;
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().status = AgentStatus::Available;
+    d.refresh_qwen().await;
+
+    let asked = f.agy.received("session/new").len();
+    let listed = ["antigravity", "qwen"]
+        .iter()
+        .flat_map(|a| crate::acp_rpc::tests::MODELS.map(|(id, _)| (a.to_string(), id.to_string())))
+        .collect::<Vec<_>>();
+    let told = answered("orchestration_roster", json!({})).await;
+    assert_eq!(models_of(&told), listed);
+    assert!(told.get("unread").is_none(), "{told}");
+    // Each opened a conversation to say them, which is closed, and no session of Gasho's. It is not among the past
+    // conversations of the folder worked in.
+    assert_eq!(f.agy.received("session/new").len(), asked + 2);
+    assert!(d.antigravity.history(&f.folder, true).await.is_empty());
+    assert_eq!(f.agy.received("session/close").len(), 2);
+    assert!(d.antigravity.sessions().is_empty() && d.qwen.sessions().is_empty());
+    until(|| f.agy.world.lock().unwrap().running == 0).await;
+    // Known now: not asked again.
+    assert_eq!(models_of(&answered("orchestration_roster", json!({})).await), listed);
+    assert_eq!(f.agy.received("session/new").len(), asked + 2);
+}
+
+#[tokio::test]
+async fn a_subtask_is_given_to_a_role_before_any_session_of_its_models_agent_has_run() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let key = claude_giver(&f, &d);
+    let tasks = json!([{ "prompt": "入口を調べる", "isolation": "read", "role": "設計・調査" }]);
+    let told = delegated(&d, &key, tasks).await;
+    assert_eq!(
+        (&told[0]["status"], &told[0]["agent"], &told[0]["model"]),
+        (&json!("started"), &json!("antigravity"), &json!("gemini-4-carbon")),
+        "{}",
+        told[0]
+    );
+}
+
+/// Makes the fixture's folder a git repository with one commit.
+fn repository(f: &Fixture) {
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&f.folder)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "{args:?}");
+    }
+}
+
+/// The folders of the worktrees of the fixture's repository, itself first.
+fn worktrees(f: &Fixture) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(&f.folder)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree ").map(String::from))
+        .collect()
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn subtasks_that_change_nothing_run_side_by_side_in_the_folder_of_the_session_that_gives_them() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    // Neither ends its turn before it is let: both run at once.
+    let tasks = json!([
+        { "prompt": "区切り：入口を調べる", "isolation": "read", "name": "調査A", "agent": "antigravity", "model": "gemini-4-carbon", "effort": "max" },
+        { "prompt": "区切り：出口を調べる\n詳しく", "isolation": "read", "role": "設計・調査" },
+    ]);
+    let started = delegated(&d, &key, tasks).await;
+    assert_eq!(started.len(), 2);
+    for (t, name, effort) in [
+        (&started[0], "調査A", json!("high")),
+        (&started[1], "区切り：出口を調べる", Value::Null),
+    ] {
+        assert_eq!((&t["status"], &t["name"]), (&json!("started"), &json!(name)), "{t}");
+        assert_eq!(
+            (&t["agent"], &t["model"]),
+            (&json!("antigravity"), &json!("gemini-4-carbon"))
+        );
+        // The nearest level the model has to the one asked for.
+        assert_eq!(t["effort"], effort);
+        assert!(t.get("branch").is_none() && t.get("folder").is_none(), "{t}");
+        let id = t["session"].as_str().unwrap();
+        let c = f.agy.conversation(id).unwrap();
+        assert_eq!(
+            (c.cwd.as_str(), c.model.as_str()),
+            (f.folder.as_str(), "gemini-4-carbon")
+        );
+        // The giver runs commands without asking (agy's "auto"); one that is to change nothing asks about each.
+        assert_eq!(c.mode, "default");
+        let listed = || {
+            d.antigravity
+                .sessions()
+                .into_iter()
+                .find(|s| s.session_id == id)
+                .unwrap()
+        };
+        assert!(listed().launched_by.is_some_and(|p| p.session_id == parent));
+        until(|| f.agy.conversation(id).unwrap().said.len() == 1).await;
+        let (_, said) = f.agy.conversation(id).unwrap().said[0].clone();
+        assert!(
+            said.contains("ファイルは変えないでください") && said.contains("区切り："),
+            "{said}"
+        );
+        assert_eq!(listed().status, gasho_protocol::SessionStatus::Busy);
+    }
+    // No subtask can give subtasks of its own.
+    for n in &f.agy.received("session/new")[1..] {
+        assert_eq!(
+            n["params"]["mcpServers"][0]["args"],
+            json!(["mcp", "--tools", "visuals,steps"])
+        );
+    }
+    assert_eq!(worktrees(&f).len(), 1);
+}
+
+#[tokio::test]
+async fn each_subtask_that_changes_files_has_a_worktree_and_a_branch_of_its_own() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = |name: &str| json!({ "prompt": "直す", "isolation": "worktree", "name": name, "role": "実装" });
+    let started = delegated(&d, &key, json!([task("Fix parser"), task("画面")])).await;
+    let made = worktrees(&f);
+    assert_eq!(made.len(), 3, "{made:?}");
+    let beside = std::fs::canonicalize(f.tmp.path()).unwrap().join("work-worktrees");
+    for (t, start) in started.iter().zip(["fix-parser-", "subtask-"]) {
+        assert_eq!(t["status"], "started", "{t}");
+        let (folder, branch) = (t["folder"].as_str().unwrap(), t["branch"].as_str().unwrap());
+        assert!(branch.starts_with(start), "{branch}");
+        assert_eq!(Path::new(folder), beside.join(branch));
+        assert!(made.iter().any(|w| w == folder), "{made:?}");
+        let c = f.agy.conversation(t["session"].as_str().unwrap()).unwrap();
+        assert_eq!((c.cwd.as_str(), c.mode.as_str()), (folder, "auto"));
+        until(|| {
+            !f.agy
+                .conversation(t["session"].as_str().unwrap())
+                .unwrap()
+                .said
+                .is_empty()
+        })
+        .await;
+        let (_, said) = f.agy.conversation(t["session"].as_str().unwrap()).unwrap().said[0].clone();
+        assert!(said.contains(&format!("ブランチ {branch}")), "{said}");
+        // Its sandbox does not reach the git folder of a worktree, not in its auto mode either.
+        assert!(said.contains("コミットはしないでください"), "{said}");
+    }
+    assert_ne!(started[0]["folder"], started[1]["folder"]);
+}
+
+#[tokio::test]
+async fn a_subtask_that_cannot_start_is_told_with_why_and_the_others_run() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let of = |more: Value| {
+        let mut t = json!({ "prompt": "調べる", "isolation": "read", "role": "設計・調査" });
+        t.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        t
+    };
+    let tasks = json!([
+        of(json!({ "agent": "codex", "model": "gpt-6.2-sol" })),
+        of(json!({})),
+        // The folder is no repository.
+        of(json!({ "isolation": "worktree" })),
+        of(json!({ "prompt": " " })),
+        of(json!({ "prompt": "あ".repeat(20_000) })),
+    ]);
+    let told = delegated(&d, &key, tasks).await;
+    let status: Vec<&str> = told.iter().map(|t| t["status"].as_str().unwrap()).collect();
+    assert_eq!(status, ["failed", "started", "failed", "failed", "failed"]);
+    for (i, why) in [
+        (0, "gpt-6.2-sol"),
+        (2, "git のリポジトリではない"),
+        (3, "空です"),
+        (4, "長すぎます"),
+    ] {
+        assert!(told[i]["error"].as_str().unwrap().contains(why), "{}", told[i]);
+        assert!(told[i].get("session").is_none());
+    }
+    // The giver and the one that started.
+    assert_eq!(f.agy.received("session/new").len(), 2);
+
+    // More at once than may be, or none, starts nothing.
+    for n in [0, crate::orchestration::MAX_TASKS + 1] {
+        let call = json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_delegate", "arguments": { "tasks": vec![of(json!({})); n] } });
+        let r = d.on_control(call).await;
+        assert_eq!(r["result"]["isError"], true, "{r}");
+    }
+    assert_eq!(f.agy.received("session/new").len(), 2);
+}
+
+#[tokio::test]
+async fn a_subtask_goes_no_further_than_the_mode_the_session_that_gives_it_is_in() {
+    for (mode, changes, looks) in [
+        ("accept-edits", Some("accept-edits"), "default"),
+        ("default", Some("default"), "default"),
+        // One that changes nothing gives none that would.
+        ("plan", None, "default"),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        repository(&f);
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        let (parent, key) = giver(&f, &d, &mut sent).await;
+        f.agy.switch(&parent, mode);
+        until(|| d.antigravity.access(&parent) == Access::of_acp(Some(mode))).await;
+        let mode_of = |t: &Value| f.agy.conversation(t["session"].as_str().unwrap()).unwrap().mode;
+        let tasks = json!([
+            { "prompt": "直す", "isolation": "worktree", "role": "実装" },
+            { "prompt": "調べる", "isolation": "read", "role": "設計・調査" },
+        ]);
+        let told = delegated(&d, &key, tasks).await;
+        match changes {
+            Some(m) => assert_eq!(mode_of(&told[0]), m),
+            None => {
+                assert!(
+                    told[0]["error"].as_str().unwrap().contains("ファイルを変えない設定"),
+                    "{}",
+                    told[0]
+                );
+                assert_eq!(worktrees(&f).len(), 1);
+            }
+        }
+        assert_eq!(mode_of(&told[1]), looks);
+    }
+}
+
+/// orchestration_collect with `arguments`: its answer, or why it was refused.
+async fn collected(d: &Arc<Daemon>, key: &Value, arguments: Value) -> Result<Value, String> {
+    let call =
+        json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_collect", "arguments": arguments });
+    let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    if r["result"]["isError"] == true {
+        return Err(text.to_string());
+    }
+    Ok(serde_json::from_str(text).unwrap())
+}
+
+#[tokio::test]
+async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_worktrees_changed() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    assert_eq!(collected(&d, &key, json!({})).await, Ok(json!({ "subtasks": [] })));
+
+    let tasks = json!([
+        { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "role": "設計・調査" },
+        { "prompt": "区切り：直す", "isolation": "worktree", "name": "fix", "role": "実装" },
+    ]);
+    let started = delegated(&d, &key, tasks).await;
+    // What the subtask changes in its worktree: a commit, and a file that is not committed.
+    let folder = Path::new(started[1]["folder"].as_str().unwrap());
+    std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+    for args in [
+        &["add", "a.txt"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "a を足す",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(folder)
+            .status();
+        assert!(git.unwrap().success(), "{args:?}");
+    }
+    std::fs::write(folder.join("b.txt"), "b\n").unwrap();
+
+    // One still works when the time is up: it is told so, with what the other answered.
+    let r = collected(&d, &key, json!({ "waitSeconds": 1 })).await.unwrap();
+    let of = |r: &Value, i: usize| {
+        let all = r["subtasks"].as_array().unwrap();
+        all.iter()
+            .find(|s| s["session"] == started[i]["session"])
+            .unwrap()
+            .clone()
+    };
+    let read = of(&r, 0);
+    assert_eq!((&read["status"], &read["name"]), (&json!("done"), &json!("調査")));
+    assert!(read["reply"].as_str().unwrap().contains("入口を調べる"), "{read}");
+    assert!(read.get("changes").is_none());
+    assert_eq!(of(&r, 1)["status"], "working");
+
+    // Called again, it waits for the rest and returns as it ends.
+    f.agy.release();
+    let r = collected(&d, &key, json!({ "sessions": [started[1]["session"]] }))
+        .await
+        .unwrap();
+    assert_eq!(r["subtasks"].as_array().unwrap().len(), 1);
+    let fix = of(&r, 1);
+    assert_eq!(fix["status"], "done", "{fix}");
+    assert!(fix["reply"].as_str().unwrap().contains("書きおわり。"), "{fix}");
+    let c = &fix["changes"];
+    assert_eq!(c["branch"], started[1]["branch"]);
+    assert_eq!(c["commits"].as_array().unwrap().len(), 1);
+    assert!(c["commits"][0].as_str().unwrap().ends_with("a を足す"), "{c}");
+    assert!(c["diffStat"][0].as_str().unwrap().contains("a.txt"), "{c}");
+    assert_eq!(c["uncommitted"], json!(["?? b.txt"]));
+
+    // gasho-daemon starts again: they are found by the records of the sessions.
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.antigravity.load().await;
+    let r = collected(&d, &key, json!({})).await.unwrap();
+    for i in [0, 1] {
+        assert_eq!(of(&r, i)["status"], "done", "{r}");
+    }
+}
+
+#[tokio::test]
+async fn a_subtask_that_asks_the_person_is_told_at_once_with_what_it_asks_and_ends_once_answered() {
+    for (prompt, reason, reply) in [
+        ("権限が要ること", "許可", "許可を受けました"),
+        ("質問がある", "A と B のどちらで進めますか？", ""),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        let (_, key) = giver(&f, &d, &mut sent).await;
+        let tasks = json!([
+            { "prompt": prompt, "isolation": "read", "role": "設計・調査" },
+            { "prompt": "区切り", "isolation": "read", "role": "設計・調査" },
+        ]);
+        let started = delegated(&d, &key, tasks).await;
+        // The other works on, and the wait is long: it does not go on until its end.
+        let r = tokio::time::timeout(Duration::from_secs(20), collected(&d, &key, json!({})))
+            .await
+            .expect("told at once")
+            .unwrap();
+        let all = r["subtasks"].as_array().unwrap();
+        let asks = all.iter().find(|s| s["session"] == started[0]["session"]).unwrap();
+        assert_eq!(asks["status"], "waiting", "{r}");
+        assert!(asks["reason"].as_str().unwrap().contains(reason), "{asks}");
+        assert!(r["note"].as_str().unwrap().contains("利用者"), "{r}");
+        if reply.is_empty() {
+            continue;
+        }
+        let id = started[0]["session"].as_str().unwrap();
+        let info = d
+            .antigravity
+            .sessions()
+            .into_iter()
+            .find(|s| s.session_id == id)
+            .unwrap();
+        let permission = info.permission_requests.unwrap()[0].id.clone();
+        assert_eq!(
+            d.antigravity.answer(id, &permission, PermissionDecision::Allow, None),
+            None
+        );
+        let r = collected(&d, &key, json!({ "sessions": [id] })).await.unwrap();
+        assert_eq!(r["subtasks"][0]["status"], "done", "{r}");
+        assert!(r["subtasks"][0]["reply"].as_str().unwrap().contains(reply), "{r}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_of_a_session_that_is_no_subtask_of_the_caller_is_collected() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    // One that it started with `gasho-daemon session launch`, and one of the person's.
+    let mut others = vec![parent.clone()];
+    for by in [Some(&parent), None] {
+        let mut launch = json!({ "op": "session.launch", "cwd": f.folder, "agent": "antigravity" });
+        if let Some(p) = by {
+            launch["launchedBy"] = json!(p);
+        }
+        let r = d.on_control(launch).await;
+        others.push(r["sessionId"].as_str().unwrap().to_string());
+    }
+    // A subtask of another session with the tools.
+    let launch = json!({ "type": "session.launch", "requestId": "two", "cwd": f.folder, "agent": "antigravity", "orchestration": true });
+    let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let second = f.agy.received("session/new")[3]["params"]["mcpServers"][0]["env"][0]["value"].clone();
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "設計・調査" }]);
+    let theirs = delegated(&d, &second, task).await;
+    others.push(theirs[0]["session"].as_str().unwrap().to_string());
+
+    assert_eq!(collected(&d, &key, json!({})).await, Ok(json!({ "subtasks": [] })));
+    for id in others.iter().map(String::as_str).chain(["nobody"]) {
+        let e = collected(&d, &key, json!({ "sessions": [id] })).await.unwrap_err();
+        assert!(e.contains("このセッションが任せたサブタスクではありません"), "{e}");
+    }
+    let r = collected(&d, &second, json!({})).await.unwrap();
+    assert_eq!(r["subtasks"].as_array().unwrap().len(), 1);
+}
+
 // 4rtofl/Gasho.Daemon#475, 14: a worktree is used while a session starts in it (worktrees.remove-unused).
 #[tokio::test]
 async fn the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session_starting() {
@@ -1034,8 +1580,19 @@ async fn the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session
     let (at, cwd) = (d.clone(), f.folder.clone());
     let started = tokio::spawn(async move {
         let kind = AgentKind::Antigravity;
-        at.launch_agent(kind, &cwd, None, None, None, None, None, None, None, false, false)
-            .await
+        at.launch_agent(
+            kind,
+            &cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            StartOptions::default(),
+        )
+        .await
     });
     // Held: it is no longer among what is to be held.
     until(|| !f.agy.world.lock().unwrap().hold.contains_key("session/new")).await;

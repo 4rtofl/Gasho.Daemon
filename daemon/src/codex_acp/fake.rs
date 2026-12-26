@@ -45,6 +45,8 @@ pub(crate) struct FakeThread {
     pub said: Vec<(&'static str, String)>,
     pub model: String,
     pub effort: String,
+    /// The mode it was put in (configOptions' "mode"); codex-acp opens a session in "agent".
+    pub mode: Option<String>,
     /// The text of session/new's (or session/load's) systemPrompt.
     pub system_prompt: Option<String>,
     /// session/new's (or session/load's) mcpServers.
@@ -350,8 +352,8 @@ fn model_of(id: &str) -> Option<(&'static str, &'static str, &'static [&'static 
     MODELS.iter().find(|m| m.0 == id).copied()
 }
 
-/// configOptions as codex-acp gives them for a thread on `model` at `effort`.
-fn config_of(model: &str, effort: &str) -> Value {
+/// configOptions as codex-acp gives them for a thread on `model` at `effort`, in `mode`.
+fn config_of(model: &str, effort: &str, mode: Option<&str>) -> Value {
     let models: Vec<Value> = MODELS
         .iter()
         .map(|(id, name, _, _)| json!({ "value": id, "name": name, "description": null }))
@@ -363,7 +365,7 @@ fn config_of(model: &str, effort: &str) -> Value {
         .map(|e| json!({ "value": e, "name": capital(e), "description": null }))
         .collect();
     json!([
-        { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "agent",
+        { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode.unwrap_or("agent"),
           "options": [{ "value": "read-only", "name": "Read Only" }, { "value": "agent", "name": "Auto review" }, { "value": "agent-full-access", "name": "Full Access" }] },
         { "id": "model", "name": "Model", "description": "Model Codex uses for the session", "category": "model",
           "type": "select", "currentValue": model, "options": models },
@@ -445,7 +447,7 @@ impl Conn {
     fn config(&self, session: &str) -> Value {
         let w = self.world.lock().unwrap();
         let t = &w.threads[session];
-        config_of(&t.model, &t.effort)
+        config_of(&t.model, &t.effort, t.mode.as_deref())
     }
 
     /// Applies initial configOptions in order; an unknown option or a stale value is skipped.
@@ -524,6 +526,10 @@ fn set_option(t: &mut FakeThread, config: &str, value: &str) -> bool {
         },
         "reasoning_effort" if model_of(&t.model).is_some_and(|m| m.2.contains(&value)) => {
             t.effort = value.into();
+            true
+        }
+        "mode" => {
+            t.mode = Some(value.into());
             true
         }
         _ => false,
@@ -648,7 +654,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         }
         "session/options" => {
             let (model, _, _, effort) = MODELS[0];
-            conn.result(&id, json!({ "configOptions": config_of(model, effort) }));
+            conn.result(&id, json!({ "configOptions": config_of(model, effort, None) }));
         }
         "session/new" => {
             if !conn.world.lock().unwrap().logged_in {
@@ -751,6 +757,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                         system_prompt: system_prompt_of(&p),
                         mcp_servers: p.get("mcpServers").cloned().unwrap_or(json!([])),
                         title: None,
+                        mode: None,
                         ..source
                     },
                 );
@@ -958,12 +965,18 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         } else {
             vec![once, for_session, decline, cancel]
         };
+        // "gasho の道具", "ほかの道具": a tool of an MCP server, named as its call is (codex-acp's rawInput of one).
+        let raw = if text.contains("道具") {
+            let server = if text.contains("gasho") { "gasho" } else { "other" };
+            json!({ "server": server, "tool": "orchestration_delegate", "arguments": { "server": "gasho" } })
+        } else {
+            json!({ "command": command, "cwd": "/w" })
+        };
         let answer = conn
             .ask(
                 "session/request_permission",
                 json!({ "sessionId": session, "toolCall": { "toolCallId": call_id, "title": "touch x.txt", "kind": "execute",
-                    "rawInput": { "command": command, "cwd": "/w" } },
-                    "options": options }),
+                    "rawInput": raw }, "options": options }),
             )
             .await;
         let picked = str_of(&answer, &["outcome", "optionId"]).unwrap_or("").to_string();

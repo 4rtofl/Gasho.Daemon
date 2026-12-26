@@ -491,6 +491,11 @@ mod tests {
             permission_mode_shown(&screen(&["  ⏵⏵ bypass permissions on (shift+tab to cycle)"])),
             None
         );
+        // A session that gives subtasks is in it all the same.
+        assert_eq!(
+            crate::screen::mode_shown(&screen(&["  ⏵⏵ bypass permissions on (shift+tab to cycle)"])),
+            Some("bypassPermissions")
+        );
         assert_eq!(permission_mode_shown(&screen(&["  ? for shortcuts"])), None);
         // The conversation can quote it; only what is under the box counts.
         assert_eq!(

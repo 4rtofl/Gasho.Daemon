@@ -59,6 +59,7 @@ Claude Code は、記憶の場所を `<CLAUDE_CONFIG_DIR>/projects/<プロジェ
 - 名前が 200 字を超える。`.git` がリンクか、git の書いたものと読めない。ワークツリーを、元のリポジトリが今の場所で知らない（手で動かしたものなど）
 - 利用者の `settings.json` か、作業フォルダーからリポジトリの根までの `.claude/settings.json`・`.claude/settings.local.json` に、`autoMemoryDirectory` がある（`--settings` の値は、どちらにも勝つ）か、その設定を読めない
 - 環境に `CLAUDE_CODE_PROJECT_DIR_NAME`・`CLAUDE_CODE_REMOTE_MEMORY_DIR`・`CLAUDE_COWORK_MEMORY_PATH_OVERRIDE` がある
+- 別のエージェントのセッションが任せたサブタスク（4rtofl/Gasho.Daemon#500）で、任せた側が、確認なしで記憶に書ける権限を持たない
 
 決まりが変わっていないかは、フォルダーごとに次を流し、起動時の出力の `memory_paths.auto` を読んで確かめます。`ANTHROPIC_BASE_URL` を誰も待っていない所に向けるので、モデルには届きません（1 行目が出たら止めてよい）。
 
