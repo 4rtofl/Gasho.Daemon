@@ -650,7 +650,7 @@ fn a_value_changes_with_all_its_functions_use() {
 fn a_drawing_is_not_too_high() {
     let of = |declarations: &str, size: &str| {
         let canvas = format!("<Canvas {size} label=\"l\"><Circle x={{1}} y={{1}} r={{1}} /></Canvas>");
-        let scene = format!("<Scene {size} label=\"l\"><Sphere r={{1}} /></Scene>");
+        let scene = format!("<Scene {size} size={{10}} label=\"l\"><Sphere x={{0}} y={{0}} z={{0}} r={{1}} /></Scene>");
         [card(declarations, &canvas), card(declarations, &scene)]
     };
     let none = Vec::<&str>::new();
@@ -664,13 +664,10 @@ fn a_drawing_is_not_too_high() {
             checked.report()
         );
     }
-    for source in of("", "height={2001}") {
+    for source in of("", "width={400} height={2001}") {
         assert_eq!(errors(&source), ["D02"]);
     }
-    for source in of("", "width={100} height={500}")
-        .into_iter()
-        .chain(of("", "width={10}"))
-    {
+    for source in of("", "width={100} height={500}") {
         assert_eq!(errors(&source), none);
         assert!(!warnings(&source).contains(&"D02"), "{source}");
     }
@@ -683,9 +680,6 @@ fn a_drawing_is_not_too_high() {
     for source in of("let high = 100 * 100", "width={10} height={high}") {
         assert_eq!(size(&source), (10.0, 50.0));
         assert!(warnings(&source).contains(&"D02"), "{}", check(&source).report());
-    }
-    for source in of("", "width={10}") {
-        assert_eq!(size(&source), (10.0, 50.0));
     }
 }
 
@@ -1154,7 +1148,8 @@ fn an_input_is_bound_to_a_value() {
     assert_eq!(of("mixed[1]", slider), ["T10"]);
     assert_eq!(of("rows[0].n", slider), Vec::<&str>::new());
     // A shape is pressed: nothing is before that.
-    let circle = "<Canvas label=\"l\"><Circle x={9} y={9} r={9} bind={n} value=\"a\" /></Canvas>";
+    let circle =
+        "<Canvas width={400} height={200} label=\"l\"><Circle x={9} y={9} r={9} bind={n} value=\"a\" /></Canvas>";
     assert_eq!(of("null", circle), Vec::<&str>::new());
 }
 
@@ -1235,7 +1230,8 @@ fn what_only_shows_when_it_is_pressed_is_found() {
     let says = "data says = [\"はい\", \"!ls\"]\nstate on = false\nstate n = 0\nstate picks = []\n";
     let more = "<Text>{on}{n}{count(picks)}</Text>";
     let checkbox = "<Checkbox bind={on} label=\"on\" />";
-    let canvas = "<Canvas label=\"l\"><Circle x={9} y={9} r={9} bind={n} value={1} /></Canvas>";
+    let canvas =
+        "<Canvas width={400} height={200} label=\"l\"><Circle x={9} y={9} r={9} bind={n} value={1} /></Canvas>";
     let list = "<Checklist bind={picks} label=\"p\"><Option value=\"a\" /></Checklist>";
     let play = "<Play bind={on} label=\"on\" />";
     for (input, index) in [
@@ -1275,7 +1271,7 @@ fn options_are_repeated_and_shown_on_a_condition() {
             let input = format!("<{part} bind={{pick}} label=\"pick\">{options}</{part}>");
             card(
                 &format!("state on = false\nstate pick = {first}"),
-                &format!("<Checkbox bind={{on}} label=\"on\" />{input}<Text>{{join([pick])}}</Text>"),
+                &format!("<Checkbox bind={{on}} label=\"on\" />{input}<Text>{{join([pick])}}{{on}}</Text>"),
             )
         };
         let source = of("<Option value=\"a\" /><Option value=\"b\" /><If test={on}><Option value=\"c\" /></If>");

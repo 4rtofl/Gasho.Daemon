@@ -93,8 +93,7 @@ pub(crate) fn draw<'a>(evaluator: &mut Evaluator<'a>, root: &'a Element, state: 
 
 /// Coordinates and sizes stay within this, so that no app overflows on them.
 const FAR: f64 = 1e7;
-/// The size of a drawing or a scene that says none, and the most it may be.
-pub(crate) const SIZE: (f64, f64) = (400.0, 200.0);
+/// The most a drawing or a scene is wide or high.
 const LARGEST: f64 = 10_000.0;
 /// The values one step compares.
 const COMPARED: usize = 16;
@@ -909,11 +908,10 @@ impl<'a> Builder<'_, 'a> {
 
     /// The width and the height of a drawing or a scene.
     fn drawing(&mut self, el: &'a Element) -> Run<(f64, f64)> {
-        let width = self.place(el, "width", SIZE.0)?.clamp(1.0, LARGEST);
-        let height = self.place(el, "height", SIZE.1)?.clamp(1.0, LARGEST);
+        let width = self.place(el, "width", 400.0)?.clamp(1.0, LARGEST);
+        let height = self.place(el, "height", 200.0)?.clamp(1.0, LARGEST);
         let most = width * limits::TALL;
-        // One that says no height only takes what there is.
-        if height > most && el.attribute("height").is_some() {
+        if height > most {
             self.drawn.talls.push(el);
         }
         Ok((width, height.min(most)))
