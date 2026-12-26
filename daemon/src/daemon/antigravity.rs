@@ -399,7 +399,7 @@ pub(super) fn acp_parts(
         },
         append: {
             let hub = hub.clone();
-            Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
+            Arc::new(move |session_id, entries| hub.send_gained(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
         turn: {
             let daemon = daemon.clone();

@@ -20,7 +20,8 @@ use crate::log;
 
 /// Close code the Gasho server uses for unknown or revoked registrations.
 const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
-/// Hook events kept while disconnected, at most.
+/// Hook events kept while disconnected, at most; and messages of what conversations gained before the first connection,
+/// which are together no larger than one message may be (MAX_MESSAGE).
 const MAX_QUEUED: usize = 500;
 /// The most a message may be, as JSON, in bytes: the Gasho server closes the connection for one of more than 16 MB. Above
 /// the 15 MB an answer of a daemon.js may be (MAX_RESULT_BYTES of the plugin SDK), with room for what goes around it.
@@ -43,7 +44,11 @@ pub enum HubEvent {
     Rejected(String),
 }
 
-/// Sends to the Gasho server. Hook events are kept while disconnected; other messages are rebuilt on reconnect.
+/// Messages, each with its size as JSON.
+type Measured = VecDeque<(DaemonToHub, usize)>;
+
+/// Sends to the Gasho server. Hook events are kept while disconnected, and what conversations gained until the first
+/// connection (`send_gained`); other messages are rebuilt on reconnect.
 #[derive(Clone)]
 pub struct Hub {
     ready: Arc<AtomicBool>,
@@ -51,6 +56,9 @@ pub struct Hub {
     since: Arc<Mutex<Option<Instant>>>,
     out: mpsc::UnboundedSender<String>,
     queue: Arc<Mutex<VecDeque<DaemonToHub>>>,
+    /// What conversations gained before the first connection; None once it has been sent. Apart from the hook events,
+    /// which the many rows of a long turn would push out.
+    gained: Arc<Mutex<Option<Measured>>>,
     /// The bytes sent and not yet written to the connection: the terminals' output waits while it is much
     /// (shells.rs).
     pending: Arc<AtomicUsize>,
@@ -79,6 +87,9 @@ impl Hub {
     #[cfg(test)]
     pub fn set_connected_for_tests(&self, since: Option<Duration>) {
         *self.since.lock().unwrap() = since.map(|d| Instant::now() - d);
+        if since.is_none() {
+            *self.gained.lock().unwrap() = Some(VecDeque::new());
+        }
         self.ready.store(since.is_some(), Ordering::SeqCst);
     }
 
@@ -132,6 +143,22 @@ impl Hub {
             if q.len() > MAX_QUEUED {
                 q.pop_front();
             }
+        }
+    }
+
+    /// Sends what a conversation gained (transcript.append, transcript.turn). As gasho-daemon starts it learns what
+    /// was said while it was away, before it is connected for the first time: that is kept until then, as a browser
+    /// that has the conversation open does not read it again.
+    pub fn send_gained(&self, m: DaemonToHub) {
+        let mut gained = self.gained.lock().unwrap();
+        if let Some(kept) = gained.as_mut() {
+            let len = serde_json::to_string(&m).map_or(0, |text| text.len());
+            kept.push_back((m, len));
+            while kept.len() > MAX_QUEUED || kept.iter().map(|(_, len)| len).sum::<usize>() > MAX_MESSAGE {
+                kept.pop_front();
+            }
+        } else {
+            self.send(m);
         }
     }
 }
@@ -235,8 +262,16 @@ fn error_in_place_of(m: DaemonToHub) -> Option<DaemonToHub> {
 }
 
 impl Hub {
-    /// Sends the hook events kept while disconnected (once the messages that are rebuilt have gone).
+    /// Sends what conversations gained before the first connection, then the hook events kept while disconnected (once
+    /// the messages that are rebuilt have gone).
     pub fn flush_queued(&self) {
+        {
+            // Held until all have gone: what a conversation gains meanwhile goes after them.
+            let mut gained = self.gained.lock().unwrap();
+            for (m, _) in gained.take().into_iter().flatten() {
+                self.send(m);
+            }
+        }
         let queued: Vec<_> = self.queue.lock().unwrap().drain(..).collect();
         for m in queued {
             self.send(m);
@@ -244,7 +279,8 @@ impl Hub {
     }
 }
 
-/// The connection, made before it connects: what is sent meanwhile is dropped, hook events kept.
+/// The connection, made before it connects: what is sent meanwhile is dropped, but hook events and what conversations
+/// gained (`Hub::send_gained`).
 pub struct Connector {
     hub: Hub,
     out: mpsc::UnboundedReceiver<String>,
@@ -257,6 +293,7 @@ pub fn new() -> (Hub, Connector) {
         since: Arc::default(),
         out: out_tx,
         queue: Arc::new(Mutex::new(VecDeque::new())),
+        gained: Arc::new(Mutex::new(Some(VecDeque::new()))),
         pending: Arc::new(AtomicUsize::new(0)),
         asks: Default::default(),
     };
@@ -268,6 +305,7 @@ pub fn new() -> (Hub, Connector) {
 pub fn connected() -> (Hub, mpsc::UnboundedReceiver<String>) {
     let (hub, c) = new();
     hub.ready.store(true, Ordering::SeqCst);
+    *hub.gained.lock().unwrap() = None;
     (hub, c.out)
 }
 

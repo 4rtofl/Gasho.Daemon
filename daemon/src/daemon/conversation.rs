@@ -761,7 +761,7 @@ impl Daemon {
     pub(super) fn tell_turn(&self, session_id: String, turn: TranscriptTurn) {
         let _one = self.reading.telling.lock().unwrap();
         for turn in self.titled(&session_id, std::slice::from_ref(&turn)) {
-            self.hub.send(DaemonToHub::TranscriptTurn {
+            self.hub.send_gained(DaemonToHub::TranscriptTurn {
                 session_id: session_id.clone(),
                 turn,
             });
