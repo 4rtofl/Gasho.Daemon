@@ -382,7 +382,7 @@ impl Daemon {
             limit: asked.limit,
             goal: goal.clone(),
             steps: self.steps_in(id).await,
-            subtasks: self.told_subtasks(&before.at.session_id),
+            subtasks: self.told_subtasks(&before.at.session_id).await,
             said: self.said_in(id, SAID).await.unwrap_or_else(|e| {
                 log!("the work of {id} is handed on without what was said last: {e}");
                 Vec::new()
@@ -462,13 +462,16 @@ impl Daemon {
     }
 
     /// The subtasks that the session `me` gave, as the one that goes on with its work is told of them.
-    fn told_subtasks(&self, me: &str) -> Vec<Given> {
-        let one = |i: SessionInfo| {
+    async fn told_subtasks(self: &Arc<Self>, me: &str) -> Vec<Given> {
+        const CUT: &str = "途中で中断している（作業は終わっていない）。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください";
+        let mut all = Vec::new();
+        for (i, _) in self.subtasks_of(me) {
             let given = self.reroutes.given(&i.session_id);
             let state = match state_of(&i).or_else(|| self.reroutes.state(&i.session_id)) {
                 Some(State::Working) => "作業中".into(),
                 Some(State::Waiting(for_what)) => format!("利用者の答えを待っている（{for_what}）"),
                 Some(State::Failed(why)) => format!("止まっている（{why}）"),
+                None if self.was_turn_cut(&i.session_id).await => CUT.into(),
                 Some(State::Done(_) | State::Cut(_)) | None => "返答を終えている".into(),
             };
             let on = given.as_ref().map(|g| g.on.clone()).unwrap_or(OrchestrationModel {
@@ -476,15 +479,15 @@ impl Daemon {
                 account: None,
                 model: i.model.clone().unwrap_or_default(),
             });
-            Given {
+            all.push(Given {
                 id: i.session_id,
                 name: i.name.unwrap_or_default(),
                 on: called(&on),
                 state,
                 branch: given.and_then(|g| g.branch),
-            }
-        };
-        self.subtasks_of(me).into_iter().map(|(i, _)| one(i)).collect()
+            });
+        }
+        all
     }
 
     /// Makes `to` the session that gave all the subtasks of `from`, those still being started too.
