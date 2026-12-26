@@ -59,7 +59,9 @@ fn about(group: Group) -> (&'static str, &'static str) {
             "- Send の text は送る文、中身はボタンの名前。Option の label を省くと value が名前になる。重さなどは badge と tone で付ける\n\
              - Choice には「その他」（自分で書く）を Gasho が足す。選んだ値で分けるときは、どの選択肢でもない値の場合も書く\n\
              - 一歩ずつ進めるものは Step（前へ・次へ）、続けて変わる量は Slider、少ない選択肢は Segment\n\
-             - 選択肢から消えた値は、state の初めの値に戻る。Checklist は、消えた項目だけが外れる。範囲の外の値は範囲に入る\n\
+             - つなぐ state には値が要る（null は誤り。選んでいない状態は \"\"、Checklist は [ ]）。初めの値は、選択肢か範囲の中にする\n\
+             - 同じ state につなげる入力は 1 つ（くり返しで 2 つ出しても誤り）。選択肢を持つ部品だけは、くり返しの中で分けてつなげる（<Each of={groups} as=\"g\"><Checklist bind={picks} label={g.name}>…</Checklist></Each>）\n\
+             - 選択肢から消えた値は、state の初めの値（それも無ければ先頭の選択肢）に戻る。Checklist は、消えた項目だけが外れる。範囲の外の値は範囲に入る\n\
              - Slider と Step の範囲は ±9,007,199,254,740,991 まで。大きな数は、万・億などの単位で数える\n",
         ),
         Group::Draw => (
@@ -100,10 +102,11 @@ fn about(group: Group) -> (&'static str, &'static str) {
 }
 
 const RULES: &str = r#"- 使うのは、利用者が動かす・選ぶ・印を付けると早く済むときか、形・位置・動き・仕組みを見せると分かるときだけ。1 文で足りるなら使わない。1 つの返答に 1 枚
-- Choice は 2〜5 個。多ければ Select。主の Send は 1 つ
+- Choice は 2〜5 個（Each と If で描いたあとの数）。多ければ Select。主の Send は 1 つ
 - 送ると実装・修正・削除・マージなどの作業が始まる Send には starts を付ける（引いて送る形になる。1 枚に 1 つ）。選んで答えるだけ、結果を伝えるだけの Send には付けない
 - 値をつないだ部品は、計算に使うか、Send の text に入れて会話に返す（どちらも無いと誤りになる）。Send は押すとその文を利用者の発言として送る。ほかのことはできない
 - Send の text に「!」か「/」で始まる文は送れない（誤りになる）。シェルのコマンドや、/clear・/model などのコマンドとして流れるため。/home/… のような道で始まる文は送れる。利用者が書く値で始めるときも、前に言葉を付ける
+- Send の text には「@」で始まる言葉（@src/main.rs）も、どこにも書けない（誤りになる）。エージェントがファイルを読み込むため。「@」を付けずに書く
 - 選んだものは、色だけでなく太さや Tag でも分かるようにする。絵の名前と読み取ってほしいことを label に書く
 - 確かめていない初めの値には assumed を付ける。計算の式と丸めは <Text style="small"> に書く
 - 数は、コマンドやファイルで確かめた値だけを使い、出どころを source に書く。数が 3 つ以下なら図にしない
@@ -304,12 +307,14 @@ fn functions() -> String {
 
 fn sizes() -> String {
     format!(
-        "\n## 上限\n文 {} KB、部品 {}、部品の深さ {}、くり返し {}（超えた分は省かれる）、形と立体 {}、部品を返す関数 {} 回、送る Send {} つ、音 {} 秒と {} 音、range と scan {} 件。\n",
+        "\n## 上限\n文 {} KB、部品 {}、部品の深さ {}、くり返しと、1 つの部品の選択肢と、Plot の線はそれぞれ {}（超えた分は省かれる）、絵と立体の高さは幅の {} 倍、形と立体 {}、関数の引数 {} 個、部品を返す関数 {} 回、送る Send {} つ、音 {} 秒と {} 音、range と scan {} 件。\n",
         limits::SOURCE / 1024,
         limits::NODES,
         limits::DEPTH,
         limits::ITEMS,
+        limits::TALL,
         limits::SHAPES,
+        limits::PARAMETERS,
         limits::PART_CALLS,
         limits::SENDS,
         limits::SOUND_SECONDS,
