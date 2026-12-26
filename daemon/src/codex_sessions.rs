@@ -127,8 +127,11 @@ pub struct CodexOptions {
     /// Starts the app-server of an account (accounts.rs's id) if it does not run; gives its socket, and whether it was
     /// started then.
     pub start_server: StartServer,
-    /// Stops the app-server that start_server started for an account.
+    /// Stops the app-server that start_server started for an account, in this gasho-daemon or an earlier one; not one
+    /// started apart from it since.
     pub stop_server: StopServer,
+    /// The accounts whose app-server an earlier gasho-daemon started: it may run still.
+    pub started_before: Vec<String>,
     /// The default account of Codex now: a thread started without an account runs with it, and a folder's past threads
     /// are listed by its app-server.
     pub default_account: Arc<dyn Fn() -> String + Send + Sync>,
@@ -510,7 +513,8 @@ struct Server {
     opening: Option<Opening>,
     retry_timer: Option<AbortHandle>,
     retry_ms: u64,
-    /// The app-server was started by gasho-daemon (not running already when it was asked for).
+    /// The app-server was started by gasho-daemon (not running already when it was asked for): this one, or an earlier
+    /// one (CodexOptions::started_before).
     started_here: bool,
     /// Stopping the app-server: it is started again only after that.
     stopping: Option<Shared<BoxFuture<'static, ()>>>,
@@ -615,9 +619,13 @@ fn is_rpc_failure(e: &RpcError, text: &str) -> bool {
 
 impl CodexSessions {
     pub fn new(o: CodexOptions) -> Arc<CodexSessions> {
+        let mut inner = Inner::default();
+        for account in &o.started_before {
+            inner.server(account).started_here = true;
+        }
         Arc::new(CodexSessions {
             o,
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(inner),
             saving: tokio::sync::Mutex::new(()),
         })
     }
@@ -1178,7 +1186,8 @@ impl CodexSessions {
             for account in accounts {
                 let used = inner.uses(&account) || inner.holds > 0;
                 let s = inner.server(&account);
-                if used || s.opening.is_some() || s.rpc.is_none() {
+                // One that an earlier gasho-daemon started has no connection until a thread needs it.
+                if used || s.opening.is_some() || (s.rpc.is_none() && !s.started_here) {
                     s.unused_since = None;
                     continue;
                 }
@@ -1260,23 +1269,12 @@ impl CodexSessions {
         }
     }
 
-    /// Stops every app-server gasho-daemon started, as gasho-daemon ends.
-    pub async fn stop_all(self: &Arc<Self>) {
-        let left: Vec<_> = {
-            let mut inner = self.lock();
-            let accounts: Vec<String> = inner.servers.keys().cloned().collect();
-            accounts
-                .into_iter()
-                .map(|account| {
-                    let (rpc, stopping, _) = self.leave(&mut inner, &account);
-                    (account, rpc, stopping)
-                })
-                .collect()
-        };
-        join_all(left.into_iter().map(|(account, rpc, stopping)| async move {
-            self.left(&account, rpc, stopping, "as gasho-daemon ends").await;
-        }))
-        .await;
+    /// Leaves the app-servers as gasho-daemon ends: they run on, with their turns, for the gasho-daemon that starts next.
+    pub fn detach_all(&self) {
+        let left: Vec<_> = self.lock().servers.values_mut().filter_map(|s| s.rpc.take()).collect();
+        for rpc in left {
+            rpc.close();
+        }
     }
 
     /// Leaves the app-server of `account` (see left, which finishes it): the threads that run with it are as on a
