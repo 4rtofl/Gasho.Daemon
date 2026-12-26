@@ -88,6 +88,9 @@ const MAY_HAVE_RUN: &str =
 pub const STOPPED_BY_SWITCH: &str =
     "Codex のアカウントを切り替えたため、作業中のターンが止まりました。続けるには、もう一度送ってください。";
 
+/// What a thread whose turn the app-server did not go on with is told, once it is loaded again.
+const TURN_CUT: &str = "Codex が止まったため、作業中のターンが中断しました。続けるには、もう一度送ってください。";
+
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
 pub struct Folder {
@@ -262,7 +265,7 @@ struct Thread {
     /// What runs in the background: commands still running when their turn ended (by their item's id), and subagents
     /// while they work (by their thread's id).
     background: IndexMap<String, BackgroundTask>,
-    /// It was working when the connection ended.
+    /// It was working when the connection ended, or when the gasho-daemon before did: until it is loaded again.
     was_active: bool,
     /// Loading it failed: when it is tried again, and how long the next wait is.
     resume_timer: Option<AbortHandle>,
@@ -737,6 +740,7 @@ impl CodexSessions {
                             .and_then(|h| h.get("at"))
                             .and_then(Int::from_json)
                             .map(|i| i.0);
+                        t.was_active = s.get("turn").and_then(Value::as_bool) == Some(true);
                         // Only a thread with a conversation is hibernated.
                         t.materialized = t.hibernated.is_some();
                         t.queue = s
@@ -1324,7 +1328,7 @@ impl CodexSessions {
                 active += 1;
                 switched.insert(t.info.session_id.clone());
             }
-            t.was_active = t.active();
+            t.was_active |= t.active();
             t.info.status = SessionStatus::Unknown;
             t.pending.clear();
             t.turn_id = None;
@@ -2277,7 +2281,8 @@ impl CodexSessions {
                     t.waking = false;
                     continue;
                 }
-                t.was_active = t.active();
+                // Kept when the connection ends before the thread is loaded again.
+                t.was_active |= t.active();
                 t.info.status = SessionStatus::Unknown;
                 t.pending.clear();
                 t.turn_id = None;
@@ -2327,11 +2332,11 @@ impl CodexSessions {
         self.add_mcp(self.tools_again(id), Some(id), &mut params);
         let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
-        let (active, named) = {
+        let (active, stopped, named) = {
             let mut inner = self.lock();
             // What ran in the background is no longer known: the app-server may have started again without it.
             inner.agents.retain(|_, a| a.parent != id);
-            inner.thread(id, serial).map_or((false, None), |t| {
+            inner.thread(id, serial).map_or((false, false, None), |t| {
                 t.calls.clear();
                 t.background.clear();
                 t.apply_thread(&thread, &r);
@@ -2339,7 +2344,7 @@ impl CodexSessions {
                 let named = str_at(&thread, "preview")
                     .filter(|p| !p.is_empty())
                     .and_then(|p| t.name_after(p));
-                (t.active(), named)
+                (t.active(), t.was_active && t.info.status == SessionStatus::Idle, named)
             })
         };
         if let Some(name) = named {
@@ -2351,14 +2356,15 @@ impl CodexSessions {
                 t.turn_id = turn;
             }
         }
+        // How the turn it was working in ended.
+        let ended = if stopped { last_turn(rpc, id).await? } else { None };
         self.describe(id, serial).await;
         let read = self.lock().thread(id, serial).is_some_and(|t| t.transcript.is_some());
         if read {
             self.catch_up(rpc, id, serial).await?;
         }
         self.recheck_sent(rpc, id, serial).await?;
-        let (stopped, woke) = self.lock().thread(id, serial).map_or((None, false), |t| {
-            let stopped = t.was_active && t.info.status == SessionStatus::Idle;
+        let (said, woke) = self.lock().thread(id, serial).map_or((None, false), |t| {
             t.was_active = false;
             t.resume_retry_ms = RETRY_MIN;
             let woke = t.hibernated.take().is_some();
@@ -2369,17 +2375,33 @@ impl CodexSessions {
             }
             t.waking = false;
             t.resume_error = None;
-            (stopped.then(|| event_summary(t.said.as_deref())), woke)
+            (event_summary(t.said.as_deref()), woke)
         });
         if woke {
             log!("Codex's thread {id} is loaded again");
+        }
+        // The end of the turn is kept before it is told, so that it is told once.
+        if woke || stopped {
             self.save().await;
         }
         let switched = self.lock().switched.remove(id);
-        match stopped {
-            Some(_) if switched => self.event(id, serial, "StopFailure", event_summary(Some(STOPPED_BY_SWITCH)), None),
-            Some(summary) => self.event(id, serial, "Stop", summary, None),
-            None => {}
+        // Codex's mark of a turn that was cut, or its error: a conversation open in a browser is not read again.
+        if let Some(turn) = &ended {
+            let marks = self
+                .lock()
+                .thread(id, serial)
+                .map(|t| t.add_entries(entries_of_turn_end(turn)));
+            self.appended(id, serial, marks.unwrap_or_default());
+        }
+        if stopped {
+            let status = ended.as_ref().and_then(|t| str_at(t, "status"));
+            let (event, summary) = match status {
+                _ if switched => ("StopFailure", event_summary(Some(STOPPED_BY_SWITCH))),
+                Some("interrupted") => ("StopFailure", event_summary(Some(TURN_CUT))),
+                Some("failed") => ("StopFailure", event_summary(ended.as_ref().and_then(error_message))),
+                _ => ("Stop", said),
+            };
+            self.event(id, serial, event, summary, None);
         }
         self.flush_in_background(id.into(), serial);
         Ok(())
@@ -2516,8 +2538,10 @@ impl CodexSessions {
             let mut agents = Vec::new();
             match method {
                 "thread/status/changed" => {
+                    let active = t.active();
                     t.info.status = session_status_of(params.get("status"));
                     flush = true;
+                    save = t.active() != active;
                 }
                 "thread/name/updated" => {
                     let name = params.get("threadName").and_then(Value::as_str).map(String::from);
@@ -3232,6 +3256,9 @@ impl CodexSessions {
                 if let Some(at) = t.hibernated {
                     o.insert("hibernated".into(), json!({ "at": at }));
                 }
+                if t.active() || t.was_active {
+                    o.insert("turn".into(), json!(true));
+                }
                 if !t.queue.is_empty() {
                     o.insert("inputs".into(), json!(t.queue));
                 }
@@ -3289,17 +3316,21 @@ async fn message_input(rpc: &CodexRpc, cwd: &str, input: &CodexInput) -> Value {
 
 /// The turn going on in a thread, if one is.
 async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcError> {
-    let r = rpc
-        .request(
-            "thread/turns/list",
-            json!({ "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded" }),
-        )
-        .await?;
-    let turn = r.get("data").and_then(Value::as_array).and_then(|d| d.first());
+    let turn = last_turn(rpc, id).await?;
     Ok(turn
         .filter(|t| str_at(t, "status") == Some("inProgress"))
-        .and_then(|t| str_at(t, "id"))
-        .map(String::from))
+        .and_then(|t| str_at(&t, "id").map(String::from)))
+}
+
+/// The thread's last turn, without its items.
+async fn last_turn(rpc: &CodexRpc, id: &str) -> Result<Option<Value>, RpcError> {
+    let params = json!({ "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded" });
+    match rpc.request("thread/turns/list", params).await {
+        Ok(r) => Ok(r.get("data").and_then(Value::as_array).and_then(|d| d.first()).cloned()),
+        // A thread has no turns to list until its first message: a command for the shell may have run in it.
+        Err(e) if is_rpc_failure(&e, "not materialized") => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Why an input cannot switch the thread to `model` and `effort`. Codex takes any, and fails the turn on a model it
