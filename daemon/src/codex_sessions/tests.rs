@@ -4045,6 +4045,60 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
     assert_eq!(t.sessions.subtask("fork-1"), options.subtask);
 }
 
+// 4rtofl/Gasho.Daemon#507
+#[tokio::test]
+async fn a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_the_persons() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| {
+        Ok(json!({ "config": { "model": "gpt-a", "model_reasoning_effort": "high" } }))
+    });
+    t.server.handle("model/list", |_, _| {
+        let efforts = json!([{ "reasoningEffort": "low" }, { "reasoningEffort": "medium" }, { "reasoningEffort": "high" }]);
+        Ok(json!({ "data": [
+            { "id": "gpt-a", "model": "gpt-a", "isDefault": true, "supportedReasoningEfforts": efforts, "defaultReasoningEffort": "medium" },
+            { "id": "gpt-b", "model": "gpt-b", "supportedReasoningEfforts": efforts, "defaultReasoningEffort": "low" },
+        ] }))
+    });
+    let subtask = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Auto,
+            isolation: Isolation::Worktree,
+            foreign: false,
+            base: None,
+        }),
+        ..StartOptions::default()
+    };
+    let defaults = AgentDefault {
+        model: None,
+        effort: Some("high".into()),
+    };
+    for (options, effort, starts_at) in [
+        (&subtask, None, "low"),
+        (&subtask, Some("medium"), "medium"),
+        (&StartOptions::default(), None, "high"),
+    ] {
+        t.sessions
+            .launch(
+                "/work",
+                None,
+                effort,
+                Some("gpt-b"),
+                Some(&defaults),
+                None,
+                false,
+                options,
+                None,
+            )
+            .await
+            .unwrap();
+        let start = t.server.called("thread/start").pop().unwrap();
+        assert_eq!(
+            (&start["model"], &start["config"]["model_reasoning_effort"]),
+            (&json!("gpt-b"), &json!(starts_at))
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_without() {
     let t = Setup::new();

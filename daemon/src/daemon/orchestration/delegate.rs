@@ -9,19 +9,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, SessionParent};
+use gasho_protocol::{AgentKind, OrchestrationEffort, SessionParent};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::super::Daemon;
-use super::{Offer, candidates, with_unread};
+use super::{Offer, candidates, own_effort, with_unread};
 use crate::accounts::{AGY_DIR, Agent};
 use crate::launch::{InputFrom, MAX_INPUT, Switches};
 use crate::log;
 use crate::managed::random_hex;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, already_allowed};
-use crate::orchestration::profiles::role;
+use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
 use crate::util::js_len;
 use crate::worktrees::{AddedWorktree, add_worktree, remove_worktree};
@@ -29,7 +29,7 @@ use crate::worktrees::{AddedWorktree, add_worktree, remove_worktree};
 /// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
 const MAX_PROMPT: usize = MAX_INPUT - 1000;
 /// The effort levels the agents have, lowest first: a subtask's is set as the nearest its model has.
-const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 /// How often, and how many times, the screen of a Claude Code is read for its permission mode, which a frame being
 /// drawn may not show.
 const MODE_STEP: Duration = Duration::from_millis(200);
@@ -108,11 +108,27 @@ struct Giver {
 pub(super) struct Pick {
     pub(super) offer: Offer,
     pub(super) effort: Option<String>,
+    /// The level the person fixed for the role or its candidate, which `effort` is the nearest to.
+    pub(super) fixed: Option<OrchestrationEffort>,
+}
+
+/// The level of `levels` nearest to `effort`. "none" is what turns thinking off, and else the lowest: level_for gives
+/// it for no other.
+fn nearest(effort: &str, levels: &[String]) -> Option<String> {
+    let level = |e: &str| crate::antigravity::level_for(&LEVELS, e, levels);
+    level(effort).or_else(|| level("minimal"))
 }
 
 /// The model for `task` among those `offered`: the one it names, else the first candidate of its role (of its agent's,
-/// when it names one).
-pub(super) fn pick(task: &Task, offered: &[Offer]) -> Result<Pick, String> {
+/// when it names one). Its effort level is the one fixed for its role in `guide`, else the one it asks for, else the one
+/// recommended for its role, else the model's own as far as it has to be asked for (Offer::default_effort).
+pub(super) fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick, String> {
+    let known = |name: &String| {
+        guide
+            .role(name)
+            .ok_or_else(|| format!("この役割はありません：{name}（orchestration_roster の role から選んでください）"))
+    };
+    let role = task.role.as_ref().map(known).transpose()?;
     let of_agent = |o: &&Offer| task.agent.is_none_or(|a| a == o.agent);
     let offer = if let Some(account) = &task.account {
         offered
@@ -132,28 +148,34 @@ pub(super) fn pick(task: &Task, offered: &[Offer]) -> Result<Pick, String> {
                     "このモデルは、いま使えるモデルにありません：{model}（orchestration_roster で確かめてください）"
                 )
             })?
-    } else if let Some(name) = &task.role {
-        let role = role(name).ok_or_else(|| format!("この役割はありません：{name}"))?;
+    } else if let Some(role) = role {
         candidates(role, offered)
             .into_iter()
             .find(of_agent)
-            .ok_or_else(|| format!("役割「{name}」の候補に、いま使えるモデルがありません。orchestration_roster で選んで、agent と model を渡してください。"))?
+            .ok_or_else(|| format!("役割「{}」の候補に、いま使えるモデルがありません。orchestration_roster で選んで、agent と model を渡してください。", role.name))?
     } else {
         return Err("role か、agent と model を渡してください。".into());
     };
-    let effort = match &task.effort {
-        Some(e) if !EFFORTS.contains(&e.as_str()) => {
-            return Err(format!(
-                "この effort はありません：{e}（{} のどれか）",
-                EFFORTS.join("・")
-            ));
-        }
-        Some(e) => crate::antigravity::level_for(&LEVELS, e, &offer.efforts),
-        None => None,
-    };
+    if let Some(e) = &task.effort
+        && !EFFORTS.contains(&e.as_str())
+    {
+        return Err(format!(
+            "この effort はありません：{e}（{} のどれか）",
+            EFFORTS.join("・")
+        ));
+    }
+    let fixed = role
+        .map(|r| own_effort(r, offer).unwrap_or(r.effort))
+        .filter(|e| *e != OrchestrationEffort::Recommended);
+    let effort = fixed
+        .map(|e| e.to_string())
+        .or_else(|| task.effort.clone())
+        .or_else(|| Some(role?.recommended.as_ref()?.effort.to_string()))
+        .or_else(|| offer.default_effort.clone());
     Ok(Pick {
         offer: offer.clone(),
-        effort,
+        effort: effort.and_then(|e| nearest(&e, &offer.efforts)),
+        fixed,
     })
 }
 
@@ -259,13 +281,13 @@ impl Daemon {
             access: self.access_of(me).await,
         };
         let unread = self.read_unknown_models().await;
-        let offered = self.offered();
+        let (guide, offered) = (self.guide(), self.offered());
         let starts: Vec<_> = call
             .tasks
             .into_iter()
             .map(|task| {
                 let name = name_of(&task);
-                let picked = pick(&task, &offered);
+                let picked = pick(&task, &guide, &offered);
                 let number = self.subtasks.begin(&giver.at.session_id, &name);
                 let (d, giver, called) = (self.clone(), giver.clone(), name.clone());
                 // Of its own: it goes on when the call is given up on.
@@ -307,7 +329,7 @@ impl Daemon {
         giver: &Giver,
         task: &Task,
         name: &str,
-        Pick { offer, effort }: Pick,
+        Pick { offer, effort, fixed }: Pick,
     ) -> Result<Value, String> {
         if task.prompt.trim().is_empty() {
             return Err("prompt が空です。".into());
@@ -355,6 +377,12 @@ impl Daemon {
             let sessions = self.plugin_sessions();
             let set = sessions.into_iter().find(|s| s.session_id == id);
             answer["effort"] = json!(set.and_then(|s| s.agent_effort).unwrap_or(e));
+        }
+        if let Some(e) = fixed {
+            answer["fixedEffort"] = json!(e);
+        }
+        if let Some(a) = &offer.account {
+            answer["account"] = json!(a);
         }
         if let Some(w) = warning {
             answer["warning"] = json!(w);

@@ -1135,7 +1135,7 @@ async fn the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_
         assert!(u["reason"].as_str().unwrap().contains(why), "{u}");
     }
     d.refresh_qwen().await;
-    let tasks = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "role": "設計・調査" }] });
+    let tasks = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }] });
     let told = answered("orchestration_delegate", tasks).await;
     assert_eq!(told["tasks"][0]["status"], "failed", "{told}");
     assert_eq!(told["unread"][0]["agent"], "qwen", "{told}");
@@ -1168,7 +1168,7 @@ async fn a_subtask_is_given_to_a_role_before_any_session_of_its_models_agent_has
     let f = Fixture::new();
     let (d, _sent) = f.daemon(Some(AgentStatus::Available));
     let key = claude_giver(&f, &d);
-    let tasks = json!([{ "prompt": "入口を調べる", "isolation": "read", "role": "設計・調査" }]);
+    let tasks = json!([{ "prompt": "入口を調べる", "isolation": "read", "role": "コード調査" }]);
     let told = delegated(&d, &key, tasks).await;
     assert_eq!(
         (&told[0]["status"], &told[0]["agent"], &told[0]["model"]),
@@ -1176,6 +1176,73 @@ async fn a_subtask_is_given_to_a_role_before_any_session_of_its_models_agent_has
         "{}",
         told[0]
     );
+    // At the effort level recommended for the work.
+    assert_eq!(told[0]["effort"], "low");
+    let c = f.agy.conversation(told[0]["session"].as_str().unwrap()).unwrap();
+    assert_eq!(c.level, "low");
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[tokio::test]
+async fn a_subtask_starts_at_the_level_the_person_fixed_else_at_the_one_asked_for_else_at_its_models_own() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let key = claude_giver(&f, &d);
+    // What the person's own sessions start with is not a subtask's.
+    d.on_hub_message(HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            antigravity: Some(AgentDefault {
+                model: Some("claude-sonnet-5-5".into()),
+                effort: Some("low".into()),
+            }),
+            claude: None,
+            codex: None,
+            qwen: None,
+        },
+    });
+    // Codex is not here, and the agent does not list the second: each role goes on to the third.
+    let candidates = json!([
+        { "agent": "codex", "model": "gpt-6.3-astra" },
+        { "agent": "antigravity", "model": "gemini-gone" },
+        { "agent": "antigravity", "model": "gemini-4-carbon" },
+    ]);
+    let settings = json!({ "roles": [
+        { "name": "下読み", "candidates": candidates },
+        { "name": "読み合わせ", "effort": "xhigh", "candidates": candidates },
+    ] });
+    let m = json!({ "type": "orchestration.settings", "settings": settings });
+    d.on_hub_message(serde_json::from_value(m).unwrap());
+    let task = |role: &str, effort: Option<&str>| {
+        let mut t = json!({ "prompt": "調べる", "isolation": "read", "role": role });
+        if let Some(e) = effort {
+            t["effort"] = json!(e);
+        }
+        t
+    };
+    let tasks = json!([
+        task("下読み", Some("medium")),
+        // Carbon has no "xhigh" nor "max": its highest.
+        task("下読み", Some("max")),
+        task("下読み", None),
+        task("読み合わせ", Some("low")),
+    ]);
+    let told = delegated(&d, &key, tasks).await;
+    for (t, level, effort, fixed) in [
+        (&told[0], "medium", json!("medium"), Value::Null),
+        (&told[1], "high", json!("high"), Value::Null),
+        (&told[2], "high", Value::Null, Value::Null),
+        (&told[3], "high", json!("high"), json!("xhigh")),
+    ] {
+        assert_eq!(
+            (&t["status"], &t["model"]),
+            (&json!("started"), &json!("gemini-4-carbon")),
+            "{t}"
+        );
+        assert_eq!((&t["effort"], &t["fixedEffort"]), (&effort, &fixed), "{t}");
+        assert!(t.get("warning").is_none(), "{t}");
+        let c = f.agy.conversation(t["session"].as_str().unwrap()).unwrap();
+        assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-carbon", level), "{t}");
+    }
 }
 
 /// Makes the fixture's folder a git repository with one commit.
@@ -1228,13 +1295,13 @@ async fn subtasks_that_change_nothing_run_side_by_side_in_the_folder_of_the_sess
     // Neither ends its turn before it is let: both run at once.
     let tasks = json!([
         { "prompt": "区切り：入口を調べる", "isolation": "read", "name": "調査A", "agent": "antigravity", "model": "gemini-4-carbon", "effort": "max" },
-        { "prompt": "区切り：出口を調べる\n詳しく", "isolation": "read", "role": "設計・調査" },
+        { "prompt": "区切り：出口を調べる\n詳しく", "isolation": "read", "role": "コード調査" },
     ]);
     let started = delegated(&d, &key, tasks).await;
     assert_eq!(started.len(), 2);
     for (t, name, effort) in [
         (&started[0], "調査A", json!("high")),
-        (&started[1], "区切り：出口を調べる", Value::Null),
+        (&started[1], "区切り：出口を調べる", json!("low")),
     ] {
         assert_eq!((&t["status"], &t["name"]), (&json!("started"), &json!(name)), "{t}");
         assert_eq!(
@@ -1321,7 +1388,7 @@ async fn a_subtask_that_cannot_start_is_told_with_why_and_the_others_run() {
     let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
     let (_, key) = giver(&f, &d, &mut sent).await;
     let of = |more: Value| {
-        let mut t = json!({ "prompt": "調べる", "isolation": "read", "role": "設計・調査" });
+        let mut t = json!({ "prompt": "調べる", "isolation": "read", "role": "コード調査" });
         t.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         t
     };
@@ -1375,7 +1442,7 @@ async fn a_subtask_goes_no_further_than_the_mode_the_session_that_gives_it_is_in
         let mode_of = |t: &Value| f.agy.conversation(t["session"].as_str().unwrap()).unwrap().mode;
         let tasks = json!([
             { "prompt": "直す", "isolation": "worktree", "role": "実装" },
-            { "prompt": "調べる", "isolation": "read", "role": "設計・調査" },
+            { "prompt": "調べる", "isolation": "read", "role": "コード調査" },
         ]);
         let told = delegated(&d, &key, tasks).await;
         match changes {
@@ -1415,7 +1482,7 @@ async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_wo
     assert_eq!(collected(&d, &key, json!({})).await, Ok(json!({ "subtasks": [] })));
 
     let tasks = json!([
-        { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "role": "設計・調査" },
+        { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "role": "コード調査" },
         { "prompt": "区切り：直す", "isolation": "worktree", "name": "fix", "role": "実装" },
     ]);
     let started = delegated(&d, &key, tasks).await;
@@ -1494,8 +1561,8 @@ async fn a_subtask_that_asks_the_person_is_told_at_once_with_what_it_asks_and_en
         let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
         let (_, key) = giver(&f, &d, &mut sent).await;
         let tasks = json!([
-            { "prompt": prompt, "isolation": "read", "role": "設計・調査" },
-            { "prompt": "区切り", "isolation": "read", "role": "設計・調査" },
+            { "prompt": prompt, "isolation": "read", "role": "コード調査" },
+            { "prompt": "区切り", "isolation": "read", "role": "コード調査" },
         ]);
         let started = delegated(&d, &key, tasks).await;
         // The other works on, and the wait is long: it does not go on until its end.
@@ -1550,7 +1617,7 @@ async fn nothing_of_a_session_that_is_no_subtask_of_the_caller_is_collected() {
     let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
     assert_eq!(r["ok"], true, "{r}");
     let second = f.agy.received("session/new")[3]["params"]["mcpServers"][0]["env"][0]["value"].clone();
-    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "設計・調査" }]);
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }]);
     let theirs = delegated(&d, &second, task).await;
     others.push(theirs[0]["session"].as_str().unwrap().to_string());
 

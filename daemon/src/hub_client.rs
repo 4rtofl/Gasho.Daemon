@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int};
+use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, OrchestrationSettings};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
@@ -329,6 +329,23 @@ pub async fn opens(server: &str) -> bool {
     matches!(opened, Ok(Ok(_)))
 }
 
+/// A message of the Gasho server's. One that is no JSON, or not one of the protocol's, is left alone (None); but
+/// orchestration.settings that cannot be read stand for none, not to go on by those sent before.
+fn message_of(text: &str) -> Option<HubToDaemon> {
+    let e = match serde_json::from_str(text) {
+        Ok(m) => return Some(m),
+        Err(e) => e,
+    };
+    let m: serde_json::Value = serde_json::from_str(text).ok()?;
+    if m["type"] != "orchestration.settings" {
+        return None;
+    }
+    log!("could not read the settings of the orchestration, so it goes by Gasho's own {e}");
+    Some(HubToDaemon::OrchestrationSettings {
+        settings: OrchestrationSettings::default(),
+    })
+}
+
 /// Connects to `url` and keeps connecting; `hello` is the first message of each connection. Events go to `events`;
 /// on `Ready`, the daemon sends what it rebuilds, then `flush_queued`. With `follow`, a URL that opens no WebSocket
 /// is looked up again (`Follow`); without it, or when there is no answer, it keeps connecting to the same URL. A
@@ -373,8 +390,7 @@ pub fn connect(
                                     gone_at = Instant::now() + SILENT_FOR;
                                     match frame {
                                         Some(Ok(Message::Text(text))) => {
-                                            // A message that is no JSON, or not one of the protocol's, is left alone.
-                                            let Ok(msg) = serde_json::from_str::<HubToDaemon>(&text) else { continue };
+                                            let Some(msg) = message_of(&text) else { continue };
                                             if matches!(msg, HubToDaemon::Welcome) {
                                                 // Anything still in the channel belongs to the connection before.
                                                 while out_rx.try_recv().is_ok() {}
@@ -490,6 +506,27 @@ mod tests {
     const HUB_LIMIT: usize = 16 << 20;
 
     type Log = Arc<Mutex<Vec<String>>>;
+
+    // 4rtofl/Gasho.Daemon#507
+    #[test]
+    fn settings_of_the_orchestration_that_cannot_be_read_stand_for_none_and_any_other_message_is_left_alone() {
+        let of = |settings: &str| message_of(&format!(r#"{{"type":"orchestration.settings","settings":{settings}}}"#));
+        let none = of("{}");
+        assert!(matches!(none, Some(HubToDaemon::OrchestrationSettings { .. })));
+        let some = of(r#"{"roles":[{"name":"実装","effort":"high"}]}"#);
+        assert_ne!(some, none);
+        // What a newer Gasho server added is left out, and the rest holds.
+        assert_eq!(
+            of(r#"{"added":{"x":1},"roles":[{"name":"実装","effort":"high","added":1}]}"#),
+            some
+        );
+        for wrong in [r#"{"roles":[{"effort":"high"}]}"#, r#"{"roles":"実装"}"#, "null"] {
+            assert_eq!(of(wrong), none, "{wrong}");
+        }
+        for other in ["", "{", r#"{"type":"agent.defaults","defaults":1}"#] {
+            assert_eq!(message_of(other), None, "{other}");
+        }
+    }
 
     /// A fake gasho-web: `/.well-known/gasho-hub` answers `well_known` (404 when None), and every other path, the
     /// WebSocket of the Gasho server included, 404 with JSON (as 4rtofl/Gasho.Web#8 answers). Records the paths asked.

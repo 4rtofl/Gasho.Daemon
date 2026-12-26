@@ -853,6 +853,91 @@ export interface AgentDefault {
 export type AgentDefaults = Partial<Record<AgentKind, AgentDefault>>;
 
 /**
+ * The effort level of a subtask that a session with the orchestration tools gives: "recommended" leaves it to that
+ * session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not
+ * have is set as the nearest it has.
+ */
+export type OrchestrationEffort = "recommended" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** A level of OrchestrationEffort. */
+export type OrchestrationLevel = Exclude<OrchestrationEffort, "recommended">;
+
+/**
+ * A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with
+ * another account than the agent's default, as an API connection's does.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationModel {
+  agent: AgentKind;
+  account?: string;
+  model: string;
+}
+
+/**
+ * What a model is good at, as the session that gives subtasks is told of it.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationProfile extends OrchestrationModel {
+  tags: string[];
+  note: string;
+}
+
+/**
+ * A model to give the work of a role to. `effort`: before that of the role.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationCandidate extends OrchestrationModel {
+  effort?: OrchestrationEffort;
+}
+
+/**
+ * A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given
+ * replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs
+ * `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else
+ * the role's, else "recommended".
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationRole {
+  name: string;
+  effort?: OrchestrationEffort;
+  candidates?: OrchestrationCandidate[];
+}
+
+/**
+ * What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is
+ * absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session
+ * with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces
+ * what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold,
+ * is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationSettings {
+  /** @additionalProperties true */
+  commander?: { agent: AgentKind; account?: string; model?: string };
+  models?: OrchestrationProfile[];
+  roles?: OrchestrationRole[];
+}
+
+/**
+ * What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended":
+ * `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is
+ * told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+ */
+export interface OrchestrationDefaults {
+  models: OrchestrationProfile[];
+  roles: {
+    name: string;
+    recommended?: { effort: OrchestrationLevel; hard?: OrchestrationLevel };
+    candidates: OrchestrationModel[];
+  }[];
+}
+
+/**
  * An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token
  * nor what the agent's login files hold.
  */
@@ -1042,6 +1127,11 @@ export interface MachineInfo {
    * an older gasho-daemon refuses a session.launch that carries it.
    */
   canLaunchOrchestration?: boolean;
+  /**
+   * What gasho-daemon itself knows of the models and the roles of the orchestration. One that says it goes by
+   * ServerInfo.orchestration; an older one does not.
+   */
+  orchestrationDefaults?: OrchestrationDefaults;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -1453,6 +1543,11 @@ export interface ServerInfo {
    * the same for every browser. Absent from an older Gasho server, which keeps none.
    */
   agentDefaults?: AgentDefaults;
+  /**
+   * What the person changed of the orchestration (`{}`: nothing). Absent from an older Gasho server, which keeps none.
+   * Changed with orchestration.set.
+   */
+  orchestration?: OrchestrationSettings;
   /**
    * The headings the sidebar's worktrees are put under (MachineInfo.worktreeHeadings), in their order, the same for
    * every browser. At first "in-progress" and "in-review"; empty when all were removed. Absent from an older Gasho server.
@@ -3570,6 +3665,8 @@ export type DaemonToHub =
        * that carries it (it knows no such field), so it is sent only to one that says this.
        */
       canLaunchOrchestration?: boolean;
+      /** What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings. */
+      orchestrationDefaults?: OrchestrationDefaults;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /** Answers github.refs. */
@@ -3771,6 +3868,13 @@ export type HubToDaemon =
    * field it does not know, and ignores a type it does not know.
    */
   | { type: "agent.defaults"; defaults: AgentDefaults }
+  /**
+   * What the person changed of the orchestration (ServerInfo.orchestration): the orchestration tools go by it from their
+   * next call. Sent after welcome when something is changed, and whenever it changes (`{}`: nothing is any more).
+   * gasho-daemon forgets it at each welcome, and goes by its own (OrchestrationDefaults) when it cannot read it; an
+   * older one ignores this.
+   */
+  | { type: "orchestration.settings"; settings: OrchestrationSettings }
   /** `turns`: the page carries all the turns of the conversation (TranscriptPage.turns). */
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
@@ -4018,6 +4122,12 @@ export type ClientToHub =
    * defaultEffort.set.
    */
   | { type: "agentDefault.set"; requestId: string; agent: AgentKind; field: "model" | "effort"; value?: string }
+  /**
+   * Replaces what the person changed of the orchestration as a whole (ServerInfo.orchestration; `{}`: back to what
+   * gasho-daemon has). Answered with server.result; every browser gets the new server, and every gasho-daemon
+   * orchestration.settings.
+   */
+  | { type: "orchestration.set"; requestId: string; settings: OrchestrationSettings }
   /**
    * Names a worktree of a working server, for every browser (MachineInfo.worktreeNames), or takes its name away (no
    * `name`, or only spaces): it shows its branch again. Answered with server.result. Also while the working server is offline.

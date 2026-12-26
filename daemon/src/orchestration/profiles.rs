@@ -4,16 +4,22 @@
 
 // What gasho-daemon knows of the models a session can give work to (4rtofl/Gasho.Epic#1735): what each is good at, and
 // for each role the models to try, the best first. It is data, all of it here. The notes say what the makers' own pages
-// and model lists say of a model; one that is not here is offered without a note, never with a guess.
+// and model lists say of a model; one that is not here is offered without a note, never with a guess. What the person
+// changed of it goes over it (Guide; 4rtofl/Gasho.Epic#1736).
 use gasho_protocol::AgentKind::{self, Antigravity, Claude, Codex};
+use gasho_protocol::{
+    OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsRolesItem,
+    OrchestrationDefaultsRolesItemRecommended as Recommended, OrchestrationEffort, OrchestrationLevel as Level,
+    OrchestrationModel, OrchestrationProfile, OrchestrationSettings,
+};
 
 /// What a model is good at: tags, and a line.
-pub struct Profile {
-    pub agent: AgentKind,
+struct Profile {
+    agent: AgentKind,
     /// The model as its agent lists it: Claude Code's by its alias, which goes on to its newer models.
-    pub model: &'static str,
-    pub tags: &'static [&'static str],
-    pub note: &'static str,
+    model: &'static str,
+    tags: &'static [&'static str],
+    note: &'static str,
 }
 
 const fn of(agent: AgentKind, model: &'static str, tags: &'static [&'static str], note: &'static str) -> Profile {
@@ -124,25 +130,26 @@ const PROFILES: &[Profile] = &[
     ),
 ];
 
-/// The profile of the model `model` of `agent`.
-pub fn profile(agent: AgentKind, model: &str) -> Option<&'static Profile> {
-    PROFILES.iter().find(|p| p.agent == agent && p.model == model)
+/// A kind of work Gasho knows.
+struct Kind {
+    name: &'static str,
+    /// The effort level to start at when none is asked for, and the one to ask for when the work is hard.
+    recommended: Option<(Level, Option<Level>)>,
+    /// The models to give it to, the best first.
+    candidates: &'static [(AgentKind, &'static str)],
 }
 
-/// A kind of work, and the models to give it to, the best first.
-pub struct Role {
-    pub name: &'static str,
-    pub candidates: &'static [(AgentKind, &'static str)],
-}
-
-pub const ROLES: &[Role] = &[
-    Role {
-        name: "設計・調査",
+/// The kinds of work: those of a change to code in their order, then the others. The first model and the effort level of
+/// each of the former are the person's choice (4rtofl/Gasho.Epic#1736).
+const ROLES: &[Kind] = &[
+    Kind {
+        name: "コード調査",
+        recommended: Some((Level::Low, None)),
         candidates: &[
+            (Claude, "opus"),
             (Claude, "fable"),
             (Codex, "gpt-6.3-astra"),
             (Antigravity, "gemini-4-carbon"),
-            (Claude, "opus"),
             (Codex, "gpt-6.2-astra"),
             (Codex, "gpt-6-astra"),
             (Codex, "gpt-6.2-sol"),
@@ -150,8 +157,38 @@ pub const ROLES: &[Role] = &[
             (Claude, "sonnet"),
         ],
     },
-    Role {
+    Kind {
+        name: "設計",
+        recommended: Some((Level::High, None)),
+        candidates: &[
+            (Antigravity, "gemini-4-neon"),
+            (Claude, "fable"),
+            (Codex, "gpt-6.3-astra"),
+            (Antigravity, "gemini-4-carbon"),
+            (Claude, "opus"),
+            (Codex, "gpt-6.2-astra"),
+            (Codex, "gpt-6-astra"),
+            (Codex, "gpt-6.2-sol"),
+            (Claude, "sonnet"),
+        ],
+    },
+    Kind {
+        name: "設計レビュー",
+        recommended: Some((Level::Medium, None)),
+        candidates: &[
+            (Codex, "gpt-6.3-astra"),
+            (Claude, "opus"),
+            (Antigravity, "gemini-4-neon"),
+            (Claude, "fable"),
+            (Codex, "gpt-6.2-astra"),
+            (Codex, "gpt-6-astra"),
+            (Codex, "gpt-6.2-sol"),
+            (Claude, "sonnet"),
+        ],
+    },
+    Kind {
         name: "実装",
+        recommended: Some((Level::Medium, Some(Level::Xhigh))),
         candidates: &[
             (Claude, "opus"),
             (Codex, "gpt-6.3-astra"),
@@ -164,19 +201,9 @@ pub const ROLES: &[Role] = &[
             (Codex, "gpt-6.1-sol"),
         ],
     },
-    Role {
-        name: "UI・フロントエンド",
-        candidates: &[
-            (Codex, "gpt-6.3-astra"),
-            (Claude, "opus"),
-            (Antigravity, "gemini-4-carbon"),
-            (Codex, "gpt-6.1-terra"),
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "sonnet"),
-        ],
-    },
-    Role {
-        name: "レビュー・検証",
+    Kind {
+        name: "コードレビュー",
+        recommended: Some((Level::Medium, None)),
         candidates: &[
             (Codex, "gpt-6.3-astra"),
             (Claude, "opus"),
@@ -188,8 +215,21 @@ pub const ROLES: &[Role] = &[
             (Claude, "sonnet"),
         ],
     },
-    Role {
+    Kind {
+        name: "UI・フロントエンド",
+        recommended: None,
+        candidates: &[
+            (Codex, "gpt-6.3-astra"),
+            (Claude, "opus"),
+            (Antigravity, "gemini-4-carbon"),
+            (Codex, "gpt-6.1-terra"),
+            (Antigravity, "gemini-4-neon"),
+            (Claude, "sonnet"),
+        ],
+    },
+    Kind {
         name: "軽量作業",
+        recommended: None,
         candidates: &[
             (Claude, "haiku"),
             (Codex, "gpt-6-luna"),
@@ -202,7 +242,124 @@ pub const ROLES: &[Role] = &[
     },
 ];
 
-/// The role called `name`.
-pub fn role(name: &str) -> Option<&'static Role> {
-    ROLES.iter().find(|r| r.name == name)
+/// All of the data above, as the Gasho server is told it (capabilities' orchestrationDefaults).
+pub fn defaults() -> OrchestrationDefaults {
+    OrchestrationDefaults {
+        models: PROFILES
+            .iter()
+            .map(|p| OrchestrationProfile {
+                agent: p.agent,
+                account: None,
+                model: p.model.into(),
+                tags: p.tags.iter().map(|t| t.to_string()).collect(),
+                note: p.note.into(),
+            })
+            .collect(),
+        roles: ROLES
+            .iter()
+            .map(|r| OrchestrationDefaultsRolesItem {
+                name: r.name.into(),
+                recommended: r.recommended.map(|(effort, hard)| Recommended { effort, hard }),
+                candidates: r
+                    .candidates
+                    .iter()
+                    .map(|(agent, model)| OrchestrationModel {
+                        agent: *agent,
+                        account: None,
+                        model: model.to_string(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// A kind of work, and the models to give it to, the best first.
+#[derive(Clone, Debug)]
+pub struct Role {
+    pub name: String,
+    /// Of the candidates without one of their own.
+    pub effort: OrchestrationEffort,
+    /// What "recommended" is for one of Gasho's own, whatever the person changed of it.
+    pub recommended: Option<Recommended>,
+    pub candidates: Vec<OrchestrationCandidate>,
+}
+
+/// What the orchestration tools go by: the data above, with what the person changed of it over it.
+#[derive(Clone, Debug)]
+pub struct Guide {
+    /// The person's first: the first of a model is the one that holds.
+    profiles: Vec<OrchestrationProfile>,
+    pub roles: Vec<Role>,
+}
+
+impl Default for Guide {
+    fn default() -> Self {
+        Self::new(OrchestrationSettings::default())
+    }
+}
+
+impl Guide {
+    /// The settings are the same for every working server, and may come from another version's roles and effort levels: a
+    /// role that is not Gasho's and has no candidates is one that no model is there for, and an effort level not known
+    /// here is as absent.
+    pub fn new(settings: OrchestrationSettings) -> Self {
+        let own = defaults();
+        let mut profiles = settings.models.unwrap_or_default();
+        profiles.extend(own.models);
+        let mut roles: Vec<Role> = own
+            .roles
+            .into_iter()
+            .map(|r| Role {
+                name: r.name,
+                effort: OrchestrationEffort::Recommended,
+                recommended: r.recommended,
+                candidates: r
+                    .candidates
+                    .into_iter()
+                    .map(|m| OrchestrationCandidate {
+                        agent: m.agent,
+                        account: m.account,
+                        model: m.model,
+                        effort: None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let known = |e: &OrchestrationEffort| *e != OrchestrationEffort::Unrecognized;
+        for set in settings.roles.unwrap_or_default() {
+            let at = roles.iter().position(|r| r.name == set.name).unwrap_or(roles.len());
+            if at == roles.len() {
+                roles.push(Role {
+                    name: set.name,
+                    effort: OrchestrationEffort::Recommended,
+                    recommended: None,
+                    candidates: Vec::new(),
+                });
+            }
+            let role = &mut roles[at];
+            if let Some(e) = set.effort.filter(known) {
+                role.effort = e;
+            }
+            if let Some(mut candidates) = set.candidates {
+                for c in &mut candidates {
+                    c.effort = c.effort.filter(known);
+                }
+                role.candidates = candidates;
+            }
+        }
+        Self { profiles, roles }
+    }
+
+    /// What the model `model` of `agent` is good at, run with `account` (None: the agent's default).
+    pub fn profile(&self, agent: AgentKind, account: Option<&str>, model: &str) -> Option<&OrchestrationProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.agent == agent && p.account.as_deref() == account && p.model == model)
+    }
+
+    /// The role called `name`.
+    pub fn role(&self, name: &str) -> Option<&Role> {
+        self.roles.iter().find(|r| r.name == name)
+    }
 }

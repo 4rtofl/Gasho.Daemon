@@ -227,3 +227,28 @@ fn the_request_is_one_line_of_initialize_and_claude_code_starts_without_hooks_mc
         json!({ "disableAllHooks": true })
     );
 }
+
+// 4rtofl/Gasho.Daemon#507: as https://code.claude.com/docs/en/model-config and `/effort status` of Claude Code 2.1.358
+// say them, with none saved.
+#[test]
+fn the_effort_level_of_a_model_that_none_is_asked_for_is_known_by_its_id() {
+    for (model, level) in [
+        ("claude-opus-5-6", Some(EffortLevel::Medium)),
+        ("claude-opus-5-5[1m]", Some(EffortLevel::Medium)),
+        ("claude-sonnet-6", Some(EffortLevel::Medium)),
+        ("claude-fable-5-2", Some(EffortLevel::Medium)),
+        ("claude-haiku-5-5", Some(EffortLevel::Medium)),
+        ("claude-opus-5", Some(EffortLevel::High)),
+        ("claude-opus-5-20260101", Some(EffortLevel::High)),
+        ("claude-fable-5-1", Some(EffortLevel::High)),
+        ("claude-sonnet-4-6", Some(EffortLevel::High)),
+        ("claude-opus-4-7", Some(EffortLevel::Xhigh)),
+        // Without effort levels, or not told of.
+        ("claude-haiku-4-5-20251001", None),
+        ("claude-mythos-5-2", None),
+        ("claude-fable-6", None),
+        ("qwen3-coder", None),
+    ] {
+        assert_eq!(default_effort(model), level, "{model}");
+    }
+}
