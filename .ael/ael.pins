@@ -19,6 +19,60 @@
         }
       }
     },
+    "invariant.copies_leave_nothing": {
+      "verifier_symbols": {
+        "daemon::src::daemon::ask_copy::tests::a_copy_is_no_session_and_the_session_keeps_its_own_transcript": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "6a7cdbf5b57d16c3150834c178dae62e216307539c999c605e63eba49a29e9f7",
+          "body_hash": "cde6096b1efe1698f2048d4218314dbcf863253fe366f2d6dd5229b3336de868"
+        },
+        "daemon::src::daemon::ask_copy::tests::antigravity_forks_the_session_over_acp_refuses_every_permission_and_goes_on": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "9e1a59cbde8843a2739414cfdf97a24960cd5a83ccfb001feb35901c25b95013",
+          "body_hash": "c96df0f8254955ea21899de5c0700a416815f36c8f3aad976c52b74778d39333"
+        },
+        "daemon::src::daemon::ask_copy::tests::antigravity_says_why_it_gave_no_answer_and_leaves_nothing": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "f7ed3e6b15781453daaf04f39c249794dbd924ffa10bd99d63dfda64c1312813",
+          "body_hash": "1d3be8dae5c6142b7398ca3798bfba037d7a37b585627b5205bb53cab07c9b8d"
+        },
+        "daemon::src::daemon::ask_copy::tests::claude_code_forks_the_session_from_a_link_to_its_transcript_without_tools_or_a_saved_session": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "03673dc15e1253994dfee1d282dd74c799696634d44d0ec0b853f4b6506805c9",
+          "body_hash": "1abd8ae1c2d8f75cd2fa69ceb469bd3d9c6bf2791039375e6f8b5bb5b13a8b9e"
+        },
+        "daemon::src::daemon::ask_copy::tests::claude_code_says_why_it_gave_no_answer_and_leaves_nothing": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "37025866aaa48cbc28325449f368c662825f62a9a3450ae84452c192b107d024",
+          "body_hash": "1d465deaef0f6bd9576ea479b1c028f8b2e3b92965342d35f1aa23bb056b579d"
+        },
+        "daemon::src::daemon::ask_copy::tests::codex_forks_the_session_by_its_id_ephemeral_in_a_read_only_sandbox_and_without_tools": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "df32de487d028bfd86452d29b38d0b569571d681039427245953dae5e9df75b3",
+          "body_hash": "d6cc90c89c29f7617712c9b97f4aef6b14a1c0e407deb8dea881bea314265000"
+        },
+        "daemon::src::daemon::ask_copy::tests::nothing_is_left_when_it_is_stopped_or_no_longer_waited_for": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "2c2d8ffe9de5df958b3dd4da270f420447ce4797a23a1fb8c5db5f1adaf4b35e",
+          "body_hash": "e425312d7a2dbff2d7fbd0f533efe38ec322a496bf7c136f73c628878c61ad9a"
+        },
+        "daemon::src::daemon::ask_copy::tests::nothing_is_left_when_the_time_is_up": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "396d46ff68c3058ee85ef42ca2b98c1386d270cffda8b6d7bf150d4d5ee3c8d5",
+          "body_hash": "f1d4f0fa442a8bef4419caef2703712d8c95bb97752ab5f58445671550ba0ffc"
+        },
+        "daemon::src::daemon::ask_copy::tests::the_clean_up_at_the_start_removes_only_what_has_the_shape_of_a_copys": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "7d0bc077d8331445cb88448237950157a212a44c7f10cc1f48a63298543ccb3b",
+          "body_hash": "839bad083a1ac56777cb705f7212c3640a63dce1f7f6304dbc203373d7144309"
+        },
+        "daemon::src::daemon::ask_copy::tests::what_a_gasho_daemon_that_ended_in_the_middle_left_is_removed_by_the_next": {
+          "file": "daemon/src/daemon/ask_copy/tests.rs",
+          "signature_hash": "91938b7fd9f9066075d692362b4568b59dce21b5c3c4a991149cd8c909473057",
+          "body_hash": "c07535bf932cf71a750423904af1c095facca827d9ef457fb368c86a8c810671"
+        }
+      }
+    },
     "invariant.integers_read_rounded": {
       "verifier_symbols": {
         "protocol::tests::rules::integers_are_read_rounded_and_written_whole": {

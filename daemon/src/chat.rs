@@ -68,8 +68,7 @@ pub fn claude_chat_args(mcp: Option<&GashoMcp>, reads: bool) -> Vec<String> {
 }
 
 /// Why files sent to a chat of Claude Code that has no Read (ManagedSession::reads_attachments) are refused.
-pub const CANNOT_READ_FILES: &str =
-    "このチャットは、添付を読めるようになる前に始めたので、ファイルを送れません。新しいチャットで送ってください。";
+pub const CANNOT_READ_FILES: &str = "このチャットには、ファイルを送れません。新しいチャットで送ってください。";
 
 /// Why files other than images sent to a chat of Antigravity are refused: it would get a link to a file it has no tool
 /// to read.

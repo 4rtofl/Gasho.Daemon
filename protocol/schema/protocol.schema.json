@@ -1803,6 +1803,32 @@
         {
           "additionalProperties": false,
           "properties": {
+            "error": {
+              "type": "string"
+            },
+            "media": {
+              "$ref": "#/definitions/MediaPart"
+            },
+            "notFound": {
+              "type": "boolean"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "api": {
               "type": "string"
             },
@@ -1907,7 +1933,7 @@
               "$ref": "#/definitions/Int"
             },
             "tree": {
-              "$ref": "#/definitions/PluginTree"
+              "$ref": "#/definitions/PluginAnyTree"
             },
             "type": {
               "const": "plugin.view.tree",
@@ -1981,6 +2007,58 @@
           "required": [
             "type",
             "plugin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "actions": {
+              "items": {
+                "$ref": "#/definitions/PluginScreenAction"
+              },
+              "type": "array"
+            },
+            "instance": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.screen",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "instance",
+            "actions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.operation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "summary"
           ],
           "type": "object"
         },
@@ -3191,10 +3269,56 @@
       ],
       "type": "string"
     },
+    "HubPartAgent": {
+      "additionalProperties": false,
+      "description": "An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values as they came (of an enum's, one it does not know is lost as it is read).",
+      "properties": {
+        "canLaunch": {
+          "type": "boolean"
+        },
+        "id": {
+          "description": "AgentKind.",
+          "type": "string"
+        },
+        "models": {
+          "description": "Empty when it does not tell them.",
+          "items": {
+            "$ref": "#/definitions/AgentModel"
+          },
+          "type": "array"
+        },
+        "operations": {
+          "description": "AgentOperation.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "AgentStatus.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "canLaunch",
+        "operations",
+        "models"
+      ],
+      "type": "object"
+    },
     "HubPartMachine": {
       "additionalProperties": false,
       "description": "A working server, for the hub parts (WIT daemons.working-server).",
       "properties": {
+        "agents": {
+          "description": "The agents installed there (MachineInfo.agents).",
+          "items": {
+            "$ref": "#/definitions/HubPartAgent"
+          },
+          "type": "array"
+        },
         "id": {
           "type": "string"
         },
@@ -3211,6 +3335,13 @@
           },
           "description": "The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`).",
           "type": "object"
+        },
+        "profiles": {
+          "description": "MachineInfo.profiles (strings, as HubPartAgent's).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -3223,10 +3354,16 @@
     },
     "HubPartSession": {
       "additionalProperties": false,
-      "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.",
+      "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind), `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.",
       "properties": {
         "agent": {
-          "$ref": "#/definitions/AgentKind"
+          "type": "string"
+        },
+        "awaiting": {
+          "type": "string"
+        },
+        "background": {
+          "$ref": "#/definitions/Int"
         },
         "cwd": {
           "type": "string"
@@ -3237,6 +3374,9 @@
         "github": {
           "$ref": "#/definitions/GitHubRepo"
         },
+        "lastActivityAt": {
+          "$ref": "#/definitions/Int"
+        },
         "machine": {
           "description": "The working server it runs on.",
           "type": "string"
@@ -3244,11 +3384,23 @@
         "managed": {
           "type": "boolean"
         },
+        "model": {
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
+        "pendingInputs": {
+          "$ref": "#/definitions/Int"
+        },
+        "previousSessionIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "profile": {
-          "$ref": "#/definitions/SessionProfile"
+          "type": "string"
         },
         "repos": {
           "description": "SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.",
@@ -3278,8 +3430,14 @@
         "sessionId": {
           "type": "string"
         },
+        "startedAt": {
+          "$ref": "#/definitions/Int"
+        },
         "status": {
-          "$ref": "#/definitions/SessionStatus"
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
         }
       },
       "required": [
@@ -3562,6 +3720,56 @@
             "path",
             "offset",
             "length"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "length": {
+              "$ref": "#/definitions/Int"
+            },
+            "name": {
+              "type": "string"
+            },
+            "offset": {
+              "$ref": "#/definitions/Int"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.asset.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "name",
+            "offset",
+            "length"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "machine.name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
           ],
           "type": "object"
         },
@@ -5199,6 +5407,13 @@
               "description": "The component's file on the Gasho server: an absolute path, read once as the part starts.",
               "type": "string"
             },
+            "permissions": {
+              "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message. Strings (PluginPermission), as HubPartAgent's.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "plugin": {
               "type": "string"
             },
@@ -5539,6 +5754,26 @@
             },
             "type": {
               "const": "plugin.shared.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.setting.result",
               "type": "string"
             }
           },
@@ -6230,10 +6465,28 @@
       ],
       "type": "object"
     },
+    "PluginAnyTree": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/PluginTree"
+        },
+        {
+          "$ref": "#/definitions/PluginTree2"
+        }
+      ],
+      "description": "The tree of plugin.view.tree: its `revision` tells which (1, also when absent: PluginTree; 2: PluginTree2)."
+    },
     "PluginAppInfo": {
       "additionalProperties": false,
       "description": "The app a view shows in (WIT ui-types.app-info).",
       "properties": {
+        "kept": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "What the screen action \"keep\" kept on this device for the plugin, by name; absent when there is nothing.",
+          "type": "object"
+        },
         "kind": {
           "description": "\"web\", \"gpui\", …",
           "type": "string"
@@ -6244,12 +6497,20 @@
         },
         "revision": {
           "$ref": "#/definitions/Int",
-          "description": "The newest revision of the parts it draws (1: interface parts)."
+          "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho."
         },
         "settings": {
           "additionalProperties": {},
           "description": "The values of the plugin's settings with scope \"app\" (the screen's own, scope \"browser\" of plugin API 1).",
           "type": "object"
+        },
+        "utcOffset": {
+          "$ref": "#/definitions/Int",
+          "description": "How many minutes the person's clock is ahead of UTC now (540 in Japan)."
+        },
+        "visible": {
+          "description": "false while the person cannot see the app; absent otherwise.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -6279,12 +6540,64 @@
       ],
       "type": "object"
     },
+    "PluginBadge2": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "onRemove": {
+          "type": "string"
+        },
+        "press": {
+          "$ref": "#/definitions/PluginPress"
+        },
+        "tone": {
+          "$ref": "#/definitions/PluginTone2"
+        },
+        "tooltip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "tone"
+      ],
+      "type": "object"
+    },
     "PluginBoard": {
       "additionalProperties": false,
       "properties": {
         "columns": {
           "items": {
             "$ref": "#/definitions/PluginBoardColumn"
+          },
+          "type": "array"
+        },
+        "onMove": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "columns"
+      ],
+      "type": "object"
+    },
+    "PluginBoard2": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/definitions/PluginBoardColumn2"
           },
           "type": "array"
         },
@@ -6316,6 +6629,48 @@
       "required": [
         "id",
         "title",
+        "cards"
+      ],
+      "type": "object"
+    },
+    "PluginBoardColumn2": {
+      "additionalProperties": false,
+      "properties": {
+        "cards": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "count": {
+          "$ref": "#/definitions/Int"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "trailing": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "width": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "trailing",
         "cards"
       ],
       "type": "object"
@@ -6356,6 +6711,61 @@
       ],
       "type": "object"
     },
+    "PluginButton2": {
+      "additionalProperties": false,
+      "properties": {
+        "badge": {
+          "type": "string"
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "confirm": {
+          "$ref": "#/definitions/PluginConfirmation"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "press": {
+          "$ref": "#/definitions/PluginPress"
+        },
+        "pressed": {
+          "type": "boolean"
+        },
+        "shortcut": {
+          "$ref": "#/definitions/PluginShortcut"
+        },
+        "style": {
+          "$ref": "#/definitions/PluginButtonStyle2"
+        },
+        "tooltip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "press",
+        "style",
+        "busy",
+        "disabled"
+      ],
+      "type": "object"
+    },
+    "PluginButtonStyle2": {
+      "enum": [
+        "primary",
+        "secondary",
+        "ghost",
+        "danger"
+      ],
+      "type": "string"
+    },
     "PluginCaller": {
       "description": "Who calls a method of a plugin's part (WIT types.call-context.caller).",
       "enum": [
@@ -6389,6 +6799,74 @@
         "tone",
         "body",
         "actions"
+      ],
+      "type": "object"
+    },
+    "PluginCallout2": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "body": {
+          "type": "string"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/PluginTone2"
+        }
+      },
+      "required": [
+        "tone",
+        "children",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "PluginCard": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "menu": {
+          "$ref": "#/definitions/Int",
+          "description": "A `menu` or a `popover`."
+        },
+        "press": {
+          "$ref": "#/definitions/PluginPress"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "tone": {
+          "$ref": "#/definitions/PluginTone2"
+        },
+        "tooltip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tone",
+        "selected",
+        "children"
       ],
       "type": "object"
     },
@@ -6443,6 +6921,40 @@
       ],
       "type": "object"
     },
+    "PluginCheckbox2": {
+      "additionalProperties": false,
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "onChange": {
+          "type": "string"
+        },
+        "switch": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "checked",
+        "switch",
+        "disabled"
+      ],
+      "type": "object"
+    },
     "PluginCodeBlock": {
       "additionalProperties": false,
       "properties": {
@@ -6458,6 +6970,46 @@
       },
       "required": [
         "text"
+      ],
+      "type": "object"
+    },
+    "PluginCodeBlock2": {
+      "additionalProperties": false,
+      "properties": {
+        "fromEnd": {
+          "type": "boolean"
+        },
+        "language": {
+          "type": "string"
+        },
+        "maxLines": {
+          "$ref": "#/definitions/Int"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tones": {
+          "description": "Lines, from 0, and their tones.",
+          "items": {
+            "items": [
+              {
+                "$ref": "#/definitions/Int"
+              },
+              {
+                "$ref": "#/definitions/PluginTone2"
+              }
+            ],
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "text",
+        "fromEnd",
+        "tones"
       ],
       "type": "object"
     },
@@ -6500,6 +7052,57 @@
       ],
       "type": "object"
     },
+    "PluginConfirmation": {
+      "additionalProperties": false,
+      "properties": {
+        "button": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "PluginDialog": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "onClose": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "wide": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "title",
+        "wide",
+        "children",
+        "actions"
+      ],
+      "type": "object"
+    },
     "PluginDisclosure": {
       "additionalProperties": false,
       "properties": {
@@ -6518,6 +7121,45 @@
       },
       "required": [
         "summary",
+        "open",
+        "children"
+      ],
+      "type": "object"
+    },
+    "PluginDisclosure2": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "image": {
+          "type": "string"
+        },
+        "onToggle": {
+          "type": "string"
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "trailing": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary",
+        "trailing",
         "open",
         "children"
       ],
@@ -6580,6 +7222,31 @@
       ],
       "type": "object"
     },
+    "PluginEmpty2": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "body": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "actions"
+      ],
+      "type": "object"
+    },
     "PluginEventValue": {
       "anyOf": [
         {
@@ -6621,6 +7288,43 @@
             },
             "val": {
               "type": "boolean"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "texts",
+              "type": "string"
+            },
+            "val": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "task",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginTaskChange"
             }
           },
           "required": [
@@ -6694,7 +7398,7 @@
           "type": "object"
         }
       ],
-      "description": "What the event carries (WIT parts.event-value)."
+      "description": "What the event carries (WIT parts.event-value; `texts` and `task`: parts-2.event-value only)."
     },
     "PluginField": {
       "additionalProperties": false,
@@ -6729,6 +7433,73 @@
         "label",
         "kind",
         "value"
+      ],
+      "type": "object"
+    },
+    "PluginField2": {
+      "additionalProperties": false,
+      "properties": {
+        "autofocus": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "keepDraft": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "multiline",
+            "number",
+            "search",
+            "date"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "max": {
+          "type": "number"
+        },
+        "maxLength": {
+          "$ref": "#/definitions/Int"
+        },
+        "min": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "onChange": {
+          "type": "string"
+        },
+        "onEdit": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "kind",
+        "value",
+        "disabled",
+        "autofocus",
+        "keepDraft"
       ],
       "type": "object"
     },
@@ -6769,7 +7540,7 @@
           "type": "object"
         }
       ],
-      "description": "The value of a field of a form (WIT parts.field-value)."
+      "description": "The value of a field of a form (WIT parts.field-value, parts-2.field-value)."
     },
     "PluginForm": {
       "additionalProperties": false,
@@ -6791,6 +7562,56 @@
         "action",
         "submitLabel",
         "children"
+      ],
+      "type": "object"
+    },
+    "PluginForm2": {
+      "additionalProperties": false,
+      "properties": {
+        "busy": {
+          "type": "boolean"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "reset": {
+          "type": "boolean"
+        },
+        "submitOn": {
+          "enum": [
+            "button",
+            "enter",
+            "mod-enter"
+          ],
+          "type": "string"
+        },
+        "submits": {
+          "items": {
+            "$ref": "#/definitions/PluginSubmit"
+          },
+          "type": "array"
+        },
+        "trailing": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "children",
+        "submits",
+        "trailing",
+        "submitOn",
+        "disabled",
+        "busy",
+        "reset"
       ],
       "type": "object"
     },
@@ -6816,6 +7637,51 @@
           "type": "string"
         },
         "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "collapsed",
+        "children"
+      ],
+      "type": "object"
+    },
+    "PluginGroup2": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "collapsed": {
+          "type": "boolean"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "id": {
+          "type": "string"
+        },
+        "launch": {
+          "$ref": "#/definitions/PluginWorktreeRef",
+          "description": "In the sidebar's lists: the worktree whose folder the \"＋\" of the heading starts a session in. No \"＋\" without it, nor where the app does not know the worktree or its working server cannot start a session."
+        },
+        "onDrop": {
+          "type": "string"
+        },
+        "subtitle": {
+          "description": "Dimmer, after the title.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tooltip": {
+          "description": "Shown when the heading is pointed at.",
           "type": "string"
         }
       },
@@ -6904,7 +7770,7 @@
               "$ref": "#/definitions/Int"
             },
             "tree": {
-              "$ref": "#/definitions/PluginTree"
+              "$ref": "#/definitions/PluginAnyTree"
             },
             "type": {
               "const": "plugin.view.tree",
@@ -6984,6 +7850,34 @@
         {
           "additionalProperties": false,
           "properties": {
+            "actions": {
+              "items": {
+                "$ref": "#/definitions/PluginScreenAction"
+              },
+              "type": "array"
+            },
+            "instance": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.screen",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "instance",
+            "actions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "key": {
               "type": "string"
             },
@@ -6995,6 +7889,33 @@
             },
             "type": {
               "const": "plugin.shared.set",
+              "type": "string"
+            },
+            "value": {}
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.setting.set",
               "type": "string"
             },
             "value": {}
@@ -7024,6 +7945,12 @@
             "requestId": {
               "type": "string"
             },
+            "summary": {
+              "type": "string"
+            },
+            "timeoutMs": {
+              "$ref": "#/definitions/Int"
+            },
             "type": {
               "const": "daemons.call",
               "type": "string"
@@ -7040,6 +7967,26 @@
         }
       ],
       "description": "gasho-plugin-host -> gasho-hub."
+    },
+    "PluginIcon": {
+      "additionalProperties": false,
+      "description": "One of Gasho's icons, by name (WIT parts-2.icon lists them). `label`: its tooltip.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/PluginTone2"
+        }
+      },
+      "required": [
+        "name",
+        "tone"
+      ],
+      "type": "object"
     },
     "PluginImage": {
       "additionalProperties": false,
@@ -7060,6 +8007,33 @@
       ],
       "type": "object"
     },
+    "PluginImage2": {
+      "additionalProperties": false,
+      "properties": {
+        "alt": {
+          "type": "string"
+        },
+        "maxWidth": {
+          "$ref": "#/definitions/Int"
+        },
+        "press": {
+          "$ref": "#/definitions/PluginPress"
+        },
+        "round": {
+          "type": "boolean"
+        },
+        "src": {
+          "description": "An https URL, a data: URL of PNG, JPEG, GIF or WebP, or `gasho-asset:<working server's id>/<SHA-256>` (plugin.asset.get).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "src",
+        "alt",
+        "round"
+      ],
+      "type": "object"
+    },
     "PluginLink": {
       "additionalProperties": false,
       "properties": {
@@ -7073,6 +8047,71 @@
       "required": [
         "label",
         "url"
+      ],
+      "type": "object"
+    },
+    "PluginLink2": {
+      "additionalProperties": false,
+      "properties": {
+        "icon": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "press": {
+          "$ref": "#/definitions/PluginPress"
+        }
+      },
+      "required": [
+        "label",
+        "press"
+      ],
+      "type": "object"
+    },
+    "PluginMarkdown": {
+      "additionalProperties": false,
+      "properties": {
+        "images": {
+          "description": "The URL of an image in the text, and what shows there (as PluginImage2 `src`).",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "links": {
+          "description": "The URL of a link in the text, and what a press does.",
+          "items": {
+            "items": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/PluginPress"
+              }
+            ],
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "onTask": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "images",
+        "links"
       ],
       "type": "object"
     },
@@ -7097,6 +8136,107 @@
         "items"
       ],
       "type": "object"
+    },
+    "PluginMenu2": {
+      "additionalProperties": false,
+      "properties": {
+        "disabled": {
+          "type": "boolean"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/definitions/PluginMenuEntry"
+          },
+          "type": "array"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "style": {
+          "$ref": "#/definitions/PluginButtonStyle2"
+        },
+        "tooltip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "style",
+        "disabled",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "PluginMenuEntry": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "item",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginMenuItem2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "heading",
+              "type": "string"
+            },
+            "val": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "text",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginMenuText"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "divider",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "PluginMenuItem": {
       "additionalProperties": false,
@@ -7125,6 +8265,58 @@
       ],
       "type": "object"
     },
+    "PluginMenuItem2": {
+      "additionalProperties": false,
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "confirm": {
+          "$ref": "#/definitions/PluginConfirmation"
+        },
+        "danger": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "press": {
+          "$ref": "#/definitions/PluginPress"
+        }
+      },
+      "required": [
+        "label",
+        "press",
+        "danger",
+        "disabled"
+      ],
+      "type": "object"
+    },
+    "PluginMenuText": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/PluginTone2"
+        }
+      },
+      "required": [
+        "text",
+        "tone"
+      ],
+      "type": "object"
+    },
     "PluginMessageInput": {
       "additionalProperties": false,
       "properties": {
@@ -7140,6 +8332,32 @@
       ],
       "type": "object"
     },
+    "PluginMessageInput2": {
+      "additionalProperties": false,
+      "properties": {
+        "autofocus": {
+          "type": "boolean"
+        },
+        "onSent": {
+          "type": "string"
+        },
+        "pickers": {
+          "type": "boolean"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/definitions/PluginSessionRef"
+        }
+      },
+      "required": [
+        "session",
+        "pickers",
+        "autofocus"
+      ],
+      "type": "object"
+    },
     "PluginNode": {
       "additionalProperties": false,
       "properties": {
@@ -7149,6 +8367,34 @@
         },
         "part": {
           "$ref": "#/definitions/PluginPart"
+        }
+      },
+      "required": [
+        "part"
+      ],
+      "type": "object"
+    },
+    "PluginNode2": {
+      "additionalProperties": false,
+      "properties": {
+        "hints": {
+          "description": "Details of its looks (a name and a value), absent when there are none: the screen leaves out those it does not know.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "Keeps what the person typed, whether a disclosure is open and where it scrolled, across renders.",
+          "type": "string"
+        },
+        "part": {
+          "$ref": "#/definitions/PluginPart2"
         }
       },
       "required": [
@@ -7738,6 +8984,690 @@
       ],
       "description": "A part of revision 1 (WIT parts.part)."
     },
+    "PluginPart2": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "stack",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginStack"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "split",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginSplit"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "scroll",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginScrollArea2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "section",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginSection2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "card",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginCard"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "divider",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "text",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginText2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "markdown",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginMarkdown"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "code",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginCodeBlock2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "diff",
+              "type": "string"
+            },
+            "val": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "image",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginImage2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "badge",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginBadge2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "icon",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginIcon"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "time",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginTime2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "progress",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginProgress2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "empty",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginEmpty2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "callout",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginCallout2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "button",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginButton2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "link",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginLink2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "menu",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginMenu2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "picker",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginPicker"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "popover",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginPopover"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "tabs",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginTabs2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "disclosure",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginDisclosure2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "dialog",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginDialog"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "form",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginForm2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "field",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginField2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "select",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginSelect2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "checkbox",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginCheckbox2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "rows",
+              "type": "string"
+            },
+            "val": {
+              "items": {
+                "$ref": "#/definitions/Int"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "row",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginRow2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "table",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginTable"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "board",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginBoard2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "terminal",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginTerminal"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "transcript",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginSessionRef"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "message-input",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginMessageInput2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "group",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginGroup2"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "session-item",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginSessionRef"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "worktree-item",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginWorktreeRef"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "worktree-tab",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginWorktreeTab"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A part of revision 2 (WIT parts-2.part)."
+    },
     "PluginPartKind": {
       "description": "A part of a plugin of plugin API 2: where its component runs, and which views it can draw.",
       "enum": [
@@ -7765,6 +9695,230 @@
       ],
       "type": "string"
     },
+    "PluginPicker": {
+      "additionalProperties": false,
+      "properties": {
+        "busy": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "multiple": {
+          "type": "boolean"
+        },
+        "onCreate": {
+          "type": "string"
+        },
+        "onOpen": {
+          "type": "string"
+        },
+        "onPick": {
+          "type": "string"
+        },
+        "onSearch": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/definitions/PluginPickerOption"
+          },
+          "type": "array"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "style": {
+          "$ref": "#/definitions/PluginButtonStyle2"
+        },
+        "tooltip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "style",
+        "disabled",
+        "options",
+        "multiple",
+        "onPick",
+        "busy",
+        "more"
+      ],
+      "type": "object"
+    },
+    "PluginPickerOption": {
+      "additionalProperties": false,
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "color": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "group": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label",
+        "checked",
+        "disabled"
+      ],
+      "type": "object"
+    },
+    "PluginPlace": {
+      "additionalProperties": false,
+      "description": "A page or a panel of the plugin, by its id.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "params"
+      ],
+      "type": "object"
+    },
+    "PluginPopover": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "onOpen": {
+          "type": "string"
+        },
+        "stayOpen": {
+          "type": "boolean"
+        },
+        "style": {
+          "$ref": "#/definitions/PluginButtonStyle2"
+        },
+        "tooltip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "style",
+        "disabled",
+        "stayOpen",
+        "children"
+      ],
+      "type": "object"
+    },
+    "PluginPress": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "action",
+              "type": "string"
+            },
+            "val": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "open",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginTarget"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "copy",
+              "type": "string"
+            },
+            "val": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a press does (WIT parts-2.press)."
+    },
     "PluginProgress": {
       "additionalProperties": false,
       "properties": {
@@ -7776,6 +9930,25 @@
           "type": "number"
         }
       },
+      "type": "object"
+    },
+    "PluginProgress2": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/PluginTone2"
+        },
+        "value": {
+          "description": "From 0 to 1; a spinner when absent.",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tone"
+      ],
       "type": "object"
     },
     "PluginRow": {
@@ -7806,6 +9979,63 @@
       "required": [
         "title",
         "trailing",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "PluginRow2": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "menu": {
+          "$ref": "#/definitions/Int",
+          "description": "A `menu` or a `popover`."
+        },
+        "meta": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "press": {
+          "$ref": "#/definitions/PluginPress"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "trailing": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "wrap": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "title",
+        "wrap",
+        "meta",
+        "trailing",
+        "children",
         "selected"
       ],
       "type": "object"
@@ -8000,9 +10230,226 @@
             "text"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "panel": {
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "open-session-panel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "sessionId",
+            "panel",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "page": {
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": {
+              "const": "replace-page",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "page",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "path": {
+              "type": "string"
+            },
+            "type": {
+              "const": "replace-worktree-view",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "path",
+            "view",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "open-gasho",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "keep",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "action"
+              ],
+              "type": "object"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "tone": {
+              "enum": [
+                "info",
+                "success",
+                "warning",
+                "error"
+              ],
+              "type": "string"
+            },
+            "type": {
+              "const": "notify",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message",
+            "tone"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "end-terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "sessionId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "send-input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machine",
+            "sessionId",
+            "text"
+          ],
+          "type": "object"
         }
       ],
-      "description": "What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order."
+      "description": "What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order; also when the view is gone by then, but one that goes elsewhere (open-*, replace-*, close-panel) only while the person did not."
     },
     "PluginScrollArea": {
       "additionalProperties": false,
@@ -8019,6 +10466,25 @@
       ],
       "type": "object"
     },
+    "PluginScrollArea2": {
+      "additionalProperties": false,
+      "properties": {
+        "child": {
+          "$ref": "#/definitions/Int"
+        },
+        "followEnd": {
+          "type": "boolean"
+        },
+        "maxHeight": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "followEnd",
+        "child"
+      ],
+      "type": "object"
+    },
     "PluginSection": {
       "additionalProperties": false,
       "properties": {
@@ -8027,6 +10493,35 @@
             "$ref": "#/definitions/Int"
           },
           "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "trailing": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "title",
+        "trailing",
+        "children"
+      ],
+      "type": "object"
+    },
+    "PluginSection2": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
         },
         "title": {
           "type": "string"
@@ -8075,6 +10570,46 @@
       ],
       "type": "object"
     },
+    "PluginSelect2": {
+      "additionalProperties": false,
+      "properties": {
+        "disabled": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "onChange": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/definitions/PluginSelectOption2"
+          },
+          "type": "array"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "options",
+        "value",
+        "disabled"
+      ],
+      "type": "object"
+    },
     "PluginSelectOption": {
       "additionalProperties": false,
       "properties": {
@@ -8088,6 +10623,60 @@
       "required": [
         "value",
         "label"
+      ],
+      "type": "object"
+    },
+    "PluginSelectOption2": {
+      "additionalProperties": false,
+      "properties": {
+        "disabled": {
+          "type": "boolean"
+        },
+        "group": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label",
+        "disabled"
+      ],
+      "type": "object"
+    },
+    "PluginSessionPlace": {
+      "additionalProperties": false,
+      "properties": {
+        "panel": {
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/definitions/PluginSessionRef"
+        }
+      },
+      "required": [
+        "session",
+        "panel",
+        "params"
       ],
       "type": "object"
     },
@@ -8105,6 +10694,58 @@
       "required": [
         "machine",
         "sessionId"
+      ],
+      "type": "object"
+    },
+    "PluginShortcut": {
+      "additionalProperties": false,
+      "properties": {
+        "holdMs": {
+          "$ref": "#/definitions/Int"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "holdMs"
+      ],
+      "type": "object"
+    },
+    "PluginSplit": {
+      "additionalProperties": false,
+      "properties": {
+        "main": {
+          "$ref": "#/definitions/Int"
+        },
+        "mainWidth": {
+          "$ref": "#/definitions/Int"
+        },
+        "narrow": {
+          "enum": [
+            "side-above",
+            "side-below",
+            "main-only",
+            "side-only"
+          ],
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/definitions/Int"
+        },
+        "sideFirst": {
+          "type": "boolean"
+        },
+        "sideWidth": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "main",
+        "side",
+        "sideFirst",
+        "narrow"
       ],
       "type": "object"
     },
@@ -8176,6 +10817,36 @@
       ],
       "type": "object"
     },
+    "PluginSubmit": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "confirm": {
+          "$ref": "#/definitions/PluginConfirmation"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "style": {
+          "$ref": "#/definitions/PluginButtonStyle2"
+        }
+      },
+      "required": [
+        "label",
+        "action",
+        "style",
+        "disabled"
+      ],
+      "type": "object"
+    },
     "PluginTab": {
       "additionalProperties": false,
       "properties": {
@@ -8196,6 +10867,31 @@
         "id",
         "label",
         "child"
+      ],
+      "type": "object"
+    },
+    "PluginTab2": {
+      "additionalProperties": false,
+      "properties": {
+        "badge": {
+          "type": "string"
+        },
+        "child": {
+          "$ref": "#/definitions/Int"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
       ],
       "type": "object"
     },
@@ -8246,6 +10942,185 @@
       ],
       "type": "object"
     },
+    "PluginTabs2": {
+      "additionalProperties": false,
+      "properties": {
+        "onChange": {
+          "type": "string"
+        },
+        "selected": {
+          "type": "string"
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/definitions/PluginTab2"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tabs",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "PluginTarget": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "page",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginPlace"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "panel",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginPlace"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "session-panel",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginSessionPlace"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "worktree-view",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginWorktreePlace"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "session",
+              "type": "string"
+            },
+            "val": {
+              "$ref": "#/definitions/PluginSessionRef"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "url",
+              "type": "string"
+            },
+            "val": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tag": {
+              "const": "gasho",
+              "type": "string"
+            },
+            "val": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "val"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Somewhere to go (WIT parts-2.target)."
+    },
+    "PluginTaskChange": {
+      "additionalProperties": false,
+      "description": "An item of a task list that the person checked or unchecked (WIT parts-2.task-change).",
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "index": {
+          "$ref": "#/definitions/Int",
+          "description": "Which item of the text's task lists, from 0."
+        }
+      },
+      "required": [
+        "index",
+        "checked"
+      ],
+      "type": "object"
+    },
+    "PluginTerminal": {
+      "additionalProperties": false,
+      "properties": {
+        "onExit": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/definitions/PluginSessionRef"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "PluginText": {
       "additionalProperties": false,
       "properties": {
@@ -8280,6 +11155,41 @@
       ],
       "type": "object"
     },
+    "PluginText2": {
+      "additionalProperties": false,
+      "properties": {
+        "maxLines": {
+          "$ref": "#/definitions/Int"
+        },
+        "selectable": {
+          "type": "boolean"
+        },
+        "style": {
+          "enum": [
+            "normal",
+            "muted",
+            "strong",
+            "small",
+            "heading",
+            "mono"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/PluginTone2"
+        }
+      },
+      "required": [
+        "text",
+        "style",
+        "tone",
+        "selectable"
+      ],
+      "type": "object"
+    },
     "PluginTime": {
       "additionalProperties": false,
       "properties": {
@@ -8302,6 +11212,30 @@
       ],
       "type": "object"
     },
+    "PluginTime2": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int"
+        },
+        "format": {
+          "enum": [
+            "relative",
+            "date",
+            "date-time",
+            "time-of-day",
+            "remaining",
+            "elapsed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "format"
+      ],
+      "type": "object"
+    },
     "PluginTone": {
       "enum": [
         "neutral",
@@ -8309,6 +11243,18 @@
         "success",
         "warning",
         "danger"
+      ],
+      "type": "string"
+    },
+    "PluginTone2": {
+      "description": "PluginTone, and \"merged\": the purple of a merged pull request.",
+      "enum": [
+        "neutral",
+        "accent",
+        "success",
+        "warning",
+        "danger",
+        "merged"
       ],
       "type": "string"
     },
@@ -8325,6 +11271,31 @@
       },
       "required": [
         "nodes"
+      ],
+      "type": "object"
+    },
+    "PluginTree2": {
+      "additionalProperties": false,
+      "description": "A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes, 64 deep, and 4 MiB of JSON. With no nodes, there is nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.",
+      "properties": {
+        "fill": {
+          "description": "The view is as high as its place, which does not scroll.",
+          "type": "boolean"
+        },
+        "header": {
+          "$ref": "#/definitions/PluginViewHeader",
+          "description": "The head of the page or the panel, in place of its label (PluginContribution `label`)."
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/definitions/PluginNode2"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "nodes",
+        "fill"
       ],
       "type": "object"
     },
@@ -8376,6 +11347,13 @@
           ],
           "type": "object"
         },
+        "drafts": {
+          "description": "The keys of the fields with `keepDraft` in this view that this device has a draft of, the newest first, at most 100; absent when there are none (plugin API 2.2, as PluginAppInfo `utcOffset`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "filePath": {
           "description": "The file a file viewer shows: an absolute path on the working server.",
           "type": "string"
@@ -8426,6 +11404,62 @@
       ],
       "type": "object"
     },
+    "PluginViewHeader": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "back": {
+          "$ref": "#/definitions/PluginTarget"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "PluginWorktreePlace": {
+      "additionalProperties": false,
+      "properties": {
+        "params": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "view": {
+          "type": "string"
+        },
+        "worktree": {
+          "$ref": "#/definitions/PluginWorktreeRef"
+        }
+      },
+      "required": [
+        "worktree",
+        "view",
+        "params"
+      ],
+      "type": "object"
+    },
     "PluginWorktreeRef": {
       "additionalProperties": false,
       "properties": {
@@ -8439,6 +11473,43 @@
       "required": [
         "machine",
         "path"
+      ],
+      "type": "object"
+    },
+    "PluginWorktreeTab": {
+      "additionalProperties": false,
+      "properties": {
+        "badge": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/definitions/PluginIcon"
+        },
+        "label": {
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "view",
+        "params",
+        "label"
       ],
       "type": "object"
     },

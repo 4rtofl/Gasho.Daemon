@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// The files of the git repositories on this working server, read only (needs the permission "files.read"): those in a
 /// folder that has a `.git`, and those in the git folder it names. Outside them, a plugin opens only its data-dir (with

@@ -1,0 +1,190 @@
+package gasho:plugin@2.1.0;
+
+/// The sessions of this working server, and what a plugin may do with them.
+interface sessions {
+  use types.{json, plugin-error, session, timestamp};
+
+  /// The sessions gasho-daemon tracks.
+  all: func() -> list<session>;
+  /// One of them.
+  get: func(id: string) -> option<session>;
+
+  record running-tool {
+    name: string,
+    /// Its most telling input: the command, the file, …
+    summary: option<string>,
+    started-at: timestamp,
+  }
+
+  /// What a session is working on: empty while it neither works nor waits for an answer.
+  record session-activity {
+    turn-started-at: option<timestamp>,
+    tool: option<running-tool>,
+  }
+
+  activity: func(id: string) -> session-activity;
+
+  /// The end of a session's conversation as Gasho's apps show it (the person's messages and the agent's answers, of
+  /// any agent), as JSON: in place of reading Claude Code's transcript files. Unstable while its shape settles.
+  @unstable(feature = conversation)
+  conversation: async func(id: string, max-turns: u32) -> result<json, plugin-error>;
+
+  /// What to switch a session to before a message, for that session only, as the chat box's pickers do.
+  resource input-options {
+    constructor();
+    /// Claude Code's model and effort level.
+    set-model: func(model: string);
+    set-effort: func(effort: string);
+    set-ultracode: func(on: bool);
+    /// A model of an agent that lists its own (Codex, Antigravity), and one of its effort levels.
+    set-agent-model: func(model: string);
+    set-agent-effort: func(effort: string);
+  }
+
+  record input-result {
+    /// It waits for the session to become idle.
+    queued: bool,
+    warning: option<string>,
+    /// What it was asked to switch and did not.
+    unapplied: list<string>,
+  }
+
+  /// Sends a message to a session, as the chat box does (needs the permission "session.input").
+  send-input: async func(id: string, text: string, options: input-options) -> result<input-result, plugin-error>;
+
+  /// How to start a session.
+  resource launch-options {
+    /// `cwd`: the folder it runs in, an absolute path.
+    constructor(cwd: string);
+    set-name: func(name: string);
+    /// Answers "Yes, I trust this folder" when the agent asks.
+    set-trust: func(trust: bool);
+    /// "claude" when not set.
+    set-agent: func(agent: string);
+    set-model: func(model: string);
+    set-effort: func(effort: string);
+    /// "chat": a conversation that belongs to no folder, with only searching and reading the Web.
+    set-profile: func(profile: string);
+  }
+
+  variant launch-error {
+    failed(string),
+    /// The agent asked whether to trust the folder, so nothing started. Ask the person, and launch again with set-trust.
+    needs-trust(list<string>),
+  }
+
+  /// Starts a session (needs "session.launch"): its id.
+  launch: async func(options: launch-options) -> result<string, launch-error>;
+
+  record resumed {
+    /// The new session that goes on with the conversation.
+    id: string,
+    warning: option<string>,
+  }
+
+  /// Opens a conversation again, as a new session (needs "session.launch").
+  resume: async func(id: string) -> result<resumed, plugin-error>;
+  /// Asks a hibernated session to come back (needs "session.launch").
+  wake: async func(id: string) -> result<_, plugin-error>;
+  /// Ends a session Gasho started, and takes it off Gasho (needs "session.remove").
+  remove: async func(id: string) -> result<_, plugin-error>;
+
+  /// What the person sent in a conversation, or what the agent answered.
+  @since(version = 2.1.0)
+  resource message {
+    /// Its id in the agent's own record of the conversation (the last one's, when several were joined): the same each time.
+    id: func() -> option<string>;
+    /// "user" or "assistant".
+    role: func() -> string;
+    /// All of its text.
+    text: func() -> string;
+    at: func() -> option<timestamp>;
+  }
+  /// The end of a session's conversation, the oldest message first (needs "session.read"): at most `max-messages` of them,
+  /// 50 at most. Left out: tools and their results, thinking, subagents, commands and their output, and what the agent
+  /// adds to a message by itself. Texts that one side wrote in a row are one message, with an empty line between them.
+  @since(version = 2.1.0)
+  messages: async func(id: string, max-messages: u32) -> result<list<message>, plugin-error>;
+
+  /// Whether a copy of the session can be asked (ask-copy), or why not, for the person.
+  @since(version = 2.1.0)
+  can-ask-copy: func(id: string) -> result<_, string>;
+  @since(version = 2.1.0)
+  resource ask-options {
+    constructor();
+    /// A model of the session's agent in place of the session's own, and an effort level: Claude Code's sessions only.
+    set-model: func(model: string);
+    set-effort: func(effort: string);
+    /// 90 s when not set; from 10 s to 110 s.
+    set-timeout-ms: func(ms: u32);
+  }
+  /// A question put to a copy of a session. Dropped before the answer came, the copy is stopped.
+  @since(version = 2.1.0)
+  resource asked {
+    /// Waits for the answer: the last message of the agent, whole.
+    answer: async func() -> result<string, plugin-error>;
+  }
+  /// Puts one question to a copy (a fork) of a session (needs "session.ask"): its agent runs once, with the session's
+  /// account and connection, and what it leaves is removed. The session itself does not see it. The copy has no tools: it
+  /// runs no command, reads no file, and reaches no MCP server and no Web page. (Some models of Codex are still shown
+  /// `apply_patch`; its patches are refused.)
+  @since(version = 2.1.0)
+  ask-copy: func(id: string, prompt: string, options: ask-options) -> result<asked, plugin-error>;
+}
+
+/// The worktrees of this working server.
+interface worktrees {
+  use types.{worktree};
+
+  /// The worktrees of the repositories registered with this working server, and those of its sessions.
+  all: func() -> list<worktree>;
+
+  record remove-options {
+    /// Also deletes this local branch once the worktree is gone: the branch it has checked out.
+    branch: option<string>,
+    /// Removes it also with uncommitted changes, or with commits no remote has.
+    force: bool,
+    /// Commits counted as pushed, with those before them: such as the head of a pull request merged by squashing.
+    pushed: list<string>,
+  }
+
+  record changes {
+    uncommitted: u32,
+    unpushed: u32,
+  }
+
+  variant remove-error {
+    failed(string),
+    /// Not removed because of these; `force` removes it all the same.
+    has-changes(changes),
+  }
+
+  record removed {
+    /// The sessions it ended.
+    sessions: list<string>,
+    warning: option<string>,
+  }
+
+  /// Removes a worktree with its sessions, as "削除…" of its row in the sidebar does (needs "worktree.remove").
+  remove: async func(path: string, options: remove-options) -> result<removed, remove-error>;
+}
+
+/// JSON values the Gasho server keeps for this plugin: the same for its hub part, on every working server and in every
+/// app. Up to 64 KB a key, 256 KB in all. When one changes, lifecycle.changed hears of it.
+interface shared {
+  use types.{json, plugin-error};
+
+  get: async func(key: string) -> result<option<json>, plugin-error>;
+  set: async func(key: string, value: json) -> result<_, plugin-error>;
+}
+
+/// This plugin's hub part, on the Gasho server: what brings the working servers together. For the daemon part and the
+/// app part.
+interface hub {
+  use types.{json, plugin-error};
+
+  /// Calls a method of the hub part: methods.call there, with the caller "daemon" and this working server (from the
+  /// daemon part) or "app" (from the app part). Fails with a user error when the plugin has no hub part, or the Gasho
+  /// server is not connected.
+  call: async func(method: string, params: json) -> result<json, plugin-error>;
+}
