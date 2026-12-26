@@ -2847,6 +2847,7 @@ async fn a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_ha
             isolation: Isolation::Read,
             foreign: false,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };
