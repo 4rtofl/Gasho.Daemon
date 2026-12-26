@@ -6,7 +6,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::*;
-use crate::draw::SIZE;
 use crate::send::{Opening, Runs};
 use crate::tree::{Color, pitch};
 
@@ -321,11 +320,8 @@ impl<'a> Checker<'a, '_> {
                 }
             }
             "Canvas" | "Scene" => {
-                let width = match el.attribute("width") {
-                    Some(_) => number("width"),
-                    None => Some(SIZE.0),
-                };
-                if let (Some(width), Some(height), Some(at)) = (width, number("height"), el.attribute("height"))
+                if let (Some(width), Some(height), Some(at)) =
+                    (number("width"), number("height"), el.attribute("height"))
                     && height > width.max(1.0) * limits::TALL
                 {
                     let message = format!(

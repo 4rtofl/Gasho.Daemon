@@ -1303,7 +1303,8 @@ impl<'a> Checker<'a, '_> {
             return None;
         };
         let ty = self.globals[state.index()].as_ref().map_or(Type::Any, |g| g.ty.clone());
-        if !ty.is_open() && !kinds.iter().any(|k| ty.is(*k)) {
+        let fits = ty.is_open() || kinds.iter().any(|k| ty.is(*k));
+        if !fits {
             let wanted: Vec<String> = kinds.iter().map(|k| k.describe()).collect();
             let message = format!(
                 "<{}> につなぐ state は{}です（{}です）。",
@@ -1332,7 +1333,8 @@ impl<'a> Checker<'a, '_> {
             span,
             kinds: if part.is_input() { kinds } else { &[] },
         });
-        Some(ty)
+        // The options are not measured by a state that is wrong itself.
+        fits.then_some(ty)
     }
 
     fn option_value(&mut self, ty: &Type, span: Span, chosen: Option<&Type>) {
