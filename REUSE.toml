@@ -42,3 +42,10 @@ path = "wasm-host/wit/deps/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2019-2024 the Contributors to the WASI Specification"
 SPDX-License-Identifier = "LicenseRef-WASI"
+
+# The logo of the READMEs: Twemoji's 🙏, changed.
+[[annotations]]
+path = "assets/readme/logo.svg"
+precedence = "override"
+SPDX-FileCopyrightText = "2019 Twitter, Inc and other contributors"
+SPDX-License-Identifier = "CC-BY-4.0"
