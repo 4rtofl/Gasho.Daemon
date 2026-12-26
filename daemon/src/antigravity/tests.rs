@@ -2488,6 +2488,26 @@ async fn a_turn_of_qwen_code_cut_with_gasho_daemon_is_told_once_however_often_it
     a_turn_cut_with_gasho_daemon_is_told_once(&QWEN).await;
 }
 
+// 4rtofl/Gasho.Daemon#530: what was being written was not told as gasho-daemon ended, for a relay to go on with it.
+#[tokio::test]
+async fn what_a_turn_cut_with_gasho_daemon_was_writing_is_told_before_it_is_told_cut() {
+    let (mut s, id) = stopped_while_writing().await;
+    s.agy.end();
+    until(|| s.running_relays().is_empty()).await;
+    s.appended.lock().unwrap().clear();
+    for _ in 0..2 {
+        s.start_again().await;
+        let told: Vec<String> = s.appended.lock().unwrap().iter().map(|e| e.uuid.clone()).collect();
+        let entries = s.sessions.page(&id, None, 100).0;
+        let kept: Vec<String> = entries.iter().rev().take(2).rev().map(|e| e.uuid.clone()).collect();
+        assert_eq!(told, kept);
+        s.stop().await;
+    }
+    let texts = s.texts(&id);
+    let cut = (System, ANTIGRAVITY.turn_cut());
+    assert_eq!(texts[texts.len() - 2..], [(Assistant, "書きはじめ。".into()), cut]);
+}
+
 #[tokio::test]
 async fn a_turn_cut_as_gasho_daemon_was_killed_is_told_as_it_starts_again() {
     let mut s = Setup::new();
