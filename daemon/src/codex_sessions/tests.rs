@@ -1766,6 +1766,8 @@ async fn a_turn_cut_with_gasho_daemon_and_the_app_server_is_told_once_however_of
         assert_eq!(entries.iter().filter(|e| e.interrupted == Some(true)).count(), 1);
     }
     pause(30).await;
+    // A conversation open in a browser is told of Codex's mark too: it does not read the conversation again.
+    assert_eq!(t.appended(), ["turn-1:interrupted"]);
     assert_eq!(t.named("StopFailure").len(), 1);
     assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some(TURN_CUT));
     assert!(t.named("Stop").is_empty());
@@ -1814,10 +1816,13 @@ async fn a_turn_that_ended_before_gasho_daemon_did_is_not_told_again() {
 async fn a_turn_cut_with_the_app_server_while_gasho_daemon_goes_on_is_told_as_cut_and_not_as_ended() {
     let t = Setup::new();
     t.launch().await;
+    // Read before: what it lacks of the conversation is told as the thread is loaded again.
+    t.sessions.page(THREAD, None, 80).await;
     t.sessions.input(THREAD, said("長い作業")).await;
     the_turn_is(&t, "interrupted");
     t.server.drop_clients();
     until("the failure", 8000, || t.named("StopFailure").len() == 1).await;
+    assert_eq!(t.appended(), ["turn-1:interrupted"]);
     assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some(TURN_CUT));
     assert!(t.named("Stop").is_empty());
 }

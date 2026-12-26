@@ -2441,14 +2441,19 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     assert!(s.info(&id).hibernation.is_none());
 }
 
-/// How many times the conversation says that a turn was cut as gasho-daemon and the agent stopped, and how many
-/// failures were told.
+/// How many times the conversation says that a turn was cut as gasho-daemon and the agent stopped (marked as
+/// interrupted: Gasho shows the turn as such by the mark), and how many failures were told.
 fn cuts(s: &Setup, id: &str) -> (usize, usize) {
-    let cut = (System, s.flavor.turn_cut());
-    (
-        s.texts(id).iter().filter(|t| **t == cut).count(),
-        s.events().iter().filter(|e| *e == "StopFailure").count(),
-    )
+    let why = s.flavor.turn_cut();
+    let cut = |e: &TranscriptEntry| {
+        e.role == System
+            && e.interrupted == Some(true)
+            && matches!(&e.blocks[..], [TranscriptBlock::Text { text }] if *text == why)
+    };
+    let told = s.appended.lock().unwrap().iter().filter(|e| cut(e)).count();
+    let kept = s.sessions.page(id, None, 1000).0.iter().filter(|e| cut(e)).count();
+    assert_eq!(kept, told, "the browsers were told of it as it was kept");
+    (kept, s.events().iter().filter(|e| *e == "StopFailure").count())
 }
 
 // 4rtofl/Gasho.Daemon#530: a turn that stopped with gasho-daemon left the conversation as it was, without a word.
