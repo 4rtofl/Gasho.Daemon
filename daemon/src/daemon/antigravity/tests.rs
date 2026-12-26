@@ -1563,6 +1563,133 @@ async fn nothing_of_a_session_that_is_no_subtask_of_the_caller_is_collected() {
     assert_eq!(r["subtasks"].as_array().unwrap().len(), 1);
 }
 
+// ---- The mock of Antigravity (mock_agents/agy.rs) ----
+
+/// A session of the mock, started with the orchestration tools or without: it reaches the daemon over its control
+/// socket, as it does with the mocks on.
+async fn mocked(f: &mut Fixture, orchestration: bool) -> (Arc<Daemon>, UnboundedReceiver<String>, String) {
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    f.agy.world.lock().unwrap().mock = Some(f.tmp.path().join("mock-agy"));
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.start_control().await;
+    let launch = json!({ "type": "session.launch", "requestId": "mock", "cwd": f.folder, "agent": "antigravity", "orchestration": orchestration });
+    let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    (d, sent, id)
+}
+
+/// The last text of the session `id`.
+async fn last_text(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, id: &str) -> String {
+    let page = ask_page(d, sent, &mut Vec::new(), id).await;
+    let blocks = page.last().and_then(|e| e["blocks"].as_array()?.last().cloned());
+    blocks
+        .and_then(|b| b["text"].as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+/// Sends `text` to the session `id`, and waits for the end of its turn: the last text of it.
+async fn said_to_mock(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, id: &str, text: &str) -> String {
+    let mut seen = Vec::new();
+    let input = json!({ "type": "session.input", "requestId": "in", "sessionId": id, "text": text });
+    let r = ask(d, sent, &mut seen, serde_json::from_value(input).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let ended = |m: &Value| m["type"] == "hook" && m["event"]["event"] == "Stop" && m["event"]["sessionId"] == id;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !seen.iter().any(ended) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            sent_now(sent, &mut seen);
+        }
+    })
+    .await
+    .expect("the turn ends");
+    last_text(d, sent, id).await
+}
+
+/// The sessions that `parent` started.
+fn started_by(d: &Arc<Daemon>, parent: &str) -> Vec<gasho_protocol::SessionInfo> {
+    let mut all = d.antigravity.sessions();
+    all.retain(|s| s.launched_by.as_ref().is_some_and(|p| p.session_id == parent));
+    all
+}
+
+// 4rtofl/Gasho.Daemon#501
+#[tokio::test]
+async fn the_mock_gives_work_to_sessions_of_their_own_and_sums_up_what_they_answered() {
+    let mut f = Fixture::new();
+    repository(&f);
+    let (d, mut sent, parent) = mocked(&mut f, true).await;
+    let last = said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-read").await;
+    let given = started_by(&d, &parent);
+    assert_eq!(given.len(), 3);
+    assert!(given.iter().all(|s| s.cwd == f.folder));
+    for name in ["構成を調べる", "README を読む", "試験を調べる"] {
+        let line = format!("- {name}（antigravity・gemini-4-mock）：完了「");
+        assert!(last.contains(&line), "{last}");
+    }
+    assert_eq!(worktrees(&f).len(), 1);
+
+    let last = said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-worktree").await;
+    assert_eq!(started_by(&d, &parent).len(), 5);
+    assert_eq!(worktrees(&f).len(), 3);
+    for name in ["add-icon", "add-banner"] {
+        let start = format!("- {name}（antigravity・gemini-4-mock）：完了「");
+        let line = last
+            .lines()
+            .find(|l| l.starts_with(&start))
+            .unwrap_or_else(|| panic!("{last}"));
+        assert!(line.contains(&format!("ブランチ `{name}-")), "{line}");
+        assert!(line.ends_with("コミットしていない変更 1 件"), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn the_mock_says_that_a_subtask_waits_for_the_person_and_it_goes_on_once_answered() {
+    let mut f = Fixture::new();
+    let (d, mut sent, parent) = mocked(&mut f, true).await;
+    let last = said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-ask").await;
+    assert!(
+        last.contains("- 許可の要る作業（antigravity・gemini-4-mock）：確認待ち（"),
+        "{last}"
+    );
+    let given = started_by(&d, &parent);
+    assert_eq!(given.len(), 2);
+    let asks = given
+        .into_iter()
+        .find(|s| s.name.as_deref() == Some("許可の要る作業"))
+        .unwrap();
+    let permission = asks.permission_requests.unwrap()[0].id.clone();
+    let id = asks.session_id;
+    assert_eq!(
+        d.antigravity.answer(&id, &permission, PermissionDecision::Allow, None),
+        None
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !last_text(&d, &mut sent, &id)
+            .await
+            .starts_with("gasho-mock.txt を作りました")
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("it goes on");
+}
+
+#[tokio::test]
+async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
+    let mut f = Fixture::new();
+    let (d, mut sent, id) = mocked(&mut f, false).await;
+    for scenario in ["orchestrate-read", "orchestrate-worktree", "orchestrate-ask"] {
+        let last = said_to_mock(&d, &mut sent, &id, &format!("/mock:{scenario}")).await;
+        assert!(
+            last.ends_with(crate::mock_agents::orchestration::NO_TOOLS_TEXT),
+            "{last}"
+        );
+    }
+    assert_eq!(d.antigravity.sessions().len(), 1);
+}
+
 // 4rtofl/Gasho.Daemon#475, 14: a worktree is used while a session starts in it (worktrees.remove-unused).
 #[tokio::test]
 async fn the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session_starting() {

@@ -28,6 +28,7 @@ pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod login;
+pub mod orchestration;
 pub mod reactions;
 pub mod scenario;
 pub mod scheduled;
