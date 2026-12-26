@@ -5,23 +5,30 @@
 // What gasho-daemon gives the components of plugins of plugin API 2 (wasm_plugins.rs): its sessions and worktrees as
 // the screens see them, the folders it offers, and the screens' commands (sessions.launch, …), run as the screens run
 // them: a command.result of one goes back to the component (Hub::ask). And the views' messages of the Gasho server
-// (plugin.view.*, plugin.shared.result, plugin.hub.result).
+// (plugin.view.*, plugin.shared.result, plugin.hub.result), the images they show (plugin.asset.get),
+// and the name this working server goes by (machine.name).
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, PluginTree};
+use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
 use gasho_wasm_host::bindings::import::types::PluginError;
-use gasho_wasm_host::core::{AskOptions, Message, Session, Worktree};
+use gasho_wasm_host::core::{AskOptions, LaunchOptions, Message, Session, Worktree};
+use gasho_wasm_host::views::Drawn;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::Daemon;
 use super::ask_copy::{AskCopyError, AskCopyOptions};
+use super::plugin_work::RemoveUnused;
 use crate::hub_client::Hub;
+use crate::media::MediaFailed;
 use crate::wasm_plugins::{self, PartHost};
+
+#[cfg(test)]
+mod tests;
 
 /// How long a command run for a component may take.
 const COMMAND_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -162,6 +169,23 @@ impl PartHost for DaemonParts {
         })
     }
 
+    // Each in a task of its own: it goes on when the component stops waiting for it, as a command does.
+    fn launch(&self, options: LaunchOptions) -> BoxFuture<'static, CommandResult> {
+        let Some(d) = self.daemon() else {
+            return Box::pin(async { failed(NO_ANSWER) });
+        };
+        let started = tokio::spawn(async move { d.launch_for_plugin(options).await });
+        Box::pin(async move { started.await.unwrap_or_else(|_| failed(NO_ANSWER)) })
+    }
+
+    fn remove_unused(&self, options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>> {
+        let Some(d) = self.daemon() else {
+            return Box::pin(async { Ok(failed(NO_ANSWER)) });
+        };
+        let removed = tokio::spawn(async move { d.remove_unused_worktree(options).await });
+        Box::pin(async move { removed.await.unwrap_or_else(|_| Ok(failed(NO_ANSWER))) })
+    }
+
     fn messages(&self, id: &str, max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
         let (d, id) = (self.daemon(), id.to_string());
         Box::pin(async move { d.ok_or(NO_ANSWER)?.said_in(&id, max).await })
@@ -197,10 +221,16 @@ impl PartHost for DaemonParts {
     }
 }
 
-fn tree_of(v: Result<Value, String>) -> (Option<PluginTree>, Option<String>) {
-    match v.and_then(|v| serde_json::from_value::<PluginTree>(v).map_err(|e| e.to_string())) {
-        Ok(t) => (Some(t), None),
-        Err(e) => (None, Some(e)),
+fn tree_message(request_id: String, r: Result<Drawn, String>) -> DaemonToHub {
+    let (revision, tree, error) = match r.and_then(wasm_plugins::tree_of) {
+        Ok((revision, tree)) => (Some(revision), Some(tree), None),
+        Err(e) => (None, None, Some(e)),
+    };
+    DaemonToHub::PluginViewTree {
+        error,
+        request_id,
+        revision,
+        tree,
     }
 }
 
@@ -225,28 +255,23 @@ impl Daemon {
                 request_id,
                 view,
             } => {
+                // Now, and not in the task: a plugin.view.close that comes next holds for this one.
+                let asked = d.plugins.components().map(|w| w.asked(&plugin, instance));
                 tokio::spawn(async move {
-                    let r = match d.plugins.components() {
+                    let r = match d.plugins.components().zip(asked) {
                         None => Err(NOT_ON.to_string()),
-                        Some(w) => {
+                        Some((w, asked)) => {
                             let session = d.component_session(view.session_id.as_deref()).await;
                             let host = d.wasm_parts();
                             let view = wasm_plugins::view_of(host.as_ref(), &view, session);
-                            w.render(&plugin, instance, view).await
+                            w.draw(asked, view).await
                         }
                     };
-                    let ok = r.is_ok();
-                    let (tree, error) = tree_of(r);
-                    d.hub.send(DaemonToHub::PluginViewTree {
-                        error,
-                        request_id,
-                        revision: (ok && tree.is_some()).then(|| Int(i64::from(gasho_wasm_host::tree::REVISION))),
-                        tree,
-                    });
+                    d.hub.send(tree_message(request_id, r));
                 });
             }
             H::PluginViewContributions {
-                app: _,
+                app,
                 place,
                 plugin,
                 request_id,
@@ -260,17 +285,11 @@ impl Daemon {
                             let session = d.component_session(session_id.as_deref()).await;
                             let worktree =
                                 worktree.and_then(|p| d.wasm_parts().worktrees().into_iter().find(|w| w.path == p));
-                            w.contributions(&plugin, place, session, worktree).await
+                            let revision = wasm_plugins::app_of(&app).revision;
+                            w.contributions(&plugin, place, session, worktree, revision).await
                         }
                     };
-                    let ok = r.is_ok();
-                    let (tree, error) = tree_of(r);
-                    d.hub.send(DaemonToHub::PluginViewTree {
-                        error,
-                        request_id,
-                        revision: (ok && tree.is_some()).then(|| Int(i64::from(gasho_wasm_host::tree::REVISION))),
-                        tree,
-                    });
+                    d.hub.send(tree_message(request_id, r));
                 });
             }
             H::PluginViewEvent {
@@ -287,7 +306,7 @@ impl Daemon {
                         None => Err(NOT_ON.to_string()),
                         Some(w) => {
                             let event = serde_json::to_value(&event).unwrap_or_default();
-                            w.event(&plugin, instance, place, &event).await
+                            w.event(&request_id, &plugin, instance, place, &event).await
                         }
                     };
                     let (screen, error) = match r.and_then(|a| {
@@ -322,6 +341,38 @@ impl Daemon {
                 if let Some(w) = d.plugins.components() {
                     w.hub_result(&request_id, result, error);
                 }
+            }
+            H::MachineName { name } => {
+                if let Some(w) = d.plugins.components() {
+                    w.machine_named(name);
+                }
+            }
+            H::PluginAssetGet {
+                length,
+                name,
+                offset,
+                plugin,
+                request_id,
+            } => {
+                tokio::spawn(async move {
+                    let r = match d.plugins.components() {
+                        Some(w) => w.asset(&plugin, &name, offset, length).await,
+                        None => Err(MediaFailed {
+                            error: NOT_ON.into(),
+                            not_found: true,
+                        }),
+                    };
+                    let (media, failed) = match r {
+                        Ok(m) => (Some(m), None),
+                        Err(e) => (None, Some(e)),
+                    };
+                    d.hub.send(DaemonToHub::PluginAsset {
+                        media,
+                        not_found: failed.as_ref().filter(|e| e.not_found).map(|_| true),
+                        error: failed.map(|e| e.error),
+                        request_id,
+                    });
+                });
             }
             other => return Some(other),
         }

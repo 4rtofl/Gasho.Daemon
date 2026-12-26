@@ -5,6 +5,7 @@
 use super::testing::{COLLECTED, GIVEN, answers};
 use super::*;
 use crate::mock_agents::screen::{ScreenEnv, call, no_tools_text, of_server, refused_text};
+use crate::senju::tools::text_answer;
 
 fn called(answer: &Value) -> Called {
     Called { answer: answer.clone() }
@@ -39,6 +40,20 @@ fn a_turn_gives_its_subtasks_to_the_agents_there_are_in_turn_and_waits_for_those
     assert_eq!(turn.input(COLLECT, json!({})), json!({ "sessions": ["s-1", "s-2"] }));
     turn.heard(COLLECT, &called(&collected));
     assert_eq!(turn.told("{subtasks}"), COLLECTED);
+}
+
+// One still starting has no id to ask for: a collect that named the others would leave it out.
+#[test]
+fn a_turn_with_a_subtask_still_starting_waits_for_all_it_gave() {
+    let started = json!({ "session": "s-1", "name": "一", "status": "started" });
+    let failed = json!({ "name": "二", "status": "failed", "error": "起動できない" });
+    let starting = json!({ "name": "三", "status": "starting" });
+    let answer = |tasks: Value| called(&text_answer(json!({ "tasks": tasks }).to_string(), false));
+    let mut turn = Giving::default();
+    turn.heard(DELEGATE, &answer(json!([started, failed])));
+    assert_eq!(turn.input(COLLECT, json!({})), json!({ "sessions": ["s-1"] }));
+    turn.heard(DELEGATE, &answer(json!([started, failed, starting])));
+    assert_eq!(turn.input(COLLECT, json!({})), json!({}));
 }
 
 #[test]

@@ -19,7 +19,8 @@ use super::TEST_AGY;
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::config::DaemonConfig;
 use crate::daemon::Daemon;
-use crate::launch::Launched;
+use crate::launch::{InputFrom, Launched, Switches};
+use crate::mcp::StartOptions;
 use crate::orchestration::access::Access;
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
@@ -1569,6 +1570,13 @@ async fn a_subtask_is_given_past_a_model_nearly_used_up_from_the_share_the_perso
     assert_eq!((&t["model"], t.get("rerouted")), (&json!(CARBON), None), "{t}");
     assert!(t["limit"].as_str().unwrap().contains("90%"), "{t}");
 
+    // Used up, it could not do the work.
+    used(100.0);
+    let t = given(&named).await;
+    let e = t["error"].as_str().unwrap_or_default();
+    assert!(t["status"] == "failed" && e.contains("上限に達しています"), "{t}");
+    used(90.0);
+
     // The share is the person's to set, for the next call.
     let settings = json!({ "type": "orchestration.settings", "settings": { "limits": { "worker": 91 } } });
     d.on_hub_message(serde_json::from_value(settings).unwrap());
@@ -1695,6 +1703,61 @@ async fn a_subtask_that_stops_at_a_usage_limit_goes_on_in_its_worktree_on_the_ne
         (&again["session"], &again["rerouted"]),
         (&json!(next), &done["rerouted"])
     );
+}
+
+// The worktree is one session's at a time.
+#[tokio::test]
+async fn a_subtask_that_goes_on_by_itself_while_the_next_model_is_got_ready_is_not_given_on() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    f.agy.world.lock().unwrap().spent.insert(CARBON, QUOTA);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    let task = json!({ "prompt": "区切り：直す", "isolation": "worktree", "name": "fix", "role": "実装" });
+    let first = delegated(&d, &key, json!([task])).await.remove(0);
+    let id = first["session"].as_str().unwrap().to_string();
+
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let asked_so_far = f.agy.received("session/new").len();
+    f.agy.world.lock().unwrap().hold.insert("session/new", gate.clone());
+    f.agy.release();
+    until(|| f.agy.received("session/new").len() > asked_so_far).await;
+    // Its limit was reset meanwhile, and the person has it go on.
+    f.agy.world.lock().unwrap().spent.clear();
+    said_to_mock(&d, &mut sent, &id, "続けて").await;
+    let prompts = f.agy.received("session/prompt").len();
+    gate.notify_one();
+    until(|| f.agy.received("session/new").len() == asked_so_far + 1 && started_by(&d, &parent).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(started_by(&d, &parent).len(), 1);
+    assert_eq!(f.agy.received("session/prompt").len(), prompts);
+    let r = collected(&d, &key, json!({})).await.unwrap();
+    assert_eq!(
+        (&r["subtasks"][0]["session"], &r["subtasks"][0]["status"]),
+        (&first["session"], &json!("done")),
+        "{r}"
+    );
+
+    // It stops once more: that is another stop, and it is given on.
+    f.agy.world.lock().unwrap().spent.insert(CARBON, QUOTA);
+    said_to_mock(&d, &mut sent, &id, "続けて").await;
+    until(|| started_by(&d, &parent).len() == 2).await;
+    f.agy.release();
+    let r = collected(&d, &key, json!({})).await.unwrap();
+    assert_ne!(r["subtasks"][0]["session"], first["session"], "{r}");
+
+    // Nothing but the person has the one before go on then: no automation, and no message sent at a time.
+    for (from, taken) in [
+        (InputFrom::Automation, false),
+        (InputFrom::Control, false),
+        (InputFrom::Screen, true),
+    ] {
+        let r = d
+            .input_from("late", &id, "続けて", Switches::default(), Vec::new(), from)
+            .await;
+        assert_eq!(r.ok, taken, "{r:?}");
+    }
 }
 
 #[tokio::test]
@@ -2050,4 +2113,44 @@ async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
         );
     }
     assert_eq!(d.antigravity.sessions().len(), 1);
+}
+
+// 4rtofl/Gasho.Daemon#475, 14: a worktree is used while a session starts in it (worktrees.remove-unused).
+#[tokio::test]
+async fn the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session_starting() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.state.lock().unwrap().listed_last = true;
+    let top = std::fs::canonicalize(&f.folder).unwrap();
+    let starting = async || {
+        let why = d.worktree_in_use(&top, Duration::ZERO).await;
+        why.is_some_and(|w| w.contains("起動している途中"))
+    };
+    assert!(!starting().await);
+    let go = Arc::new(tokio::sync::Notify::new());
+    f.agy.world.lock().unwrap().hold.insert("session/new", go.clone());
+    let (at, cwd) = (d.clone(), f.folder.clone());
+    let started = tokio::spawn(async move {
+        let kind = AgentKind::Antigravity;
+        at.launch_agent(
+            kind,
+            &cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            StartOptions::default(),
+        )
+        .await
+    });
+    // Held: it is no longer among what is to be held.
+    until(|| !f.agy.world.lock().unwrap().hold.contains_key("session/new")).await;
+    assert!(starting().await);
+    go.notify_one();
+    let r = started.await.unwrap();
+    assert!(r.ok, "{r:?}");
+    assert!(!starting().await);
 }

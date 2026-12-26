@@ -69,6 +69,11 @@ impl Window {
         }
     }
 
+    /// Whether nothing of it is left, as it was read.
+    pub fn used_up(&self) -> bool {
+        self.percent.is_some_and(|p| p >= 100.0)
+    }
+
     pub fn told(&self, agent: AgentKind, account: &str, kind: OrchestrationLimitKind) -> OrchestrationLimit {
         OrchestrationLimit {
             agent,
@@ -129,13 +134,13 @@ pub fn windows_of_antigravity(u: &AntigravityUsage) -> Vec<Window> {
 }
 
 /// The window among `windows` that the model `id`, shown as `name`, is to be spared for: used up to `from` percent or
-/// beyond, and not reset since it was read. Of several, the one that is reset last.
+/// beyond, and not reset since it was read. Of several, one used up goes first, then the one that is reset last.
 pub fn near<'a>(windows: &'a [Window], id: &str, name: &str, from: f64, now: i64) -> Option<&'a Window> {
     windows
         .iter()
         .filter(|w| w.models.have(id, name))
         .filter(|w| w.percent.is_some_and(|p| p >= from) && w.resets_at.is_none_or(|t| t > now))
-        .max_by_key(|w| w.resets_at)
+        .max_by_key(|w| (w.used_up(), w.resets_at))
 }
 
 /// What an agent said of the limit that a turn stopped at.

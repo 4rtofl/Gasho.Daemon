@@ -71,7 +71,7 @@ impl KnownLimits {
     }
 
     /// The limit of `plan` that keeps its model `id`, shown as `name`, from being used now: one that a session stopped
-    /// at, or one used up to `from` percent.
+    /// at or that was read as used up, or one used up to `from` percent.
     pub(super) fn on(&self, plan: &Plan, id: &str, name: &str, from: i64, now: i64) -> Option<OrchestrationLimit> {
         let agent = match plan.0 {
             Agent::Claude => AgentKind::Claude,
@@ -90,7 +90,13 @@ impl KnownLimits {
         }
         let read = self.read.lock().unwrap();
         let read = read.get(plan).filter(|r| now - r.at < FRESH_MS)?;
-        near(&read.windows, id, name, from as f64, now).map(|w| w.told(agent, &plan.1, OrchestrationLimitKind::Near))
+        near(&read.windows, id, name, from as f64, now).map(|w| {
+            let kind = match w.used_up() {
+                true => OrchestrationLimitKind::Reached,
+                false => OrchestrationLimitKind::Near,
+            };
+            w.told(agent, &plan.1, kind)
+        })
     }
 
     /// The plans among `plans` that were not asked for lately, each once: they are taken to be asked for now.

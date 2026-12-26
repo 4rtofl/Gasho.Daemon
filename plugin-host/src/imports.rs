@@ -13,15 +13,17 @@ use std::time::Duration;
 use gasho_protocol::PluginHostToHub;
 use gasho_wasm_host::bindings::hub::import::{daemons, hub_host};
 use gasho_wasm_host::bindings::import::{shared, types, ui_host};
-use gasho_wasm_host::core::{Core, Session, WorkingServer, Worktree};
+use gasho_wasm_host::core::{Agent, AgentModel, CallOptions, Core, Session, WorkingServer, Worktree};
 use gasho_wasm_host::redraws::{Redraw, Redraws};
+use gasho_wasm_host::screens::{Later, Screen};
+use gasho_wasm_host::views::Views;
 use gasho_wasm_host::wasmtime::component::{Accessor, HasData, Linker, Resource};
 use gasho_wasm_host::wasmtime::{self, Result};
 use gasho_wasm_host::wasmtime_wasi::{WasiCtxView, WasiView};
 use serde_json::{Map, Value};
 use types::{LogLevel, PluginError};
 
-use crate::parts::{HubParts, Views};
+use crate::parts::HubParts;
 use crate::world::World;
 
 const BAD_JSON: &str = "値が JSON ではありません。";
@@ -32,9 +34,12 @@ const GIVEN_TOO_MUCH: &str = "渡す値が大きすぎます（1 回の呼び出
 /// A shared value, as JSON, in bytes: the Gasho server's limit (maxSharedBytes), and its words.
 const SHARED_LIMIT: usize = 64 << 10;
 const SHARED_TOO_LARGE: &str = "値が大きすぎます（64KB まで）。";
-const SHARED_WAIT: Duration = Duration::from_secs(10);
+/// How long a value the Gasho server keeps (plugin.shared.set, plugin.setting.set) is waited for.
+const SET_WAIT: Duration = Duration::from_secs(10);
 /// How long a call of a daemon part (daemons.call) is waited for: longer than the longest method (120 s).
 const DAEMONS_WAIT: Duration = Duration::from_secs(130);
+/// …and past the time daemons.call-with gives.
+const DAEMONS_GRACE: Duration = Duration::from_secs(1);
 pub const NO_ANSWER: &str = "Gasho サーバーから答えがありません。";
 
 /// What a part's imports work with, the same for all its calls.
@@ -44,10 +49,14 @@ pub struct PartCtx {
     pub version: Mutex<String>,
     pub settings: Mutex<Map<String, Value>>,
     pub shared: Mutex<Map<String, Value>>,
-    /// The views it has now.
-    pub views: Arc<Views>,
     pub redraws: Arc<Redraws>,
     pub data_dir: PathBuf,
+    /// Those of gasho-plugin.json (they may change with the same component).
+    pub permissions: Mutex<Arc<[String]>>,
+    /// The views it has now.
+    pub views: Arc<Views>,
+    /// What is asked of the views' screens once their handlers have answered.
+    pub screens: Arc<Later>,
     pub world: Arc<Mutex<World>>,
     pub send: Arc<dyn Fn(PluginHostToHub) + Send + Sync>,
     pub parts: Weak<HubParts>,
@@ -143,6 +152,40 @@ impl hub_host::Host for PartState {
     }
 }
 
+impl<T: Send + 'static> hub_host::HostWithStore<T> for PartData {
+    async fn set_setting(accessor: &Accessor<T, Self>, name: String, value: String) -> Result<Result<(), PluginError>> {
+        let ctx = ctx_of(accessor);
+        if too_much(&[&name, &value]) {
+            return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&value) else {
+            return Ok(Err(PluginError::User(BAD_JSON.into())));
+        };
+        if json_len(&(&name, &value)) > GIVEN_LIMIT {
+            return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+        }
+        let Some(parts) = ctx.parts.upgrade() else {
+            return Ok(Err(PluginError::User(NO_ANSWER.into())));
+        };
+        let (request_id, answer) = parts.ask_set("setting");
+        (ctx.send)(PluginHostToHub::PluginSettingSet {
+            key: name,
+            plugin: ctx.id.clone(),
+            request_id: request_id.clone(),
+            value,
+        });
+        // What it is set to comes with plugin.settings, as when the person sets it.
+        Ok(match tokio::time::timeout(SET_WAIT, answer).await {
+            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(Some(e))) => Err(PluginError::User(e)),
+            _ => {
+                parts.forget_set(&request_id);
+                Err(PluginError::User(NO_ANSWER.into()))
+            }
+        })
+    }
+}
+
 // ---- daemons ----
 
 impl daemons::Host for PartState {
@@ -176,52 +219,144 @@ impl daemons::HostWorkingServer for PartState {
     fn plugin_version(&mut self, w: Resource<WorkingServer>) -> Result<Option<String>> {
         Ok(self.core.table.get(&w)?.plugin_version.clone())
     }
+    fn agents(&mut self, w: Resource<WorkingServer>) -> Result<Vec<Resource<Agent>>> {
+        let all = self.core.table.get(&w)?.agents.clone();
+        all.into_iter().map(|a| Ok(self.core.table.push(a)?)).collect()
+    }
+    fn profiles(&mut self, w: Resource<WorkingServer>) -> Result<Vec<String>> {
+        Ok(self.core.table.get(&w)?.profiles.clone())
+    }
     fn drop(&mut self, w: Resource<WorkingServer>) -> Result<()> {
         self.core.table.delete(w)?;
         Ok(())
     }
 }
 
+impl daemons::HostAgent for PartState {
+    fn id(&mut self, a: Resource<Agent>) -> Result<String> {
+        Ok(self.core.table.get(&a)?.id.clone())
+    }
+    fn status(&mut self, a: Resource<Agent>) -> Result<String> {
+        Ok(self.core.table.get(&a)?.status.clone())
+    }
+    fn can_launch(&mut self, a: Resource<Agent>) -> Result<bool> {
+        Ok(self.core.table.get(&a)?.can_launch)
+    }
+    fn operations(&mut self, a: Resource<Agent>) -> Result<Vec<String>> {
+        Ok(self.core.table.get(&a)?.operations.clone())
+    }
+    fn models(&mut self, a: Resource<Agent>) -> Result<Vec<Resource<AgentModel>>> {
+        let all = self.core.table.get(&a)?.models.clone();
+        all.into_iter().map(|m| Ok(self.core.table.push(m)?)).collect()
+    }
+    fn drop(&mut self, a: Resource<Agent>) -> Result<()> {
+        self.core.table.delete(a)?;
+        Ok(())
+    }
+}
+
+impl daemons::HostAgentModel for PartState {
+    fn id(&mut self, m: Resource<AgentModel>) -> Result<String> {
+        Ok(self.core.table.get(&m)?.id.clone())
+    }
+    fn name(&mut self, m: Resource<AgentModel>) -> Result<String> {
+        Ok(self.core.table.get(&m)?.name.clone())
+    }
+    fn efforts(&mut self, m: Resource<AgentModel>) -> Result<Vec<String>> {
+        Ok(self.core.table.get(&m)?.efforts.clone())
+    }
+    fn default_effort(&mut self, m: Resource<AgentModel>) -> Result<Option<String>> {
+        Ok(self.core.table.get(&m)?.default_effort.clone())
+    }
+    fn drop(&mut self, m: Resource<AgentModel>) -> Result<()> {
+        self.core.table.delete(m)?;
+        Ok(())
+    }
+}
+
+impl daemons::HostCallOptions for PartState {
+    fn new(&mut self) -> Result<Resource<CallOptions>> {
+        Ok(self.core.table.push(CallOptions::default())?)
+    }
+    fn set_summary(&mut self, o: Resource<CallOptions>, summary: String) -> Result<()> {
+        self.core.table.get_mut(&o)?.summary = Some(summary);
+        Ok(())
+    }
+    fn set_timeout_ms(&mut self, o: Resource<CallOptions>, ms: u32) -> Result<()> {
+        self.core.table.get_mut(&o)?.timeout_ms = Some(ms);
+        Ok(())
+    }
+    fn drop(&mut self, o: Resource<CallOptions>) -> Result<()> {
+        self.core.table.delete(o)?;
+        Ok(())
+    }
+}
+
 impl<T: Send + 'static> daemons::HostWithStore<T> for PartData {
-    fn call(
+    async fn call_with(
         accessor: &Accessor<T, Self>,
         machine: String,
         method: String,
         params: String,
-    ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
-        let ctx = ctx_of(accessor);
-        async move {
-            if too_much(&[&machine, &method, &params]) {
-                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
-            }
-            let params = match serde_json::from_str::<Value>(&params) {
-                Ok(v) => v,
-                Err(_) => return Ok(Err(PluginError::User(BAD_JSON.into()))),
-            };
-            if json_len(&(&machine, &method, &params)) > GIVEN_LIMIT {
-                return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
-            }
-            let Some(parts) = ctx.parts.upgrade() else {
-                return Ok(Err(PluginError::User(NO_ANSWER.into())));
-            };
-            let (request_id, answer) = parts.ask_daemons();
-            (ctx.send)(PluginHostToHub::DaemonsCall {
-                machine,
-                method,
-                params: Some(params),
-                plugin: ctx.id.clone(),
-                request_id: request_id.clone(),
-            });
-            Ok(match tokio::time::timeout(DAEMONS_WAIT, answer).await {
-                Ok(Ok(Ok(v))) => Ok(v.unwrap_or(Value::Null).to_string()),
-                Ok(Ok(Err(e))) => Err(PluginError::User(e)),
-                _ => {
-                    parts.forget_daemons(&request_id);
-                    Err(PluginError::User(NO_ANSWER.into()))
-                }
-            })
-        }
+        options: Resource<CallOptions>,
+    ) -> Result<Result<String, PluginError>> {
+        let options = accessor.with(|mut a| a.get().core.table.delete(options))?;
+        call(ctx_of(accessor), machine, method, params, options).await
     }
+
+    async fn call(
+        accessor: &Accessor<T, Self>,
+        machine: String,
+        method: String,
+        params: String,
+    ) -> Result<Result<String, PluginError>> {
+        call(ctx_of(accessor), machine, method, params, CallOptions::default()).await
+    }
+}
+
+/// daemons.call and daemons.call-with.
+async fn call(
+    ctx: Arc<PartCtx>,
+    machine: String,
+    method: String,
+    params: String,
+    options: CallOptions,
+) -> Result<Result<String, PluginError>> {
+    let summary = options.summary.as_deref().unwrap_or_default();
+    if too_much(&[&machine, &method, &params, summary]) {
+        return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+    }
+    let Ok(params) = serde_json::from_str::<Value>(&params) else {
+        return Ok(Err(PluginError::User(BAD_JSON.into())));
+    };
+    if json_len(&(&machine, &method, &params, summary)) > GIVEN_LIMIT {
+        return Ok(Err(PluginError::User(GIVEN_TOO_MUCH.into())));
+    }
+    let Some(parts) = ctx.parts.upgrade() else {
+        return Ok(Err(PluginError::User(NO_ANSWER.into())));
+    };
+    let (request_id, answer) = parts.ask_daemons();
+    (ctx.send)(PluginHostToHub::DaemonsCall {
+        machine,
+        method,
+        params: Some(params),
+        plugin: ctx.id.clone(),
+        request_id: request_id.clone(),
+        summary: options.summary,
+        timeout_ms: options.timeout_ms.map(|ms| i64::from(ms).into()),
+    });
+    // The time the part gives is gasho-hub's to keep, whose answer says more: this is for one that does not come.
+    let wait = options.timeout_ms.map_or(DAEMONS_WAIT, |ms| {
+        (Duration::from_millis(ms.into()) + DAEMONS_GRACE).min(DAEMONS_WAIT)
+    });
+    Ok(match tokio::time::timeout(wait, answer).await {
+        Ok(Ok(Ok(v))) => Ok(v.unwrap_or(Value::Null).to_string()),
+        Ok(Ok(Err(e))) => Err(PluginError::User(e)),
+        _ => {
+            parts.forget_daemons(&request_id);
+            Err(PluginError::User(NO_ANSWER.into()))
+        }
+    })
 }
 
 // ---- shared ----
@@ -259,21 +394,21 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
             let Some(parts) = ctx.parts.upgrade() else {
                 return Ok(Err(PluginError::User(NO_ANSWER.into())));
             };
-            let (request_id, answer) = parts.ask_shared();
+            let (request_id, answer) = parts.ask_set("shared");
             (ctx.send)(PluginHostToHub::PluginSharedSet {
                 key: key.clone(),
                 plugin: ctx.id.clone(),
                 request_id: request_id.clone(),
                 value: value.clone(),
             });
-            Ok(match tokio::time::timeout(SHARED_WAIT, answer).await {
+            Ok(match tokio::time::timeout(SET_WAIT, answer).await {
                 Ok(Ok(None)) => {
                     ctx.shared.lock().unwrap().insert(key, value);
                     Ok(())
                 }
                 Ok(Ok(Some(e))) => Err(PluginError::User(e)),
                 _ => {
-                    parts.forget_shared(&request_id);
+                    parts.forget_set(&request_id);
                     Err(PluginError::User(NO_ANSWER.into()))
                 }
             })
@@ -286,7 +421,7 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
 impl ui_host::Host for PartState {
     fn invalidate(&mut self, instance: String) -> Result<()> {
         // Only a view it has: a name of its own making is of no page.
-        if self.ctx.views.lock().unwrap().contains_key(&instance) {
+        if self.ctx.views.has(&instance) {
             self.ctx.redraws.view(instance);
         }
         Ok(())
@@ -296,4 +431,16 @@ impl ui_host::Host for PartState {
         self.ctx.redraws.contributions();
         Ok(())
     }
+
+    fn screen_of(&mut self, instance: String) -> Result<Option<Resource<Screen>>> {
+        if !self.ctx.views.has(&instance) {
+            return Ok(None);
+        }
+        let permissions = self.ctx.permissions.lock().unwrap().clone();
+        let screen = Screen::of_view(instance, self.ctx.screens.clone(), permissions);
+        Ok(Some(self.core.table.push(screen)?))
+    }
 }
+
+#[cfg(test)]
+mod tests;
