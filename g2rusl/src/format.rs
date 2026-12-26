@@ -168,6 +168,13 @@ impl Decimal {
         self
     }
 
+    /// Read from its few digits: written out, 1e300 would be 300 of them.
+    fn number(&self) -> Option<f64> {
+        let digits: String = self.digits.iter().map(|d| char::from(b'0' + d)).collect();
+        let sign = if self.negative { "-" } else { "" };
+        format!("{sign}0.{digits}0e{}", self.point).parse().ok()
+    }
+
     /// Written with at least `least` digits after the point, the whole part grouped by `group`.
     fn write(&self, least: usize, group: &str) -> String {
         let whole = self.point.max(0) as usize;
@@ -200,7 +207,7 @@ impl Decimal {
 /// `n` rounded to `places` digits after the point, as it is written.
 pub(crate) fn round(n: f64, places: f64) -> f64 {
     let places = places.clamp(-300.0, 300.0) as i32;
-    Decimal::of(n).round(places).write(0, "").parse().unwrap_or(n)
+    Decimal::of(n).round(places).number().unwrap_or(n)
 }
 
 /// The digits after the point of a number no format says: 3 significant ones below 1, fewer as it grows.
@@ -338,6 +345,11 @@ mod tests {
     #[test]
     fn a_half_is_rounded_away_from_zero_by_the_digits_written() {
         assert_eq!(round(1.005, 2.0), 1.01);
+        for n in [1e300, -1e300, f64::MAX, 1e-300, 9_007_199_254_740_992.0] {
+            assert_eq!(round(n, 0.0), if n.abs() < 1.0 { 0.0 } else { n });
+            assert_eq!(round(n, 300.0), n);
+        }
+        assert_eq!(round(1.26e300, -299.0), 1.3e300);
         assert_eq!(round(2.5, 0.0), 3.0);
         assert_eq!(round(-2.5, 0.0), -3.0);
         assert_eq!(round(1250.0, -2.0), 1300.0);

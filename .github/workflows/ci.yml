@@ -72,10 +72,12 @@ jobs:
       - run: git diff --exit-code -- protocol
       - name: the plugin API is not older than the SDK's
         run: node scripts/check-plugin-api.ts
-      # The copy of the plugins' WIT (wasm-host/wit) is Gasho.Plugins' main wit/, with its deps (scripts/check-wit.ts);
-      # while main has none, nothing is compared.
+      # The copy of the plugins' WIT (wasm-host/wit) is Gasho.Plugins' wit/, with its deps: that of its main, or of one of
+      # its open pull requests, which may wait for this one (scripts/check-wit.ts).
       - name: the WIT is Gasho.Plugins'
         run: node scripts/check-wit.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   # The design in .ael/ (AEL, https://ael.sh/; 4rtofl/Gasho.Epic#1200) against the code, by its syntax trees and without
   # a model. Not a required check of main's ruleset yet: it runs two weeks first, and another issue decides.
@@ -177,19 +179,23 @@ jobs:
             wasm-host/probe
             plugin-host/probe
       # The tests' components of the plugins of plugin API 2, for wasm32-wasip3: a daemon part (wasm-host/probe), which
-      # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE; built once more against
-      # plugin API 2.0's WIT, as the plugins released for it are: GASHO_WASM_PROBE_2_0), and a hub part
+      # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE; built once more against the WIT of
+      # plugin API 2.0 and of 2.1, as the plugins released for them are: GASHO_WASM_PROBE_2_0 and _2_1), and a hub part
       # (plugin-host/probe), which gasho-plugin-host's run, and wasm_plugins.rs's with gasho-plugin-host
-      # (GASHO_HUB_PROBE). The tests fail without them in CI.
+      # (GASHO_HUB_PROBE, and GASHO_HUB_PROBE_2_1). The tests fail without them in CI.
       - if: matrix.command == 'test'
         name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-1 --target-dir wasm-host/probe/target/api-2-1
           cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml --features api-2-1 --target-dir plugin-host/probe/target/api-2-1
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_WASM_PROBE_2_0=$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_WASM_PROBE_2_1=$PWD/wasm-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_HUB_PROBE_2_1=$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       - run: ${{ matrix.run }}
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
@@ -228,10 +234,14 @@ jobs:
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-1 --target-dir wasm-host/probe/target/api-2-1
           cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml --features api-2-1 --target-dir plugin-host/probe/target/api-2-1
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_WASM_PROBE_2_0=$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_WASM_PROBE_2_1=$PWD/wasm-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_HUB_PROBE_2_1=$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores.
       - name: test

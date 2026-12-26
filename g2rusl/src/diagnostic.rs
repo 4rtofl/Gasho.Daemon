@@ -139,6 +139,13 @@ impl Problem {
         }
     }
 
+    pub fn hinted(self, hint: &str) -> Problem {
+        Problem {
+            hint: clipped(hint, MESSAGE).into_owned(),
+            ..self
+        }
+    }
+
     /// Whether it says the same of the same place.
     fn is(&self, other: &Problem) -> bool {
         self.code == other.code && self.span.at == other.span.at && self.message == other.message
@@ -180,14 +187,19 @@ impl Problem {
     }
 }
 
-/// Adds a problem, once: a text wrong all over has more than anyone reads. The warnings leave room for the errors, so that
-/// a text with an error always has one.
-pub(crate) fn add(problems: &mut Vec<Problem>, problem: Problem) {
+/// Whether a problem is to be added: once, and a text wrong all over has more than anyone reads. The warnings leave
+/// room for the errors, so that a text with an error always has one.
+pub(crate) fn keeps(problems: &[Problem], problem: &Problem) -> bool {
     let most = match problem.level {
         Level::Error => 2 * PROBLEMS,
         Level::Warning => PROBLEMS,
     };
-    if problems.len() < most && !problems.iter().any(|p| p.is(&problem)) {
+    problems.len() < most && !problems.iter().any(|p| p.is(problem))
+}
+
+/// Adds a problem that `keeps` takes.
+pub(crate) fn add(problems: &mut Vec<Problem>, problem: Problem) {
+    if keeps(problems, &problem) {
         problems.push(problem);
     }
 }
@@ -207,23 +219,29 @@ pub(crate) fn locate_all(source: &str, mut problems: Vec<Problem>) -> Vec<Diagno
     kept.iter().map(|p| p.locate(source)).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The names `near` has compared, for the tests of what the checks may take.
+    pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The name of `all` nearest to `name`, if one is near enough to be what was meant.
 pub(crate) fn near<'a>(name: &str, all: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     // A name this long is no slip of a known one, and comparing it would take long.
     const LONGEST: usize = 40;
-    let name: Vec<char> = name.to_lowercase().chars().collect();
-    if name.len() > LONGEST {
+    let long = |name: &str| name.chars().nth(LONGEST).is_some();
+    if long(name) {
         return None;
     }
+    let name: Vec<char> = name.to_lowercase().chars().collect();
     let mut best = None;
     let mut least = 3;
-    for candidate in all {
+    for candidate in all.into_iter().filter(|c| !long(c)) {
         let other: Vec<char> = candidate.to_lowercase().chars().collect();
-        // Of a short name, all of it would be "near": at least half of it is to be the same.
-        if other.len() > LONGEST {
-            continue;
-        }
+        #[cfg(test)]
+        COMPARED.with(|c| c.set(c.get() + 1));
         let d = distance(&name, &other);
+        // Of a short name, all of it would be "near": at least half of it is to be the same.
         if d < least && d * 2 <= name.len().max(other.len()) {
             least = d;
             best = Some(candidate);

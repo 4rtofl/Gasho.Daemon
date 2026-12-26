@@ -3,21 +3,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Makes the tree of the screen from the text's parts and the values they calculate to.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::catalog::Group;
 use crate::eval::{Evaluator, Halt, Run, long_unit};
 use crate::format::{self, Format, Piece, format_number};
 use crate::limits;
-use crate::send::refused_send;
+use crate::send::{self, Runs};
 use crate::state::State;
 use crate::syntax::{Body as LambdaBody, Child, Element, Expr, ExprKind, Span};
 use crate::tree::*;
 use crate::types::is_path;
 use crate::value::{Scalar, Value};
 
-/// What a value is to be instead: an option that is gone, or a range that moved.
+/// What a value is to be instead: where an option is gone, or a range does not take it.
 #[derive(Debug)]
 pub(crate) struct Settle {
     pub slot: usize,
@@ -32,16 +32,42 @@ pub(crate) struct Omission {
     pub count: usize,
 }
 
-pub(crate) struct Drawn {
+/// A Slider or a Step whose state starts outside of its range.
+#[derive(Debug)]
+pub(crate) struct Outside<'a> {
+    pub element: &'a Element,
+    pub slot: usize,
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Default)]
+pub(crate) struct Drawn<'a> {
     pub tree: Tree,
     pub settles: Vec<Settle>,
     pub omissions: Vec<Omission>,
-    /// The texts of the Sends that would run as a command.
-    pub commands: Vec<Span>,
+    /// The texts of the Sends that something would run.
+    pub commands: Vec<(Span, Runs)>,
+    pub outsides: Vec<Outside<'a>>,
+    /// The drawings and the scenes that are held to TALL.
+    pub talls: Vec<&'a Element>,
+    pub astrays: Vec<Astray<'a>>,
+    /// The nodes that are figures.
+    pub figures: Vec<(NodeId, Span)>,
+    /// The Choices, and how many options each has.
+    pub choices: Vec<(&'a Element, usize)>,
+}
+
+/// A state whose first value is none of its options.
+#[derive(Debug)]
+pub(crate) struct Astray<'a> {
+    pub slot: usize,
+    /// The parts that have the options.
+    pub parts: Vec<&'a Element>,
 }
 
 /// Draws `root`. `art`: the card has a drawing, a scene, a plot or a sound, so it has a theme.
-pub(crate) fn draw<'a>(evaluator: &mut Evaluator<'a>, root: &'a Element, state: &State, art: bool) -> Run<Drawn> {
+pub(crate) fn draw<'a>(evaluator: &mut Evaluator<'a>, root: &'a Element, state: &State, art: bool) -> Run<Drawn<'a>> {
     let mut builder = Builder {
         ev: evaluator,
         state,
@@ -52,30 +78,26 @@ pub(crate) fn draw<'a>(evaluator: &mut Evaluator<'a>, root: &'a Element, state: 
         shapes: 0,
         part_calls: 0,
         sends: 0,
-        settles: Vec::new(),
-        omissions: Vec::new(),
-        commands: Vec::new(),
-        offers: Vec::new(),
+        drawn: Drawn::default(),
+        offers: BTreeMap::new(),
+        inputs: BTreeSet::new(),
     };
     builder.part(root, &mut Vec::new())?;
     builder.take_out(root.span)?;
-    let Builder {
-        nodes,
-        settles,
-        omissions,
-        commands,
-        ..
-    } = builder;
+    let Builder { nodes, drawn, .. } = builder;
     Ok(Drawn {
         tree: Tree { nodes },
-        settles,
-        omissions,
-        commands,
+        ..drawn
     })
 }
 
 /// Coordinates and sizes stay within this, so that no app overflows on them.
 const FAR: f64 = 1e7;
+/// The size of a drawing or a scene that says none, and the most it may be.
+pub(crate) const SIZE: (f64, f64) = (400.0, 200.0);
+const LARGEST: f64 = 10_000.0;
+/// The values one step compares.
+const COMPARED: usize = 16;
 
 struct Builder<'e, 'a> {
     ev: &'e mut Evaluator<'a>,
@@ -88,22 +110,25 @@ struct Builder<'e, 'a> {
     shapes: usize,
     part_calls: usize,
     sends: usize,
-    settles: Vec<Settle>,
-    omissions: Vec<Omission>,
-    commands: Vec<Span>,
-    offers: Vec<Offer>,
+    /// What is found on the way; its tree is made last.
+    drawn: Drawn<'a>,
+    /// By slot.
+    offers: BTreeMap<usize, Offer<'a>>,
+    /// The slots of the inputs so far, those with options apart.
+    inputs: BTreeSet<usize>,
 }
 
-/// What the parts bound to a state of a list offer for it.
+/// What the parts bound to a state offer for it.
 #[derive(Default)]
-struct Offer {
-    slot: usize,
+struct Offer<'a> {
     values: Vec<Scalar>,
-    /// By a Checklist: what is chosen is to be among them.
-    listed: bool,
+    /// The parts with options: what is chosen is to be among them.
+    parts: Vec<&'a Element>,
+    /// The first of their options.
+    first: Option<Scalar>,
     /// By a shape or a solid.
     pressed: bool,
-    /// A Checklist leaves some out.
+    /// Some options are left out.
     omitted: bool,
 }
 
@@ -225,7 +250,7 @@ impl<'a> Builder<'_, 'a> {
 
     fn bound(&mut self, el: &'a Element) -> Run<Option<Bound>> {
         let state = el.value("bind").and_then(|e| self.ev.state_of(e));
-        let Some(slot) = state.and_then(|name| self.state.slot_of(name)) else {
+        let Some(slot) = state.and_then(|name| self.ev.slot(name)) else {
             return Ok(None);
         };
         let bound = Bound {
@@ -248,6 +273,7 @@ impl<'a> Builder<'_, 'a> {
     /// Whether any value is not its first one.
     fn changed(&mut self, span: Span) -> Run<bool> {
         let state = self.state;
+        self.ev.spend(state.slots().len() / COMPARED, span)?;
         for (i, slot) in state.slots().iter().enumerate() {
             if state.is_set(i) && !self.ev.same(state.value(i), &slot.first, span)? {
                 return Ok(true);
@@ -256,37 +282,49 @@ impl<'a> Builder<'_, 'a> {
         Ok(false)
     }
 
-    fn offer(&mut self, slot: usize) -> &mut Offer {
-        let at = self.offers.iter().position(|o| o.slot == slot).unwrap_or_else(|| {
-            self.offers.push(Offer {
-                slot,
-                ..Offer::default()
-            });
-            self.offers.len() - 1
-        });
-        &mut self.offers[at]
-    }
-
-    /// Takes out of the lists of the Checklists what nothing bound to them offers any more. The rest stays chosen.
+    /// Settles what is chosen where nothing bound to its state offers it any more: it is taken out of a list, of which the
+    /// rest stays chosen, and one value goes back to the first, or to the first option when that is gone too.
     fn take_out(&mut self, span: Span) -> Run<()> {
-        /// The values one step compares.
-        const COMPARED: usize = 16;
-        for offer in std::mem::take(&mut self.offers) {
+        for (slot, offer) in std::mem::take(&mut self.offers) {
             // One that is left out is not gone. Of the shapes, which are is not known.
-            if !offer.listed || offer.omitted || (offer.pressed && !self.omissions.is_empty()) {
+            if offer.parts.is_empty() || offer.omitted || (offer.pressed && !self.drawn.omissions.is_empty()) {
                 continue;
             }
-            let chosen = self.state.value(offer.slot).as_list().unwrap_or_default();
+            let state = self.state;
+            let offered = |ev: &mut Evaluator<'a>, value: &Value| {
+                ev.spend(1 + offer.values.len() / COMPARED, span)?;
+                Run::Ok(offer.values.contains(&value.scalar()))
+            };
+            let now = state.value(slot);
+            let Value::List(chosen) = now else {
+                let first = &state.slots()[slot].first;
+                // Nothing chosen yet is no option, and is seen as that.
+                let blank = matches!(first, Value::None) || first.as_text().is_some_and(str::is_empty);
+                let stays = blank || offered(self.ev, first)?;
+                if !stays && !state.is_set(slot) {
+                    self.drawn.astrays.push(Astray {
+                        slot,
+                        parts: offer.parts.clone(),
+                    });
+                }
+                if state.is_other(slot) || offered(self.ev, now)? {
+                    continue;
+                }
+                let to = offer.first.clone().filter(|_| !stays).map(Value::from);
+                if to.is_some() || !self.ev.same(now, first, span)? {
+                    self.drawn.settles.push(Settle { slot, to });
+                }
+                continue;
+            };
             let mut left = Vec::new();
-            for value in chosen {
-                self.ev.spend(1 + offer.values.len() / COMPARED, span)?;
-                if offer.values.contains(&value.scalar()) {
+            for value in chosen.items() {
+                if offered(self.ev, value)? {
                     left.push(value.clone());
                 }
             }
-            if left.len() < chosen.len() {
-                self.settles.push(Settle {
-                    slot: offer.slot,
+            if left.len() < chosen.items().len() {
+                self.drawn.settles.push(Settle {
+                    slot,
                     to: Value::list(left),
                 });
             }
@@ -359,13 +397,14 @@ impl<'a> Builder<'_, 'a> {
             self.ev.back(&mark);
         }
         let omitted = items.len().saturating_sub(limits::ITEMS);
-        if omitted > 0 {
-            self.omissions.push(Omission {
-                span: el.span,
-                count: omitted,
-            });
-        }
+        self.leave_out(omitted, el.span);
         Ok(omitted)
+    }
+
+    fn leave_out(&mut self, count: usize, span: Span) {
+        if count > 0 {
+            self.drawn.omissions.push(Omission { span, count });
+        }
     }
 
     /// Runs `each` for the part a call returns, if `e` is a call of a function that returns one.
@@ -489,6 +528,9 @@ impl<'a> Builder<'_, 'a> {
             self.shown(el, &mut key)?
         };
         let id = self.put(made, key, el.span)?;
+        if part.group == Group::Figure {
+            self.drawn.figures.push((id, el.span));
+        }
         out.push(id);
         Ok(())
     }
@@ -598,9 +640,11 @@ impl<'a> Builder<'_, 'a> {
                 } else {
                     format!("#send-{}", self.sends).into()
                 });
-                let text: Arc<str> = self.needed_text(el, "text")?.trim().into();
-                if refused_send(&text).is_some() {
-                    self.commands.push(el.value("text").map_or(el.span, |e| e.span));
+                let text: Arc<str> = send::trimmed(&self.needed_text(el, "text")?).into();
+                if let Some(runs) = send::runs(&text) {
+                    self.drawn
+                        .commands
+                        .push((el.value("text").map_or(el.span, |e| e.span), runs));
                 }
                 let when = el.value("when").is_none() || self.flag(el, "when")?;
                 Part::Send(Send {
@@ -623,9 +667,10 @@ impl<'a> Builder<'_, 'a> {
             "Canvas" => {
                 let mut shapes = Vec::new();
                 let omitted = self.shapes(el, &mut shapes)?;
+                let (width, height) = self.drawing(el)?;
                 Part::Canvas(Canvas {
-                    width: self.place(el, "width", 400.0)?.clamp(1.0, 10_000.0),
-                    height: self.place(el, "height", 200.0)?.clamp(1.0, 10_000.0),
+                    width,
+                    height,
                     label: self.needed_text(el, "label")?,
                     shapes,
                     omitted,
@@ -634,9 +679,10 @@ impl<'a> Builder<'_, 'a> {
             "Scene" => {
                 let mut solids = Vec::new();
                 let omitted = self.solids(el, &mut solids)?;
+                let (width, height) = self.drawing(el)?;
                 Part::Scene(Scene {
-                    width: self.place(el, "width", 400.0)?.clamp(1.0, 10_000.0),
-                    height: self.place(el, "height", 200.0)?.clamp(1.0, 10_000.0),
+                    width,
+                    height,
                     size: self.place(el, "size", 100.0)?.max(1e-6),
                     yaw: self.turn(el, "yaw", 30.0)?,
                     pitch: self.turn(el, "pitch", 20.0)?,
@@ -689,11 +735,20 @@ impl<'a> Builder<'_, 'a> {
             let message = format!("範囲が大きすぎます（-{most}〜{most} まで）。");
             return Halt::new(el.span, message, "min・max を小さくするか、万・億の単位で数えます");
         }
+        let first = self.state.slots()[bound.slot].first.as_number();
+        if !self.state.is_set(bound.slot) && first.is_some_and(|n| n < min || n > max) {
+            self.drawn.outsides.push(Outside {
+                element: el,
+                slot: bound.slot,
+                min,
+                max,
+            });
+        }
         let now = bound.value.as_number().unwrap_or(min);
         let value = now.clamp(min, max);
-        // What the person set stays within a range that moved. The text's own first value is as it is.
-        if value != now && self.state.is_set(bound.slot) {
-            self.settles.push(Settle {
+        // What is seen is what is calculated with: the person's value, and the text's own first one.
+        if value != now {
+            self.drawn.settles.push(Settle {
                 slot: bound.slot,
                 to: Some(Value::number(value)),
             });
@@ -703,6 +758,13 @@ impl<'a> Builder<'_, 'a> {
 
     fn input(&mut self, el: &'a Element, bound: Bound) -> Run<Part> {
         let (name, label) = (bound.name.clone(), self.needed_text(el, "label")?);
+        // Those with options share what is chosen; others would each hold the value to their own.
+        let shared = matches!(&*el.name, "Select" | "Segment" | "Choice" | "Checklist");
+        if !shared && !self.inputs.insert(bound.slot) {
+            let message = format!("「{name}」に 2 つの部品がつながっています。");
+            let hint = "くり返しの外に 1 つだけ置くか、部品ごとに別の state を用意します";
+            return Halt::of("T10", el.span, message, hint);
+        }
         Ok(match &*el.name {
             "Slider" => {
                 let (min, max, value) = self.range(el, &bound)?;
@@ -758,10 +820,7 @@ impl<'a> Builder<'_, 'a> {
             }),
             "Checklist" => {
                 let (options, omitted) = self.options(el)?;
-                let offer = self.offer(bound.slot);
-                offer.listed = true;
-                offer.omitted |= omitted > 0;
-                offer.values.extend(options.iter().map(|o| o.value.clone()));
+                self.offer(el, bound.slot, &options, omitted);
                 let value = bound
                     .value
                     .as_list()
@@ -786,7 +845,12 @@ impl<'a> Builder<'_, 'a> {
 
     fn options(&mut self, el: &'a Element) -> Run<(Vec<Choosable>, usize)> {
         let mut out = Vec::new();
+        let mut over = 0;
         let omitted = self.within(el, &mut |b, option| {
+            if out.len() >= limits::ITEMS {
+                over += 1;
+                return Ok(());
+            }
             let value = b.value(option, "value")?.unwrap_or_default();
             let label = match b.some_text(option, "label")? {
                 Some(label) => label,
@@ -802,23 +866,18 @@ impl<'a> Builder<'_, 'a> {
             });
             Ok(())
         })?;
-        Ok((out, omitted))
+        self.leave_out(over, el.span);
+        Ok((out, omitted + over))
     }
 
     fn choices(&mut self, el: &'a Element, bound: &Bound, label: Arc<str>) -> Run<Choices> {
         let (options, omitted) = self.options(el)?;
-        let value = bound.value.scalar();
+        self.offer(el, bound.slot, &options, omitted);
+        if &*el.name == "Choice" {
+            self.drawn.choices.push((el, options.len() + omitted));
+        }
         let slot = &self.state.slots()[bound.slot];
         let other = self.state.is_other(bound.slot);
-        let offered = other || options.iter().any(|o| o.value == value);
-        let gone = !offered && !self.ev.same(&bound.value, &slot.first, el.span)?;
-        // One that is left out is not gone.
-        if gone && omitted == 0 {
-            self.settles.push(Settle {
-                slot: bound.slot,
-                to: None,
-            });
-        }
         Ok(Choices {
             name: bound.name.clone(),
             label,
@@ -829,13 +888,36 @@ impl<'a> Builder<'_, 'a> {
             } else {
                 None
             },
-            value,
+            value: bound.value.scalar(),
             assumed: self.assumed(el, bound)?,
             omitted,
         })
     }
 
+    /// Adds the options of a part to what is offered for its state.
+    fn offer(&mut self, el: &'a Element, slot: usize, options: &[Choosable], omitted: usize) {
+        let offer = self.offers.entry(slot).or_default();
+        offer.parts.push(el);
+        if offer.first.is_none() {
+            offer.first = options.first().map(|o| o.value.clone());
+        }
+        offer.omitted |= omitted > 0;
+        offer.values.extend(options.iter().map(|o| o.value.clone()));
+    }
+
     // ---- drawings ----
+
+    /// The width and the height of a drawing or a scene.
+    fn drawing(&mut self, el: &'a Element) -> Run<(f64, f64)> {
+        let width = self.place(el, "width", SIZE.0)?.clamp(1.0, LARGEST);
+        let height = self.place(el, "height", SIZE.1)?.clamp(1.0, LARGEST);
+        let most = width * limits::TALL;
+        // One that says no height only takes what there is.
+        if height > most && el.attribute("height").is_some() {
+            self.drawn.talls.push(el);
+        }
+        Ok((width, height.min(most)))
+    }
 
     fn count_shape(&mut self, span: Span) -> Run<()> {
         self.shapes += 1;
@@ -853,12 +935,12 @@ impl<'a> Builder<'_, 'a> {
     fn press(&mut self, el: &'a Element) -> Run<Option<Press>> {
         let Some(bound) = self.bound(el)? else { return Ok(None) };
         let value = self.value(el, "value")?.unwrap_or_default();
+        let offer = self.offers.entry(bound.slot).or_default();
+        offer.pressed = true;
+        offer.values.push(value.scalar());
         // Step by step: lists of lists take long to compare.
         let on = match &bound.value {
             Value::List(l) => {
-                let offer = self.offer(bound.slot);
-                offer.pressed = true;
-                offer.values.push(value.scalar());
                 let mut on = false;
                 for item in l.items() {
                     if self.ev.same(item, &value, el.span)? {
@@ -1130,7 +1212,12 @@ impl<'a> Builder<'_, 'a> {
 
     fn plot(&mut self, el: &'a Element) -> Run<Plot> {
         let mut series: Vec<Series> = Vec::new();
+        let mut over = 0;
         let omitted = self.within(el, &mut |b, e| {
+            if series.len() >= limits::ITEMS {
+                over += 1;
+                return Ok(());
+            }
             let points = b.value(e, "points")?.unwrap_or_default();
             let points = points.as_list().unwrap_or_default();
             b.ev.look_for(points, e.span)?;
@@ -1159,6 +1246,7 @@ impl<'a> Builder<'_, 'a> {
             });
             Ok(())
         })?;
+        self.leave_out(over, el.span);
         Ok(Plot {
             height: self.place(el, "height", 180.0)?.clamp(40.0, 1000.0),
             min: self.number(el, "min")?,
@@ -1166,7 +1254,7 @@ impl<'a> Builder<'_, 'a> {
             unit: self.unit(el)?,
             label: self.needed_text(el, "label")?,
             series,
-            omitted,
+            omitted: omitted + over,
         })
     }
 

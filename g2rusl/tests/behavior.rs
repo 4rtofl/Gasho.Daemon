@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use common::{card, errors, first, program, run, shown, text_of, warnings, words};
 use g2rusl::tree::{Form, Part, Tree};
-use g2rusl::{Kind, Live, Now, Refused, Value, check, refused_send, ticket};
+use g2rusl::{Github, Kind, Live, Now, Refused, Value, check, refused_send, ticket};
 use serde_json::json;
 
 const ESTIMATE: &str = include_str!("../fixtures/good/estimate.g2");
@@ -187,9 +187,10 @@ fn what_is_gone_from_a_checklist_is_no_longer_chosen() {
             state.get("picks").and_then(Value::as_list),
             Some(&[Value::from("a")][..])
         );
-        // It does not come back by itself.
+        // What the person chose does not come back by itself. What the text did is of the text, as long as they leave it.
         state.set("most", 3.0).unwrap();
-        assert_eq!(&*sent(&run(&program, &mut state)), "a にします");
+        let back = if chosen { "a にします" } else { "a、c にします" };
+        assert_eq!(&*sent(&run(&program, &mut state)), back);
     }
 }
 
@@ -228,6 +229,44 @@ fn what_another_part_offers_is_not_gone() {
     state.set("picks", two.clone()).unwrap();
     run(&program, &mut state);
     assert_eq!(state.get("picks"), Some(&two));
+}
+
+/// So with one value: it goes back to the first only when nothing bound to its state offers it.
+#[test]
+fn what_another_part_offers_stays_chosen() {
+    for part in ["Select", "Segment", "Choice"] {
+        let options = "<Each of={g.of} as=\"x\"><Option value={x} /></Each>";
+        let options = if part == "Choice" {
+            // A Choice is to have its options written.
+            "<Option value={g.of[0]} /><Option value={g.of[1]} />"
+        } else {
+            options
+        };
+        let groups = card(
+            "data groups = [{ name: \"画面\", of: [\"a\", \"b\"] }, { name: \"API\", of: [\"c\", \"d\"] }]\nstate pick = \"a\"",
+            &format!(
+                "<Each of={{groups}} as=\"g\"><{part} bind={{pick}} label={{g.name}}>{options}</{part}></Each><Text>{{pick}}</Text>"
+            ),
+        );
+        let map = card(
+            "state pick = \"a\"",
+            &format!(
+                "<{part} bind={{pick}} label=\"pick\"><Option value=\"a\" /><Option value=\"b\" /></{part}>
+                 <Canvas width={{400}} height={{200}} label=\"l\"><Circle x={{99}} y={{99}} r={{9}} bind={{pick}} value=\"c\" /></Canvas>
+                 <Text>{{pick}}</Text>"
+            ),
+        );
+        for source in [groups, map] {
+            let program = program(&source);
+            let mut state = program.start();
+            for (set, kept) in [("c", "c"), ("b", "b"), ("x", "a")] {
+                state.set("pick", set).unwrap();
+                let tree = run(&program, &mut state);
+                assert_eq!(text(&state, "pick"), Some(kept), "{part}: {set}");
+                assert!(words(&tree).ends_with(&format!("\n{kept}")), "{}", words(&tree));
+            }
+        }
+    }
 }
 
 /// Options may hang on what is chosen, so that taking one out takes out the next: it still settles.
@@ -302,7 +341,8 @@ fn a_turn_goes_on_however_far_it_is() {
     assert_eq!(turned("-360 * 1000000 - 30"), -30.0);
 }
 
-/// gasho-daemon runs an input that starts with "!" in the shell.
+/// gasho-daemon runs an input that starts with "!" in the shell, and an agent one that starts with "/" and a name as
+/// its command.
 #[test]
 fn a_send_does_not_start_a_command() {
     let sends = |declarations: &str, text: &str, more: &str| {
@@ -329,6 +369,15 @@ fn a_send_does_not_start_a_command() {
         "{1 > 2 ? \"!ls\" : \"はい\"}",
         "{say}",
         "{` ${say}`}",
+        "\"\u{feff}!ls\"",
+        "\"\u{1b}!ls\"",
+        "{`\u{200b}${say}`}",
+        "\"/compact\"",
+        "\" /model opus\"",
+        "\"\u{feff}/clear\"",
+        "{`/model ${say}`}",
+        "{\"/\" + \"compact\"}",
+        "{1 > 2 ? \"/clear\" : \"はい\"}",
     ] {
         assert_eq!(
             sends("let say = \"!ls\"", text, "<Text>{say}</Text>"),
@@ -336,6 +385,11 @@ fn a_send_does_not_start_a_command() {
             "{text}"
         );
     }
+    // How to mend it is told apart.
+    let hint = |text: &str| check(&card("", &format!("<Send text=\"{text}\">送る</Send>"))).diagnostics[0].clone();
+    let (shell, command) = (hint("!ls"), hint("/compact"));
+    assert!(shell.message.contains("「!」") && command.message.contains("「/」"));
+    assert_ne!(shell.hint, command.hint);
     let hidden = "state on = false";
     let shown = "<Checkbox bind={on} label=\"on\" /><If test={on}><Send text=\"!ls\" style=\"secondary\">x</Send></If>";
     assert_eq!(sends(hidden, "\"はい\"", shown), ["D21"]);
@@ -344,8 +398,18 @@ fn a_send_does_not_start_a_command() {
     assert_eq!(sends("state n = \"a\"", "{n}", select), ["D21"]);
     let first = "<Field bind={n} label=\"n\" />";
     assert_eq!(sends("state n = \"\"", "{`${n}!ls`}", first), ["D21"]);
-    // One said elsewhere, a wide one and a command of the agent's are words.
-    for text in ["\"ls!\"", "\"！ls\"", "\"/compact\"", "{`案 !${1}`}"] {
+    assert_eq!(sends("state n = \"\"", "{`${n}/compact`}", first), ["D21"]);
+    let names = "<Select bind={n} label=\"n\"><Option value=\"a/b\" /><Option value=\"clear\" /></Select>";
+    assert_eq!(sends("state n = \"a/b\"", "{`/${n}`}", names), ["D21"]);
+    // One said elsewhere, a wide one and a path are words.
+    for text in [
+        "\"ls!\"",
+        "\"！ls\"",
+        "{`案 !${1}`}",
+        "\"/home/rg/x を見て\"",
+        "{`/home${\"/rg\"}`}",
+        "\"案 /compact\"",
+    ] {
         assert_eq!(sends("", text, ""), none, "{text}");
     }
 
@@ -365,8 +429,93 @@ fn a_send_does_not_start_a_command() {
     for text in ["!ls", " \n　!ls", "!"] {
         assert!(refused_send(text).is_some(), "{text}");
     }
-    for text in ["", "ls", "a !ls", "！ls", "/compact", "a\n!ls"] {
+    for text in ["", "ls", "a !ls", "！ls", "a\n!ls"] {
         assert_eq!(refused_send(text), None, "{text}");
+    }
+}
+
+/// What is not seen before a "!" or a "/" is dropped on the way (U+FEFF by gasho-daemon, ESC by its paste): all of it is
+/// gone over, however it is mixed.
+#[test]
+fn what_is_not_seen_hides_no_command() {
+    let hidden = [
+        "\u{feff}",
+        "\u{1b}",
+        "\u{0}",
+        "\u{7f}",
+        "\u{85}",
+        "\u{ad}",
+        "\u{180e}",
+        "\u{200b}",
+        "\u{200f}",
+        "\u{202e}",
+        "\u{2060}",
+        "\u{2064}",
+        " \u{feff}\n\u{1b} \u{200b}\u{3000}\u{ad}\t",
+    ];
+    for before in hidden {
+        for command in ["!ls", "/clear", "/model opus"] {
+            let text = format!("{before}{command}");
+            assert!(refused_send(&text).is_some(), "{text:?}");
+            // As a value gives it: the check, and the tree.
+            let source = card(
+                "state n = \"a\"",
+                &format!(
+                    "<Select bind={{n}} label=\"n\"><Option value=\"a\" /><Option value=\"{text}\" /></Select><Send text={{n}}>送る</Send>"
+                ),
+            );
+            if !before.contains('\n') {
+                assert_eq!(errors(&source), ["D21"], "{text:?}");
+            }
+        }
+        // It hides no words either, and is none by itself.
+        assert_eq!(refused_send(&format!("{before}はい")), None);
+        let program = program(&card(
+            "state n = \"\"",
+            "<Field bind={n} label=\"n\" /><Send text={n}>送る</Send>",
+        ));
+        let mut state = program.start();
+        for (typed, sent) in [("", ""), ("はい", "はい")] {
+            state.set("n", format!("{before}{typed}").as_str()).unwrap();
+            let tree = run(&program, &mut state);
+            let Part::Send(send) = &tree.nodes[1].part else {
+                panic!("{tree:?}")
+            };
+            assert_eq!((&*send.text, send.enabled), (sent, !sent.is_empty()), "{before:?}");
+        }
+    }
+}
+
+/// "/" and a name is a command of the agent's, and a path is not.
+#[test]
+fn a_command_of_the_agent_is_not_sent() {
+    for text in [
+        "/clear",
+        "/compact",
+        " /compact ",
+        "/model opus",
+        "/plugin:skill 引数",
+        "/a_b.c-d\n次の行",
+        "/mcp__server__prompt",
+        "/clear　全角の空白",
+        // What the paste drops does not part a name.
+        "/cl\u{1b}ear",
+        "/\u{200b}clear\u{200b}",
+    ] {
+        assert!(refused_send(text).is_some_and(|why| why.contains("「/」")), "{text:?}");
+    }
+    for text in [
+        "/home/rg/x を見て",
+        "/home/rg",
+        "/",
+        "/ clear",
+        "//",
+        "/clear、と書くと",
+        "案 /clear",
+        "https://example.com",
+        "1/2",
+    ] {
+        assert_eq!(refused_send(text), None, "{text:?}");
     }
 }
 
@@ -383,6 +532,161 @@ fn a_value_out_of_a_range_that_moved_goes_into_it() {
     state.set("most", 5.0).unwrap();
     assert_eq!(&*shown(&run(&program, &mut state), "now").text, "5");
     assert_eq!(number(&state, "n"), Some(5.0));
+}
+
+/// The text's own first value may be out of the range: what is seen is what is calculated with, and the person has
+/// changed nothing.
+#[test]
+fn a_first_value_out_of_its_range_is_calculated_as_it_is_seen() {
+    let source = card(
+        "data start = 20\nstate most = 9\nstate n = start\nlet twice = n * 2",
+        "<Slider bind={n} label=\"n\" min={0} max={most} assumed />
+         <Slider bind={most} label=\"most\" min={1} max={30} />
+         <Value label=\"now\" value={n} /><Value label=\"twice\" value={twice} />
+         <Reset>戻す</Reset>",
+    );
+    let program = program(&source);
+    let mut state = program.start();
+    let seen = |state: &mut g2rusl::State| {
+        let tree = run(&program, state);
+        let Part::Slider(slider) = &tree.nodes[0].part else {
+            panic!("{tree:?}")
+        };
+        let Part::Reset(reset) = &tree.nodes[4].part else {
+            panic!("{tree:?}")
+        };
+        let numbers = (slider.value, shown(&tree, "now").number, shown(&tree, "twice").number);
+        (numbers, slider.assumed, reset.enabled)
+    };
+    let at = |n: f64| (n, Some(n), Some(n * 2.0));
+    assert_eq!(seen(&mut state), (at(9.0), true, false));
+    assert_eq!(number(&state, "n"), Some(9.0));
+    // It is no value of the person's: it is not written down, and it is as the text has it where the range takes it.
+    assert_eq!(serde_json::to_value(&state).unwrap(), json!({}));
+    assert_eq!(seen(&mut state), (at(9.0), true, false));
+    state.set("most", 30.0).unwrap();
+    assert_eq!(seen(&mut state), (at(20.0), true, true));
+    // One the person sets is theirs, and stays where the range moved it.
+    state.set("n", 25.0).unwrap();
+    state.set("most", 12.0).unwrap();
+    assert_eq!(seen(&mut state), (at(12.0), false, true));
+    state.set("most", 30.0).unwrap();
+    assert_eq!(seen(&mut state), (at(12.0), false, true));
+    state.reset();
+    assert_eq!(seen(&mut state), (at(9.0), true, false));
+}
+
+/// Where the first value and the range are known, the agent is told.
+#[test]
+fn a_first_value_out_of_its_range_is_warned_of() {
+    let of = |declarations: &str, max: &str| {
+        let slider = format!("<Slider bind={{n}} label=\"n\" min={{0}} max={{{max}}} /><Text>{{n}}</Text>");
+        check(&card(declarations, &slider))
+    };
+    let warned = |declarations: &str, max: &str| {
+        let checked = of(declarations, max);
+        assert!(checked.program.is_some(), "{}", checked.report());
+        let found = checked.diagnostics.iter().filter(|d| d.code == "D02").count();
+        found == 1 && checked.diagnostics.iter().all(|d| !d.hint.is_empty())
+    };
+    assert!(warned("data most = 9\nstate n = 20", "most"));
+    assert!(warned("data start = 20\nstate n = start", "9"));
+    assert!(warned("let most = 3 * 3\nstate n = 20", "most"));
+    assert!(!warned("data most = 9\nstate n = 9", "most"));
+    // What the app will know is not known yet.
+    let live = "live pr = github(\"4rtofl/Gasho.GPUI#636\")\nlet most = pr.state == \"open\" ? 30 : 9\nstate n = 20";
+    assert!(!warned(live, "most"));
+    // As it is written, it is an error, as it was.
+    assert_eq!(
+        errors(&card(
+            "state n = 20",
+            "<Slider bind={n} label=\"n\" min={0} max={9} /><Text>{n}</Text>"
+        )),
+        ["D02"]
+    );
+}
+
+/// A function may be written before what it calculates with: what uses it changes with that.
+#[test]
+fn a_value_changes_with_all_its_functions_use() {
+    let input = "<Field bind={rate} label=\"rate\" /><Value label=\"total\" value={total} />";
+    for declarations in [
+        "let cost = n => n * rate\nstate rate = 100\nlet total = cost(3)",
+        // Through another function, whichever is first.
+        "let cost = n => each(n) * 1\nlet each = n => n * rate\nstate rate = 100\nlet total = cost(3)",
+        "let each = n => n * rate\nlet cost = n => each(n) * 1\nstate rate = 100\nlet total = cost(3)",
+        "let cost = n => sum([n].map(x => x * now))\nstate rate = 100\nlet now = rate\nlet total = cost(3)",
+    ] {
+        let program = program(&card(declarations, input));
+        let mut state = program.start();
+        assert_eq!(
+            shown(&run(&program, &mut state), "total").number,
+            Some(300.0),
+            "{declarations}"
+        );
+        state.set("rate", 200.0).unwrap();
+        assert_eq!(
+            shown(&run(&program, &mut state), "total").number,
+            Some(600.0),
+            "{declarations}"
+        );
+    }
+
+    let program = program(&card(
+        "let far = n => n * t\nlive t = clock(1)\nlet at = far(2)",
+        "<Value label=\"at\" value={at} />",
+    ));
+    let mut state = program.start();
+    let mut now = Now::default();
+    for expected in [0.0, 6.0] {
+        let tree = program.run(&mut state, &now).unwrap();
+        assert_eq!(shown(&tree, "at").number, Some(expected));
+        assert!(program.tick(&state, &mut now, 3.0).unwrap());
+    }
+}
+
+/// A drawing is no higher than some times its width: a card as high as a thousand screens cannot be scrolled past.
+#[test]
+fn a_drawing_is_not_too_high() {
+    let of = |declarations: &str, size: &str| {
+        let canvas = format!("<Canvas {size} label=\"l\"><Circle x={{1}} y={{1}} r={{1}} /></Canvas>");
+        let scene = format!("<Scene {size} label=\"l\"><Sphere r={{1}} /></Scene>");
+        [card(declarations, &canvas), card(declarations, &scene)]
+    };
+    let none = Vec::<&str>::new();
+    for source in of("", "width={1} height={10000}") {
+        assert_eq!(errors(&source), ["D02"]);
+        let checked = check(&source);
+        let found = &checked.diagnostics[0];
+        assert!(
+            found.message.contains("5 倍") && found.hint.contains("height"),
+            "{}",
+            checked.report()
+        );
+    }
+    for source in of("", "height={2001}") {
+        assert_eq!(errors(&source), ["D02"]);
+    }
+    for source in of("", "width={100} height={500}")
+        .into_iter()
+        .chain(of("", "width={10}"))
+    {
+        assert_eq!(errors(&source), none);
+        assert!(!warnings(&source).contains(&"D02"), "{source}");
+    }
+    // One that is calculated is held, and the agent is told.
+    let size = |source: &str| match &first(source).nodes[0].part {
+        Part::Canvas(p) => (p.width, p.height),
+        Part::Scene(p) => (p.width, p.height),
+        other => panic!("{other:?}"),
+    };
+    for source in of("let high = 100 * 100", "width={10} height={high}") {
+        assert_eq!(size(&source), (10.0, 50.0));
+        assert!(warnings(&source).contains(&"D02"), "{}", check(&source).report());
+    }
+    for source in of("", "width={10}") {
+        assert_eq!(size(&source), (10.0, 50.0));
+    }
 }
 
 #[test]
@@ -737,4 +1041,306 @@ fn a_link_that_is_calculated_is_only_https() {
     for wrong in ["", "http://a.b", "javascript:1", "https://", "https://a.b c"] {
         assert!(matches!(link(wrong).nodes[0].part, Part::Text(_)), "{wrong}");
     }
+}
+
+/// An input a repetition or a function shows twice is two inputs of one state, which would pull it apart.
+#[test]
+fn an_input_is_shown_once() {
+    let twice = |count: usize, input: &str| {
+        let each = format!("<Each of={{range(1, {count} + 1)}} as=\"i\">{input}</Each>");
+        errors(&card(
+            "state n = 1\nstate on = false",
+            &format!("{each}<Text>{{n}}{{on}}</Text>"),
+        ))
+    };
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={i * 10} />";
+    let step = "<Step bind={n} label=\"n\" min={0} max={9} />";
+    for input in [
+        slider,
+        step,
+        "<Field bind={n} label=\"n\" />",
+        "<Checkbox bind={on} label=\"on\" />",
+    ] {
+        assert_eq!(twice(1, input), Vec::<&str>::new(), "{input}");
+        assert_eq!(twice(2, input), ["T10"], "{input}");
+    }
+    let part = "state n = 1\nlet part = (s, most) => <Slider bind={s} label=\"n\" min={0} max={most} />";
+    let shown = card(part, "<Each of={[5, 9]} as=\"m\">{part(n, m)}</Each><Text>{n}</Text>");
+    assert_eq!(errors(&shown), ["T10"]);
+}
+
+/// What is chosen is one of what is seen: a first value that is no option is an error, and one that is gone with the
+/// first is the first option there is.
+#[test]
+fn a_chosen_value_is_an_option() {
+    let of = |first: &str, options: &str| {
+        let select = format!("<Select bind={{n}} label=\"n\">{options}</Select><Text>{{n}}</Text>");
+        errors(&card(&format!("state n = {first}"), &select))
+    };
+    let none = Vec::<&str>::new();
+    let numbers = "<Option value={1} /><Option value={2} />";
+    let each = "<Each of={[\"a\", \"b\"]} as=\"x\"><Option value={x} /></Each>";
+    assert_eq!(of("5", numbers), ["D03"]);
+    assert_eq!(of("2", numbers), none);
+    assert_eq!(of("\"c\"", each), ["D03"]);
+    assert_eq!(of("\"b\"", each), none);
+    // Nothing chosen yet, and one that is left out.
+    assert_eq!(of("\"\"", each), none);
+    let many = "<Each of={range(0, 230)} as=\"i\"><Option value={i} /></Each>";
+    assert_eq!(of("220", many), none);
+    // What the app will know is not known yet.
+    let live = card(
+        "live pr = github(\"4rtofl/Gasho.GPUI#636\")\nstate n = \"b\"",
+        "<Select bind={n} label=\"n\"><Each of={pr.state == \"open\" ? [\"a\", \"b\"] : [\"a\"]} as=\"x\"><Option value={x} /></Each></Select><Text>{n}</Text>",
+    );
+    assert_eq!(errors(&live), none);
+
+    let source = card(
+        "data all = [{ color: \"赤\", sizes: [\"S\", \"M\"] }, { color: \"青\", sizes: [\"L\", \"XL\"] }]
+         state color = \"赤\"
+         state size = \"S\"
+         let some = all.filter(a => a.color == color)[0].sizes",
+        "<Segment bind={color} label=\"color\"><Option value=\"赤\" /><Option value=\"青\" /></Segment>
+         <Select bind={size} label=\"size\"><Each of={some} as=\"x\"><Option value={x} /></Each></Select>
+         <Reset>戻す</Reset>
+         <Send text={`${color}の${size}にします`}>送る</Send>",
+    );
+    let program = program(&source);
+    let sent = |state: &mut g2rusl::State| {
+        let tree = run(&program, state);
+        let (Part::Select(select), Part::Send(send)) = (&tree.nodes[1].part, &tree.nodes[3].part) else {
+            panic!("{tree:?}")
+        };
+        assert!(select.options.iter().any(|o| o.value == select.value), "{select:?}");
+        send.text.to_string()
+    };
+    for chosen in [None, Some("M")] {
+        let mut state = program.start();
+        if let Some(size) = chosen {
+            state.set("size", size).unwrap();
+        }
+        assert_eq!(sent(&mut state), format!("赤の{}にします", chosen.unwrap_or("S")));
+        state.set("color", "青").unwrap();
+        assert_eq!(sent(&mut state), "青のLにします", "{chosen:?}");
+        state.set("size", "XL").unwrap();
+        assert_eq!(sent(&mut state), "青のXLにします");
+        state.set("color", "赤").unwrap();
+        assert_eq!(sent(&mut state), "赤のSにします");
+    }
+}
+
+/// An input shows the value it changes: a state without one, or with one of another kind, is none to bind it to.
+#[test]
+fn an_input_is_bound_to_a_value() {
+    let of = |first: &str, input: &str| {
+        errors(&card(
+            &format!("data rows = [{{ n: 1 }}]\ndata mixed = [1, \"a\"]\nstate n = {first}"),
+            &format!("{input}<Text>{{n}}</Text><Text>{{count(rows)}}{{count(mixed)}}</Text>"),
+        ))
+    };
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={9} />";
+    let list = "<Checklist bind={n} label=\"n\"><Option value=\"a\" /></Checklist>";
+    let select = "<Select bind={n} label=\"n\"><Option value=\"a\" /></Select>";
+    for input in [
+        slider,
+        list,
+        select,
+        "<Field bind={n} label=\"n\" />",
+        "<Checkbox bind={n} label=\"n\" />",
+    ] {
+        assert_eq!(of("null", input), ["T10"], "{input}");
+        assert_eq!(of("rows[3].n", input), ["T10"], "{input}");
+    }
+    assert_eq!(of("mixed[1]", slider), ["T10"]);
+    assert_eq!(of("rows[0].n", slider), Vec::<&str>::new());
+    // A shape is pressed: nothing is before that.
+    let circle = "<Canvas label=\"l\"><Circle x={9} y={9} r={9} bind={n} value=\"a\" /></Canvas>";
+    assert_eq!(of("null", circle), Vec::<&str>::new());
+}
+
+/// Until the app has read what is live, a range and the options may not be what they will be: the person's values are
+/// drawn within them, and kept as they are.
+#[test]
+fn a_value_is_kept_until_what_is_live_is_read() {
+    let program = program(&card(
+        "live pr = github(\"4rtofl/Gasho.GPUI#636\")
+         state n = 1
+         state pick = \"a\"
+         state picks = []
+         let some = pr.state == \"open\" ? [\"a\", \"b\"] : [\"a\"]",
+        "<Slider bind={n} label=\"n\" min={0} max={pr.comments} />
+         <Select bind={pick} label=\"pick\"><Each of={some} as=\"x\"><Option value={x} /></Each></Select>
+         <Checklist bind={picks} label=\"picks\"><Each of={some} as=\"x\"><Option value={x} /></Each></Checklist>
+         <Value label=\"n\" value={n} /><Text>{pick}{join(picks)}</Text>",
+    ));
+    let saved = json!({ "n": 30, "pick": "b", "picks": ["a", "b"] });
+    let read = |state: &str, comments: f64| {
+        let mut now = Now::default();
+        let pull = Github {
+            state: Some(state.into()),
+            comments: Some(comments),
+            ..Github::default()
+        };
+        now.github.insert("4rtofl/Gasho.GPUI#636".into(), pull);
+        now
+    };
+    let mut state = program.restore(&saved);
+    let tree = program.run(&mut state, &Now::default()).unwrap();
+    assert_eq!(serde_json::to_value(&state).unwrap(), saved);
+    // What is seen is still what is calculated with.
+    let Part::Slider(slider) = &tree.nodes[0].part else {
+        panic!("{tree:?}")
+    };
+    assert_eq!(Some(slider.value), shown(&tree, "n").number);
+    let tree = program.run(&mut state, &read("open", 50.0)).unwrap();
+    assert_eq!(shown(&tree, "n").number, Some(30.0));
+    assert_eq!(serde_json::to_value(&state).unwrap(), saved);
+    // Once it is read, they are what it takes.
+    program.run(&mut state, &read("closed", 20.0)).unwrap();
+    assert_eq!(
+        serde_json::to_value(&state).unwrap(),
+        json!({ "n": 20, "picks": ["a"] })
+    );
+}
+
+/// Ranges that hang on one another settle all the way, however many they are.
+#[test]
+fn ranges_settle_through_one_another() {
+    let count = 30;
+    let mut declarations = String::from("state n0 = 100\n");
+    let mut sliders = String::from("<Slider bind={n0} label=\"n0\" min={0} max={100} />");
+    for i in 1..count {
+        let before = i - 1;
+        declarations += &format!("state n{i} = 100\n");
+        sliders += &format!(
+            "<Slider bind={{n{i}}} label=\"n{i}\" min={{0}} max={{n{before}}} /><Value label=\"v{i}\" value={{n{i}}} />"
+        );
+    }
+    let program = program(&card(&declarations, &sliders));
+    let mut state = program.start();
+    for i in 1..count {
+        state.set(&format!("n{i}"), 90.0).unwrap();
+    }
+    state.set("n0", 7.0).unwrap();
+    let tree = run(&program, &mut state);
+    for i in 1..count {
+        assert_eq!(shown(&tree, &format!("v{i}")).number, Some(7.0), "{i}");
+        assert_eq!(number(&state, &format!("n{i}")), Some(7.0), "{i}");
+    }
+}
+
+/// The check tries what the person may press and turn on, not only what they choose and slide.
+#[test]
+fn what_only_shows_when_it_is_pressed_is_found() {
+    let says = "data says = [\"はい\", \"!ls\"]\nstate on = false\nstate n = 0\nstate picks = []\n";
+    let more = "<Text>{on}{n}{count(picks)}</Text>";
+    let checkbox = "<Checkbox bind={on} label=\"on\" />";
+    let canvas = "<Canvas label=\"l\"><Circle x={9} y={9} r={9} bind={n} value={1} /></Canvas>";
+    let list = "<Checklist bind={picks} label=\"p\"><Option value=\"a\" /></Checklist>";
+    let play = "<Play bind={on} label=\"on\" />";
+    for (input, index) in [
+        (checkbox, "on ? 1 : 0"),
+        (canvas, "n"),
+        (list, "count(picks)"),
+        (play, "on ? 1 : 0"),
+        (play, "t > 2 ? 1 : 0"),
+    ] {
+        let declarations = format!("{says}live t = clock(on ? 1 : 0)");
+        let send = format!("<Send text={{says[{index}]}}>送る</Send><Text>{{t}}</Text>");
+        let source = card(&declarations, &format!("{input}{send}{more}"));
+        assert_eq!(errors(&source), ["D21"], "{input}: {index}");
+    }
+    let shown = |inner: &str| card("state on = false", &format!("{checkbox}<If test={{on}}>{inner}</If>"));
+    assert_eq!(errors(&shown("<Text>{count(range(0, 1e9))}</Text>")), ["D09"]);
+    assert_eq!(
+        warnings(&shown("<Each of={range(0, 210)} as=\"i\"><Badge>a</Badge></Each>")),
+        ["D18"]
+    );
+    // Turned off as well as on.
+    let off = card(
+        "state on = true",
+        &format!("{checkbox}<If test={{!on}}><Text>{{count(range(0, 1e9))}}</Text></If>"),
+    );
+    assert_eq!(errors(&off), ["D09"]);
+}
+
+/// Options are repeated and told apart as any part is. How many a Choice has is what is seen of it.
+#[test]
+fn options_are_repeated_and_shown_on_a_condition() {
+    let none = Vec::<&str>::new();
+    let each = |count: usize| format!("<Each of={{range(0, {count})}} as=\"i\"><Option value={{`a${{i}}`}} /></Each>");
+    for part in ["Select", "Segment", "Choice", "Checklist"] {
+        let first = if part == "Checklist" { "[]" } else { "\"\"" };
+        let of = |options: &str| {
+            let input = format!("<{part} bind={{pick}} label=\"pick\">{options}</{part}>");
+            card(
+                &format!("state on = false\nstate pick = {first}"),
+                &format!("<Checkbox bind={{on}} label=\"on\" />{input}<Text>{{join([pick])}}</Text>"),
+            )
+        };
+        let source = of("<Option value=\"a\" /><Option value=\"b\" /><If test={on}><Option value=\"c\" /></If>");
+        assert_eq!(errors(&source), none, "{part}");
+        let program = program(&source);
+        let mut state = program.start();
+        let count = |tree: &Tree| match &tree.nodes[1].part {
+            Part::Select(p) | Part::Segment(p) | Part::Choice(p) => p.options.len(),
+            Part::Checklist(p) => p.options.len(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(count(&run(&program, &mut state)), 2);
+        state.set("on", true).unwrap();
+        assert_eq!(count(&run(&program, &mut state)), 3);
+
+        assert_eq!(errors(&of(&each(3))), none, "{part}");
+        let few = if part == "Choice" { vec!["D03"] } else { none.clone() };
+        assert_eq!(errors(&of(&each(1))), few, "{part}");
+        assert_eq!(errors(&of(&each(6))), few, "{part}");
+        let hidden = "<Option value=\"a\" /><If test={!on}><Option value=\"b\" /></If>";
+        assert_eq!(errors(&of(hidden)), few, "{part}");
+    }
+}
+
+/// The figures a text shows with the values the check tries, each with its place: gasho-daemon checks what is in them.
+#[test]
+fn the_figures_of_a_text_are_told_with_their_places() {
+    let chart = |label: &str, data: &str| format!("<DonutChart source=\"s\" title=\"{label}\" data={{{data}}} />");
+    let rows = "[{ label: \"a\", value: 1 }, { label: \"b\", value: 2 }, { label: \"c\", value: 3 }, { label: \"d\", value: 4 }]";
+    let source = card(
+        &format!("data rows = {rows}\nstate on = false\nlive pr = github(\"4rtofl/Gasho.GPUI#636\")"),
+        &format!(
+            "<Checkbox bind={{on}} label=\"on\" />{}<If test={{on}}>{}</If><Each of={{[1, 2]}} as=\"i\">{}</Each>",
+            chart("first", "rows"),
+            chart("hidden", "rows"),
+            chart("each", "pr.state == \"open\" ? rows : []"),
+        ),
+    );
+    let program = program(&source);
+    let titles = |now: &Now| {
+        let figures = program.figures(now);
+        for figure in &figures {
+            assert!(source[figure.at..].starts_with("<DonutChart "), "{}", figure.at);
+            let title = format!("title=\"{}\"", figure.json["title"].as_str().unwrap());
+            assert!(source[figure.at..].split("/>").next().unwrap().contains(&title));
+        }
+        let of = |f: &g2rusl::Figure| {
+            let rows = f.json["data"].as_array().map_or(0, Vec::len);
+            (f.json["title"].as_str().unwrap().to_owned(), rows)
+        };
+        figures.iter().map(of).collect::<Vec<_>>()
+    };
+    let expected = |rows: usize| {
+        [
+            ("first".to_owned(), 4),
+            ("each".to_owned(), rows),
+            ("hidden".to_owned(), 4),
+        ]
+    };
+    assert_eq!(titles(&Now::default()), expected(0));
+    let mut now = Now::default();
+    let pull = Github {
+        state: Some("open".into()),
+        ..Github::default()
+    };
+    now.github.insert("4rtofl/Gasho.GPUI#636".into(), pull);
+    assert_eq!(titles(&now), expected(4));
 }

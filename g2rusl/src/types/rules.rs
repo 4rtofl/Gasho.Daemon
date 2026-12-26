@@ -3,12 +3,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The rules of the parts: what an attribute may be beyond its type, and how the parts are used together.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::uses::Uses;
 use super::*;
-use crate::diagnostic::near;
-use crate::send::refused_send;
+use crate::draw::SIZE;
+use crate::send::{Opening, Runs};
 use crate::tree::{Color, pitch};
 
 /// What a Send may say that starts a piece of work: nouns before して or する, and verbs before て.
@@ -47,9 +46,8 @@ const VERBS: &[&str] = &[
     "ようにし",
 ];
 
-/// What a Send says that would run as a command (D21).
-pub(crate) const SHELL: &str = "送る文が「!」で始まるので、シェルのコマンドとして実行されます。";
-pub(crate) const SHELL_HINT: &str = "カードからコマンドは流せません。頼むことを、言葉で書き始めます";
+/// How a text that is made of pieces may start.
+type Openings = BTreeSet<Opening>;
 
 /// The words in `text` that ask for work to be started, if any do.
 pub(super) fn asks_for_work(text: &str) -> Option<String> {
@@ -208,11 +206,11 @@ impl<'a> Checker<'a, '_> {
                 ends(&a.value, &mut all);
                 for e in all {
                     if let Some(word) = e.literal_text().filter(|w| !words.contains(w)) {
-                        let hint = match near(word, words.iter().copied()) {
-                            Some(near) => format!("{near} のことですか"),
-                            None => format!("{} から選びます", words.join("・")),
-                        };
-                        self.error("T11", e.span, format!("{name} に「{word}」はありません。"), hint);
+                        let message = format!("{name} に「{}」はありません。", shown(word));
+                        self.error_with("T11", e.span, message, |c| {
+                            let otherwise = format!("{} から選びます", words.join("・"));
+                            c.perhaps(word, words.to_vec(), e.span, otherwise)
+                        });
                     }
                 }
             }
@@ -226,7 +224,7 @@ impl<'a> Checker<'a, '_> {
                         self.error(
                             "T11",
                             e.span,
-                            format!("{name} に「{word}」という色はありません。"),
+                            format!("{name} に「{}」という色はありません。", shown(word)),
                             hint,
                         );
                     }
@@ -322,6 +320,22 @@ impl<'a> Checker<'a, '_> {
                     }
                 }
             }
+            "Canvas" | "Scene" => {
+                let width = match el.attribute("width") {
+                    Some(_) => number("width"),
+                    None => Some(SIZE.0),
+                };
+                if let (Some(width), Some(height), Some(at)) = (width, number("height"), el.attribute("height"))
+                    && height > width.max(1.0) * limits::TALL
+                {
+                    let message = format!(
+                        "<{}> の height（{height}）が、width（{width}）の {} 倍を超えています。",
+                        part.name,
+                        limits::TALL
+                    );
+                    self.error("D02", at.span, message, too_tall());
+                }
+            }
             "Choice" | "Select" | "Segment" => self.options(el, part, bound),
             "Sound" => {
                 if let Some(d) = bound.filter(|d| d.value.literal() == Some(&Value::Flag(true))) {
@@ -350,38 +364,31 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn options(&mut self, el: &'a Element, part: &'static Part, bound: Option<&'a Declaration>) {
-        let options: Vec<&'a Element> = el.parts().filter(|e| &*e.name == "Option").collect();
+        // What is repeated, or shown on a condition, is counted and looked at when it is drawn.
+        let Some(options) = written_options(el) else { return };
         let count = options.len();
         if part.name == "Choice" && !(2..=5).contains(&count) && !self.document.cut {
-            let hint = if count > 5 {
-                "Select を使います"
-            } else {
-                "選択肢を足すか、選ばせずに Send だけにします"
-            };
-            self.error(
-                "D03",
-                el.span,
-                format!("Choice の選択肢は 2〜5 個です（{count} 個あります）。"),
-                hint,
-            );
+            let hint = options_hint(count);
+            let message = format!("Choice の選択肢は 2〜5 個です（{count} 個あります）。");
+            self.error("D03", el.span, message, hint);
         }
         let values: Option<Vec<&str>> = options.iter().map(|o| o.value("value")?.literal_text()).collect();
         let (Some(d), Some(values)) = (bound, values) else {
             return;
         };
-        let all_there = el.children.iter().all(|c| match c {
-            Child::Part(e) => &*e.name == "Option",
-            Child::Words(..) => true,
-            Child::Value(_) => false,
-        });
         if let Some(first) = d.value.literal_text().filter(|t| !t.is_empty())
-            && all_there
             && count > 0
             && !values.contains(&first)
         {
-            let message = format!("「{}」の初めの値「{first}」が、選択肢にありません。", self.text(d.name));
-            let hint = perhaps(first, values, "選んでいない状態で始めるなら \"\" にします");
-            self.error("D03", d.value.span, message, hint);
+            let message = format!(
+                "「{}」の初めの値「{}」が、選択肢にありません。",
+                self.text(d.name),
+                shown(first)
+            );
+            self.error_with("D03", d.value.span, message, |c| {
+                let otherwise = "選んでいない状態で始めるなら \"\" にします".to_owned();
+                c.perhaps(first, values, d.value.span, otherwise)
+            });
         }
     }
 
@@ -401,7 +408,10 @@ impl<'a> Checker<'a, '_> {
                 message,
                 "選ぶものは Choice にまとめ、送るボタンは 1 つにします",
             );
-        } else if primary(el) && self.sends.iter().filter(|e| primary(e)).count() > 1 {
+            // Its text is not looked through: there may be as many as there are steps.
+            return;
+        }
+        if primary(el) && self.sends.iter().filter(|e| primary(e)).count() > 1 {
             self.error(
                 "D04",
                 el.span,
@@ -418,9 +428,10 @@ impl<'a> Checker<'a, '_> {
             );
         }
         if let Some(text) = el.value("text")
-            && self.starts_command(text)
+            && let Some(runs) = self.runs(text)
         {
-            self.error("D21", text.span, SHELL, SHELL_HINT);
+            let (message, hint) = runs.problem();
+            self.error("D21", text.span, message, hint);
         }
         if !starts(el)
             && let Some(text) = el.value("text")
@@ -436,38 +447,82 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    /// Whether what is written has `e` start as a command for the shell, whatever the values are.
-    fn starts_command(&self, e: &'a Expr) -> bool {
-        // The first of the pieces that is more than spaces.
-        fn first(pieces: &[Expr]) -> Option<&Expr> {
-            pieces
-                .iter()
-                .find(|p| p.literal_text().is_none_or(|t| !t.trim().is_empty()))
+    /// What would run the text `e` makes, by what is written of it.
+    fn runs(&self, e: &'a Expr) -> Option<Runs> {
+        let openings = self.openings(e, &Openings::from([Opening::Blank]), 0, &mut HashMap::new());
+        openings.into_iter().find_map(Opening::end)
+    }
+
+    /// How a text may start that has started as one of `from` and goes on with `e`, by what is written: a value that is
+    /// calculated is taken for words, as `program::check` tries what comes of it. `known` has what was found of a name.
+    fn openings(
+        &self,
+        e: &'a Expr,
+        from: &Openings,
+        depth: u32,
+        known: &mut HashMap<(Name, Openings), Openings>,
+    ) -> Openings {
+        let (open, mut out): (Openings, Openings) = from.iter().partition(|o| o.is_open());
+        if open.is_empty() {
+            return out;
         }
-        let mut seen: HashSet<Name> = HashSet::new();
-        let mut left = vec![e];
-        while let Some(e) = left.pop() {
-            match &e.kind {
-                ExprKind::Template(parts) => left.extend(first(parts)),
-                ExprKind::Binary(Operator::Add, two) => left.extend(first(&two[..])),
-                ExprKind::Binary(Operator::Or | Operator::And, two) => left.extend(two.iter()),
-                ExprKind::If(three) => left.extend(&three[1..]),
-                ExprKind::Name(name) if self.local(*name).is_none() && seen.insert(*name) => {
-                    let value = self
-                        .declared(*name)
-                        .filter(|d| matches!(d.keyword, Keyword::Let | Keyword::Data));
-                    left.extend(value.map(|d| &d.value));
-                }
-                ExprKind::Call(call) if seen.insert(call.name) => {
-                    if let Some(Body::Value(body)) = self.own_function(call).map(|l| &l.body) {
-                        left.push(body);
+        let depth = depth + 1;
+        let words = || Openings::from([Opening::Words]);
+        let read = match &e.kind {
+            // Names go through as many others as there are.
+            _ if depth > limits::CALLS => words(),
+            ExprKind::Literal(Value::Text(text)) => open.iter().map(|o| o.read(text)).collect(),
+            ExprKind::Template(parts) => parts
+                .iter()
+                .fold(open, |from, part| self.openings(part, &from, depth, known)),
+            ExprKind::Binary(Operator::Add, two) => two
+                .iter()
+                .fold(open, |from, part| self.openings(part, &from, depth, known)),
+            ExprKind::Binary(Operator::Or | Operator::And, two) => {
+                let mut either = self.openings(&two[0], &open, depth, known);
+                either.extend(self.openings(&two[1], &open, depth, known));
+                either
+            }
+            ExprKind::If(three) => {
+                let mut either = self.openings(&three[1], &open, depth, known);
+                either.extend(self.openings(&three[2], &open, depth, known));
+                either
+            }
+            ExprKind::Name(_) | ExprKind::Call(_) => match self.behind(e) {
+                None => words(),
+                Some((name, value)) => {
+                    let key = (name, open);
+                    match known.get(&key) {
+                        Some(found) => found.clone(),
+                        None => {
+                            // Of a function that calls itself (an error of its own), while it is looked at.
+                            known.insert(key.clone(), words());
+                            let found = self.openings(value, &key.1, depth, known);
+                            known.insert(key, found.clone());
+                            found
+                        }
                     }
                 }
-                _ if e.literal_text().is_some_and(|t| refused_send(t).is_some()) => return true,
-                _ => {}
-            }
+            },
+            _ => words(),
+        };
+        out.extend(read);
+        out
+    }
+
+    /// The value a name is declared as, or what a function of the text gives.
+    fn behind(&self, e: &'a Expr) -> Option<(Name, &'a Expr)> {
+        match &e.kind {
+            ExprKind::Name(name) if self.local(*name).is_none() => self
+                .declared(*name)
+                .filter(|d| matches!(d.keyword, Keyword::Let | Keyword::Data))
+                .map(|d| (*name, &d.value)),
+            ExprKind::Call(call) => match &self.own_function(call)?.body {
+                Body::Value(body) => Some((call.name, body)),
+                Body::Part(_) => None,
+            },
+            _ => None,
         }
-        false
     }
 
     /// The words written in `e`, and in the values it names.
@@ -500,7 +555,11 @@ impl<'a> Checker<'a, '_> {
             "FunnelChart" => el.value("stages"),
             _ => None,
         };
-        if let Some(count) = data.and_then(|e| self.numbers(e)).filter(|n| *n <= 3) {
+        let count = match data {
+            Some(e) => self.numbers(e),
+            None => None,
+        };
+        if let Some(count) = count.filter(|n| *n <= 3) {
             let message = format!("数が {count} つだけの図です。");
             self.warn("D06", el.span, message, "3 つ以下なら文か Value で書きます");
         }
@@ -511,12 +570,15 @@ impl<'a> Checker<'a, '_> {
     }
 
     /// How many numbers a written list of records has.
-    fn numbers(&self, e: &'a Expr) -> Option<usize> {
+    fn numbers(&mut self, e: &'a Expr) -> Option<usize> {
         let e = match e.kind {
             ExprKind::Name(name) => &self.declared(name)?.value,
             _ => e,
         };
         let ExprKind::List(items) = &e.kind else { return None };
+        if !self.spend_on(items.len() * FIELDS_STEP, e.span) {
+            return None;
+        }
         let mut count = 0;
         for item in items {
             let ExprKind::Record(fields) = &item.kind else {
@@ -557,7 +619,7 @@ impl<'a> Checker<'a, '_> {
         if self.document.lost || astray {
             return;
         }
-        let reached = Uses::new(self.document).reached(root);
+        let reached = self.uses.reached(root);
         let mut said = HashSet::new();
         let mut unused = Vec::new();
         for input in &self.inputs {
@@ -597,12 +659,8 @@ impl<'a> Checker<'a, '_> {
             let text = self.globals[input.state.index()]
                 .as_ref()
                 .is_some_and(|g| matches!(g.ty, Type::Text));
-            let options: Option<Vec<&str>> = input
-                .element
-                .parts()
-                .filter(|e| &*e.name == "Option")
-                .map(|o| o.value("value")?.literal_text())
-                .collect();
+            let options = written_options(input.element)
+                .and_then(|all| all.iter().map(|o| o.value("value")?.literal_text()).collect());
             if let (true, Some(options)) = (text, options) {
                 choices.insert(input.state, options);
             }
@@ -622,6 +680,34 @@ impl<'a> Checker<'a, '_> {
             self.warn("D19", span, message, hint);
         }
     }
+}
+
+/// The options of a part when each is written there, not repeated nor shown on a condition.
+fn written_options(el: &Element) -> Option<Vec<&Element>> {
+    let options = el.children.iter().filter(|c| !matches!(c, Child::Words(..)));
+    options
+        .map(|c| match c {
+            Child::Part(e) if &*e.name == "Option" => Some(e),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How to mend a Choice that has not 2 to 5 options.
+pub(crate) fn options_hint(count: usize) -> &'static str {
+    if count > 5 {
+        "Select を使います"
+    } else {
+        "選択肢を足すか、選ばせずに Send だけにします"
+    }
+}
+
+/// How to mend a drawing that is higher than TALL.
+pub(crate) fn too_tall() -> String {
+    format!(
+        "height を width の {} 倍までにします。長い一覧は、絵でなく Rows か DataTable で書きます",
+        limits::TALL
+    )
 }
 
 type Found<'a> = Vec<(Span, Name, &'a str)>;

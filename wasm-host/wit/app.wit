@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// This plugin's app part, in the app that runs it: Gasho.GPUI, on the person's own machine. It draws the plugin's
 /// views there, and handles what the person does in them there, with no round trip. The work is its daemon part's and

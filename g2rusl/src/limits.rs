@@ -19,6 +19,8 @@ pub const STEPS: u32 = 200_000;
 pub const SHAPES: usize = 800;
 /// The uses of functions that return parts.
 pub const PART_CALLS: usize = 200;
+/// The names a function takes.
+pub const PARAMETERS: usize = 16;
 /// The buttons that send.
 pub const SENDS: usize = 2;
 /// How long a sound may be, in seconds.
@@ -33,6 +35,9 @@ pub const UNIT: usize = 40;
 pub const SEQUENCE: usize = 1000;
 /// How far from 0 a range (`min` and `max` of a Slider or a Step) goes: up to here each whole number is one.
 pub const RANGE: f64 = 9_007_199_254_740_991.0;
+/// How many times its width a drawing or a scene may be high: a card is as wide as the conversation, and one a thousand
+/// times as high could not be scrolled past.
+pub const TALL: f64 = 5.0;
 /// How deep lists and records are nested in a value.
 pub const VALUE_DEPTH: u8 = 16;
 /// The bytes of a text the person's value may be.
@@ -53,5 +58,6 @@ pub(crate) const DIAGNOSTICS: usize = 40;
 /// The values `check` tries a text with, and the steps they may take together.
 pub(crate) const TRIES: usize = 24;
 pub(crate) const TRY_STEPS: u32 = 2_000_000;
-/// The times the values are settled in one run (`Program::run`).
+/// The times the values are settled in one run (`Program::run`), and one more for each state: a value may hang on the
+/// one before it. Together they take no more steps than this many calculations.
 pub(crate) const SETTLE: usize = 8;

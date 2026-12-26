@@ -127,6 +127,88 @@ fn a_text_is_not_read_over_and_over() {
     assert!(!errors(&one).contains(&"D09"), "{}", check(&one).report());
 }
 
+/// What is not a calculation of its own takes steps too, however often a text has it done: looking for a name among
+/// many, comparing attributes, and following what is given.
+#[test]
+fn a_text_is_checked_soon_whatever_it_repeats() {
+    let ends = |name: &str, source: &str| {
+        assert!(source.len() <= limits::SOURCE, "{name}: {}", source.len());
+        let start = Instant::now();
+        let checked = check(source);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(10), "{name} took {took:?}");
+        checked
+    };
+    // 2^16 calls of the last one, in what is checked and what is calculated.
+    let twice = |first: &str| {
+        let mut out = format!("let f0 = {first}\n");
+        for i in 1..=16 {
+            writeln!(out, "let f{i} = x => f{0}(x) + f{0}(x)", i - 1).unwrap();
+        }
+        out
+    };
+    let many = |count: usize, of: &str| (0..count).map(|i| of.replace('#', &i.to_string())).collect::<String>();
+    let calls = |body: &str, declarations: &str| {
+        card(
+            &format!("{declarations}let part = () => <Stack>{body}</Stack>"),
+            &"{part()}".repeat(200),
+        )
+    };
+
+    let functions = many(1_200, "let abcdefg# = x => 1\n");
+    let source = card(
+        &format!("{functions}{}", twice("x => abcdefh(x)")),
+        "<Text>{f16(1)}</Text>",
+    );
+    assert!(ends("a function there is not", &source).program.is_none());
+    let long = "a".repeat(20_000);
+    let source = card(&twice(&format!("x => {long}(x)")), "<Text>{f16(1)}</Text>");
+    assert!(ends("a long name there is not", &source).program.is_none());
+
+    let source = card(
+        &many(1_300, "let abcd# = 1\n"),
+        &format!("<Text>{}</Text>", many(1_000, "{abce#}")),
+    );
+    assert!(ends("names there are not", &source).program.is_none());
+
+    let source = calls(&"<Text abc=\"1\">a</Text>".repeat(500), "");
+    assert!(ends("attributes there are not", &source).program.is_none());
+    let source = calls(&format!("<Text {}>a</Text>", "a ".repeat(12_000)), "");
+    assert!(ends("an attribute many times", &source).program.is_none());
+    let source = calls(&"<Slidr />".repeat(2_000), "");
+    assert!(ends("parts there are not", &source).program.is_none());
+    let source = calls(
+        &"<Slider bind={n} label=\"n\" min={0} max={9} />".repeat(400),
+        "state n = 1\n",
+    );
+    assert!(ends("inputs of one state", &source).program.is_none());
+    let source = calls(
+        &"<Send text={long}>a</Send>".repeat(300),
+        &format!("data long = \"{long}\"\n"),
+    );
+    assert!(ends("a long text to send", &source).program.is_none());
+
+    // Many given at once: each of them is looked for among all.
+    let names: Vec<String> = (0..1_500).map(|i| format!("p{i}")).collect();
+    let given = vec!["1"; names.len()].join(",");
+    let sum = names.iter().rev().take(1_000).cloned().collect::<Vec<_>>().join(",");
+    let source = card(
+        &format!("let f = ({}) => count([{sum}])\n", names.join(",")),
+        &format!("<Text>{}</Text>", format!("{{f({given})}}").repeat(3)),
+    );
+    ends("many names in a function", &source);
+    ends("states", &card(&many(1_500, "state a# = 1\n"), "<Text>a</Text>"));
+    ends("data", &card(&many(1_500, "data a# = [1]\n"), "<Text>a</Text>"));
+
+    // Each value sent hangs on the one before it, twice.
+    let mut texts = String::from("let t0 = \"\"\n");
+    for i in 1..=700 {
+        writeln!(texts, "let t{i} = 1 > 2 ? `${{t{0}}}${{t{0}}}` : \"a\"", i - 1).unwrap();
+    }
+    let checked = ends("a text that may be empty", &card(&texts, "<Send text={t700}>a</Send>"));
+    assert!(checked.program.is_some(), "{}", checked.report());
+}
+
 /// The comments and strings in a `{ }` that cannot be read are not where it ends: what is after it is read as it is.
 #[test]
 fn what_is_after_a_wrong_value_is_still_checked() {
@@ -470,4 +552,59 @@ fn a_run_that_stops_leaves_the_state_as_it_was() {
     state.set("n", 2.0).unwrap();
     run(&program, &mut state);
     assert_eq!(state.get("pick").and_then(g2rusl::Value::as_text), Some("a"));
+}
+
+/// A function takes a few names, each once.
+#[test]
+fn a_function_takes_a_few_names() {
+    let of = |names: &[String]| {
+        let given = vec!["1"; names.len()].join(", ");
+        let text = card(
+            &format!("let f = ({}) => p0", names.join(", ")),
+            &format!("<Text>{{f({given})}}</Text>"),
+        );
+        errors(&text)
+    };
+    let names = |count: usize| (0..count).map(|i| format!("p{i}")).collect::<Vec<_>>();
+    assert_eq!(of(&names(limits::PARAMETERS)), Vec::<&str>::new());
+    assert!(of(&names(limits::PARAMETERS + 1)).contains(&"D09"));
+    assert_eq!(of(&["p0".into(), "p0".into()]), ["T05"]);
+}
+
+/// The options of an input and the series of a plot are no more than the items of a repetition, however they are
+/// repeated: the rest is counted.
+#[test]
+fn a_part_holds_no_more_than_the_items_of_a_repetition() {
+    let each = |inner: &str| {
+        format!("<Each of={{range(0, 50)}} as=\"i\"><Each of={{range(0, 50)}} as=\"j\">{inner}</Each></Each>")
+    };
+    let options = each("<Option value={i * 50 + j} />");
+    for part in ["Select", "Segment", "Checklist"] {
+        let first = if part == "Checklist" { "[]" } else { "0" };
+        let text = card(
+            &format!("state n = {first}"),
+            &format!("<{part} bind={{n}} label=\"n\">{options}</{part}><Text>{{join([n])}}</Text>"),
+        );
+        assert!(warnings(&text).contains(&"D18"), "{part}");
+        let tree = first_of(&text);
+        let (count, omitted) = match &tree {
+            Part::Select(p) | Part::Segment(p) => (p.options.len(), p.omitted),
+            Part::Checklist(p) => (p.options.len(), p.omitted),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((count, omitted), (limits::ITEMS, 2_500 - limits::ITEMS), "{part}");
+    }
+    let series = each("<Series points={[{ x: 1, y: 2 }]} />");
+    let Part::Plot(plot) = first_of(&card("", &format!("<Plot label=\"l\">{series}</Plot>"))) else {
+        panic!()
+    };
+    assert_eq!(
+        (plot.series.len(), plot.omitted),
+        (limits::ITEMS, 2_500 - limits::ITEMS)
+    );
+}
+
+/// The first part of the tree a text starts with.
+fn first_of(text: &str) -> Part {
+    first(text).nodes.swap_remove(0).part
 }

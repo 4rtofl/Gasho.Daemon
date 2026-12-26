@@ -512,6 +512,7 @@ impl Daemon {
         let Some(source) = self.codex.sessions().into_iter().find(|s| s.session_id == session_id) else {
             return error("このセッションは見つかりません。");
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         let checked = match fork_named(name, &source) {
             Ok(n) => n,
             Err(e) => return error(e),
@@ -551,6 +552,7 @@ impl Daemon {
         else {
             return error("このセッションは見つかりません。");
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         let checked = match fork_named(name, &source) {
             Ok(n) => n,
             Err(e) => return error(e),
@@ -647,11 +649,13 @@ impl Daemon {
                 }
             };
         }
-        match self
-            .codex
-            .reopen(thread_id, &|cwd: &str| folders.contains(cwd), account)
-            .await
-        {
+        // Its folder is known once Codex has told it, right before the thread is opened there.
+        let starting = std::sync::Mutex::new(None);
+        let chat_folder = |cwd: &str| {
+            *starting.lock().unwrap() = Some(self.launched.starting.begin(cwd));
+            folders.contains(cwd)
+        };
+        match self.codex.reopen(thread_id, &chat_folder, account).await {
             Ok(id) => {
                 log!("opened Codex's thread {id} again");
                 CommandResult {

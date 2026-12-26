@@ -683,6 +683,7 @@ dependencies = [
 name = "gasho-wasm-host"
 version = "0.1.0"
 dependencies = [
+ "gasho-protocol",
  "serde_json",
  "sha2",
  "tempfile",
