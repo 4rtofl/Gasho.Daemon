@@ -963,6 +963,27 @@ fn what_is_known_of_a_plan_holds_until_it_is_reset_or_old_and_nothing_known_is_n
 }
 
 #[test]
+fn a_window_read_as_used_up_is_one_that_is_reached_and_goes_before_those_that_are_near() {
+    const MIN: i64 = 60_000;
+    let known = KnownLimits::default();
+    let plan = (Agent::Claude, HOME.to_string());
+    let all = || limits::Models::All;
+    let on = |windows: Vec<Window>| {
+        known.told(plan.clone(), windows, 0);
+        let l = known.on(&plan, "opus", "opus", 90, MIN)?;
+        Some((l.kind, l.resets_at.map(|t| t.0)))
+    };
+    let reached = |at: i64| Some((OrchestrationLimitKind::Reached, Some(at)));
+    let near = |at: i64| Some((OrchestrationLimitKind::Near, Some(at)));
+    assert_eq!(on(vec![week(all(), 99.9, 60 * MIN)]), near(60 * MIN));
+    assert_eq!(on(vec![week(all(), 100.0, 60 * MIN)]), reached(60 * MIN));
+    // Though the one that is near is reset later; and of two that are reached, the one reset last.
+    let spent = week(all(), 100.0, 60 * MIN);
+    assert_eq!(on(vec![spent.clone(), week(all(), 95.0, 900 * MIN)]), reached(60 * MIN));
+    assert_eq!(on(vec![spent, week(all(), 100.0, 900 * MIN)]), reached(900 * MIN));
+}
+
+#[test]
 fn a_plan_is_read_again_only_after_a_while_also_when_it_did_not_answer() {
     const MIN: i64 = 60_000;
     let known = KnownLimits::default();
