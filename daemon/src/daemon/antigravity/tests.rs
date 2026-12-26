@@ -1550,6 +1550,76 @@ async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_wo
     }
 }
 
+/// Waits until the subtask `id` has begun to write its reply ("区切り" and "長く" have it stay there).
+async fn writing(d: &Arc<Daemon>, id: &str) {
+    until(|| d.antigravity.being_written(id).as_deref() == Some("書きはじめ。")).await;
+}
+
+/// The only subtask of the session of `key`, as orchestration_collect tells it once it has ended.
+async fn told(d: &Arc<Daemon>, key: &Value) -> Value {
+    let r = collected(d, key, json!({})).await.unwrap();
+    assert_eq!(r["subtasks"].as_array().unwrap().len(), 1, "{r}");
+    r["subtasks"][0].clone()
+}
+
+fn assert_cut(t: &Value) {
+    assert_eq!(
+        (&t["status"], &t["reply"]),
+        (&json!("failed"), &json!("書きはじめ。")),
+        "{t}"
+    );
+    assert!(t["error"].as_str().unwrap().contains("途中で中断"), "{t}");
+}
+
+// 4rtofl/Gasho.Daemon#511: what it had written until then was told as its answer.
+#[tokio::test]
+async fn a_subtask_that_the_person_stopped_is_told_as_failed_with_what_it_had_written_and_as_done_once_it_went_on() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "長く調べる", "isolation": "read", "role": "コード調査" }]);
+    let started = delegated(&d, &key, task).await;
+    let id = started[0]["session"].as_str().unwrap();
+    writing(&d, id).await;
+    assert!(d.antigravity.interrupt(id).await.ok);
+    assert_cut(&told(&d, &key).await);
+
+    sent_now(&mut sent, &mut Vec::new());
+    said_to_mock(&d, &mut sent, id, "続けて").await;
+    let done = told(&d, &key).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done["reply"].as_str().unwrap().starts_with("応答：続けて"), "{done}");
+}
+
+#[tokio::test]
+async fn a_subtask_cut_with_gasho_daemon_is_told_as_failed_with_what_it_had_written_and_as_done_once_it_went_on() {
+    // In a relay, as with nothing set: what is being written is kept as gasho-daemon ends.
+    let mut f = Fixture::with_nothing_set();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "区切り：調べる", "isolation": "read", "role": "コード調査" }]);
+    let started = delegated(&d, &key, task).await;
+    let id = started[0]["session"].as_str().unwrap();
+    writing(&d, id).await;
+    d.exit().await;
+    drop(d);
+    until(|| {
+        f.agy.end();
+        f.relays().is_empty()
+    })
+    .await;
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.antigravity.load().await;
+    assert_cut(&told(&d, &key).await);
+
+    said_to_mock(&d, &mut sent, id, "続けて").await;
+    let done = told(&d, &key).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done["reply"].as_str().unwrap().starts_with("応答：続けて"), "{done}");
+}
+
 // ---- the usage limits (4rtofl/Gasho.Daemon#511) ----
 
 /// How agy 1.6.4 ends a turn at a usage limit.
@@ -1802,6 +1872,44 @@ async fn a_subtask_that_goes_on_by_itself_while_the_next_model_is_got_ready_is_n
             .await;
         assert_eq!(r.ok, taken, "{r:?}");
     }
+}
+
+// The mark of a turn cut before tells nothing of the one that stopped at a usage limit since.
+#[tokio::test]
+async fn a_subtask_that_went_on_after_a_cut_and_stops_at_a_usage_limit_is_working_until_the_next_model_goes_on() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "長く調べる", "isolation": "read", "role": "実装" }]);
+    let first = delegated(&d, &key, task).await.remove(0);
+    let id = first["session"].as_str().unwrap();
+    writing(&d, id).await;
+    assert!(d.antigravity.interrupt(id).await.ok);
+    until(|| d.antigravity.sessions().iter().all(|s| s.status == SessionStatus::Idle)).await;
+    sent_now(&mut sent, &mut Vec::new());
+
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let asked_so_far = f.agy.received("session/new").len();
+    {
+        let mut w = f.agy.world.lock().unwrap();
+        w.spent.insert(CARBON, QUOTA);
+        w.hold.insert("session/new", gate.clone());
+    }
+    said_to_mock(&d, &mut sent, id, "続けて").await;
+    until(|| f.agy.received("session/new").len() > asked_so_far).await;
+    let r = collected(&d, &key, json!({ "waitSeconds": 0 })).await.unwrap();
+    assert_eq!(
+        (&r["subtasks"][0]["session"], &r["subtasks"][0]["status"]),
+        (&first["session"], &json!("working")),
+        "{r}"
+    );
+    gate.notify_one();
+    // The next one is told to do the same, and stays writing until it is stopped.
+    until(|| d.handed_to(id).is_some()).await;
+    let r = collected(&d, &key, json!({ "waitSeconds": 0 })).await.unwrap();
+    assert_ne!(r["subtasks"][0]["session"], first["session"], "{r}");
+    assert_eq!(r["subtasks"][0]["status"], "working", "{r}");
 }
 
 #[tokio::test]

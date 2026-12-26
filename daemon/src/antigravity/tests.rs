@@ -2266,10 +2266,15 @@ async fn in_a_relay_a_session_of_qwen_code_goes_on_with_its_turn_over_a_restart_
     a_turn_goes_on_over_a_restart(&QWEN).await;
 }
 
-/// What the session's agent is writing, not an entry yet.
+impl AgySessions {
+    /// What the agent of the session `id` is writing, not an entry yet.
+    pub(crate) fn being_written(&self, id: &str) -> Option<String> {
+        self.lock().sessions[id].chunk.as_ref().map(|(_, text)| text.clone())
+    }
+}
+
 fn being_written(s: &Setup, id: &str) -> Option<String> {
-    let inner = s.sessions.lock();
-    inner.sessions[id].chunk.as_ref().map(|(_, text)| text.clone())
+    s.sessions.being_written(id)
 }
 
 /// A session in a relay, its agent in the middle of writing "書きはじめ。" and gasho-daemon ended then.
