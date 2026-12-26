@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use gasho_protocol::{ModelOption, SessionHandoff, SessionModel};
+use gasho_protocol::{ModelOption, SessionHandoff, SessionModel, SessionParent};
 use serde_json::{Value, json};
 
 use super::*;
@@ -81,6 +81,8 @@ struct Term {
     footer_started: Option<String>,
     /// Esc does not reach the Claude Code, or changes nothing.
     esc: Esc,
+    /// The next Enter is taken, but not known to be until this is told.
+    hold_enter: Option<Arc<tokio::sync::Notify>>,
     killed: Vec<String>,
     started: Vec<TerminalStart>,
     fail_start: bool,
@@ -180,6 +182,7 @@ impl SessionTerminal for FakeTerm {
 
     fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> TBoxFuture<'a, Result<(), String>> {
         let mut t = self.t();
+        let mut hold = None;
         for k in keys {
             match *k {
                 "Esc" if t.esc == Esc::Fails => return Box::pin(async { Err("no terminal".to_string()) }),
@@ -205,11 +208,17 @@ impl SessionTerminal for FakeTerm {
                         }
                     }
                     t.entered.push(typed);
+                    hold = t.hold_enter.take();
                 }
                 _ => {}
             }
         }
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if let Some(told) = hold {
+                told.notified().await;
+            }
+            Ok(())
+        })
     }
 
     fn paste<'a>(&'a self, _: &'a str, text: &'a str) -> TBoxFuture<'a, Result<(), String>> {
@@ -1326,6 +1335,84 @@ fn the_work_of_a_claude_code_that_cannot_be_kept_from_going_on_by_itself_is_not_
             let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
             assert!(r.ok, "{esc:?}: {r:?}");
             assert_eq!(s.term.entered().len(), 1);
+        }
+    });
+}
+
+// It can ask for them as soon as it reads that message: told that there are none, it would do their work again.
+#[test]
+fn the_new_session_has_the_subtasks_by_the_time_it_reads_its_first_message() {
+    const ENDED: &str = "44444444-2222-3333-4444-777777777777";
+    const STARTING: &str = "55555555-2222-3333-4444-777777777777";
+    rt().block_on(async {
+        let s = setup().await;
+        let mut m = ManagedSession::new(ENDED, "t2", 0, &s.folder, "調査");
+        m.launched_by = Some(SessionParent {
+            session_id: SID.into(),
+            cwd: s.folder.clone(),
+        });
+        m.subtask = Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Read,
+            foreign: false,
+            base: None,
+            commander: false,
+        });
+        m.hibernated = Some(hibernated_now());
+        s.d.managed().add(m);
+        let said = json!({ "role": "assistant", "model": "claude-haiku-5-5", "content": [{ "type": "text", "text": "調べました" }] });
+        let lines = [
+            json!({ "type": "user", "uuid": "u1", "cwd": s.folder, "message": { "role": "user", "content": "調べて" } }),
+            json!({ "type": "assistant", "uuid": "a1", "cwd": s.folder, "message": said }),
+        ];
+        write_transcript(&s, ENDED, &lines);
+        s.d.track_hibernated(ENDED).await;
+        let h = asked_at_opus(&s).await;
+
+        // Another is still being started: it is being sent its instructions.
+        s.d.bind_screen_key("k", SID);
+        let hold = |listed_as: &str| {
+            *s.term.listed_as.lock().unwrap() = listed_as.into();
+            let told = Arc::new(tokio::sync::Notify::new());
+            s.term.t().hold_enter = Some(told.clone());
+            told
+        };
+        let started = hold(STARTING);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+            { "prompt": "調べる", "isolation": "read", "name": "起動中", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+        ] } });
+        let d = s.d.clone();
+        let starting = tokio::spawn(async move { d.on_control(call).await });
+        until("the instructions", || s.term.entered().len() == 1).await;
+
+        let taken = hold(FORK);
+        let (d, id, to) = (s.d.clone(), h.id.clone(), h.candidates[0].clone());
+        let handing = tokio::spawn(async move { d.answer_handoff(SID, &id, Some(to)).await });
+        until("the first message", || s.term.entered().len() == 2).await;
+        s.d.bind_screen_key("next", FORK);
+        let subtasks = async || {
+            let call = json!({ "op": "orchestration.call", "key": "next", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let all = r["subtasks"].as_array().unwrap().iter();
+            all.map(|t| json!([t["name"], t["status"], t["reply"]])).collect::<Vec<_>>()
+        };
+        let both = [json!(["調査", "done", "調べました"]), json!(["起動中", "working", null])];
+        let now = subtasks().await;
+        assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
+        assert!(!handing.is_finished());
+
+        // They are its own from then on, the one that has started since too.
+        taken.notify_one();
+        let r = handing.await.unwrap();
+        assert!(r.ok, "{r:?}");
+        let now = subtasks().await;
+        assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
+        started.notify_one();
+        starting.await.unwrap();
+        for id in [ENDED, STARTING] {
+            let by = s.d.managed().get(id).unwrap().launched_by.clone();
+            assert_eq!(by.unwrap().session_id, FORK, "{id}");
         }
     });
 }

@@ -557,6 +557,91 @@ async fn the_work_of_a_session_that_does_not_stop_is_not_handed_on() {
 }
 
 #[tokio::test]
+async fn when_the_new_session_cannot_be_sent_its_first_message_every_subtask_stays_with_the_one_before() {
+    let mut f = Fixture::new();
+    let (d, mut sent, old, key) = commander(&mut f).await;
+    let task =
+        |prompt: &str, name: &str| json!({ "prompt": prompt, "isolation": "read", "name": name, "role": "実装" });
+    let tasks = json!([
+        task("調べる", "終わった"),
+        task("権限が要ること", "確認待ち"),
+        task("区切り：調べる", "途中で終わる"),
+    ]);
+    let given = delegated(&d, &key, tasks).await;
+    let session = |i: usize| given[i]["session"].as_str().unwrap().to_string();
+    let ended = json!({ "sessions": [session(0)] });
+    assert_eq!(
+        collected(&d, &key, ended).await.unwrap()["subtasks"][0]["status"],
+        "done"
+    );
+    until(|| told(&d, &session(1)).permission_requests.is_some()).await;
+    writing(&d, &session(2)).await;
+    agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+    let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+
+    let hold = |method: &'static str| {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        f.agy.world.lock().unwrap().hold.insert(method, gate.clone());
+        gate
+    };
+    let asked_so_far = f.agy.received("session/new").len();
+    let start = hold("session/new");
+    let starting = tokio::spawn({
+        let (d, key, task) = (d.clone(), key.clone(), json!([task("調べる", "起動中")]));
+        async move { delegated(&d, &key, task).await }
+    });
+    until(|| f.agy.received("session/new").len() > asked_so_far).await;
+    let input = json!({ "type": "session.input", "requestId": "in", "sessionId": old, "text": "長く書いて" });
+    let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(input).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    writing(&d, &old).await;
+
+    // While the one before is being stopped, a subtask ends, and the person removes the new session.
+    let before = ids(&d.plugin_sessions());
+    let stop = hold("session/cancel");
+    let handing = tokio::spawn({
+        let (d, old, id, to) = (d.clone(), old.clone(), h.id.clone(), h.candidates[0].clone());
+        async move { d.answer_handoff(&old, &id, Some(to)).await }
+    });
+    until(|| !f.agy.received("session/cancel").is_empty()).await;
+    f.agy.release();
+    until(|| told(&d, &session(2)).status == SessionStatus::Idle).await;
+    let now = ids(&d.plugin_sessions());
+    let new: Vec<&String> = now.difference(&before).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(d.remove(new[0]).await.ok);
+    stop.notify_one();
+    let r = handing.await.unwrap();
+    assert!(!r.ok && r.error.as_ref().unwrap().contains("送れなかった"), "{r:?}");
+
+    let mut all = HashSet::from([0, 1, 2].map(session));
+    assert_eq!(ids(&started_by(&d, &old)), all);
+    start.notify_one();
+    let started = starting.await.unwrap();
+    assert_eq!(started[0]["status"], "started", "{}", started[0]);
+    all.insert(started[0]["session"].as_str().unwrap().into());
+    assert_eq!(ids(&started_by(&d, &old)), all);
+    let r = collected(&d, &key, json!({ "waitSeconds": 0 })).await.unwrap();
+    let status = |id: String| {
+        let one = r["subtasks"].as_array().unwrap().iter().find(|t| t["session"] == id);
+        one.map(|t| t["status"].as_str().unwrap().to_string())
+    };
+    assert_eq!(
+        [0, 1, 2].map(|i| status(session(i))),
+        ["done", "waiting", "done"].map(|s| Some(s.to_string())),
+        "{r}"
+    );
+
+    // The same question is still there to answer, and all of them go to the one that takes the work on.
+    assert_eq!(asked(&d, &old).map(|a| a.id), Some(h.id.clone()));
+    let r = answer(&d, &mut sent, &old, &h.id, Some(&h.candidates[0])).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(ids(&started_by(&d, r["sessionId"].as_str().unwrap())), all);
+    assert!(started_by(&d, &old).is_empty());
+    assert!(told(&d, &session(1)).permission_requests.is_some());
+}
+
+#[tokio::test]
 async fn nothing_is_asked_about_a_session_without_the_orchestration_tools_nor_about_a_subtask() {
     let mut f = Fixture::new();
     let (d, mut sent, _, key) = commander(&mut f).await;
