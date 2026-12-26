@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What a daemon part of plugin API 2 imports from gasho-daemon (world gasho:plugin/daemon-plugin): its own state
-// (host), gh (github: a write only in a method of kind "write"), the commands gasho-plugin.json `commands` names
+// (host), gh (github: a write only in a method of kind "write", or, since plugin API 2.2, as the person does something in
+// a view), the commands gasho-plugin.json `commands` names
 // (process, with the permission "process"), the sessions and worktrees of this working server, the values the Gasho
 // server keeps for it (shared), its hub part (hub: through the Gasho server), and the apps' redraws (ui-host).
 use std::path::{Path, PathBuf};
@@ -11,15 +12,18 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use gasho_protocol::{DaemonToHub, MachineWire};
+use gasho_protocol::{CommandResult, DaemonToHub, MachineWire};
 use gasho_wasm_host::bindings::import::{
     files, github, host, hub, process, sessions, shared, types, ui_host, worktrees,
 };
+use gasho_wasm_host::cache;
 use gasho_wasm_host::core::{
     AskOptions, Asked, Child, Core, GithubImage, InputOptions, LaunchOptions, Message, Session, Worktree,
 };
 use gasho_wasm_host::groups::Groups;
+use gasho_wasm_host::screens::{Later, NO_PERMISSION, Screen};
 use gasho_wasm_host::streams;
+use gasho_wasm_host::views::Views;
 use gasho_wasm_host::wasmtime::component::{Access, Accessor, FutureReader, HasData, Linker, Resource, StreamReader};
 use gasho_wasm_host::wasmtime::{self, Result};
 use gasho_wasm_host::wasmtime_wasi::{WasiCtxView, WasiView};
@@ -27,15 +31,22 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use types::{ExecError, LogLevel, PluginError};
 
+use super::assets::Assets;
 use super::attachments::Attachments;
 use super::commands::Commands;
+use super::operations::{self, Origin};
 use super::redraws::Redraws;
-use super::{PartHost, Views, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
+use super::{PartHost, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
+use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
 
 pub const READ_ONLY: &str =
     "GitHub を変える操作（github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。";
+/// The same for a part of plugin API 2.2, whose screens may.
+pub const READ_ONLY_2: &str = "GitHub を変える操作（github.write）は、gasho-plugin.json の kind が write のメソッドの中と、利用者が画面で操作したとき（view の handle と contribution-event）にだけできます。";
+/// The plugin API whose views' handlers may write to GitHub.
+pub const SCREENS_WRITE_SINCE: &str = "2.2";
 pub const NO_PROCESS: &str = "コマンドを動かすには、gasho-plugin.json の wasm.permissions に process が要ります。";
 pub const NOT_A_COMMAND: &str = "gasho-plugin.json の wasm.commands に無いコマンドは動かせません。";
 pub const BAD_CWD: &str =
@@ -67,8 +78,10 @@ pub const GIVEN_TOO_MUCH: &str = "渡す値が大きすぎます（1 回の呼�
 /// A shared value, as JSON, in bytes: the Gasho server's limit (maxSharedBytes), and its words.
 const SHARED_LIMIT: usize = 64 << 10;
 const SHARED_TOO_LARGE: &str = "値が大きすぎます（64KB まで）。";
-const NO_PERMISSION: &str = "gasho-plugin.json の permissions に、この操作の権限がありません：";
 const BAD_JSON: &str = "値が JSON ではありません。";
+/// The most the operations log is told of a write, and of each argument of its command, in characters.
+pub const SUMMARY_MAX: usize = 200;
+const ARG_MAX: usize = 60;
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 const NO_SHARED_ANSWER: &str = "Gasho サーバーから答えがありません。";
 /// How long hub.call is waited for: longer than the longest method of the hub part (120 s), and gasho-hub's own wait.
@@ -88,22 +101,27 @@ pub struct PartCtx {
     /// The plugin API it was built for (wasm.api).
     pub api: String,
     pub machine: MachineWire,
+    /// The name the Gasho server said its working server goes by (machine.name), once it did: before, the machine's.
+    pub machine_name: Arc<Mutex<Option<String>>>,
     pub settings: Mutex<Map<String, Value>>,
     pub shared: Mutex<Map<String, Value>>,
     pub data_dir: PathBuf,
     /// gasho-plugin.json `permissions` and wasm.permissions.
-    pub permissions: Vec<String>,
+    pub permissions: Arc<[String]>,
     /// wasm.commands.
     pub commands: Vec<String>,
     /// The commands that run, of all the parts.
     pub running: Arc<Commands>,
-    pub groups: Groups,
     /// The views it has now.
     pub views: Arc<Views>,
+    /// What is asked of the views' screens once their handlers have answered.
+    pub screens: Arc<Later>,
+    pub groups: Groups,
     pub redraws: Arc<Redraws>,
     pub host: Arc<dyn PartHost>,
     pub github: Arc<GitHubProxy>,
     pub attachments: Arc<Attachments>,
+    pub assets: Arc<Assets>,
     pub send: Arc<dyn Fn(DaemonToHub) + Send + Sync>,
     pub plugins: Weak<WasmPlugins>,
 }
@@ -239,7 +257,7 @@ impl host::Host for PartState {
     fn machine(&mut self) -> Result<types::MachineInfo> {
         Ok(types::MachineInfo {
             id: self.ctx.machine.id.clone(),
-            name: self.ctx.machine.name.clone(),
+            name: (self.ctx.machine_name.lock().unwrap().clone()).unwrap_or_else(|| self.ctx.machine.name.clone()),
         })
     }
     fn settings(&mut self) -> Result<String> {
@@ -275,9 +293,106 @@ impl github::HostAttachment for PartState {
     fn data(&mut self, a: Resource<GithubImage>) -> Result<Vec<u8>> {
         Ok(self.core.table.get(&a)?.data.to_vec())
     }
+    fn src(&mut self, a: Resource<GithubImage>) -> Result<String> {
+        let image = self.core.table.get(&a)?;
+        let name = image.sha256.get_or_init(|| cache::sha256_hex(&image.data));
+        self.ctx.assets.keep(&self.ctx.id, name, &image.data);
+        Ok(format!("gasho-asset:{}/{name}", self.ctx.machine.id))
+    }
     fn drop(&mut self, a: Resource<GithubImage>) -> Result<()> {
         self.core.table.delete(a)?;
         Ok(())
+    }
+}
+
+/// Words for the operations log: on one line, and not too long.
+pub fn in_short(words: &str, max: usize) -> String {
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    line.chars().take(max - 1).chain(['…']).collect()
+}
+
+/// What the operations log says of a write: `summary`, or the command where the plugin says nothing. A long argument (the
+/// text of a comment) is cut.
+fn said_of(summary: Option<&str>, args: &[String]) -> String {
+    match summary.map(|s| in_short(s, SUMMARY_MAX)) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let args: Vec<String> = args.iter().map(|a| in_short(a, ARG_MAX)).collect();
+            in_short(&format!("gh {}", args.join(" ")), SUMMARY_MAX)
+        }
+    }
+}
+
+/// What gasho-daemon's own log says of a write that `said` is told of: the same, or, where the plugin says nothing, only
+/// which command it is and of which repository. The texts it writes (a title, a comment) are not in the log.
+fn logged_of(summary: Option<&str>, said: &str, args: &[String], repo: &str) -> String {
+    if summary.is_some_and(|s| !in_short(s, SUMMARY_MAX).is_empty()) {
+        return said.into();
+    }
+    // What follows `api` is a path or a flag.
+    let words = if args.first().is_some_and(|a| a == "api") { 1 } else { 2 };
+    let command = args.iter().take(words).map(String::as_str).collect::<Vec<_>>();
+    in_short(&format!("gh {}（{repo}）", command.join(" ")), SUMMARY_MAX)
+}
+
+/// github.write, and write-noted with its `summary`.
+fn write_github(
+    ctx: Arc<PartCtx>,
+    summary: Option<String>,
+    args: Vec<String>,
+    options: github::WriteOptions,
+) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
+    // Asked as the import is called, before it waits: the call it comes from runs now.
+    let write = ctx.groups.may_write();
+    async move {
+        if let Err(e) = ctx.github_permitted(GITHUB_WRITE) {
+            return Ok(Err(e));
+        }
+        let Some(write) = write else {
+            let since_2_2 = gasho_wasm_host::since(&ctx.api, SCREENS_WRITE_SINCE);
+            return Ok(Err(exec_error(if since_2_2 { READ_ONLY_2 } else { READ_ONLY }, true)));
+        };
+        if given(args.iter().chain([&options.repo]).chain(&summary)) > GIVEN_LIMIT {
+            return Ok(Err(exec_error(GIVEN_TOO_MUCH, true)));
+        }
+        let said = said_of(summary.as_deref(), &args);
+        let copied = gh_args::check(gh_args::Kind::Write, &args)
+            .and_then(|files| gh_args::same_repository(&args, &options.repo).map(|()| files))
+            .and_then(|files| data_files::copied(&ctx.data_dir, &args, &files));
+        // The copies are there until gh has ended.
+        let (args, _copies) = match copied {
+            Ok(c) => c,
+            Err(why) => return Ok(Err(exec_error(why, true))),
+        };
+        // The call of a "write" method is in the log already. Told before gh runs: also what fails, or is cut, is there;
+        // what is refused is not.
+        if write.screen || summary.is_some() {
+            // Also here: what is written while the Gasho server cannot be reached is not told later.
+            let logged = logged_of(summary.as_deref(), &said, &args, &options.repo);
+            log!("plugin {}: {logged}", ctx.id);
+            (ctx.send)(DaemonToHub::PluginOperation {
+                plugin: ctx.id.clone(),
+                request_id: Some(write.request.clone()),
+                summary: said,
+            });
+        }
+        let ask = GitHubAsk {
+            args,
+            repo: Some(options.repo),
+            max_age_seconds: None,
+            timeout_ms: options.timeout_ms.map(i64::from),
+            max_buffer: options.max_output.map(i64::from),
+        };
+        Ok(match ctx.github.write(ask).await {
+            Ok(o) => Ok(github::Output {
+                stdout: o.stdout,
+                stderr: o.stderr,
+            }),
+            Err(e) => Err(gh_error(e)),
+        })
     }
 }
 
@@ -320,42 +435,16 @@ impl<T: Send + 'static> github::HostWithStore<T> for PartData {
         args: Vec<String>,
         options: github::WriteOptions,
     ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
-        // Asked as the import is called, before it waits: the call it comes from runs now.
-        let ctx = ctx_of(accessor);
-        let may_write = ctx.groups.may_write();
-        async move {
-            if let Err(e) = ctx.github_permitted(GITHUB_WRITE) {
-                return Ok(Err(e));
-            }
-            if !may_write {
-                return Ok(Err(exec_error(READ_ONLY, true)));
-            }
-            if given(args.iter().chain([&options.repo])) > GIVEN_LIMIT {
-                return Ok(Err(exec_error(GIVEN_TOO_MUCH, true)));
-            }
-            let copied = gh_args::check(gh_args::Kind::Write, &args)
-                .and_then(|files| gh_args::same_repository(&args, &options.repo).map(|()| files))
-                .and_then(|files| data_files::copied(&ctx.data_dir, &args, &files));
-            // The copies are there until gh has ended.
-            let (args, _copies) = match copied {
-                Ok(c) => c,
-                Err(why) => return Ok(Err(exec_error(why, true))),
-            };
-            let ask = GitHubAsk {
-                args,
-                repo: Some(options.repo),
-                max_age_seconds: None,
-                timeout_ms: options.timeout_ms.map(i64::from),
-                max_buffer: options.max_output.map(i64::from),
-            };
-            Ok(match ctx.github.write(ask).await {
-                Ok(o) => Ok(github::Output {
-                    stdout: o.stdout,
-                    stderr: o.stderr,
-                }),
-                Err(e) => Err(gh_error(e)),
-            })
-        }
+        write_github(ctx_of(accessor), None, args, options)
+    }
+
+    fn write_noted(
+        accessor: &Accessor<T, Self>,
+        summary: String,
+        args: Vec<String>,
+        options: github::WriteOptions,
+    ) -> impl Future<Output = Result<Result<github::Output, ExecError>>> + Send {
+        write_github(ctx_of(accessor), Some(summary), args, options)
     }
 
     async fn read_attachment(
@@ -754,19 +843,99 @@ impl sessions::HostLaunchOptions for PartState {
         self.core.table.get_mut(&o)?.profile = Some(profile);
         Ok(())
     }
+    fn set_tables(&mut self, o: Resource<LaunchOptions>, on: bool) -> Result<()> {
+        self.core.table.get_mut(&o)?.tables = on;
+        Ok(())
+    }
     fn drop(&mut self, o: Resource<LaunchOptions>) -> Result<()> {
         self.core.table.delete(o)?;
         Ok(())
     }
 }
 
-/// A command of the screens (HubToDaemon, as JSON without its requestId), run as they run it: its result, as JSON.
-async fn command_of(ctx: &PartCtx, m: Value) -> Value {
+/// sessions.launch and sessions.start.
+async fn start<T: Send + 'static>(
+    accessor: &Accessor<T, PartData>,
+    options: Resource<LaunchOptions>,
+) -> Result<Result<sessions::Started, sessions::LaunchError>> {
+    let (ctx, o) = accessor.with(|mut a| {
+        let s = a.get();
+        (s.ctx.clone(), s.core.table.delete(options))
+    });
+    let o = o?;
+    let origin = Origin::now(&ctx);
+    if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("session.launch") {
+        return Ok(Err(sessions::LaunchError::Failed(e)));
+    }
+    let texts_given = [&o.name, &o.agent, &o.model, &o.effort, &o.profile];
+    if given(texts_given.into_iter().flatten().chain([&o.cwd])) > GIVEN_LIMIT {
+        return Ok(Err(sessions::LaunchError::Failed(GIVEN_TOO_MUCH.into())));
+    }
+    let host = ctx.host.clone();
+    let summary = operations::launched(&o);
+    let run = async move { Ok(json_of(host.launch(o).await)) };
+    let r = done(operations::changed(&ctx, origin, |_| summary, Box::pin(run)).await);
+    if r["needsTrust"] == json!(true) {
+        return Ok(Err(sessions::LaunchError::NeedsTrust(texts(&r["trustWarnings"]))));
+    }
+    if let Some(e) = failed(&r) {
+        return Ok(Err(sessions::LaunchError::Failed(e)));
+    }
+    Ok(Ok(sessions::Started {
+        id: r["sessionId"].as_str().unwrap_or_default().to_string(),
+        warning: r["warning"].as_str().map(str::to_string),
+    }))
+}
+
+/// What worktrees.remove and worktrees.remove-unused come to.
+enum Removal {
+    Failed(String),
+    HasChanges(worktrees::Changes),
+    Removed(worktrees::Removed),
+}
+
+fn removal(r: &Value) -> Removal {
+    if let Some(c) = r.get("changes").filter(|c| c.is_object()) {
+        let n = |k: &str| c[k].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        return Removal::HasChanges(worktrees::Changes {
+            uncommitted: n("uncommitted"),
+            unpushed: n("unpushed"),
+        });
+    }
+    if let Some(e) = failed(r) {
+        return Removal::Failed(e);
+    }
+    Removal::Removed(worktrees::Removed {
+        sessions: texts(&r["ended"]),
+        warning: r["warning"].as_str().map(str::to_string),
+    })
+}
+
+/// The texts of a list; none for what is not one.
+fn texts(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn json_of(r: CommandResult) -> Value {
+    serde_json::to_value(r).unwrap_or(Value::Null)
+}
+
+/// A command of the screens (HubToDaemon, as JSON without its requestId), run as they run it: its result, as JSON. It
+/// changes a session or a worktree: `origin` and `summary` are for the operations log.
+async fn command_of(ctx: &PartCtx, origin: Origin, summary: impl FnOnce(&PartCtx) -> String, m: Value) -> Value {
     if given([m.to_string()]) > GIVEN_LIMIT {
         return json!({"ok": false, "error": GIVEN_TOO_MUCH});
     }
-    let r = ctx.host.command(m).await;
-    serde_json::to_value(r).unwrap_or(Value::Null)
+    let host = ctx.host.clone();
+    let run = async move { Ok(json_of(host.command(m).await)) };
+    done(operations::changed(ctx, origin, summary, Box::pin(run)).await)
+}
+
+/// What a change came to, when it is always tried.
+fn done(r: Result<Value, String>) -> Value {
+    r.unwrap_or_else(|e| json!({"ok": false, "error": e}))
 }
 
 fn failed(r: &Value) -> Option<String> {
@@ -823,8 +992,9 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<sessions::InputResult, PluginError>>> + Send {
         let (ctx, o) = accessor.with(|mut a| {
             let s = a.get();
-            (s.ctx.clone(), s.core.table.get(&options).cloned())
+            (s.ctx.clone(), s.core.table.delete(options))
         });
+        let origin = Origin::now(&ctx);
         async move {
             let o = o?;
             if let Err(e) = ctx.permitted("session.input") {
@@ -832,9 +1002,11 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
             }
             let r = command_of(
                 &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションに送信", &id),
                 object(vec![
                     ("type", "session.input".into()),
-                    ("sessionId", id.into()),
+                    ("sessionId", id.as_str().into()),
                     ("text", text.into()),
                     ("model", o.model.map_or(Value::Null, Into::into)),
                     ("effort", o.effort.map_or(Value::Null, Into::into)),
@@ -851,53 +1023,23 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
             Ok(Ok(sessions::InputResult {
                 queued: r["queued"] == json!(true),
                 warning: r["warning"].as_str().map(str::to_string),
-                unapplied: r["unapplied"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default(),
+                unapplied: texts(&r["unapplied"]),
             }))
         }
     }
 
-    fn launch(
+    async fn start(
         accessor: &Accessor<T, Self>,
         options: Resource<LaunchOptions>,
-    ) -> impl Future<Output = Result<Result<String, sessions::LaunchError>>> + Send {
-        let (ctx, o) = accessor.with(|mut a| {
-            let s = a.get();
-            (s.ctx.clone(), s.core.table.get(&options).cloned())
-        });
-        async move {
-            let o = o?;
-            if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("session.launch") {
-                return Ok(Err(sessions::LaunchError::Failed(e)));
-            }
-            let r = command_of(
-                &ctx,
-                object(vec![
-                    ("type", "session.launch".into()),
-                    ("cwd", o.cwd.into()),
-                    ("name", o.name.map_or(Value::Null, Into::into)),
-                    ("trust", o.trust.into()),
-                    ("agent", o.agent.map_or(Value::Null, Into::into)),
-                    ("model", o.model.map_or(Value::Null, Into::into)),
-                    ("effort", o.effort.map_or(Value::Null, Into::into)),
-                    ("profile", o.profile.map_or(Value::Null, Into::into)),
-                ]),
-            )
-            .await;
-            if r["needsTrust"] == json!(true) {
-                let warnings = r["trustWarnings"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                return Ok(Err(sessions::LaunchError::NeedsTrust(warnings)));
-            }
-            if let Some(e) = failed(&r) {
-                return Ok(Err(sessions::LaunchError::Failed(e)));
-            }
-            Ok(Ok(r["sessionId"].as_str().unwrap_or_default().to_string()))
-        }
+    ) -> Result<Result<sessions::Started, sessions::LaunchError>> {
+        start(accessor, options).await
+    }
+
+    async fn launch(
+        accessor: &Accessor<T, Self>,
+        options: Resource<LaunchOptions>,
+    ) -> Result<Result<String, sessions::LaunchError>> {
+        Ok(start(accessor, options).await?.map(|s| s.id))
     }
 
     fn resume(
@@ -905,11 +1047,18 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
         id: String,
     ) -> impl Future<Output = Result<Result<sessions::Resumed, PluginError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(e) = ctx.permitted("session.launch") {
                 return Ok(Err(e));
             }
-            let r = command_of(&ctx, json!({"type": "session.resume", "sessionId": id})).await;
+            let r = command_of(
+                &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションを開き直し", &id),
+                json!({"type": "session.resume", "sessionId": id}),
+            )
+            .await;
             if let Some(e) = failed(&r) {
                 return Ok(Err(PluginError::User(e)));
             }
@@ -922,11 +1071,18 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
 
     fn wake(accessor: &Accessor<T, Self>, id: String) -> impl Future<Output = Result<Result<(), PluginError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(e) = ctx.permitted("session.launch") {
                 return Ok(Err(e));
             }
-            let r = command_of(&ctx, json!({"type": "session.wake", "sessionId": id})).await;
+            let r = command_of(
+                &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションを休止から復帰", &id),
+                json!({"type": "session.wake", "sessionId": id}),
+            )
+            .await;
             Ok(failed(&r).map_or(Ok(()), |e| Err(PluginError::User(e))))
         }
     }
@@ -936,12 +1092,19 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
         id: String,
     ) -> impl Future<Output = Result<Result<(), PluginError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(e) = ctx.permitted("session.remove") {
                 return Ok(Err(e));
             }
             let via = format!("plugin:{}", ctx.id);
-            let r = command_of(&ctx, json!({"type": "session.remove", "sessionId": id, "via": via})).await;
+            let r = command_of(
+                &ctx,
+                origin,
+                |ctx| operations::of_session(ctx, "セッションを削除", &id),
+                json!({"type": "session.remove", "sessionId": id, "via": via}),
+            )
+            .await;
             Ok(failed(&r).map_or(Ok(()), |e| Err(PluginError::User(e))))
         }
     }
@@ -957,46 +1120,71 @@ impl worktrees::Host for PartState {
 }
 
 impl<T: Send + 'static> worktrees::HostWithStore<T> for PartData {
+    async fn remove_unused(
+        accessor: &Accessor<T, Self>,
+        path: String,
+        options: worktrees::RemoveOptions,
+        unused_for_ms: u64,
+    ) -> Result<Result<worktrees::Removed, worktrees::RemoveUnusedError>> {
+        use worktrees::RemoveUnusedError as E;
+        let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
+        if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("worktree.remove") {
+            return Ok(Err(E::Failed(e)));
+        }
+        if given(options.branch.iter().chain(&options.pushed).chain([&path])) > GIVEN_LIMIT {
+            return Ok(Err(E::Failed(GIVEN_TOO_MUCH.into())));
+        }
+        let asked = RemoveUnused {
+            path: path.clone(),
+            branch: options.branch.clone(),
+            force: options.force,
+            pushed: options.pushed,
+            unused_for: Duration::from_millis(unused_for_ms),
+        };
+        let host = ctx.host.clone();
+        let run = async move { host.remove_unused(asked).await.map(json_of) };
+        let summary = |ctx: &PartCtx| operations::worktree_removed(ctx, &path, options.branch.as_deref());
+        Ok(match operations::changed(&ctx, origin, summary, Box::pin(run)).await {
+            Err(why) => Err(E::InUse(why)),
+            Ok(r) => match removal(&r) {
+                Removal::Removed(r) => Ok(r),
+                Removal::HasChanges(c) => Err(E::HasChanges(c)),
+                Removal::Failed(e) => Err(E::Failed(e)),
+            },
+        })
+    }
+
     fn remove(
         accessor: &Accessor<T, Self>,
         path: String,
         options: worktrees::RemoveOptions,
     ) -> impl Future<Output = Result<Result<worktrees::Removed, worktrees::RemoveError>>> + Send {
         let ctx = ctx_of(accessor);
+        let origin = Origin::now(&ctx);
         async move {
             if let Err(PluginError::User(e) | PluginError::Internal(e)) = ctx.permitted("worktree.remove") {
                 return Ok(Err(worktrees::RemoveError::Failed(e)));
             }
             let r = command_of(
                 &ctx,
+                origin,
+                |ctx| operations::worktree_removed(ctx, &path, options.branch.as_deref()),
                 object(vec![
                     ("type", "worktree.remove".into()),
-                    ("path", path.into()),
-                    ("branch", options.branch.map_or(Value::Null, Into::into)),
+                    ("path", path.as_str().into()),
+                    ("branch", json!(options.branch)),
                     ("force", options.force.into()),
                     ("pushed", json!(options.pushed)),
                     ("via", format!("plugin:{}", ctx.id).into()),
                 ]),
             )
             .await;
-            let ended: Vec<String> = r["ended"]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
-            if let Some(c) = r.get("changes").filter(|c| c.is_object()) {
-                let n = |k: &str| c[k].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
-                return Ok(Err(worktrees::RemoveError::HasChanges(worktrees::Changes {
-                    uncommitted: n("uncommitted"),
-                    unpushed: n("unpushed"),
-                })));
-            }
-            if let Some(e) = failed(&r) {
-                return Ok(Err(worktrees::RemoveError::Failed(e)));
-            }
-            Ok(Ok(worktrees::Removed {
-                sessions: ended,
-                warning: r["warning"].as_str().map(str::to_string),
-            }))
+            Ok(match removal(&r) {
+                Removal::Removed(r) => Ok(r),
+                Removal::HasChanges(c) => Err(worktrees::RemoveError::HasChanges(c)),
+                Removal::Failed(e) => Err(worktrees::RemoveError::Failed(e)),
+            })
         }
     }
 }
@@ -1106,7 +1294,7 @@ impl<T: Send + 'static> hub::HostWithStore<T> for PartData {
 impl ui_host::Host for PartState {
     fn invalidate(&mut self, instance: String) -> Result<()> {
         // Only a view it has: a name of its own making is of no page.
-        if self.ctx.views.lock().unwrap().contains_key(&instance) {
+        if self.ctx.views.has(&instance) {
             self.ctx.redraws.view(instance);
         }
         Ok(())
@@ -1115,5 +1303,13 @@ impl ui_host::Host for PartState {
     fn refresh(&mut self) -> Result<()> {
         self.ctx.redraws.contributions();
         Ok(())
+    }
+
+    fn screen_of(&mut self, instance: String) -> Result<Option<Resource<Screen>>> {
+        if !self.ctx.views.has(&instance) {
+            return Ok(None);
+        }
+        let screen = Screen::of_view(instance, self.ctx.screens.clone(), self.ctx.permissions.clone());
+        Ok(Some(self.core.table.push(screen)?))
     }
 }

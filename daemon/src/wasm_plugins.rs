@@ -14,6 +14,7 @@
 // (methods.call, with the caller "app"), as the hook of a session that stopped (hooks.session-stopped), and as the
 // views' messages (plugin.view.*: ui).
 mod ask;
+mod assets;
 mod attachments;
 mod commands;
 mod data_files;
@@ -21,6 +22,7 @@ mod files;
 mod gh_args;
 mod imports;
 pub(crate) mod messages;
+mod operations;
 mod redraws;
 mod run_rules;
 
@@ -34,36 +36,42 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use gasho_protocol::{
-    CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, MachineWire,
-    PluginPartKind, PluginStopNotification,
+    CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, Int, MachineWire,
+    MediaPart, PluginAnyTree, PluginPartKind, PluginScreenAction, PluginStopNotification, PluginTree, PluginTree2,
 };
-use gasho_wasm_host::bindings::DaemonPlugin;
-use gasho_wasm_host::bindings::import::parts::{Tree, UiEvent};
+use gasho_wasm_host::asked::{AskedView, AskedViews, CLOSED};
+use gasho_wasm_host::bindings::export::{hooks, lifecycle};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
-use gasho_wasm_host::core::{AppInfo, AskOptions, CallContext, Core, Message, Screen, Session, ViewContext, Worktree};
-use gasho_wasm_host::engine::HostEngine;
-use gasho_wasm_host::errors::cut;
-use gasho_wasm_host::groups::Groups;
-use gasho_wasm_host::tree;
-use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, ResourceAny, TypedFunc};
-use gasho_wasm_host::wasmtime::{self, Store};
-use gasho_wasm_host::watch::{
-    COPIED_TOO_MUCH, HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch, copied_too_much,
+use gasho_wasm_host::core::{
+    AppInfo, AskOptions, CallContext, Core, LaunchOptions, Message, Screen, Session, ViewContext, Worktree,
 };
+use gasho_wasm_host::engine::HostEngine;
+use gasho_wasm_host::errors::{Why, cut};
+use gasho_wasm_host::groups::{Groups, Write};
+use gasho_wasm_host::screens::Later;
+use gasho_wasm_host::tree_2;
+use gasho_wasm_host::turns::Turns;
+use gasho_wasm_host::views::{self, Drawn, Tree, Ui};
+use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, TypedFunc};
+use gasho_wasm_host::wasmtime::{self, Store};
+use gasho_wasm_host::watch::{HANDLE_LIMIT, RENDER_LIMIT, TIMED_OUT, Watch};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use tokio::sync::{OnceCell, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::GitHubProxy;
 use crate::log;
+use crate::media::MediaFailed;
 use crate::plugin_host::DRAIN;
 use crate::plugins::NO_ANSWER;
+pub use assets::Assets;
 pub use attachments::Attachments;
 use commands::Commands;
 #[cfg(test)]
-use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
-use imports::{PartCtx, PartState};
+use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY, READ_ONLY_2};
+use imports::{PartCtx, PartState, SCREENS_WRITE_SINCE};
 
 /// A part that ends this many times within the window is not started again (until it is changed).
 const MAX_CRASHES: usize = 5;
@@ -77,10 +85,21 @@ const SESSION_STOP: Duration = Duration::from_secs(5);
 /// How long a view's render and contributions may take, and a handler: the Gasho server waits a little longer.
 const RENDER_WAIT: Duration = Duration::from_secs(10);
 const EVENT_WAIT: Duration = Duration::from_secs(61);
+/// How long the views wait to be asked for again once gasho-daemon is connected again: long enough for the screens to
+/// connect again too, and ask. The others are closed: no screen shows them any more, and nothing else would say so.
+pub(crate) const VIEW_WAIT: Duration = Duration::from_secs(60);
 /// The most a component may be, in bytes.
 const MAX_COMPONENT: u64 = 64 << 20;
 const STOP_TITLE_MAX: usize = 120;
 const STOP_BODY_MAX: usize = 300;
+
+/// How long what changed of the sessions is gathered before the parts are told (lifecycle.changed("sessions")): longer
+/// where it is only when they were last used, which changes all the time while an agent works (gasho-hub tells the hub
+/// parts so too).
+const SESSIONS_WAIT: Duration = Duration::from_secs(1);
+const ACTIVITY_WAIT: Duration = Duration::from_secs(10);
+/// The plugin API whose daemon parts are told that the sessions changed.
+const SESSIONS_SINCE: &str = "2.2";
 
 pub const NO_COMPONENT: &str = "このプラグインには、working server で動く component（daemon）がありません。";
 pub const NOT_RUNNING: &str = "このプラグインは、この working server で動いていません。";
@@ -111,6 +130,10 @@ pub trait PartHost: Send + Sync + 'static {
     fn program(&self, name: &str) -> String;
     /// Runs a command of the screens (a HubToDaemon as JSON, without its requestId) as they run it.
     fn command(&self, m: Value) -> BoxFuture<'static, CommandResult>;
+    /// Starts a session, with the models picked in Gasho's settings where the plugin sets none.
+    fn launch(&self, options: LaunchOptions) -> BoxFuture<'static, CommandResult>;
+    /// Removes a worktree as worktree.remove does, when nothing uses it: by what (Err), otherwise.
+    fn remove_unused(&self, options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>>;
     /// The end of what the person and the agent said in a session, whole, the oldest first (messages.rs): `max`
     /// messages, or more; none before its first. Why it cannot be read, for the person.
     fn messages(&self, _id: &str, _max: usize) -> BoxFuture<'static, Result<Vec<Message>, String>> {
@@ -148,6 +171,8 @@ pub struct WasmOptions {
     pub github: Arc<GitHubProxy>,
     /// The images attached on GitHub, read with that gh's token.
     pub attachments: Arc<Attachments>,
+    /// The images that the plugins' screens show.
+    pub assets: Arc<Assets>,
     /// What runs changed: plugins.rs tells the Gasho server (plugin.status).
     pub changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -186,8 +211,8 @@ enum Req {
         method: String,
         params: String,
         context: CallContext,
-        /// Until when it may change GitHub (a method of kind "write").
-        write: Option<Instant>,
+        /// Until when it may change GitHub, and what that comes of (a method of kind "write").
+        write: Option<(Instant, Write)>,
         limit: Duration,
         reply: Reply<String>,
     },
@@ -196,7 +221,7 @@ enum Req {
         reply: Reply<Option<(String, Option<String>)>>,
     },
     Render {
-        instance: String,
+        asked: AskedView,
         view: Box<ViewContext>,
         reply: Reply<Tree>,
     },
@@ -204,12 +229,16 @@ enum Req {
         place: String,
         session: Option<Session>,
         worktree: Option<Worktree>,
+        /// That of the parts the app draws.
+        app_revision: u32,
         reply: Reply<Tree>,
     },
     Event {
         instance: Option<String>,
         place: Option<String>,
-        event: UiEvent,
+        event: Value,
+        /// The message that says it.
+        request: String,
         reply: Reply<Vec<Value>>,
     },
     Close {
@@ -367,10 +396,39 @@ pub struct WasmPlugins {
     opts: WasmOptions,
     cache: ComponentCache,
     engine: OnceLock<Built>,
+    /// Whose component is compiled.
+    turns: Arc<Turns>,
     inner: Mutex<Inner>,
+    told: Mutex<Told>,
+    /// What machine.name said, for the parts that run and those to come.
+    machine_name: Arc<Mutex<Option<String>>>,
+    /// The views the screens show, whether their parts run or not.
+    asked: AskedViews,
     /// The commands the parts run.
     commands: Arc<Commands>,
     me: Weak<WasmPlugins>,
+}
+
+/// The sessions as the parts were told of them last, or will be.
+#[derive(Default)]
+struct Told {
+    sessions: Vec<Session>,
+    /// When they are told, and which telling that is: an earlier one takes its place.
+    due: Option<tokio::time::Instant>,
+    serial: u64,
+}
+
+/// How long the parts wait to be told that the sessions are `now` and no longer `was`; None when they are the same.
+fn told_after(was: &[Session], now: &[Session]) -> Option<Duration> {
+    if was == now {
+        return None;
+    }
+    let but_activity = |s: &Session| Session {
+        last_activity_at: None,
+        ..s.clone()
+    };
+    let same = was.len() == now.len() && was.iter().zip(now).all(|(a, b)| but_activity(a) == but_activity(b));
+    Some(if same { ACTIVITY_WAIT } else { SESSIONS_WAIT })
 }
 
 impl Slot {
@@ -478,7 +536,23 @@ pub fn session_of(machine: &str, v: &Value) -> Session {
                     .collect()
             })
             .unwrap_or_default(),
+        title: s("title").filter(|t| !t.is_empty()),
+        started_at: v.get("startedAt").and_then(Value::as_u64),
+        last_activity_at: v.get("lastActivityAt").and_then(Value::as_u64),
+        pending_inputs: count(v.get("pendingInputs").and_then(Value::as_u64)),
+        background: count(v.get("background").and_then(Value::as_array).map(|b| b.len() as u64)),
+        awaiting: v.pointer("/awaiting/for").and_then(Value::as_str).map(str::to_string),
+        previous_ids: v
+            .get("previousSessionIds")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        model: s("model"),
     }
+}
+
+fn count(n: Option<u64>) -> u32 {
+    n.map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 pub fn app_of(app: &gasho_protocol::PluginAppInfo) -> AppInfo {
@@ -487,6 +561,13 @@ pub fn app_of(app: &gasho_protocol::PluginAppInfo) -> AppInfo {
         revision: u32::try_from(app.revision.0).unwrap_or(1),
         narrow: app.narrow,
         settings: Value::Object(app.settings.clone()).to_string(),
+        utc_offset: app
+            .utc_offset
+            .as_ref()
+            .and_then(|m| i32::try_from(m.0).ok())
+            .unwrap_or(0),
+        hidden: app.visible == Some(false),
+        kept: app.kept.clone().unwrap_or_default().into_iter().collect(),
     }
 }
 
@@ -496,7 +577,11 @@ impl WasmPlugins {
             cache: ComponentCache::new(opts.cache_dir.clone()),
             opts,
             engine: OnceLock::new(),
+            turns: Turns::new(),
             inner: Mutex::new(Inner::default()),
+            told: Mutex::default(),
+            machine_name: Arc::default(),
+            asked: AskedViews::default(),
             commands: Arc::default(),
             me: me.clone(),
         })
@@ -520,6 +605,8 @@ impl WasmPlugins {
         {
             let mut inner = self.inner.lock().unwrap();
             let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+            let there: Vec<&str> = ids.iter().map(String::as_str).collect();
+            self.opts.assets.only(&there);
             let gone: Vec<String> = inner.slots.keys().filter(|id| !ids.contains(id)).cloned().collect();
             for id in gone {
                 if let Some(mut slot) = inner.slots.shift_remove(&id) {
@@ -663,16 +750,16 @@ impl WasmPlugins {
             return;
         };
         let (Some(version), Some(c)) = (Version::of(&entry), daemon_component(&entry)) else {
-            return self.fail(&id, serial, start, NO_COMPONENT, false);
+            return self.fail(&id, serial, start, NO_COMPONENT.into(), false);
         };
         let bytes = match self.component_bytes(&id, &version.sha256, c.size.0).await {
             Ok(b) => b,
-            Err((e, retry)) => return self.fail(&id, serial, start, &e, retry),
+            Err((e, retry)) => return self.fail(&id, serial, start, e.into(), retry),
         };
         let started = self.instantiate(&entry, &version, bytes).await;
         let (part, run) = match started {
             Ok(s) => s,
-            Err(e) => return self.fail(&id, serial, start, &e, false),
+            Err(e) => return self.fail(&id, serial, start, e, false),
         };
         let part = Arc::new(part);
         let before = {
@@ -702,8 +789,7 @@ impl WasmPlugins {
         if let Some(b) = before {
             if b.version.sha256 == *sha {
                 // plugin.status is the same: the Gasho server does not know that the views are gone.
-                let views: Vec<String> = b.ctx.views.lock().unwrap().keys().cloned().collect();
-                for instance in views {
+                for instance in b.ctx.views.instances() {
                     (self.opts.send)(DaemonToHub::PluginViewInvalidate {
                         instance,
                         plugin: id.clone(),
@@ -712,7 +798,7 @@ impl WasmPlugins {
             }
             tokio::spawn(async move { Self::stop_part(&b, true).await });
         }
-        let why = run.await.unwrap_or_else(|e| e.to_string());
+        let why = run.await;
         self.ended(&id, serial, &part, why);
     }
 
@@ -753,19 +839,16 @@ impl WasmPlugins {
         entry: &DaemonPluginEntry,
         version: &Version,
         bytes: Vec<u8>,
-    ) -> Result<(Part, BoxFuture<'static, Result<String, String>>), String> {
+    ) -> Result<(Part, BoxFuture<'static, Why>), Why> {
         let (engine, linker) = self.engine()?;
-        let component = {
-            let (engine, cache, sha) = (
-                engine.clone(),
-                ComponentCache::new(self.opts.cache_dir.clone()),
-                version.sha256.clone(),
-            );
-            tokio::task::spawn_blocking(move || cache.load(engine.engine(), &sha, &bytes))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| format!("component を読めませんでした：{e:#}"))?
-        };
+        let cache = ComponentCache::new(self.opts.cache_dir.clone());
+        // One that is not wanted any more is dropped with its task (give_up_start), and its place in the line with it.
+        let component = self
+            .turns
+            .load(cache, engine.engine(), version.sha256.clone(), bytes, || true)
+            .await
+            .map_err(|e| format!("component を読めませんでした：{e:#}"))?
+            .ok_or(STOPPED)?;
         if component.compiled {
             log!("plugin {}: compiled its component", entry.id);
         }
@@ -776,18 +859,32 @@ impl WasmPlugins {
             version: version.sha256.clone(),
             api: version.api.clone(),
             machine: self.opts.machine.clone(),
+            machine_name: self.machine_name.clone(),
             settings: Mutex::new(entry.settings.clone()),
             shared: Mutex::new(entry.shared.clone()),
             data_dir: data_dir.clone(),
-            permissions: version.permissions.clone(),
+            permissions: version.permissions.clone().into(),
+            views: Arc::default(),
+            screens: {
+                let (send, plugin) = (self.opts.send.clone(), entry.id.clone());
+                Later::new(Arc::new(move |instance, actions| {
+                    if let Some(actions) = screen_actions(actions) {
+                        send(DaemonToHub::PluginViewScreen {
+                            actions,
+                            instance,
+                            plugin: plugin.clone(),
+                        });
+                    }
+                }))
+            },
             commands: version.commands.clone(),
             running: self.commands.clone(),
             groups: Groups::new(),
-            views: Arc::default(),
             redraws: redraws::of(entry.id.clone(), self.opts.send.clone()),
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
             attachments: self.opts.attachments.clone(),
+            assets: self.opts.assets.clone(),
             send: self.opts.send.clone(),
             plugins: self.me.clone(),
         });
@@ -808,27 +905,34 @@ impl WasmPlugins {
         watch.install(&mut store, |s: &mut PartState| &mut s.core.limits);
         store.task_group_hook(ctx.groups.hook());
         let exceeded = store.data().core.limits.exceeded();
-        let instance = linker
-            .instantiate_async(&mut store, &component.component)
-            .await
-            .map_err(|e| format!("component を始められませんでした：{e:#}"))?;
-        let guest = DaemonPlugin::new(&mut store, &instance).map_err(|e| format!("{e:#}"))?;
+        let cannot = |e: wasmtime::Error| Why::not_started(&e, exceeded.load(Ordering::Relaxed), watch.cut());
+        let pre = linker.instantiate_pre(&component.component).map_err(cannot)?;
+        let instance = pre.instantiate_async(&mut store).await.map_err(cannot)?;
+        let guest = |e: wasmtime::Error| format!("{e:#}");
+        let lifecycle = lifecycle::GuestIndices::new(&pre)
+            .and_then(|i| i.load(&mut store, &instance))
+            .map_err(guest)?;
+        let hooks = hooks::GuestIndices::new(&pre)
+            .and_then(|i| i.load(&mut store, &instance))
+            .map_err(guest)?;
+        let ui = Ui::load(&mut store, &pre, &instance, |s| &mut s.core, ctx.views.clone()).map_err(guest)?;
         let call = methods_call(&mut store, &instance)?;
         let (tx, rx) = mpsc::unbounded_channel();
         let (ended_tx, ended) = tokio::sync::watch::channel(None);
         let (ready_tx, ready) = oneshot::channel();
         let serve = Serve {
-            guest,
+            lifecycle,
+            hooks,
+            ui,
             call,
             watch,
             groups: ctx.groups.clone(),
-            views: ctx.views.clone(),
             exceeded,
         };
-        let run: BoxFuture<'static, Result<String, String>> = Box::pin(async move {
+        let run: BoxFuture<'static, Why> = Box::pin(async move {
             let why = serve.run(store, rx, ready_tx).await;
-            let _ = ended_tx.send(Some(why.clone()));
-            Ok(why)
+            let _ = ended_tx.send(Some(why.said.clone()));
+            why
         });
         let (run_tx, run_rx) = oneshot::channel();
         tokio::spawn(async move {
@@ -838,7 +942,7 @@ impl WasmPlugins {
         match ready.await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(e),
-            Err(_) => return Err(run_rx.await.ok().and_then(Result::ok).unwrap_or_else(|| STOPPED.into())),
+            Err(_) => return Err(run_rx.await.unwrap_or_else(|_| STOPPED.into())),
         }
         let part = Part {
             version: version.clone(),
@@ -849,12 +953,12 @@ impl WasmPlugins {
         };
         Ok((
             part,
-            Box::pin(async move { run_rx.await.unwrap_or_else(|_| Ok(STOPPED.into())) }),
+            Box::pin(async move { run_rx.await.unwrap_or_else(|_| STOPPED.into()) }),
         ))
     }
 
-    fn fail(&self, id: &str, serial: u64, start: u64, error: &str, retry: bool) {
-        let error = cut(error);
+    fn fail(&self, id: &str, serial: u64, start: u64, why: Why, retry: bool) {
+        let error = cut(&why.said);
         {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -868,7 +972,7 @@ impl WasmPlugins {
             slot.failed = Some((s.version, error.into(), retry));
             slot.refuse_waiting(error);
         }
-        log!("plugin {id}: its component does not run: {error}");
+        log!("plugin {id}: its component does not run: {}", cut(&why.logged));
         if retry {
             self.restart_later(id, serial);
         }
@@ -876,8 +980,8 @@ impl WasmPlugins {
     }
 
     /// The part ended: failed with why, and started again later, unless it was stopped.
-    fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: String) {
-        let why = cut(&why);
+    fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: Why) {
+        let (error, logged) = (cut(&why.said), cut(&why.logged));
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -891,19 +995,19 @@ impl WasmPlugins {
             slot.part = None;
             if !wanted {
                 // Another version is made ready, or could not be: that one is started, not this.
-                log!("plugin {id}: the component before stopped: {why}");
+                log!("plugin {id}: the component before stopped: {logged}");
                 drop(inner);
                 return (self.opts.changed)();
             }
             let now = Instant::now();
             slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             slot.crashes.push(now);
-            log!("plugin {id}: its component stopped: {why}");
+            log!("plugin {id}: its component stopped: {logged}");
             if slot.crashes.len() >= MAX_CRASHES {
-                slot.failed = Some((Some(part.version.clone()), format!("{why} {TOO_MANY_CRASHES}"), false));
+                slot.failed = Some((Some(part.version.clone()), format!("{error} {TOO_MANY_CRASHES}"), false));
                 false
             } else {
-                slot.failed = Some((Some(part.version.clone()), why.into(), true));
+                slot.failed = Some((Some(part.version.clone()), error.into(), true));
                 true
             }
         };
@@ -1018,10 +1122,30 @@ impl WasmPlugins {
         slot.waiting.push(w);
     }
 
+    /// A session gasho-daemon hands over, with what plugin API 2.2 tells of one: it is taken from the list the screens
+    /// are told, as a call's, a view's or a hook's session says less (SessionWire).
+    fn whole(&self, session: Session) -> Session {
+        let listed = self.opts.host.sessions().into_iter().find(|s| s.id == session.id);
+        let Some(l) = listed else { return session };
+        Session {
+            status: l.status,
+            title: l.title,
+            started_at: l.started_at,
+            last_activity_at: l.last_activity_at,
+            pending_inputs: l.pending_inputs,
+            background: l.background,
+            awaiting: l.awaiting,
+            previous_ids: l.previous_ids,
+            model: l.model,
+            ..session
+        }
+    }
+
     /// A call of a method (plugin.request: methods.call).
     #[allow(clippy::too_many_arguments)]
     pub async fn request(
         &self,
+        request_id: &str,
         plugin: &str,
         session: Option<Session>,
         method: String,
@@ -1034,11 +1158,17 @@ impl WasmPlugins {
             kind: if write { "write" } else { "read" }.into(),
             caller: caller.into(),
             machine: None,
-            session,
+            session: session.map(|s| self.whole(s)),
         };
         let params = params.unwrap_or(Value::Null).to_string();
         // As long as its answer is waited for: past it, the person was told that it failed.
-        let write = write.then(|| Instant::now() + timeout);
+        let write = write.then(|| {
+            let of = Write {
+                screen: false,
+                request: request_id.into(),
+            };
+            (Instant::now() + timeout, of)
+        });
         let r = self
             .ask(
                 plugin,
@@ -1068,6 +1198,7 @@ impl WasmPlugins {
 
     /// What the parts say of a session that ended a turn: the first answer, in the order of the plugins.
     pub async fn session_stop(&self, session: Session) -> Option<PluginStopNotification> {
+        let session = self.whole(session);
         let until = tokio::time::Instant::now() + SESSION_STOP;
         // One being made ready is not waited for, as with daemon.js.
         let asked: Vec<_> = {
@@ -1112,9 +1243,61 @@ impl WasmPlugins {
         self.changed_all("folders");
     }
 
+    /// machine.name: the name this working server is registered by.
+    pub fn machine_named(&self, name: String) {
+        *self.machine_name.lock().unwrap() = Some(name);
+    }
+
+    /// The sessions may have changed: the parts that know plugin API 2.2 are told, a while after the first change.
+    pub fn sessions_now(&self, now: impl FnOnce() -> Vec<Session>) {
+        let heard = {
+            let inner = self.inner.lock().unwrap();
+            let mut parts = inner.slots.values().filter_map(|s| s.part.as_ref());
+            parts.any(|p| gasho_wasm_host::since(&p.version.api, SESSIONS_SINCE))
+        };
+        if !heard {
+            return;
+        }
+        let mut now = now();
+        now.sort_by(|a, b| a.id.cmp(&b.id));
+        let (due, serial) = {
+            let mut told = self.told.lock().unwrap();
+            let Some(wait) = told_after(&told.sessions, &now) else {
+                return;
+            };
+            told.sessions = now;
+            let due = tokio::time::Instant::now() + wait;
+            if told.due.is_some_and(|d| d <= due) {
+                return;
+            }
+            told.due = Some(due);
+            told.serial += 1;
+            (due, told.serial)
+        };
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            let Some(me) = me.upgrade() else { return };
+            {
+                let mut told = me.told.lock().unwrap();
+                if told.serial != serial {
+                    return;
+                }
+                told.due = None;
+            }
+            me.changed_since("sessions", SESSIONS_SINCE);
+        });
+    }
+
     fn changed_all(&self, what: &str) {
+        self.changed_since(what, "2.0");
+    }
+
+    /// Tells the parts built for the plugin API `api` or later.
+    fn changed_since(&self, what: &str, api: &str) {
         let inner = self.inner.lock().unwrap();
-        for p in inner.slots.values().filter_map(|s| s.part.as_ref()) {
+        let parts = inner.slots.values().filter_map(|s| s.part.as_ref());
+        for p in parts.filter(|p| gasho_wasm_host::since(&p.version.api, api)) {
             let _ = p.tx.send(Req::Changed {
                 what: what.into(),
                 key: None,
@@ -1122,13 +1305,26 @@ impl WasmPlugins {
         }
     }
 
-    /// plugin.view.render: the view's tree, checked, as JSON.
-    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Value, String> {
+    /// plugin.view.render came: to be called at once, before anything is waited for, so that a plugin.view.close that
+    /// comes after it holds. `draw` draws it.
+    pub fn asked(&self, plugin: &str, instance: String) -> AskedView {
+        self.asked.ask(plugin, &instance)
+    }
+
+    /// `asked` and `draw`.
+    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Drawn, String> {
+        self.draw(self.asked(plugin, instance), view).await
+    }
+
+    /// The tree of a view that was asked for, checked.
+    pub async fn draw(&self, asked: AskedView, mut view: ViewContext) -> Result<Drawn, String> {
+        view.session = view.session.map(|s| self.whole(s));
+        let plugin = asked.plugin.clone();
         let tree = self
             .ask(
-                plugin,
+                &plugin,
                 |reply| Req::Render {
-                    instance,
+                    asked,
                     view: Box::new(view),
                     reply,
                 },
@@ -1136,17 +1332,19 @@ impl WasmPlugins {
             )
             .await
             .map_err(|f| visible(&f))?;
-        tree::check(&tree, false)
+        tree.of_view()
     }
 
-    /// plugin.view.contributions.
+    /// plugin.view.contributions, for an app that draws the parts up to `app_revision`.
     pub async fn contributions(
         &self,
         plugin: &str,
         place: String,
         session: Option<Session>,
         worktree: Option<Worktree>,
-    ) -> Result<Value, String> {
+        app_revision: u32,
+    ) -> Result<Drawn, String> {
+        let session = session.map(|s| self.whole(s));
         let tree = self
             .ask(
                 plugin,
@@ -1154,30 +1352,38 @@ impl WasmPlugins {
                     place,
                     session,
                     worktree,
+                    app_revision,
                     reply,
                 },
                 RENDER_WAIT,
             )
             .await
             .map_err(|f| visible(&f))?;
-        tree::check(&tree, true)
+        tree.of_contributions()
+    }
+
+    /// Part of an image that the plugin's screens show (plugin.asset.get).
+    pub async fn asset(&self, plugin: &str, name: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
+        self.opts.assets.read(plugin, name, offset, length).await
     }
 
     /// plugin.view.event: what the handler asked of the screen.
     pub async fn event(
         &self,
+        request_id: &str,
         plugin: &str,
         instance: Option<String>,
         place: Option<String>,
         event: &Value,
     ) -> Result<Vec<Value>, String> {
-        let event = tree::event_from_json(event)?;
+        let event = event.clone();
         self.ask(
             plugin,
             |reply| Req::Event {
                 instance,
                 place,
                 event,
+                request: request_id.into(),
                 reply,
             },
             EVENT_WAIT,
@@ -1188,6 +1394,7 @@ impl WasmPlugins {
 
     /// plugin.view.close.
     pub fn close(&self, plugin: &str, instance: String) {
+        self.asked.close(plugin, &instance);
         self.hand(
             plugin,
             Waiting {
@@ -1195,6 +1402,27 @@ impl WasmPlugins {
                 part: None,
             },
         );
+    }
+
+    /// Connected to the Gasho server (again): the views it does not ask for again within VIEW_WAIT are closed. It may be
+    /// another one than before, which knows none of them, and what was closed meanwhile was not told. `still`: whether
+    /// the connection lasted until now. When it did not, the next one counts anew.
+    pub fn connected(&self, still: impl Fn() -> bool + Send + 'static) {
+        let connection = self.asked.connected();
+        if self.asked.left(connection).is_empty() {
+            return;
+        }
+        let me = self.me.clone();
+        let until = tokio::time::Instant::now() + VIEW_WAIT;
+        tokio::spawn(async move {
+            tokio::time::sleep_until(until).await;
+            let Some(me) = me.upgrade().filter(|_| still()) else {
+                return;
+            };
+            for (plugin, instance) in me.asked.left(connection) {
+                me.close(&plugin, instance);
+            }
+        });
     }
 
     /// A plugin.shared.set to send: its requestId, and the answer (an error, or none).
@@ -1289,7 +1517,11 @@ type CallFn = TypedFunc<(String, String, Resource<CallContext>), (Result<String,
 /// methods.call, called directly: its task group is marked when the method may write (groups.rs).
 fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::Instance) -> Result<CallFn, String> {
     let iface = instance
-        .get_export_index(&mut *store, None, "gasho:plugin/methods@2.1.0")
+        .get_export_index(
+            &mut *store,
+            None,
+            &format!("gasho:plugin/methods@{}.0", gasho_wasm_host::API),
+        )
         .ok_or("component に gasho:plugin/methods がありません。")?;
     let f = instance
         .get_export_index(&mut *store, Some(&iface), "call")
@@ -1299,54 +1531,34 @@ fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::In
         .map_err(|e| format!("methods.call の形が違います：{e:#}"))
 }
 
-/// The views a part has drawn, by instance: empty while the first render makes one. ui-host.invalidate takes only these
-/// (imports.rs). The list and each call into a view hold it, and the last to let go of it drops its resource (`let_go`).
-type Views = Mutex<HashMap<String, Arc<OnceCell<ResourceAny>>>>;
-
-/// Lets go of a view that was closed, or whose call has ended. Its resource cannot be dropped while a call into it is
-/// under way: wasmtime answers with an error, and the part would end.
-async fn let_go(a: &Accessor<PartState>, view: Arc<OnceCell<ResourceAny>>) -> Result<(), wasmtime::Error> {
-    match Arc::into_inner(view).and_then(OnceCell::into_inner) {
-        Some(v) => v.resource_drop_concurrent(a).await,
-        None => Ok(()),
-    }
-}
-
 /// A part's store, serving what is asked of it until it is stopped or traps.
 struct Serve {
-    guest: DaemonPlugin,
+    lifecycle: lifecycle::Guest,
+    hooks: hooks::Guest,
+    ui: Ui<PartState>,
     call: CallFn,
     watch: Watch,
     groups: Groups,
-    views: Arc<Views>,
     exceeded: Arc<AtomicBool>,
 }
 
 impl Serve {
     /// Why it ended.
-    fn why(&self, e: &wasmtime::Error) -> String {
-        if self.exceeded.load(Ordering::Relaxed) {
-            MEMORY_EXCEEDED.into()
-        } else if self.watch.cut() {
-            TIMED_OUT.into()
-        } else if copied_too_much(e) {
-            COPIED_TOO_MUCH.into()
-        } else {
-            format!("{e:#}")
-        }
+    fn why(&self, e: &wasmtime::Error) -> Why {
+        Why::ended(e, self.exceeded.load(Ordering::Relaxed), self.watch.cut())
     }
 
     async fn run(
         self,
         mut store: Store<PartState>,
         mut rx: mpsc::UnboundedReceiver<Req>,
-        ready: oneshot::Sender<Result<(), String>>,
-    ) -> String {
+        ready: oneshot::Sender<Result<(), Why>>,
+    ) -> Why {
         let me = &self;
         let r = store
             .run_concurrent(
                 async move |a: &Accessor<PartState>| -> Result<String, wasmtime::Error> {
-                    let lifecycle = me.guest.gasho_plugin_lifecycle();
+                    let lifecycle = &me.lifecycle;
                     {
                         let _g = me.watch.begin(RENDER_LIMIT);
                         match lifecycle.call_init(a).await {
@@ -1354,7 +1566,7 @@ impl Serve {
                                 let _ = ready.send(Ok(()));
                             }
                             Ok(Err(e)) => {
-                                let _ = ready.send(Err(Fail::of(e).error));
+                                let _ = ready.send(Err(Fail::of(e).error.into()));
                                 return Ok(STOPPED.into());
                             }
                             Err(e) => {
@@ -1363,7 +1575,6 @@ impl Serve {
                             }
                         }
                     }
-                    let views = &*me.views;
                     let mut calls: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
                         FuturesUnordered::new();
                     let mut run = std::pin::pin!(async {
@@ -1380,7 +1591,7 @@ impl Serve {
                                 // Given up before it took a call.
                                 None => break (false, None),
                                 Some(Req::Stop { drain, done }) => break (drain, Some(done)),
-                                Some(req) => calls.push(Box::pin(me.handle(a, views, req))),
+                                Some(req) => calls.push(Box::pin(me.handle(a, req))),
                             },
                             r = &mut run, if runs => {
                                 runs = false;
@@ -1418,13 +1629,26 @@ impl Serve {
             )
             .await;
         match r {
-            Ok(Ok(why)) => why,
+            Ok(Ok(why)) => why.into(),
             Ok(Err(e)) | Err(e) => self.why(&e),
         }
     }
 
-    async fn handle(&self, a: &Accessor<PartState>, views: &Views, req: Req) -> Result<(), wasmtime::Error> {
-        let ui = self.guest.gasho_plugin_ui();
+    /// Answers a call: with what it gave, or, when it ended the part, with why.
+    fn answer<T>(&self, reply: Reply<T>, r: Result<Result<T, Fail>, wasmtime::Error>) -> Result<(), wasmtime::Error> {
+        match r {
+            Ok(r) => {
+                let _ = reply.send(r);
+                Ok(())
+            }
+            Err(e) => {
+                let _ = reply.send(Err(Fail::user(self.why(&e).said)));
+                Err(e)
+            }
+        }
+    }
+
+    async fn handle(&self, a: &Accessor<PartState>, req: Req) -> Result<(), wasmtime::Error> {
         match req {
             Req::Call {
                 method,
@@ -1437,7 +1661,7 @@ impl Serve {
                 let _g = self.watch.begin(limit);
                 let context = a.with(|mut s| s.get().core.table.push(context))?;
                 let call = a.with(|s| self.call.start_call_concurrent(s, (method, params, context)))?;
-                let may_write = write.map(|until| self.groups.allow_write(call.group(), until));
+                let may_write = write.map(|(until, of)| self.groups.allow_write(call.group(), until, of));
                 let r = self.call.finish_call_concurrent(a, call).await;
                 // The tasks it leaves behind are of its group, and go on.
                 drop(may_write);
@@ -1446,7 +1670,7 @@ impl Serve {
                         let _ = reply.send(r.map_err(Fail::of));
                     }
                     Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        let _ = reply.send(Err(Fail::user(self.why(&e).said)));
                         return Err(e);
                     }
                 }
@@ -1454,115 +1678,103 @@ impl Serve {
             Req::SessionStopped { session, reply } => {
                 let _g = self.watch.begin(SESSION_STOP);
                 let session = a.with(|mut s| s.get().core.table.push(session))?;
-                match self.guest.gasho_plugin_hooks().call_session_stopped(a, session).await {
+                match self.hooks.call_session_stopped(a, session).await {
                     Ok(n) => {
                         let _ = reply.send(Ok(n.map(|n| (n.title, n.body))));
                     }
                     Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        let _ = reply.send(Err(Fail::user(self.why(&e).said)));
                         return Err(e);
                     }
                 }
             }
-            Req::Render { instance, view, reply } => {
-                let _g = self.watch.begin(RENDER_LIMIT);
-                let v = views.lock().unwrap().entry(instance.clone()).or_default().clone();
-                let made = v
-                    .get_or_try_init(|| async {
-                        let context = a.with(|mut s| s.get().core.table.push(*view))?;
-                        ui.view().call_constructor(a, instance, context).await
-                    })
-                    .await;
-                let drawn = match made {
-                    Ok(made) => ui.view().call_render(a, *made).await,
-                    Err(e) => Err(e),
-                };
-                match drawn {
-                    Ok(t) => {
-                        let _ = reply.send(Ok(t));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
-                        return Err(e);
-                    }
+            Req::Render { asked, view, reply } => {
+                if asked.closed() {
+                    return self.answer(reply, Ok(Err(Fail::user(CLOSED))));
                 }
-                let_go(a, v).await?;
+                let _g = self.watch.begin(RENDER_LIMIT);
+                let r = match views::drawn_by(view.app.revision, self.ui.revision()) {
+                    Ok(()) => self.ui.render(a, asked.instance, *view).await.map(Ok),
+                    Err(e) => Ok(Err(Fail::user(e))),
+                };
+                self.answer(reply, r)?;
             }
             Req::Contributions {
                 place,
                 session,
                 worktree,
+                app_revision,
                 reply,
             } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let session = match session {
-                    Some(s) => Some(a.with(|mut st| st.get().core.table.push(s))?),
-                    None => None,
+                let r = match views::drawn_by(app_revision, self.ui.revision()) {
+                    Ok(()) => self.ui.contributions(a, place, session, worktree).await.map(Ok),
+                    Err(e) => Ok(Err(Fail::user(e))),
                 };
-                let worktree = match worktree {
-                    Some(w) => Some(a.with(|mut st| st.get().core.table.push(w))?),
-                    None => None,
-                };
-                match ui.call_contributions(a, place, session, worktree).await {
-                    Ok(t) => {
-                        let _ = reply.send(Ok(t));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
-                        return Err(e);
-                    }
-                }
+                self.answer(reply, r)?;
             }
             Req::Event {
                 instance,
                 place,
                 event,
+                request,
                 reply,
             } => {
-                let _g = self.watch.begin(HANDLE_LIMIT);
-                let screen = Screen::default();
-                let actions = screen.clone();
-                let screen = a.with(|mut s| s.get().core.table.push(screen))?;
-                let mut view = None;
-                let r = if let Some(instance) = instance {
-                    let known = views.lock().unwrap().get(&instance).cloned();
-                    let Some(made) = known.as_ref().and_then(|v| v.get().copied()) else {
-                        let _ = reply.send(Err(Fail::user(NO_VIEW)));
-                        return Ok(());
-                    };
-                    view = known;
-                    ui.view().call_handle(a, made, event, screen).await
-                } else {
-                    ui.call_contribution_event(a, place.unwrap_or_default(), event, screen)
-                        .await
+                let event = match views::Event::read(self.ui.revision(), &event) {
+                    Ok(e) => e,
+                    Err(e) => return self.answer(reply, Ok(Err(Fail::user(e)))),
                 };
-                match r {
-                    Ok(r) => {
-                        let _ = reply.send(r.map(|()| actions.taken()).map_err(Fail::of));
+                let _g = self.watch.begin(HANDLE_LIMIT);
+                let (permissions, api) = a.with(|mut s| {
+                    let ctx = &s.get().ctx;
+                    (ctx.permissions.clone(), ctx.api.clone())
+                });
+                let screen = Screen::of_event(permissions);
+                let asked = screen.clone();
+                let write = gasho_wasm_host::since(&api, SCREENS_WRITE_SINCE)
+                    .then_some((&self.groups, Write { screen: true, request }));
+                let r = match instance {
+                    Some(i) => self.ui.handle(a, &i, event, screen, write).await,
+                    None => {
+                        let place = place.unwrap_or_default();
+                        self.ui
+                            .contribution_event(a, place, event, screen, write)
+                            .await
+                            .map(Some)
                     }
-                    Err(e) => {
-                        let _ = reply.send(Err(Fail::user(self.why(&e))));
-                        return Err(e);
-                    }
-                }
-                if let Some(v) = view {
-                    let_go(a, v).await?;
-                }
+                };
+                let r = r.map(|r| match r {
+                    Some(r) => r.map(|()| asked.taken()).map_err(Fail::of),
+                    None => Err(Fail::user(NO_VIEW)),
+                });
+                self.answer(reply, r)?;
             }
-            Req::Close { instance } => {
-                let v = views.lock().unwrap().remove(&instance);
-                if let Some(v) = v {
-                    let_go(a, v).await?;
-                }
-            }
+            Req::Close { instance } => self.ui.close(a, &instance).await?,
             Req::Changed { what, key } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                self.guest.gasho_plugin_lifecycle().call_changed(a, what, key).await?;
+                self.lifecycle.call_changed(a, what, key).await?;
             }
             Req::Stop { .. } => {}
         }
         Ok(())
     }
+}
+
+/// What a part asked of a screen, as the protocol has it; none (and a line of the log) when it is not that.
+fn screen_actions(actions: Vec<Value>) -> Option<Vec<PluginScreenAction>> {
+    serde_json::from_value(Value::Array(actions))
+        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {e}"))
+        .ok()
+}
+
+/// A tree for the Gasho server: its revision, and itself.
+pub fn tree_of(d: Drawn) -> Result<(Int, PluginAnyTree), String> {
+    let tree = if d.revision == tree_2::REVISION {
+        serde_json::from_value::<PluginTree2>(d.tree).map(PluginAnyTree::from)
+    } else {
+        serde_json::from_value::<PluginTree>(d.tree).map(PluginAnyTree::from)
+    };
+    Ok((Int(i64::from(d.revision)), tree.map_err(|e| e.to_string())?))
 }
 
 /// A view's context, from plugin.view.render's.
@@ -1591,6 +1803,7 @@ pub fn view_of(host: &dyn PartHost, v: &gasho_protocol::PluginViewContext, sessi
                 a.get("mediaType").and_then(Value::as_str).map(str::to_string),
             ))
         }),
+        drafts: v.drafts.clone().unwrap_or_default(),
         app: app_of(&v.app),
     }
 }
@@ -1658,6 +1871,13 @@ impl PartHost for CheckHost {
             serde_json::from_value(json!({"ok": false, "error": "wasm-check"})).expect("a command.result")
         })
     }
+    fn launch(&self, _options: LaunchOptions) -> BoxFuture<'static, CommandResult> {
+        self.command(Value::Null)
+    }
+    fn remove_unused(&self, _options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>> {
+        let r = self.command(Value::Null);
+        Box::pin(async { Ok(r.await) })
+    }
 }
 
 /// The most memory this process has had, in bytes.
@@ -1707,6 +1927,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
             }),
             host: Arc::new(CheckHost),
             attachments: Attachments::new(github.clone()),
+            assets: Assets::new(dir.join("images")),
             github,
             changed: Arc::new(|| {}),
         });
@@ -1746,6 +1967,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
         let ran = started.elapsed();
         let echo = plugins
             .request(
+                "check",
                 "check-0",
                 None,
                 "echo".into(),
@@ -1761,13 +1983,13 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
             id: "ok".into(),
             app: AppInfo {
                 kind: "check".into(),
-                revision: tree::REVISION,
-                narrow: false,
+                revision: tree_2::REVISION,
                 settings: "{}".into(),
+                ..Default::default()
             },
             ..Default::default()
         };
-        let tree = plugins.render("check-0", "check".into(), view).await?;
+        let tree = plugins.render("check-0", "check".into(), view).await?.tree;
         plugins.stop_all().await;
         Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
     });
@@ -1782,4 +2004,4 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -2558,3 +2558,88 @@ fn a_session_of_another_account_is_told_the_same_memory_folder_when_it_wakes_and
         assert_eq!(memory_dir(&s, 2), None);
     });
 }
+
+// ---- a worktree a session is starting in (worktrees.remove-unused, 4rtofl/Gasho.Daemon#475) ----
+
+const STARTING: &str = "起動している途中";
+
+async fn in_use(s: &Setup) -> Option<String> {
+    s.d.worktree_in_use(Path::new(&s.folder), Duration::ZERO).await
+}
+
+/// Whether the folder was told to have a session starting in it before `running` said no: told so once, it is told so
+/// all the while.
+async fn told_as_starting(s: &Setup, running: impl Fn() -> bool) -> bool {
+    let mut told = false;
+    while running() {
+        let why = in_use(s).await;
+        if !running() {
+            break;
+        }
+        let starting = why.as_ref().is_some_and(|w| w.contains(STARTING));
+        assert!(starting || !told, "{why:?}");
+        told |= starting;
+        sleep(Duration::from_millis(1)).await;
+    }
+    told
+}
+
+#[test]
+fn the_folder_of_a_fork_is_told_to_have_a_session_starting_until_it_is_listed_or_given_up() {
+    rt().block_on(async {
+        let s = setup().await;
+        assert_eq!(in_use(&s).await, None);
+        // Listed under the source's id only: the copy waits for its own.
+        let d = s.d.clone();
+        let forking = tokio::spawn(async move { d.fork(SID, None, None, None).await });
+        until("the copy to start", || s.term.t().started.len() == 1).await;
+        let why = in_use(&s).await.unwrap();
+        assert!(why.contains(STARTING), "{why}");
+        forking.abort();
+        assert!(forking.await.is_err());
+        assert!(in_use(&s).await.is_none_or(|w| !w.contains(STARTING)));
+        s.term.t().fail_start = true;
+        assert!(!s.d.fork(SID, None, None, None).await.ok);
+        assert!(in_use(&s).await.is_none_or(|w| !w.contains(STARTING)));
+    });
+}
+
+#[test]
+fn the_folder_of_a_conversation_opened_again_is_told_to_have_a_session_starting() {
+    rt().block_on(async {
+        let s = setup().await;
+        let old = "55555555-2222-3333-4444-777777777777";
+        conversation(&s, old, "前の作業");
+        *s.term.listed_as.lock().unwrap() = old.into();
+        let d = s.d.clone();
+        let opening = tokio::spawn(async move { d.resume(old, None).await });
+        assert!(told_as_starting(&s, || !opening.is_finished()).await);
+        let r = opening.await.unwrap();
+        assert!(r.ok, "{r:?}");
+        assert!(in_use(&s).await.is_none_or(|w| !w.contains(STARTING)));
+    });
+}
+
+#[test]
+fn the_folder_of_a_session_is_told_to_have_one_starting_while_it_goes_to_another_account_or_wakes() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let d = s.d.clone();
+        let going = tokio::spawn(async move { d.switch_account(SID, ACCOUNT).await });
+        assert!(told_as_starting(&s, || !going.is_finished()).await);
+        let r = going.await.unwrap();
+        assert!(r.ok, "{r:?}");
+        assert_eq!(in_use(&s).await, None);
+
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        // Hibernated, it does not use its folder.
+        assert_eq!(in_use(&s).await, None);
+        assert!(s.d.wake_asked(SID).ok);
+        assert!(told_as_starting(&s, || s.d.is_waking(SID)).await);
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(in_use(&s).await, None);
+    });
+}
