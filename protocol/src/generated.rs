@@ -2541,7 +2541,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+///      "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
 ///    },
 ///    "skills": {
@@ -2665,7 +2665,7 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub scheduled_id: ::std::option::Option<::std::string::String>,
-    ///session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
+    ///session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
         default,
@@ -8266,6 +8266,34 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "handoff",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "handoff": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "to": {
+///          "$ref": "#/definitions/OrchestrationModel"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.handoff"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "requestId",
 ///        "sessionId",
 ///        "type"
@@ -9723,6 +9751,16 @@ pub enum HubToDaemon {
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.handoff")]
+    SessionHandoff {
+        handoff: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        to: ::std::option::Option<OrchestrationModel>,
     },
     #[serde(rename = "session.remove")]
     SessionRemove {
@@ -24542,6 +24580,53 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
         value.clone()
     }
 }
+///Whether to hand the work of a session on to another model, as it is under `limit`.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Whether to hand the work of a session on to another model, as it is under `limit`.",
+///  "type": "object",
+///  "required": [
+///    "candidates",
+///    "id",
+///    "limit"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "description": "The models that can take the work on now, the one to suggest first; none may be left.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationModel"
+///      }
+///    },
+///    "id": {
+///      "description": "Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.",
+///      "type": "string"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHandoff {
+    ///The models that can take the work on now, the one to suggest first; none may be left.
+    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    ///Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.
+    pub id: ::std::string::String,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
+    fn from(value: &SessionHandoff) -> Self {
+        value.clone()
+    }
+}
 ///`SessionInfo`
 ///
 /// <details><summary>JSON schema</summary>
@@ -24619,6 +24704,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///    },
 ///    "github": {
 ///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "handoff": {
+///      "description": "A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.",
+///      "$ref": "#/definitions/SessionHandoff"
 ///    },
 ///    "hibernation": {
 ///      "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
@@ -24851,6 +24940,9 @@ pub struct SessionInfo {
     pub git_branch: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub github: ::std::option::Option<GitHubRepo>,
+    ///A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub handoff: ::std::option::Option<SessionHandoff>,
     ///Sessions started from Gasho that nobody used for a while: "hibernated" while their Claude Code does not run (their conversation can still be read, and `status` stays "idle"), "resuming" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hibernation: ::std::option::Option<SessionInfoHibernation>,

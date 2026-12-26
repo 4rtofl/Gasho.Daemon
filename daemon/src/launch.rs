@@ -672,6 +672,18 @@ impl Daemon {
                     }),
                 )
             }
+            H::SessionHandoff {
+                request_id,
+                session_id,
+                handoff,
+                to,
+            } => {
+                let d = self.clone();
+                (
+                    request_id,
+                    Box::pin(async move { d.answer_handoff(&session_id, &handoff, to).await }),
+                )
+            }
             H::SessionInput {
                 request_id,
                 session_id,
@@ -1089,6 +1101,19 @@ impl Daemon {
             || self.qwen.has_tables(id)
     }
 
+    /// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to: one
+    /// that goes on with its work starts with the same.
+    pub(crate) fn start_options_of(&self, id: &str) -> StartOptions {
+        let acp = self.acp_of(id);
+        StartOptions {
+            no_screen: self.managed().find(id).is_some_and(|m| m.no_screen)
+                || self.codex.has_no_screen(id)
+                || acp.is_some_and(|a| a.has_no_screen(id)),
+            tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
+            ..StartOptions::default()
+        }
+    }
+
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
     /// tools while there is a Senju (screen_ready). Never the tables of a reply nor the orchestration tools: only a start
     /// that asks for them gives them (Tools::asked).
@@ -1150,10 +1175,15 @@ impl Daemon {
         }
         // A subtask goes no further than the session that gave it, whatever mode it was last in (resume_args).
         if let Some(sub) = &o.options.subtask {
+            let mut kept = sub.claude_args();
             if let Some(at) = claude_args.iter().position(|a| a == "--permission-mode") {
-                claude_args.drain(at..(at + 2).min(claude_args.len()));
+                let last = claude_args.drain(at..(at + 2).min(claude_args.len()));
+                // One that gives subtasks itself is the person's to let go further: it is opened again as they left it.
+                if sub.commander {
+                    kept.splice(..2, last);
+                }
             }
-            claude_args.extend(sub.claude_args());
+            claude_args.extend(kept);
         }
         // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
         if let Some(at) = claude_args.iter().position(|a| a == "--resume")
@@ -1219,7 +1249,7 @@ impl Daemon {
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
         // It would go on by itself once its usage limit is reset, beside the session that went on with its work
         // (daemon/orchestration/reroute.rs).
-        if o.options.subtask.is_some() {
+        if o.options.subtask.as_ref().is_some_and(|s| !s.commander) {
             more.insert("autoContinueAtUsageLimit".into(), Value::Bool(false));
         }
         // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
@@ -3767,6 +3797,14 @@ impl Daemon {
                 i
             })
             .collect()
+    }
+
+    /// The model that a new session of `agent` starts with when none is chosen, when the person set one in Gasho.
+    pub(crate) fn default_model(&self, agent: AgentKind) -> Option<String> {
+        match agent {
+            AgentKind::Claude => self.l().launch_defaults.lock().unwrap().1.clone().map(|m| m.0),
+            _ => self.agent_default(agent)?.model,
+        }
     }
 
     /// The default model and effort chosen in Gasho for the sessions of Codex, Antigravity or Qwen Code (agent.defaults).

@@ -233,6 +233,12 @@ export interface SessionInfo {
    */
   rerouted?: OrchestrationRerouted[];
   /**
+   * A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is
+   * asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is
+   * answered, or the limit is reset.
+   */
+  handoff?: SessionHandoff;
+  /**
    * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
    * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
    * a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may
@@ -979,6 +985,15 @@ export interface OrchestrationLimit {
 export interface OrchestrationRerouted {
   from: OrchestrationModel;
   limit: OrchestrationLimit;
+}
+
+/** Whether to hand the work of a session on to another model, as it is under `limit`. */
+export interface SessionHandoff {
+  /** Names it in session.handoff: the same one for as long as the session is under the same limit in the same way. */
+  id: string;
+  limit: OrchestrationLimit;
+  /** The models that can take the work on now, the one to suggest first; none may be left. */
+  candidates: OrchestrationModel[];
 }
 
 /**
@@ -4442,6 +4457,13 @@ export type SessionCommand =
    */
   | { type: "session.fork"; sessionId: string; name?: string; account?: string }
   /**
+   * The person's answer to a session's `handoff` (its id): `to`, one of its candidates, starts a new session with the
+   * orchestration tools on that model in the same folder, tells it where the work is, and gives it the subtasks
+   * (`launchedBy`). The session itself stays, stopped. Without `to`, it goes on as it is, and the person is not asked
+   * again for the same reason until the limit is reset. When the new session does not start, nothing changes.
+   */
+  | { type: "session.handoff"; sessionId: string; handoff: string; to?: OrchestrationModel }
+  /**
    * Ends a session started from Gasho (its Claude Code, then its terminal) and removes it from Gasho. Its
    * conversation stays on the working server: `claude --resume` lists it. `via`: sent by a plugin (its id), for the
    * operations log.
@@ -4635,9 +4657,9 @@ export interface CommandResult {
   ok: boolean;
   error?: string;
   /**
-   * session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of
-   * the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become
-   * idle; session.rename: whether `/rename` does.
+   * session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create,
+   * automation.chat: the session of the automation's conversation; automation.run: the session started. session.input:
+   * whether the input waits for the session to become idle; session.rename: whether `/rename` does.
    */
   sessionId?: string;
   queued?: boolean;

@@ -4881,6 +4881,7 @@ fn a_subtask_that_another_agents_session_gave_is_told_the_memory_only_when_that_
                     isolation: Isolation::Worktree,
                     foreign,
                     base: None,
+                    commander: false,
                 }),
                 ..StartOptions::default()
             };

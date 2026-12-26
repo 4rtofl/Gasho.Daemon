@@ -882,8 +882,17 @@ pub fn session_name(name: &str) -> Result<String, String> {
 
 /// The name of a fork, when none is given: the session's name and "のフォーク", within the length allowed.
 pub fn fork_name(of: &str) -> String {
-    const SUFFIX: &str = " のフォーク";
-    let room = MAX_SESSION_NAME - js_len(SUFFIX);
+    name_with(of, " のフォーク")
+}
+
+/// The name of the session that goes on with the work of `of`: once, however often it is handed on.
+pub fn handoff_name(of: &str) -> String {
+    const SUFFIX: &str = " の引き継ぎ";
+    name_with(of.strip_suffix(SUFFIX).unwrap_or(of), SUFFIX)
+}
+
+fn name_with(of: &str, suffix: &str) -> String {
+    let room = MAX_SESSION_NAME - js_len(suffix);
     let mut head = String::new();
     let mut units = 0;
     for c in of.chars() {
@@ -893,7 +902,7 @@ pub fn fork_name(of: &str) -> String {
         units += c.len_utf16();
         head.push(c);
     }
-    format!("{}{SUFFIX}", head.trim_end())
+    format!("{}{suffix}", head.trim_end())
 }
 
 /// What renames a session in Claude Code (and its Remote Control session, so in the official apps too).

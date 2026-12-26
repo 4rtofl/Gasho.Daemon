@@ -98,6 +98,10 @@ pub struct Subtask {
     /// The commit its worktree was made at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// It is no subtask, but a session that went on with the work of another one with the orchestration tools
+    /// (daemon/orchestration/handoff.rs): it is kept to what that one could do, and gives subtasks itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commander: bool,
 }
 
 /// The tools of Claude Code that change files.
@@ -117,6 +121,9 @@ impl Subtask {
     /// with the commands they allow and the hooks they run, and holds the file tools to the folder.
     pub fn claude_args(&self) -> Vec<String> {
         let mode = match self.access {
+            // The person takes its plan before it changes anything. Not with the tools of `--restricted` below, which
+            // lack the one that shows a plan.
+            Access::Read if self.commander && !self.foreign => "plan",
             Access::Read | Access::Ask => "manual",
             Access::Edit => "acceptEdits",
             Access::Auto => "auto",

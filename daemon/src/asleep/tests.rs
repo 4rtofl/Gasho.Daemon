@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use gasho_protocol::{ModelOption, SessionModel};
+use gasho_protocol::{ModelOption, SessionHandoff, SessionModel, SessionParent};
 use serde_json::{Value, json};
 
 use super::*;
@@ -58,6 +58,14 @@ fn claude_process() -> (i64, Arc<Mutex<Child>>) {
     (pid, c)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Esc {
+    #[default]
+    Taken,
+    Ignored,
+    Fails,
+}
+
 /// The terminal of the session: its prompt box, what was entered into it, and whether ultracode and fast mode are on.
 #[derive(Default)]
 struct Term {
@@ -71,6 +79,10 @@ struct Term {
     footer: String,
     /// The footer once a Claude Code was started; the same when none.
     footer_started: Option<String>,
+    /// Esc does not reach the Claude Code, or changes nothing.
+    esc: Esc,
+    /// The next Enter is taken, but not known to be until this is told.
+    hold_enter: Option<Arc<tokio::sync::Notify>>,
     killed: Vec<String>,
     started: Vec<TerminalStart>,
     fail_start: bool,
@@ -170,8 +182,11 @@ impl SessionTerminal for FakeTerm {
 
     fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> TBoxFuture<'a, Result<(), String>> {
         let mut t = self.t();
+        let mut hold = None;
         for k in keys {
             match *k {
+                "Esc" if t.esc == Esc::Fails => return Box::pin(async { Err("no terminal".to_string()) }),
+                "Esc" if t.esc == Esc::Taken && t.footer == AT_LIMIT => t.footer = "  ? for shortcuts".into(),
                 "Ctrl u" | "Backspace" => t.typed.clear(),
                 "Enter" => {
                     let typed = std::mem::take(&mut t.typed);
@@ -193,11 +208,17 @@ impl SessionTerminal for FakeTerm {
                         }
                     }
                     t.entered.push(typed);
+                    hold = t.hold_enter.take();
                 }
                 _ => {}
             }
         }
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if let Some(told) = hold {
+                told.notified().await;
+            }
+            Ok(())
+        })
     }
 
     fn paste<'a>(&'a self, _: &'a str, text: &'a str) -> TBoxFuture<'a, Result<(), String>> {
@@ -1154,6 +1175,7 @@ fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was
             isolation: Isolation::Worktree,
             foreign: true,
             base: None,
+            commander: false,
         });
         s.d.hibernate_idle().await;
         s.term.agents(json!([]));
@@ -1173,6 +1195,301 @@ fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was
         assert_eq!(args.iter().filter(|a| *a == "--permission-mode").count(), 1);
         assert!(args.contains(&"--restricted".to_string()), "{args:?}");
         assert!(args.iter().any(|a| a == "--resume"), "{args:?}");
+    });
+}
+
+fn asked(s: &Setup) -> Option<SessionHandoff> {
+    let all = s.d.plugin_sessions();
+    all.into_iter().find(|i| i.session_id == SID)?.handoff
+}
+
+/// SID has the orchestration tools and stopped at the week's limit of Opus: what the person is asked about it then.
+async fn asked_at_opus(s: &Setup) -> SessionHandoff {
+    s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+        status: gasho_protocol::AgentStatus::Available,
+        subscription_type: Some("max".into()),
+        version: Some("2.1.358".into()),
+    });
+    let catalog = crate::model_catalog::tests::catalog_2_1_353();
+    s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+    s.d.managed().get_mut(SID).unwrap().orchestration = true;
+    let said = json!({ "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "直しています" }] });
+    let lines = [
+        json!({ "type": "user", "uuid": "u1", "cwd": s.folder, "message": { "role": "user", "content": "入口を直してほしい" } }),
+        json!({ "type": "assistant", "uuid": "a2", "cwd": s.folder, "message": said }),
+        stopped_at_opus(),
+    ];
+    write_transcript(s, SID, &lines);
+    s.d.refresh_wait().await;
+    s.d.commander_ended(SID, true);
+    until("the question", || asked(s).is_some()).await;
+    asked(s).unwrap()
+}
+
+// 4rtofl/Gasho.Daemon#512
+#[test]
+fn the_work_of_a_claude_code_at_its_limit_goes_on_in_a_new_one_in_the_mode_it_was_in() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.term.t().footer = "  ⏵⏵ accept edits on (shift+tab to cycle)".into();
+        let h = asked_at_opus(&s).await;
+        assert_eq!(h.limit.kind, gasho_protocol::OrchestrationLimitKind::Reached);
+        let models: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
+        assert_eq!(models, ["fable", "sonnet"]);
+        assert!(s.term.t().started.is_empty());
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(FORK));
+        let start = s.term.t().started[0].clone();
+        assert_eq!(start.cwd, s.folder);
+        let after = |flag: &str| {
+            let at = start.args.iter().position(|a| a == flag)?;
+            start.args.get(at + 1).cloned()
+        };
+        assert_eq!(after("--permission-mode").as_deref(), Some("acceptEdits"));
+        assert_eq!(after("--model").as_deref(), Some("fable"));
+        // It is the person's as any other: it may go on by itself once a limit of its own is reset.
+        let not = ["--restricted", "--disallowedTools", "autoContinueAtUsageLimit"];
+        assert!(
+            !start.args.iter().any(|a| not.iter().any(|n| a.contains(n))),
+            "{:?}",
+            start.args
+        );
+        let entered = s.term.entered();
+        assert_eq!(entered.len(), 1, "{entered:?}");
+        for part in [
+            "Opus の週の利用枠の上限に達しています",
+            "\n\n入口を直してほしい\n\n",
+            "### 前のセッション\n\n",
+        ] {
+            assert!(entered[0].contains(part), "{part} is not in {}", entered[0]);
+        }
+
+        let m = s.d.managed().get(FORK).unwrap().clone();
+        assert!(m.orchestration && m.subtask.is_some_and(|k| k.commander));
+        assert_eq!((m.name.as_str(), m.launched_by), ("眠るセッション の引き継ぎ", None));
+        // The one before is left as it is.
+        assert!(s.d.managed().has(SID) && s.term.t().killed.is_empty());
+        assert_eq!(asked(&s), None);
+    });
+}
+
+#[test]
+fn the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_instead() {
+    rt().block_on(async {
+        for (noted, told, mode) in [
+            (Some("auto"), None, "auto"),
+            (Some("default"), None, "manual"),
+            (Some("auto"), Some("default"), "manual"),
+            (None, Some("auto"), "auto"),
+            (Some("auto"), Some("a new mode"), "plan"),
+            (None, None, "plan"),
+        ] {
+            let s = setup().await;
+            s.term.t().footer = AT_LIMIT.into();
+            if let Some(m) = noted {
+                write_transcript(
+                    &s,
+                    SID,
+                    &[json!({ "type": "permission-mode", "permissionMode": m, "sessionId": SID })],
+                );
+            }
+            if let Some(m) = told {
+                hook_in(&s, m, None);
+            }
+            let h = asked_at_opus(&s).await;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            assert!(r.ok, "{r:?}");
+            let args = s.term.t().started[0].args.clone();
+            let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+            assert_eq!(args[at + 1], mode, "{noted:?}, {told:?}");
+        }
+    });
+}
+
+// Both would change the same folder once the limit is reset.
+#[test]
+fn the_work_of_a_claude_code_that_cannot_be_kept_from_going_on_by_itself_is_not_handed_on() {
+    rt().block_on(async {
+        for esc in [Esc::Fails, Esc::Ignored] {
+            let s = setup().await;
+            s.term.t().footer = AT_LIMIT.into();
+            let h = asked_at_opus(&s).await;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            s.term.t().esc = esc;
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            let e = r.error.clone().unwrap_or_default();
+            assert!(!r.ok && e.contains("止められなかった"), "{esc:?}: {r:?}");
+            assert!(s.term.entered().is_empty(), "{esc:?}");
+            assert!(s.d.managed().has(SID) && !s.d.managed().has(FORK));
+            // The stand-in's list has only the one started last.
+            s.term.agents(json!([row(s.first.0, SID, &s.folder)]));
+            s.d.refresh_wait().await;
+            assert_eq!(asked(&s), Some(h.clone()));
+
+            // Once it can be, it is: the same question is still there to answer.
+            s.term.t().esc = Esc::Taken;
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            assert!(r.ok, "{esc:?}: {r:?}");
+            assert_eq!(s.term.entered().len(), 1);
+        }
+    });
+}
+
+// It can ask for them as soon as it reads that message: told that there are none, it would do their work again.
+#[test]
+fn the_new_session_has_the_subtasks_by_the_time_it_reads_its_first_message() {
+    const ENDED: &str = "44444444-2222-3333-4444-777777777777";
+    const STARTING: &str = "55555555-2222-3333-4444-777777777777";
+    rt().block_on(async {
+        let s = setup().await;
+        let mut m = ManagedSession::new(ENDED, "t2", 0, &s.folder, "調査");
+        m.launched_by = Some(SessionParent {
+            session_id: SID.into(),
+            cwd: s.folder.clone(),
+        });
+        m.subtask = Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Read,
+            foreign: false,
+            base: None,
+            commander: false,
+        });
+        m.hibernated = Some(hibernated_now());
+        s.d.managed().add(m);
+        let said = json!({ "role": "assistant", "model": "claude-haiku-5-5", "content": [{ "type": "text", "text": "調べました" }] });
+        let lines = [
+            json!({ "type": "user", "uuid": "u1", "cwd": s.folder, "message": { "role": "user", "content": "調べて" } }),
+            json!({ "type": "assistant", "uuid": "a1", "cwd": s.folder, "message": said }),
+        ];
+        write_transcript(&s, ENDED, &lines);
+        s.d.track_hibernated(ENDED).await;
+        let h = asked_at_opus(&s).await;
+
+        // Another is still being started: it is being sent its instructions.
+        s.d.bind_screen_key("k", SID);
+        let hold = |listed_as: &str| {
+            *s.term.listed_as.lock().unwrap() = listed_as.into();
+            let told = Arc::new(tokio::sync::Notify::new());
+            s.term.t().hold_enter = Some(told.clone());
+            told
+        };
+        let started = hold(STARTING);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+            { "prompt": "調べる", "isolation": "read", "name": "起動中", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+        ] } });
+        let d = s.d.clone();
+        let starting = tokio::spawn(async move { d.on_control(call).await });
+        until("the instructions", || s.term.entered().len() == 1).await;
+        // The stand-in's list has only the one started last.
+        let pid = pid_of(s.term.t().procs.last().unwrap());
+        s.term
+            .agents(json!([row(s.first.0, SID, &s.folder), row(pid, STARTING, &s.folder)]));
+        s.d.refresh_wait().await;
+
+        let taken = hold(FORK);
+        let (d, id, to) = (s.d.clone(), h.id.clone(), h.candidates[0].clone());
+        let handing = tokio::spawn(async move { d.answer_handoff(SID, &id, Some(to)).await });
+        until("the first message", || s.term.entered().len() == 2).await;
+        s.d.bind_screen_key("next", FORK);
+        let subtasks = async |arguments: Value| {
+            let call = json!({ "op": "orchestration.call", "key": "next", "tool": "orchestration_collect", "arguments": arguments });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let all = r["subtasks"].as_array().unwrap().iter();
+            all.map(|t| json!([t["name"], t["status"], t["reply"]])).collect::<Vec<_>>()
+        };
+        let both = [json!(["調査", "done", "調べました"]), json!(["起動中", "working", null])];
+        let now = subtasks(json!({ "waitSeconds": 0 })).await;
+        assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
+        // Asked for by its id, it is not refused as another's.
+        assert_eq!(subtasks(json!({ "sessions": [ENDED] })).await, both[..1]);
+        assert!(!handing.is_finished());
+
+        // They are its own from then on, the one that has started since too.
+        taken.notify_one();
+        let r = handing.await.unwrap();
+        assert!(r.ok, "{r:?}");
+        let now = subtasks(json!({ "waitSeconds": 0 })).await;
+        assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
+        started.notify_one();
+        starting.await.unwrap();
+        for id in [ENDED, STARTING] {
+            let by = s.d.managed().get(id).unwrap().launched_by.clone();
+            assert_eq!(by.unwrap().session_id, FORK, "{id}");
+        }
+    });
+}
+
+// The settings are the same for every working server, and the API connections are not.
+#[test]
+fn an_account_that_is_not_on_this_machine_is_not_taken_for_the_usual_one() {
+    const HAIKU: &str = "claude-haiku-4-5-20251001";
+    rt().block_on(async {
+        for (account, models) in [
+            (json!("api-elsewhere"), &["fable", "sonnet"][..]),
+            (json!("home"), &[HAIKU, "fable", "sonnet"]),
+            (Value::Null, &[HAIKU, "fable", "sonnet"]),
+        ] {
+            let s = setup().await;
+            let mut commander = json!({ "agent": "claude", "model": HAIKU });
+            if !account.is_null() {
+                commander["account"] = account.clone();
+            }
+            let m = json!({ "type": "orchestration.settings", "settings": { "commander": commander } });
+            s.d.on_hub_message(serde_json::from_value(m).unwrap());
+            let h = asked_at_opus(&s).await;
+            let offered: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
+            assert_eq!(offered, models, "{account}");
+        }
+    });
+}
+
+#[test]
+fn when_claude_code_does_not_start_the_work_stays_where_it_was() {
+    rt().block_on(async {
+        let s = setup().await;
+        let h = asked_at_opus(&s).await;
+        s.term.t().fail_start = true;
+        let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+        assert!(
+            !r.ok && r.error.as_ref().is_some_and(|e| e.contains("起動できませんでした")),
+            "{r:?}"
+        );
+        assert_eq!(asked(&s), Some(h));
+        assert!(s.d.managed().has(SID));
+        assert!(!s.d.managed().has(FORK));
+    });
+}
+
+// It is the person's to let go further, as a session they started.
+#[test]
+fn a_claude_code_that_went_on_with_anothers_work_comes_back_in_the_mode_it_was_left_in() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().subtask = Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Worktree,
+            foreign: true,
+            base: None,
+            commander: true,
+        });
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.refresh_wait().await;
+        assert!(input(&d, SID, "続き").await.ok);
+        waking(&d).await;
+        let args = s.term.t().started[0].args.clone();
+        let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+        assert_eq!(args[at + 1], "auto", "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--permission-mode").count(), 1);
+        // What it is given besides its mode stays.
+        assert!(args.contains(&"--restricted".to_string()), "{args:?}");
     });
 }
 

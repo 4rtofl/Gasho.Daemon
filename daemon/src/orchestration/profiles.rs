@@ -10,7 +10,7 @@ use gasho_protocol::AgentKind::{self, Antigravity, Claude, Codex};
 use gasho_protocol::{
     Int, OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsLimits, OrchestrationDefaultsRolesItem,
     OrchestrationDefaultsRolesItemRecommended as Recommended, OrchestrationEffort, OrchestrationLevel as Level,
-    OrchestrationModel, OrchestrationProfile, OrchestrationSettings,
+    OrchestrationModel, OrchestrationProfile, OrchestrationSettings, OrchestrationSettingsCommander,
 };
 
 /// What a model is good at: tags, and a line.
@@ -299,6 +299,8 @@ pub struct Guide {
     profiles: Vec<OrchestrationProfile>,
     pub roles: Vec<Role>,
     pub limits: OrchestrationDefaultsLimits,
+    /// What the person starts a session with the orchestration tools with, when they chose that.
+    pub commander: Option<OrchestrationSettingsCommander>,
 }
 
 impl Default for Guide {
@@ -366,6 +368,7 @@ impl Guide {
             profiles,
             roles,
             limits,
+            commander: settings.commander,
         }
     }
 

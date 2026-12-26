@@ -28,6 +28,7 @@ use crate::senju::tools::text_answer;
 
 mod collect;
 pub(super) mod delegate;
+pub(super) mod handoff;
 pub(super) mod limits;
 pub(super) mod reroute;
 
@@ -284,6 +285,22 @@ impl Daemon {
             sessions.read_models(&folder.to_string_lossy(), None).await?;
         }
         Ok(sessions.models().is_some())
+    }
+
+    /// `on` as it is offered, also by the name that Claude Code's sessions say their model as ("Opus 5.5"); when it is
+    /// not offered, as far as it is known.
+    fn offer_for(&self, on: &OrchestrationModel) -> Offer {
+        let offered = self.offered();
+        let of_it =
+            |o: &&Offer| o.agent == on.agent && o.account == on.account && (o.model == on.model || o.name == on.model);
+        offered.iter().find(of_it).cloned().unwrap_or_else(|| Offer {
+            agent: on.agent,
+            name: on.model.clone(),
+            model: on.model.clone(),
+            efforts: Vec::new(),
+            default_effort: None,
+            account: on.account.clone(),
+        })
     }
 
     /// The models a subtask can be started on now: those that the agents found and logged in here list, with their

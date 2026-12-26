@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::super::Daemon;
 use super::collect::State;
-use super::{Offer, model_of};
+use super::model_of;
 use crate::log;
 use crate::orchestration::access::Access;
 use crate::orchestration::limits::{Hit, called, claude_error, claude_hit, reason_of};
@@ -102,7 +102,7 @@ impl Reroutes {
         });
     }
 
-    fn given(&self, id: &str) -> Option<Given> {
+    pub(super) fn given(&self, id: &str) -> Option<Given> {
         self.given.lock().unwrap().get(id).cloned()
     }
 
@@ -159,7 +159,7 @@ impl Reroutes {
         stopped.remove(id);
     }
 
-    fn state(&self, id: &str) -> Option<State> {
+    pub(super) fn state(&self, id: &str) -> Option<State> {
         let stopped = self.stopped.lock().unwrap();
         Some(stopped.get(id)?.clone().map_or(State::Working, State::Failed))
     }
@@ -181,16 +181,23 @@ impl Daemon {
         }
     }
 
-    /// The session that went on with the subtask of `id`, if one did.
+    /// Whether Gasho has the session `id`, started by it.
+    pub(super) fn is_known(&self, id: &str) -> bool {
+        self.managed().has(id) || self.codex.has(id) || self.acp_has(id)
+    }
+
+    /// The session that went on with the subtask of `id`, or with its work, if one did.
     pub(crate) fn handed_to(&self, id: &str) -> Option<String> {
-        Some(self.reroutes.now(id)).filter(|now| now != id)
+        let rerouted = Some(self.reroutes.now(id)).filter(|now| now != id);
+        rerouted
+            .or_else(|| self.handoffs.next(id))
+            .filter(|now| self.is_known(now))
     }
 
     /// Keeps what the session `id` was given, and no longer what sessions that are gone were.
     pub(super) fn keep_given(&self, id: &str, given: Given) {
         let ids: Vec<String> = self.reroutes.given.lock().unwrap().keys().cloned().collect();
-        let known = |id: &String| self.managed().has(id) || self.codex.has(id) || self.acp_has(id);
-        let gone: Vec<String> = ids.into_iter().filter(|id| !known(id)).collect();
+        let gone: Vec<String> = ids.into_iter().filter(|id| !self.is_known(id)).collect();
         self.reroutes.change(|all| {
             all.retain(|id, _| !gone.contains(id));
             all.insert(id.into(), given);
@@ -292,15 +299,7 @@ impl Daemon {
             account: None,
             model: info.model.clone().unwrap_or_default(),
         });
-        let offer = self.offered().into_iter().find(|o| model_of(o) == on);
-        let offer = offer.unwrap_or_else(|| Offer {
-            agent: on.agent,
-            name: on.model.clone(),
-            model: on.model.clone(),
-            efforts: Vec::new(),
-            default_effort: None,
-            account: on.account.clone(),
-        });
+        let offer = self.offer_for(&on);
         let limit = self.limit_reached(&offer, info.account.as_deref(), hit, at).await;
         let why = reason_of(&limit);
         let Some(given) = given.filter(|g| g.task.by_role().is_some()) else {
@@ -352,6 +351,12 @@ impl Daemon {
             };
             match self.start_subtask_in(&giver, next, &p, &still).await {
                 Ok((new, _)) => {
+                    // The work of the session that gave it was handed on meanwhile.
+                    let by = self.plugin_sessions().into_iter().find(|s| s.session_id == id);
+                    let by = by.and_then(|s| s.launched_by).map(|p| p.session_id);
+                    if let Some(by) = by.filter(|by| *by != giver.at.session_id) {
+                        self.give_to(std::slice::from_ref(&new), &by).await;
+                    }
                     log!(
                         "the subtask {id} stopped at a usage limit; {new} goes on with it ({})",
                         called(&on)

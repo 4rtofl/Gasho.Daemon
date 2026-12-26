@@ -4036,6 +4036,7 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
             isolation: Isolation::Worktree,
             foreign: true,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };
@@ -4088,6 +4089,7 @@ async fn a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_t
             isolation: Isolation::Worktree,
             foreign: false,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };
@@ -4132,6 +4134,7 @@ async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_withou
             isolation: Isolation::Read,
             foreign: true,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };

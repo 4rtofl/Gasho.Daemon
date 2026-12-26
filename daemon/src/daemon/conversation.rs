@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gasho_protocol::{AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
+use gasho_protocol::{
+    AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptEntry, TranscriptTurn,
+};
 use indexmap::IndexMap;
 use serde_json::Value;
 
@@ -765,6 +767,27 @@ impl Daemon {
         };
         drop(c);
         self.hub.send(m);
+    }
+
+    /// A page of a conversation of Claude Code's, as far as its transcript has been read: as AgySessions::page gives one.
+    pub(super) async fn transcript_page(
+        &self,
+        id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> (Vec<TranscriptEntry>, i64, i64, Option<String>) {
+        let none = |error| (Vec::new(), 0, 0, error);
+        let Some(shared) = self.reading.get(id) else {
+            return none(None);
+        };
+        let c = self.read_conversation(id, &shared).await;
+        let Some(tail) = c.tail.as_ref() else {
+            return none(None);
+        };
+        match tail.page(before, limit).await {
+            Ok(p) => (p.entries, p.start, p.total, None),
+            Err(e) => none(Some(e.to_string())),
+        }
     }
 
     /// The turns with the titles made of them.

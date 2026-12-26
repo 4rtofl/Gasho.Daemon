@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod access;
+pub mod handoff;
 pub mod limits;
 pub mod profiles;
 

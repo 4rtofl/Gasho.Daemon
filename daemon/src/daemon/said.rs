@@ -10,15 +10,19 @@ use std::sync::Arc;
 
 use gasho_protocol::{TranscriptBlock, TranscriptEntry, TranscriptEntryRole};
 use gasho_wasm_host::core::Message;
+use serde_json::Value;
 
 use super::Daemon;
 use crate::antigravity::said_by_person;
 use crate::codex_map::was_cut;
+use crate::orchestration::handoff::last_steps;
 use crate::wasm_plugins::NO_SESSION;
-use crate::wasm_plugins::messages::{TAIL_BYTES, joined, of_transcript, read_tail, time_of};
+use crate::wasm_plugins::messages::{TAIL_BYTES, joined, of_transcript, read_head, read_tail, time_of};
 
 /// How many entries of a conversation are looked at at a time.
 const PAGE: i64 = 200;
+/// How many times that, from the end, the last steps of a session are looked for in.
+const STEP_PAGES: usize = 20;
 
 fn not_read(e: impl std::fmt::Display) -> String {
     format!("セッションの会話を読めませんでした：{e}")
@@ -87,17 +91,58 @@ impl Daemon {
             .map_err(not_read)
     }
 
+    /// The first message of the person's in a session.
+    pub(super) async fn said_first(self: &Arc<Self>, id: &str) -> Option<String> {
+        let said = if self.codex.has(id) || self.acp_has(id) {
+            let (entries, _) = self.page_before(id, Some(PAGE)).await.ok()?;
+            joined(entries.iter().filter_map(message_of))
+        } else {
+            let file = self.transcript_file(id).await?;
+            let start = tokio::task::spawn_blocking(move || read_head(&file, TAIL_BYTES)).await;
+            of_transcript(&start.ok()?.ok()?)
+        };
+        said.into_iter().find(|m| m.role == "user").map(|m| m.text)
+    }
+
+    /// The steps that a session wrote last (set_steps), as the call's input has them.
+    pub(super) async fn steps_in(self: &Arc<Self>, id: &str) -> Option<Value> {
+        let mut before = None;
+        for _ in 0..STEP_PAGES {
+            let (entries, start) = self.page_before(id, before).await.ok()?;
+            if let Some(steps) = last_steps(&entries) {
+                return Some(steps);
+            }
+            if start == 0 {
+                break;
+            }
+            before = Some(start);
+        }
+        None
+    }
+
+    /// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
+    /// start.
+    async fn page_before(
+        self: &Arc<Self>,
+        id: &str,
+        before: Option<i64>,
+    ) -> Result<(Vec<TranscriptEntry>, i64), String> {
+        let (entries, start, _, error) = match self.acp_of(id) {
+            Some(acp) => acp.read_page(id, before, PAGE).await,
+            None if self.codex.has(id) => self.codex.page(id, before, PAGE).await,
+            None => self.transcript_page(id, before, PAGE).await,
+        };
+        match error {
+            Some(e) => Err(not_read(e)),
+            None => Ok((entries, start)),
+        }
+    }
+
     async fn said_in_pages(self: &Arc<Self>, id: &str, max: usize) -> Result<Vec<Message>, String> {
         let mut said: Vec<Message> = Vec::new();
         let mut before = None;
         loop {
-            let (entries, start, _, error) = match self.acp_of(id) {
-                Some(acp) => acp.read_page(id, before, PAGE).await,
-                None => self.codex.page(id, before, PAGE).await,
-            };
-            if let Some(e) = error {
-                return Err(not_read(e));
-            }
+            let (entries, start) = self.page_before(id, before).await?;
             said.splice(0..0, entries.iter().filter_map(message_of));
             // One message more than asked: the first of them is then whole.
             if start == 0 || joined(said.iter().cloned()).len() > max {

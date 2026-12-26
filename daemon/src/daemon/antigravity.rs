@@ -386,7 +386,10 @@ pub(super) fn acp_parts(
                     match event.event.as_str() {
                         "UserPromptSubmit" => d.turn_started(&event.session_id),
                         // agy ends a turn that stops at a usage limit as one that is done.
-                        "Stop" | "StopFailure" => d.subtask_stopped(&event.session_id),
+                        "Stop" | "StopFailure" => {
+                            d.subtask_stopped(&event.session_id);
+                            d.commander_ended(&event.session_id, true);
+                        }
                         _ => {}
                     }
                 }
@@ -470,7 +473,7 @@ fn image_type(file: &Path) -> Option<&'static str> {
 
 impl Daemon {
     /// The sessions of Antigravity, of Qwen Code, and of Codex over codex-acp.
-    fn acp_all(&self) -> [&Arc<AgySessions>; 3] {
+    pub(super) fn acp_all(&self) -> [&Arc<AgySessions>; 3] {
         [&self.antigravity, &self.qwen, &self.codex_acp]
     }
 

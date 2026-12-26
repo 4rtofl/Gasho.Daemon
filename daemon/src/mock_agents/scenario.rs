@@ -1207,8 +1207,9 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 26] = [
+    const IDS: [&str; 29] = [
         "plain",
+        "handoff",
         "ask",
         "error",
         "limit",
@@ -1233,6 +1234,8 @@ mod tests {
         "orchestrate-worktree",
         "orchestrate-ask",
         "orchestrate-limit",
+        "orchestrate-near",
+        "orchestrate-stop",
         "limit-near",
     ];
 
@@ -1273,9 +1276,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 26);
-        assert_eq!(all().offered(Agent::Codex).count(), 21);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 20);
+        assert_eq!(all().offered(Agent::Claude).count(), 29);
+        assert_eq!(all().offered(Agent::Codex).count(), 24);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 23);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
@@ -1611,6 +1614,29 @@ mod tests {
             matches!(&steps[2], Step::Text(t) if t.contains("「許可」") && t.contains("「図」") && t.contains("「工程」"))
         );
         assert!(matches!(&steps[2], Step::Text(t) if t.contains("「画像」")));
+    }
+
+    // 4rtofl/Gasho.Daemon#512: it has words of others too, as of the limit it is handed on for.
+    #[test]
+    fn a_session_that_is_told_what_it_goes_on_with_takes_the_results_of_the_subtasks() {
+        use crate::orchestration::handoff::Story;
+        let limit = json!({ "agent": "codex", "window": { "minutes": 300 }, "kind": "reached" });
+        let told = Story {
+            name: "エラーの直し".into(),
+            limit: serde_json::from_value(limit).unwrap(),
+            goal: Some("長い図の工程を許可してほしい".into()),
+            steps: None,
+            subtasks: Vec::new(),
+            said: Vec::new(),
+        }
+        .told();
+        for agent in Agent::ALL {
+            let (steps, _) = reply_to(&told, None, 0, agent);
+            assert!(
+                matches!(&steps[1], Step::Call { tool, .. } if tool == crate::orchestration::COLLECT),
+                "{steps:?}"
+            );
+        }
     }
 
     /// The images of a text: what each `![…](…)` points to.

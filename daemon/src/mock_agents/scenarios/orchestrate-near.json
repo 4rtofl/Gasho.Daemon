@@ -1,0 +1,56 @@
+{
+  "id": "orchestrate-near",
+  "name": "司令塔の利用枠が残りわずか",
+  "description": "サブタスクを 1 つ任せて、自分の利用枠が残りわずかの状態でターンを終え、引き継ぎの確認を出す（オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 196,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。このモデルの利用枠を、5 分のあいだ、96% まで使ったことにして、作業を始めます。"
+    },
+    {
+      "limit": "near"
+    },
+    {
+      "tool": "set_steps",
+      "input": {
+        "steps": [
+          {
+            "title": "README を読む",
+            "status": "in_progress"
+          },
+          {
+            "title": "直す所を決める",
+            "status": "pending"
+          },
+          {
+            "title": "直して確かめる",
+            "status": "pending"
+          }
+        ]
+      }
+    },
+    {
+      "orchestration": "orchestration_roster"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "README を読む",
+            "prompt": "README を読んで、要点を返してください。",
+            "isolation": "read"
+          }
+        ]
+      }
+    },
+    {
+      "text": "1 つ任せました。\n\n{subtasks}\n\n利用枠が残りわずかなので、別のモデルに引き継ぐかを、画面で聞きます。「切り替えない」を選ぶと、この利用枠では、もう聞きません（モック）。"
+    }
+  ]
+}

@@ -675,7 +675,7 @@ fn usage(total: i64) -> Value {
 }
 
 /// Answers a prompt. What it does depends on its text: "権限" asks to run a command, "質問" asks a question, "長く"
-/// writes until it is cancelled or another prompt comes.
+/// writes until it is cancelled or another prompt comes. "工程を書いて" writes its steps with Gasho's set_steps first.
 async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params: Value) {
     let first = {
         let mut w = conn.world.lock().unwrap();
@@ -697,6 +697,16 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         let gate = conn.world.lock().unwrap().gate.clone();
         gate.notified().await;
         conn.chunk(&session, "agent_message_chunk", "書きおわり。");
+    }
+    if text.contains("工程を書いて") {
+        let mut call = json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_steps{}", text.len()), "name": "mcp_gasho_set_steps",
+            "title": "set_steps", "kind": "other", "status": "pending", "rawInput": { "steps": [
+                { "title": "入口を調べる", "status": "completed" }, { "title": "入口を直す", "status": "in_progress" }] } });
+        conn.update(&session, call.clone());
+        call["sessionUpdate"] = json!("tool_call_update");
+        call["status"] = json!("completed");
+        call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": "工程を受けました（2 件中 1 件完了）。" } }]);
+        conn.update(&session, call);
     }
     let finish = |reply: String, stop: &str| {
         if !reply.is_empty() {
