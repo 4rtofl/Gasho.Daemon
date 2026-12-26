@@ -883,6 +883,28 @@ async fn a_request_is_answered_by_its_number_and_the_agents_own_requests_keep_th
     assert_eq!(done["usage"]["totalTokens"], json!(19461));
 }
 
+/// As the inputs that waited for agy to run are sent (AgySessions::send_waiting), one right after the other: the second
+/// comes before the turn of the first has begun.
+#[tokio::test]
+async fn a_prompt_sent_right_after_another_is_answered_too() {
+    let agy = FakeAgy::new();
+    let (handler, heard) = hearing();
+    let rpc = agy.connect(handler);
+    let made = rpc
+        .request("session/new", json!({ "cwd": "/w", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    let prompt = |text: &str| {
+        let params = json!({ "sessionId": made["sessionId"], "prompt": [{ "type": "text", "text": text }] });
+        rpc.request("session/prompt", params, Some(Duration::from_secs(5)))
+    };
+    let (first, second) = tokio::join!(prompt("起きて"), prompt("続けて"));
+    assert_eq!(first.unwrap()["stopReason"], json!("end_turn"));
+    assert_eq!(second.unwrap()["stopReason"], json!("end_turn"));
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("応答：起きて") && said.contains("続けて"), "{said}");
+}
+
 #[tokio::test]
 async fn an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits() {
     let agy = FakeAgy::new();
