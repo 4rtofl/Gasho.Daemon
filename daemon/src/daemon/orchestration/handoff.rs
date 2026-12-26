@@ -91,6 +91,8 @@ pub(crate) struct Handoffs {
     kept: Mutex<Kept>,
     /// The sessions whose answer is being seen to.
     going: Mutex<HashSet<String>>,
+    /// The session whose work each new one is being sent, by the new one's id.
+    sending: Mutex<HashMap<String, String>>,
 }
 
 impl Handoffs {
@@ -107,6 +109,7 @@ impl Handoffs {
             file,
             kept: Mutex::new(kept),
             going: Mutex::default(),
+            sending: Mutex::default(),
         }
     }
 
@@ -126,6 +129,11 @@ impl Handoffs {
     /// The session that went on with the work of `id`, if one did.
     pub(super) fn next(&self, id: &str) -> Option<String> {
         self.kept.lock().unwrap().next.get(id).cloned()
+    }
+
+    /// The session whose work the session `id` is being sent, if it is: its subtasks are both's until that is done.
+    pub(super) fn sending(&self, id: &str) -> Option<String> {
+        self.sending.lock().unwrap().get(id).cloned()
     }
 
     fn asked(&self, id: &str, now: i64) -> Option<SessionHandoff> {
@@ -425,6 +433,10 @@ impl Daemon {
                 ));
             }
         };
+        // It may ask for the subtasks before it is known that it was sent this. Their records change only once it was, as
+        // some start, end and go on in other sessions meanwhile: changed before, not all would be found to change back.
+        let from = before.at.session_id.clone();
+        self.handoffs.sending.lock().unwrap().insert(new.clone(), from.clone());
         let sent = self
             .input_from(
                 &format!("handoff-{}", random_hex(8)),
@@ -435,6 +447,10 @@ impl Daemon {
                 InputFrom::Automation,
             )
             .await;
+        if sent.ok {
+            self.give_all_to(&from, &new).await;
+        }
+        self.handoffs.sending.lock().unwrap().remove(&new);
         if !sent.ok {
             self.remove(&new).await;
             return Err(format!(
@@ -442,7 +458,6 @@ impl Daemon {
                 sent.error.unwrap_or_default()
             ));
         }
-        self.give_all_to(&before.at.session_id, &new).await;
         self.handoffs.change(|k| {
             k.answer(id, now_ms());
             if let Some(g) = goal {
