@@ -493,7 +493,7 @@ impl Daemon {
             before: Vec::new(),
             task: task.clone(),
         };
-        let started = self.start_subtask_in(giver, given, &p).await;
+        let started = self.start_subtask_in(giver, given, &p, &|| Ok(())).await;
         let (id, warning) = match started {
             Ok(s) => s,
             Err(e) => {
@@ -550,11 +550,13 @@ impl Daemon {
     }
 
     /// The session of a subtask, started with its instructions on the model of `p`: its id, and what was not as asked.
+    /// `go`: why it is not to work after all, looked at once more when it is ready to; it is removed then.
     pub(super) async fn start_subtask_in(
         self: &Arc<Self>,
         giver: &Giver,
         given: Given,
         p: &Pick,
+        go: &(dyn Fn() -> Result<(), String> + Sync),
     ) -> Result<(String, Option<String>), String> {
         let offer = &p.offer;
         let sub = giver.keeps(given.task.isolation, offer.agent, given.base.clone());
@@ -605,6 +607,14 @@ impl Daemon {
         };
         // Before it can stop at a usage limit.
         self.keep_given(&id, given);
+        let drop_it = async |why: String| {
+            self.remove(&id).await;
+            self.reroutes.forget(&id);
+            Err(why)
+        };
+        if let Err(why) = go() {
+            return drop_it(why).await;
+        }
         let sent = self
             .input_from(
                 &format!("orchestration-{}", random_hex(8)),
@@ -616,9 +626,11 @@ impl Daemon {
             )
             .await;
         if !sent.ok {
-            self.remove(&id).await;
-            self.reroutes.forget(&id);
-            return Err(format!("指示文を送れませんでした：{}", sent.error.unwrap_or_default()));
+            return drop_it(format!("指示文を送れませんでした：{}", sent.error.unwrap_or_default())).await;
+        }
+        // The input can take a while to be typed.
+        if let Err(why) = go() {
+            return drop_it(why).await;
         }
         Ok((id, started.warning))
     }

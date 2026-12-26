@@ -289,6 +289,7 @@ fn other_question_open(screen: &str) -> bool {
 }
 
 const UNKNOWN_PROFILE: &str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。";
+const HANDED_ON: &str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。";
 const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
 
 /// Antigravity's, or Qwen Code's.
@@ -1679,6 +1680,10 @@ impl Daemon {
         files: Vec<InputFile>,
         from: InputFrom,
     ) -> CommandResult {
+        // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+        if from != InputFrom::Screen && self.handed_to(session_id).is_some() {
+            return error(HANDED_ON);
+        }
         if self.codex.has(session_id) {
             return self
                 .input_to_codex(request_id, session_id, text, &switches, &files, from)

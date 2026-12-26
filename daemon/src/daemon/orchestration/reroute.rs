@@ -61,6 +61,9 @@ pub(crate) struct Reroutes {
     /// The sessions that may have stopped at a usage limit: why another model did not go on with the subtask, or none
     /// while that is being seen to.
     stopped: Mutex<HashMap<String, Option<String>>>,
+    /// How many turns of each session have started: a stop is that of the turn it was seen after, and is over once
+    /// another one starts.
+    turns: Mutex<HashMap<String, u64>>,
 }
 
 impl Reroutes {
@@ -80,6 +83,7 @@ impl Reroutes {
             file,
             given: Mutex::new(given),
             stopped: Mutex::default(),
+            turns: Mutex::default(),
         }
     }
 
@@ -111,39 +115,48 @@ impl Reroutes {
             .map_or_else(|| id.to_string(), |(after, _)| after.clone())
     }
 
-    /// Whether to see to the session `id`, which stopped: no one does yet, nor has.
-    fn begin(&self, id: &str) -> bool {
+    /// The turn of the session `id` that is its last now.
+    fn turn(&self, id: &str) -> u64 {
+        self.turns.lock().unwrap().get(id).copied().unwrap_or_default()
+    }
+
+    /// Whether to see to the session `id`, which stopped after `turn`: it has not gone on since, and no one does yet, nor
+    /// has.
+    fn begin(&self, id: &str, turn: u64) -> bool {
         if self.now(id) != id {
             return false;
         }
         let mut stopped = self.stopped.lock().unwrap();
-        let new = !stopped.contains_key(id);
+        let new = self.turn(id) == turn && !stopped.contains_key(id);
         if new {
             stopped.insert(id.into(), None);
         }
         new
     }
 
-    /// The session `id` was seen to: another went on with its subtask or it stopped at no usage limit, or it is left with
-    /// `why`.
-    fn seen_to(&self, id: &str, why: Option<String>) {
+    /// The session `id`, which stopped after `turn`, was seen to: another went on with its subtask or it stopped at no
+    /// usage limit, or it is left with `why`.
+    fn seen_to(&self, id: &str, turn: u64, why: Option<String>) {
         let mut stopped = self.stopped.lock().unwrap();
+        // Not once it has gone on by itself meanwhile: what is kept is of another stop then.
+        if self.turn(id) != turn {
+            return;
+        }
         match why {
             None => {
                 stopped.remove(id);
             }
             Some(why) => {
-                // Not once it has gone on by itself meanwhile.
-                if let Some(s) = stopped.get_mut(id) {
-                    *s = Some(why);
-                }
+                stopped.insert(id.into(), Some(why));
             }
         }
     }
 
     /// A turn of the session `id` started.
     pub(crate) fn went_on(&self, id: &str) {
-        self.stopped.lock().unwrap().remove(id);
+        let mut stopped = self.stopped.lock().unwrap();
+        *self.turns.lock().unwrap().entry(id.into()).or_default() += 1;
+        stopped.remove(id);
     }
 
     fn state(&self, id: &str) -> Option<State> {
@@ -166,6 +179,11 @@ impl Daemon {
             let rerouted = given.get(&i.session_id).map(|g| g.rerouted.clone());
             i.rerouted = rerouted.filter(|r| !r.is_empty());
         }
+    }
+
+    /// The session that went on with the subtask of `id`, if one did.
+    pub(crate) fn handed_to(&self, id: &str) -> Option<String> {
+        Some(self.reroutes.now(id)).filter(|now| now != id)
     }
 
     /// Keeps what the session `id` was given, and no longer what sessions that are gone were.
@@ -205,11 +223,12 @@ impl Daemon {
 
     /// A turn of the session `id` ended, maybe at a usage limit. Only what another session gave is given on.
     pub(crate) fn subtask_stopped(self: &Arc<Self>, id: &str) {
+        let turn = self.reroutes.turn(id);
         let (d, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
-            if d.subtask_of(&id).is_some() && d.reroutes.begin(&id) {
+            if d.subtask_of(&id).is_some() && d.reroutes.begin(&id, turn) {
                 let hit = d.limit_hit(&id, true).await;
-                d.see_to(&id, hit).await;
+                d.see_to(&id, turn, hit).await;
             }
         });
     }
@@ -219,29 +238,50 @@ impl Daemon {
         if let Some(s) = self.reroutes.state(id) {
             return Some(s);
         }
+        let turn = self.reroutes.turn(id);
         let hit = self.limit_hit(id, false).await?;
-        if self.reroutes.begin(id) {
+        if self.reroutes.begin(id, turn) {
             let (d, id) = (self.clone(), id.to_string());
-            tokio::spawn(async move { d.see_to(&id, Some(hit)).await });
+            tokio::spawn(async move { d.see_to(&id, turn, Some(hit)).await });
         }
         Some(State::Working)
     }
 
-    async fn see_to(self: &Arc<Self>, id: &str, hit: Option<Hit>) {
+    /// Whether the session `id` still is as it stopped after `turn`: no other turn started, nor will one with an input
+    /// that waits for it.
+    fn is_as_it_stopped(&self, id: &str, turn: u64) -> bool {
+        let info = self.plugin_sessions().into_iter().find(|s| s.session_id == id);
+        self.reroutes.turn(id) == turn && info.is_some_and(|i| i.pending_inputs.is_none_or(|n| n.0 == 0))
+    }
+
+    async fn see_to(self: &Arc<Self>, id: &str, turn: u64, hit: Option<Hit>) {
         let why = match hit {
             None => None,
-            Some(hit) => self.give_on(id, hit).await.err(),
+            Some(hit) => match self.give_on(id, turn, hit).await {
+                Err(_) if !self.is_as_it_stopped(id, turn) => {
+                    log!("the subtask {id} went on by itself after a usage limit: no other session goes on with it");
+                    None
+                }
+                r => r.err(),
+            },
         };
         if let Some(why) = &why {
             log!("the subtask {id} stopped at a usage limit, and stays: {why}");
         }
-        self.reroutes.seen_to(id, why);
+        self.reroutes.seen_to(id, turn, why);
     }
 
-    /// Gives the subtask of the session `id`, which stopped at a usage limit, to the next model of its role. Else why
-    /// not, in words for the session that gave it.
-    async fn give_on(self: &Arc<Self>, id: &str, hit: Hit) -> Result<(), String> {
+    /// Gives the subtask of the session `id`, which stopped at a usage limit after `turn`, to the next model of its role.
+    /// Else why not, in words for the session that gave it. Not once it has gone on by itself: both would change the same
+    /// worktree.
+    async fn give_on(self: &Arc<Self>, id: &str, turn: u64, hit: Hit) -> Result<(), String> {
         const GONE: &str = "このサブタスクのセッションがなくなりました。";
+        let still = || {
+            let still = self.is_as_it_stopped(id, turn);
+            still
+                .then_some(())
+                .ok_or_else(|| "元のセッションが作業を続けています。".to_string())
+        };
         let info = self.plugin_sessions().into_iter().find(|s| s.session_id == id);
         let info = info.ok_or(GONE)?;
         let kept = self.subtask_of(id).ok_or(GONE)?;
@@ -288,6 +328,7 @@ impl Daemon {
             let cwd = Path::new(&given.cwd);
             let p = self.pick_now(&giver, &given.task, cwd, &mut tried).await;
             let p = p.map_err(|e| format!("{why}。ほかのモデルにも替えられませんでした。{e}{unstarted}"))?;
+            still()?;
             let on = model_of(&p.offer);
             tried.push(on.clone());
             let mut rerouted = given.rerouted.clone();
@@ -309,7 +350,7 @@ impl Daemon {
                 before,
                 ..given.clone()
             };
-            match self.start_subtask_in(&giver, next, &p).await {
+            match self.start_subtask_in(&giver, next, &p, &still).await {
                 Ok((new, _)) => {
                     log!(
                         "the subtask {id} stopped at a usage limit; {new} goes on with it ({})",
