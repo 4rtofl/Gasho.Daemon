@@ -901,6 +901,16 @@ async fn a_prompt_sent_right_after_another_is_answered_too() {
     assert_eq!(second.unwrap()["stopReason"], json!("end_turn"));
     let said = format!("{:?}", heard.lock().unwrap());
     assert!(said.contains("応答：起きて") && said.contains("続けて"), "{said}");
+
+    // A later turn that goes on until a prompt comes still waits for one of its own.
+    let joining = async {
+        until(|| format!("{:?}", heard.lock().unwrap()).contains("書きはじめ。")).await;
+        prompt("足して").await
+    };
+    let (long, joined) = tokio::join!(prompt("長く"), joining);
+    assert!(long.is_ok() && joined.is_ok(), "{long:?} {joined:?}");
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("足された発言：足して"), "{said}");
 }
 
 #[tokio::test]
