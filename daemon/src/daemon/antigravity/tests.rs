@@ -1073,6 +1073,37 @@ async fn with_nothing_set_a_turn_of_antigravity_goes_on_while_gasho_daemon_start
     assert_eq!(f.agy.world.lock().unwrap().started, 1);
 }
 
+// The relay gives what agy said meanwhile as gasho-daemon starts, before it is connected to the Gasho server: dropped
+// then, the reply was missing from a conversation open in a browser until it was opened again.
+#[tokio::test]
+async fn with_nothing_set_a_reply_that_ended_while_gasho_daemon_was_away_is_told_whole_once_it_is_connected() {
+    let f = Fixture::with_nothing_set();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    f.send(&d, &id, "区切りて").await;
+    d.exit().await;
+    drop(d);
+    f.agy.release();
+
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.hub.set_connected_for_tests(None);
+    d.antigravity.load().await;
+    until(|| d.antigravity.sessions()[0].status == SessionStatus::Idle).await;
+    d.hub.set_connected_for_tests(Some(Duration::ZERO));
+    d.on_ready();
+    let mut seen = Vec::new();
+    sent_now(&mut sent, &mut seen);
+    let told: Vec<&Value> = seen.iter().filter(|m| m["type"] == "transcript.append").collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["sessionId"], json!(id));
+    let entries = told[0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(
+        entries[0]["blocks"],
+        json!([{ "type": "text", "text": "書きはじめ。書きおわり。応答：区切りて（text）" }])
+    );
+}
+
 #[tokio::test]
 async fn with_nothing_set_a_permission_agy_waits_for_is_still_asked_after_gasho_daemon_starts_again_and_is_answered() {
     let f = Fixture::with_nothing_set();

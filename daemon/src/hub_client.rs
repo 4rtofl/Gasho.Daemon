@@ -654,6 +654,56 @@ mod tests {
         assert!(said[2].contains(r#""summary":"kept""#), "{said:?}");
     }
 
+    fn gained(text: &str) -> DaemonToHub {
+        let entry =
+            serde_json::json!({ "uuid": "e", "role": "assistant", "blocks": [{ "type": "text", "text": text }] });
+        DaemonToHub::TranscriptAppend {
+            session_id: "s1".into(),
+            entries: vec![serde_json::from_value(entry).unwrap()],
+        }
+    }
+
+    /// What goes out once connected for the first time, of the messages `before` it and of one `said` as it is.
+    fn sent_once_connected(before: Vec<DaemonToHub>, said: DaemonToHub) -> Vec<String> {
+        let (hub, mut c) = new();
+        hub.send(hook("the end".into()));
+        for m in before {
+            hub.send_gained(m);
+        }
+        hub.set_connected_for_tests(Some(Duration::ZERO));
+        // Before the daemon has heard of the connection.
+        hub.send_gained(said);
+        hub.flush_queued();
+        hub.send_gained(gained("later"));
+        std::iter::from_fn(|| c.out.try_recv().ok()).collect()
+    }
+
+    // 4rtofl/Gasho.Daemon#529
+    #[test]
+    fn what_conversations_gained_before_the_first_connection_goes_out_in_order_ahead_of_the_hook_events() {
+        let sent = sent_once_connected(vec![gained("one"), gained("two")], gained("three"));
+        let words = ["one", "two", "three", "the end", "later"];
+        assert_eq!(sent.len(), words.len(), "{sent:?}");
+        for (m, word) in sent.iter().zip(words) {
+            assert!(m.contains(word), "{word} in {m}");
+        }
+    }
+
+    #[test]
+    fn of_what_conversations_gained_before_the_first_connection_the_oldest_goes_past_a_number_and_a_size() {
+        let many = (0..MAX_QUEUED).map(|i| gained(&format!("row {i}."))).collect();
+        let sent = sent_once_connected(many, gained("last"));
+        // With the hook event, which none of them pushed out, and the one said later.
+        assert_eq!(sent.len(), MAX_QUEUED + 2);
+        assert!(sent[0].contains("row 1."), "{}", sent[0]);
+        assert!(sent[MAX_QUEUED].contains("the end"));
+
+        let half = "x".repeat(MAX_MESSAGE / 2);
+        let sent = sent_once_connected(vec![gained(&half), gained(&half)], gained("last"));
+        assert_eq!(sent.len(), 4);
+        assert!(sent[1].contains("last") && sent[2].contains("the end"));
+    }
+
     // 4rtofl/Gasho.Daemon#423, 1: while a message is being sent, too
     #[tokio::test]
     async fn a_gasho_server_that_falls_silent_while_a_message_is_sent_to_it_is_connected_to_again() {
