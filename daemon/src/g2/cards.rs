@@ -9,6 +9,7 @@
 //! what the MCP server was asked (another session's goes there as well), nor from a file. So a conversation opened
 //! again, and a fork, have them as their record does. A text is checked again before it is sent.
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use gasho_protocol::{ReplyCard, TranscriptBlock, TranscriptEntry, TranscriptEntryRole};
 use indexmap::IndexMap;
@@ -181,6 +182,60 @@ impl Placed {
                 *cards = (!found.is_empty()).then_some(found);
             }
         }
+    }
+}
+
+/// The order in which what is appended to a session is sent. Its cards are checked without the lock of the session's
+/// manager, and its tasks append side by side: a place is taken with that lock held, so that what was appended after a
+/// text still being checked waits for it.
+#[derive(Debug, Default)]
+pub struct Order {
+    places: u64,
+    line: Arc<Line>,
+}
+
+#[derive(Debug, Default)]
+struct Line {
+    /// The place whose turn it is.
+    now: Mutex<u64>,
+    moved: Condvar,
+}
+
+/// A place in an `Order`, kept until what has it is sent: the next one's turn comes when it is dropped.
+#[derive(Debug)]
+pub struct InOrder {
+    place: u64,
+    line: Arc<Line>,
+}
+
+impl Order {
+    pub fn place(&mut self) -> InOrder {
+        let place = self.places;
+        self.places += 1;
+        InOrder {
+            place,
+            line: self.line.clone(),
+        }
+    }
+}
+
+impl InOrder {
+    /// Waits until all before it have been sent. Not to be asked with the manager's lock held: they take it.
+    pub fn wait(&self) {
+        let now = self.line.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let _now = self
+            .line
+            .moved
+            .wait_while(now, |now| *now < self.place)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+impl Drop for InOrder {
+    fn drop(&mut self) {
+        self.wait();
+        *self.line.now.lock().unwrap_or_else(PoisonError::into_inner) = self.place + 1;
+        self.line.moved.notify_all();
     }
 }
 

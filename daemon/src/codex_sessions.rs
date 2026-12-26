@@ -41,6 +41,7 @@ use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
 use crate::g2::Cards;
+use crate::g2::cards::Order;
 use crate::launch::{error, result};
 use crate::log;
 use crate::mcp::ReplyParts;
@@ -267,6 +268,8 @@ struct Thread {
     /// The G2RUSL texts the thread passed through g2_check (g2.rs), from its items: those of a thread not read yet are
     /// the ones that ended since.
     cards: Cards,
+    /// The order in which what is appended is sent (`appended`).
+    order: Order,
     loading: Option<Loading>,
     /// What came in while the conversation was read.
     buffered: Vec<TranscriptEntry>,
@@ -2643,13 +2646,16 @@ impl CodexSessions {
         if entries.is_empty() {
             return;
         }
-        // Checked without the lock (Cards::placed).
-        let placed = self
-            .lock()
-            .thread(id, serial)
-            .map(|t| t.cards.placed(&entries))
-            .unwrap_or_default();
+        // Checked without the lock (Cards::placed), and sent in the order they came here: what was said while the
+        // connection was gone (catch_up) is read beside what comes on the new one.
+        let (placed, in_order) = match self.lock().thread(id, serial) {
+            Some(t) => (t.cards.placed(&entries), Some(t.order.place())),
+            None => Default::default(),
+        };
         placed.attach(&mut entries);
+        if let Some(o) = &in_order {
+            o.wait();
+        }
         let began = if entries.iter().any(|e| e.role != TranscriptEntryRole::Assistant) {
             self.lock()
                 .thread(id, serial)
@@ -2663,6 +2669,7 @@ impl CodexSessions {
         for turn in began {
             (self.o.turn)(id.into(), turn);
         }
+        drop(in_order);
     }
 
     /// What a subagent says: its tools are told as those of the thread that started it, as Claude Code tells a
@@ -3497,6 +3504,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         resume_retry_ms: RETRY_MIN,
         transcript: None,
         cards: Cards::default(),
+        order: Order::default(),
         loading: None,
         buffered: Vec::new(),
     };

@@ -45,7 +45,7 @@ use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
 use crate::codex_map::stringify_pretty;
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
-use crate::g2::cards::{Cards, is_check};
+use crate::g2::cards::{Cards, Order, is_check};
 use crate::g2::simplify::{note, without_note};
 use crate::launch::{error, result};
 use crate::log;
@@ -555,6 +555,8 @@ struct Session {
     chunk_id: Option<String>,
     /// The entries Gasho let go of (Saved::dropped), as the agent gave them again (read_page): until then, None.
     older: Option<Vec<TranscriptEntry>>,
+    /// The order in which what is appended is sent (`appended`).
+    order: Order,
     /// A session/load gave the end of the session (its end cursor): it is where the conversation ends once merged.
     end_replayed: bool,
     /// Only a conversation being read (entries_of), not a session: what it says is told to no one.
@@ -643,6 +645,7 @@ impl Session {
             chunk: None,
             chunk_id: None,
             older: None,
+            order: Order::default(),
             end_replayed: false,
             reading: false,
             replay: None,
@@ -3332,14 +3335,16 @@ impl AgySessions {
         if entries.is_empty() {
             return;
         }
-        // Checked without the lock (Cards::placed).
-        let placed = self
-            .lock()
-            .sessions
-            .get(id)
-            .map(|s| s.saved.cards.placed(&entries))
-            .unwrap_or_default();
+        // Checked without the lock (Cards::placed), and sent in the order they came here: what the agent says, the
+        // answers to its prompts and the commands for the shell are on tasks of their own.
+        let (placed, in_order) = match self.lock().sessions.get_mut(id) {
+            Some(s) => (s.saved.cards.placed(&entries), Some(s.order.place())),
+            None => Default::default(),
+        };
         placed.attach(&mut entries);
+        if let Some(o) = &in_order {
+            o.wait();
+        }
         let began = if entries.iter().any(|e| e.role == TranscriptEntryRole::User) {
             self.lock()
                 .sessions
@@ -3353,6 +3358,7 @@ impl AgySessions {
         for turn in began {
             (self.o.turn)(id.into(), turn);
         }
+        drop(in_order);
     }
 
     // ---- what agy says ----
