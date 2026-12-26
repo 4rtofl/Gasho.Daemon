@@ -165,7 +165,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の M
 
 返答に置く、利用者が動かせるカード（4rtofl/Gasho.Epic#1460）です。言葉の読み取り・検査・計算は crate `g2rusl`（#409）にあり、ここ（`daemon/src/g2.rs`・`daemon/src/g2/`）は、エージェントへの渡し方と、返答に置かれた札から文を引くことを受け持ちます。
 
-- 道具：`g2_guide`（書き方の全文。部品・属性・関数・`live`・上限は crate の表から、図の形は `visual_guide` の表から作る）と `g2_check`（引数 `source` の文を検査する）。`g2_check` は、crate の検査のあと、初めの値での画面にある図を `visual_check` と同じ検査に掛け、誤り（`F01`）と警告（`F02`）も文の行と桁で返す。誤りが無ければ、札の行（`[g2:6tqf2d]`）と、描いた姿の文を返す
+- 道具：`g2_guide`（書き方の全文。部品・属性・関数・`live`・上限は crate の表から、図の形は `visual_guide` の表から作る）と `g2_check`（引数 `source` の文を検査する）。`g2_check` は、crate の検査のあと、カードに出る図を `visual_check` と同じ検査に掛け、誤り（`F01`）と警告（`F02`）も文の行と桁で返す。図は、crate の検査が試す値（選ぶ・押す・オンにする・時間がたつ）のすべてで見るので、操作したときだけ出る図の誤りも分かる。誤りが無ければ、札の行（`[g2:6tqf2d]`）と、描いた姿の文を返す
 - 渡すのは、起動を頼んだ側が求めたセッションだけ（表と同じ）：画面からの `session.launch` の `g2rusl: true`、`gasho-daemon session launch --g2rusl`、カードを持つセッションの中からの `gasho-daemon session launch`。capabilities に `canLaunchG2rusl: true` を言い、画面はそれを言う gasho-daemon にだけ送る。渡したセッションには `--tools` に `g2rusl` を足し、決まりの文に段落（`g2.rs` の `RULE_TEXT`。使う場面と順番だけ）を足す。セッションの記録の `g2rusl` に持ち、休止からの再開・開き直し・フォークでも同じにする
 - 札から文を引く：エージェントは、返答に札の行だけを置く。gasho-daemon は、そのセッションの記録に残った `g2_check` の呼び出しの入力から文を引き、もう一度検査してから、返答の text の `cards`（`ticket`・`source`・`words`）に付けて送る。ほかのセッションの札・検査を通っていない札には付けず、行はそのまま送る。サブエージェントの呼び出しと返答は数えない
 - 呼び出しの読み方：Claude Code は会話の記録（jsonl）の `tool_use`、Codex は `mcpToolCall`（app-server）と `rawInput.arguments`（codex-acp）、Antigravity は `rawInput` の `ServerName`・`ToolName`・`Arguments`、Qwen Code は `_meta.toolName` と `rawInput`。どれも、会話を開き直したときに読み直せる
