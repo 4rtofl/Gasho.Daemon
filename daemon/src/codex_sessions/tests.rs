@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_line};
+use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, TURN_CUT, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
@@ -205,6 +205,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
         }),
         stop_server: Arc::new(|_| Box::pin(async {})),
+        started_before: Vec::new(),
         default_account: Arc::new(|| HOME.into()),
         describe: Arc::new(move |_| {
             let folder = folder.clone();
@@ -1775,6 +1776,241 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(t.server.called("turn/interrupt").last().unwrap()["turnId"], "turn-7");
 }
 
+// 4rtofl/Gasho.Daemon#528: an update of gasho-daemon stopped the app-server it had started, and the turns in it.
+#[tokio::test]
+async fn a_turn_goes_on_in_the_app_server_while_gasho_daemon_starts_again_and_the_next_one_tells_its_end() {
+    let mut t = Setup::new();
+    let (first, _, stopped) = sessions_starting(&t, Ok(true));
+    t.sessions = first.clone();
+    t.launch().await;
+    first.input(THREAD, said("長い作業")).await;
+    assert_eq!(Setup::info_of(&first).status, SessionStatus::Busy);
+
+    first.detach_all().await;
+    until("left", 5000, || t.server.clients() == 0).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+
+    t.server.set_status(json!({ "type": "active", "activeFlags": [] }));
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "turn-1", "status": "inProgress" }], "nextCursor": null }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("the turn goes on", 5000, || {
+        Setup::info_of(&again).status == SessionStatus::Busy
+    })
+    .await;
+    t.server.notify(
+        "item/completed",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "終わりました" } }),
+    );
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    assert_eq!(t.named("Stop")[0].summary.as_deref(), Some("終わりました"));
+    assert_eq!(t.appended(), ["m1"]);
+    until("idle", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    assert!(t.named("StopFailure").is_empty());
+}
+
+/// The thread's only turn, as the app-server tells it once it is loaded again.
+fn the_turn_is(t: &Setup, status: &'static str) {
+    t.server.handle("thread/turns/list", move |_, _| {
+        Ok(json!({ "data": [{ "id": "turn-1", "status": status }], "nextCursor": null }))
+    });
+}
+
+/// gasho-daemon ends, and the next one loads what it kept.
+async fn started_again(t: &Setup, before: &Arc<CodexSessions>) -> Arc<CodexSessions> {
+    before.detach_all().await;
+    until("left", 5000, || t.server.clients() == 0).await;
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    again
+}
+
+// 4rtofl/Gasho.Daemon#530: a turn that stopped with gasho-daemon and the app-server left no word to the person. Codex
+// marks it as interrupted in the conversation by itself.
+#[tokio::test]
+async fn a_turn_cut_with_gasho_daemon_and_the_app_server_is_told_once_however_often_gasho_daemon_starts_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    the_turn_is(&t, "interrupted");
+    let mut sessions = t.sessions.clone();
+    for _ in 0..3 {
+        sessions = started_again(&t, &sessions).await;
+        until("the failure", 5000, || !t.named("StopFailure").is_empty()).await;
+        let (entries, ..) = sessions.page(THREAD, None, 80).await;
+        assert_eq!(entries.iter().filter(|e| e.interrupted == Some(true)).count(), 1);
+    }
+    pause(30).await;
+    // A conversation open in a browser is told of Codex's mark too: it does not read the conversation again.
+    assert_eq!(t.appended(), ["turn-1:interrupted"]);
+    assert_eq!(t.named("StopFailure").len(), 1);
+    assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some(TURN_CUT));
+    assert!(t.named("Stop").is_empty());
+    assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_completed_while_gasho_daemon_was_away_is_told_as_ended_and_not_as_cut() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    the_turn_is(&t, "completed");
+    let again = started_again(&t, &t.sessions).await;
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    started_again(&t, &again).await;
+    pause(30).await;
+    assert_eq!(t.named("Stop").len(), 1);
+    assert!(t.named("StopFailure").is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_that_ended_before_gasho_daemon_did_is_not_told_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    // Written as the turn ends, not as gasho-daemon does: it may be killed.
+    until("kept as over", 5000, || {
+        std::fs::read_to_string(&t.file).is_ok_and(|kept| !kept.contains("\"turn\""))
+    })
+    .await;
+    the_turn_is(&t, "completed");
+    started_again(&t, &t.sessions).await;
+    pause(30).await;
+    assert_eq!(t.named("Stop").len(), 1);
+    assert!(t.named("StopFailure").is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_cut_with_the_app_server_while_gasho_daemon_goes_on_is_told_as_cut_and_not_as_ended() {
+    let t = Setup::new();
+    t.launch().await;
+    // Read before: what it lacks of the conversation is told as the thread is loaded again.
+    t.sessions.page(THREAD, None, 80).await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    the_turn_is(&t, "interrupted");
+    t.server.drop_clients();
+    until("the failure", 8000, || t.named("StopFailure").len() == 1).await;
+    assert_eq!(t.appended(), ["turn-1:interrupted"]);
+    assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some(TURN_CUT));
+    assert!(t.named("Stop").is_empty());
+}
+
+/// The items of the turn "turn-1", as thread/items/list gives them: what the person said (u1), and the agent's messages.
+fn its_items_are(t: &Setup, messages: &'static [&'static str]) {
+    t.server.handle("thread/items/list", move |_, _| {
+        let said = json!({ "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "長い作業" }] });
+        let items = messages
+            .iter()
+            .map(|id| json!({ "type": "agentMessage", "id": id, "text": format!("{id} の文") }));
+        let data: Vec<Value> = std::iter::once(said)
+            .chain(items)
+            .map(|item| json!({ "turnId": "turn-1", "item": item }))
+            .collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+}
+
+/// A turn under way whose instruction (u1) and first message (m1) the browsers have.
+async fn working(t: &Setup) {
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    let user = json!({ "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "長い作業" }] });
+    t.server.notify("item/completed", json!({ "item": user }));
+    t.server.notify(
+        "item/completed",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "m1 の文" } }),
+    );
+    until("the first message", 5000, || t.appended() == ["u1", "m1"]).await;
+}
+
+// 4rtofl/Gasho.Daemon#536: a browser reads a conversation once, as it opens it: what Codex said while gasho-daemon was
+// away did not reach one that stayed open. No page is read here, as none is by such a browser.
+#[tokio::test]
+async fn what_codex_said_while_gasho_daemon_was_away_reaches_the_browsers_once_the_turn_has_ended() {
+    let t = Setup::new();
+    working(&t).await;
+    the_turn_is(&t, "completed");
+    its_items_are(&t, &["m1", "m2", "m3"]);
+    let again = started_again(&t, &t.sessions).await;
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    // Those told before gasho-daemon ended are not told again.
+    assert_eq!(t.appended(), ["u1", "m1", "m2", "m3"]);
+    assert_eq!(t.named("Stop")[0].summary.as_deref(), Some("m3 の文"));
+    started_again(&t, &again).await;
+    pause(30).await;
+    assert_eq!(t.appended(), ["u1", "m1", "m2", "m3"]);
+}
+
+#[tokio::test]
+async fn what_codex_said_while_gasho_daemon_was_away_reaches_the_browsers_while_the_turn_goes_on() {
+    let t = Setup::new();
+    working(&t).await;
+    the_turn_is(&t, "inProgress");
+    its_items_are(&t, &["m1", "m2"]);
+    t.server.set_status(json!({ "type": "active", "activeFlags": [] }));
+    t.sessions.detach_all().await;
+    until("left", 5000, || t.server.clients() == 0).await;
+    let again = t.make();
+    again.load().await;
+    until("what it said", 5000, || t.appended() == ["u1", "m1", "m2"]).await;
+    // Told by the app-server too, as it was read.
+    for id in ["m2", "m3"] {
+        t.server.notify(
+            "item/completed",
+            json!({ "item": { "type": "agentMessage", "id": id, "text": "続き" } }),
+        );
+    }
+    until("the next message", 5000, || t.appended().contains(&"m3".to_string())).await;
+    assert_eq!(t.appended(), ["u1", "m1", "m2", "m3"]);
+}
+
+#[tokio::test]
+async fn a_conversation_that_gained_nothing_while_gasho_daemon_was_away_is_told_nothing() {
+    let t = Setup::new();
+    working(&t).await;
+    the_turn_is(&t, "completed");
+    its_items_are(&t, &["m1"]);
+    let again = started_again(&t, &t.sessions).await;
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    assert_eq!(t.appended(), ["u1", "m1"]);
+    // Nor is one that was idle as gasho-daemon ended read at all.
+    let read = t.server.called("thread/items/list").len();
+    started_again(&t, &again).await;
+    pause(30).await;
+    assert_eq!(t.appended(), ["u1", "m1"]);
+    assert_eq!(t.server.called("thread/items/list").len(), read);
+}
+
+#[tokio::test]
+async fn a_thread_with_no_message_yet_whose_command_ended_while_gasho_daemon_was_away_is_loaded_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, typed("!sleep 1")).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    t.server.handle("thread/turns/list", |_, _| {
+        Err("thread thread-1 is not materialized yet".into())
+    });
+    started_again(&t, &t.sessions).await;
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    assert!(t.named("StopFailure").is_empty());
+}
+
 // The session that launched a thread is kept with it, and read again after a restart of gasho-daemon.
 #[tokio::test]
 async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
@@ -3117,7 +3353,7 @@ async fn each_account_has_an_app_server_of_its_own_whose_limits_its_sessions_sho
 }
 
 #[tokio::test]
-async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_one_stops_with_gasho_daemon() {
+async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_none_stops_with_gasho_daemon() {
     let t = Setup::new();
     let work = work_server(&t, 70);
     let (sessions, stopped) = sessions_of_two(&t, &work);
@@ -3162,7 +3398,7 @@ async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_on
     sessions.stop_idle().await;
     assert_eq!(*stopped.lock().unwrap(), [WORK]);
 
-    // Started again by its next session; all stop as gasho-daemon ends.
+    // Started again by its next session; gasho-daemon leaves both as it ends.
     sessions
         .launch(
             "/work",
@@ -3177,10 +3413,57 @@ async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_on
         )
         .await
         .unwrap();
-    sessions.stop_all().await;
-    let mut all = stopped.lock().unwrap().clone();
-    all.sort();
-    assert_eq!(all, [WORK, WORK, HOME]);
+    sessions.detach_all().await;
+    until("left", 5000, || (t.server.clients(), work.clients()) == (0, 0)).await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+}
+
+/// The options of a gasho-daemon that starts after one that started the app-servers of `accounts`, which run still; and
+/// the accounts whose app-server it stops.
+fn started_before(t: &Setup, accounts: &[&str]) -> (CodexOptions, Arc<Mutex<Vec<String>>>) {
+    let stopped: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut o = options(&t.file, &t.server.socket, &t.folder);
+    o.started_before = accounts.iter().map(|a| a.to_string()).collect();
+    let s = stopped.clone();
+    o.stop_server = Arc::new(move |account| {
+        s.lock().unwrap().push(account.to_string());
+        Box::pin(async {})
+    });
+    (o, stopped)
+}
+
+#[tokio::test]
+async fn the_app_server_an_earlier_gasho_daemon_started_for_an_account_stops_once_no_session_runs_with_it() {
+    let t = Setup::new();
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "account": WORK, "hibernated": { "at": 1 } }]).to_string(),
+    )
+    .unwrap();
+    let (o, stopped) = started_before(&t, &[HOME, WORK]);
+    let sessions = CodexSessions::new(o);
+    sessions.load().await;
+    // A hibernated session runs with it, without a connection.
+    sessions.stop_idle().await;
+    assert!(stopped.lock().unwrap().is_empty());
+    sessions.remove(THREAD).await;
+    sessions.stop_idle().await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+    // Once, and not the default's.
+    sessions.stop_idle().await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+}
+
+#[tokio::test]
+async fn the_app_server_an_earlier_gasho_daemon_started_for_an_account_stops_as_it_is_logged_out() {
+    let t = Setup::new();
+    let (o, stopped) = started_before(&t, &[WORK]);
+    let sessions = CodexSessions::new(o);
+    assert_eq!(sessions.stop_account(WORK).await, 0);
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+    // One that no gasho-daemon started is left.
+    assert_eq!(sessions.stop_account(HOME).await, 0);
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
 }
 
 #[tokio::test]

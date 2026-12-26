@@ -1763,3 +1763,19 @@ async fn in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again() {
     let stops = s.events().iter().filter(|(e, _)| e == "Stop").count();
     assert_eq!(stops, 1);
 }
+
+// 4rtofl/Gasho.Daemon#530.
+#[tokio::test]
+async fn a_turn_of_codex_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again() {
+    let mut s = Setup::new();
+    let id = s.launch().await;
+    s.send(&id, "区切り").await;
+    until(|| s.acp.received("session/prompt").len() == 1).await;
+    for _ in 0..3 {
+        s.restart().await;
+        let cut = (TranscriptEntryRole::System, CODEX.turn_cut());
+        assert_eq!(s.texts(&id).iter().filter(|t| **t == cut).count(), 1);
+        assert_eq!(s.events().iter().filter(|(e, _)| e == "StopFailure").count(), 1);
+    }
+    assert_eq!(s.acp.received("session/prompt").len(), 1);
+}

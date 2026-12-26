@@ -1692,6 +1692,104 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
     assert_eq!(r["ok"], false);
 }
 
+/// with_work, whose `codex` starts the app-server of an account once: it runs already from then on. Gives WORK's, and
+/// the starts and stops asked of it since the last look.
+fn with_work_started_once(f: &Fixture) -> (FakeAppServer, impl Fn() -> Vec<String>) {
+    let work = with_work(f);
+    let dir = f.tmp.path();
+    let (log, ran) = (dir.join("asked"), dir.join("ran"));
+    crate::util::write_program(
+        &dir.join("codex"),
+        &format!(
+            "#!/bin/sh\ncase \"$1 $2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Logged in using ChatGPT' >&2;;\n'app-server daemon')\n  echo \"$3\" >> '{log}'\n  if [ -e '{ran}' ]; then echo '{}'; else touch '{ran}'; echo '{}'; fi;;\nesac\n",
+            json!({ "status": "alreadyRunning", "socketPath": work.socket }),
+            json!({ "status": "started", "socketPath": work.socket }),
+            log = log.display(),
+            ran = ran.display(),
+        ),
+    );
+    let asked = move || {
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        lines.lines().map(String::from).collect()
+    };
+    (work, asked)
+}
+
+fn logout_of_work() -> HubToDaemon {
+    HubToDaemon::AccountLogout {
+        request_id: "logout".into(),
+        agent: AgentKind::Codex,
+        account: WORK.into(),
+        force: Some(true),
+    }
+}
+
+/// A gasho-daemon that started WORK's app-server for a session, and has ended.
+async fn ended_with_work_s_app_server(f: &Fixture, asked: &impl Fn() -> Vec<String>) -> Arc<Daemon> {
+    let (d, mut sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut Vec::new(),
+        launch_codex(&folder, "work", Some(WORK)),
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "thread-w" }));
+    d.exit().await;
+    assert_eq!(asked(), ["start"]);
+    d
+}
+
+// 4rtofl/Gasho.Daemon#528.
+#[tokio::test]
+async fn the_app_server_of_an_account_outlives_gasho_daemon_and_the_next_one_stops_it_at_the_account_s_logout() {
+    let f = Fixture::new();
+    let (work, asked) = with_work_started_once(&f);
+    let _ended = ended_with_work_s_app_server(&f, &asked).await;
+    until("left", 5000, || work.clients() == 0).await;
+
+    let (d, mut sent) = f.daemon();
+    d.start_codex().await;
+    until("loaded again", 5000, || work.called("thread/resume").len() == 1).await;
+    assert_eq!(asked(), ["start"]);
+    let r = ask(&d, &mut sent, &mut Vec::new(), logout_of_work()).await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(asked().first().map(String::as_str), Some("stop"));
+}
+
+#[tokio::test]
+async fn the_next_gasho_daemon_stops_the_app_server_of_an_account_no_session_runs_with_any_more() {
+    let f = Fixture::new();
+    let (_work, asked) = with_work_started_once(&f);
+    let ended = ended_with_work_s_app_server(&f, &asked).await;
+    ended.codex.remove("thread-w").await;
+
+    let (d, _sent) = f.daemon();
+    d.codex.stop_idle().await;
+    assert_eq!(asked(), ["stop"]);
+}
+
+#[tokio::test]
+async fn an_app_server_started_again_apart_from_gasho_daemon_is_left_running() {
+    let f = Fixture::new();
+    let (work, asked) = with_work_started_once(&f);
+    let _ended = ended_with_work_s_app_server(&f, &asked).await;
+    // The person's own, on the same socket.
+    let socket = work.socket.clone();
+    drop(work);
+    std::fs::remove_file(&socket).unwrap();
+    let own = FakeAppServer::start(socket);
+
+    let (d, mut sent) = f.daemon();
+    d.start_codex().await;
+    until("loaded again", 5000, || own.called("thread/resume").len() == 1).await;
+    let r = ask(&d, &mut sent, &mut Vec::new(), logout_of_work()).await;
+    assert_eq!(r["ok"], true);
+    assert!(!asked().contains(&"stop".to_string()));
+}
+
 // 4rtofl/Gasho.Daemon#301: only a session of Claude Code goes on with another account.
 #[tokio::test]
 async fn a_session_of_codex_is_not_switched_to_another_account() {
