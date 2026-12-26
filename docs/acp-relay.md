@@ -6,17 +6,17 @@ SPDX-License-Identifier: MPL-2.0
 
 # ACP のエージェントの中継（設定 `acp-relay`）
 
-ACP で話すエージェント（Antigravity の `agy acp`・Qwen Code の `qwen --acp`・Codex の `codex-acp`）は、ふだん gasho-daemon の子として動きます。そのため、gasho-daemon を更新したり起動し直したりすると、作業中のターンが止まり、セッションは休止して、次の入力で `session/resume` から続きます。
+gasho-daemon は、ACP で話すエージェント（Antigravity の `agy acp`・Qwen Code の `qwen --acp`・Codex の `codex-acp`）を、gasho-daemon とは別に動く中継のプロセス（`gasho-daemon acp-relay <設定>`、`daemon/src/acp_relay.rs`）の子として動かします。gasho-daemon を更新したり起動し直したりしても、中継とエージェントは動き続け、作業中のターンも続きます（4rtofl/Gasho.Daemon#350）。
 
-設定 `acp-relay` を On にした working server では、エージェントを、gasho-daemon とは別に動く中継のプロセス（`gasho-daemon acp-relay <設定>`、`daemon/src/acp_relay.rs`）の子として動かします。gasho-daemon が止まっても、中継とエージェントは動き続け、作業中のターンも続きます（4rtofl/Gasho.Daemon#350）。
+設定 `acp-relay` を Off にした working server では、エージェントは gasho-daemon の子として動きます。gasho-daemon を更新したり起動し直したりすると、作業中のターンが止まり、セッションは休止して、次の入力で `session/resume` から続きます。
 
 ## 切り替え
 
-working server の設定 `acp-relay` です（`docs/codex-acp.md` の設定と同じ、state のフォルダーの `settings.json`）。既定は Off です。gasho-daemon は、エージェントを起動するたびに読みます。
+working server の設定 `acp-relay` です（`docs/codex-acp.md` の設定と同じ、state のフォルダーの `settings.json`）。既定は On です（4rtofl/Gasho.Daemon#529）。Off と書いた working server では、更新しても Off のままです。gasho-daemon は、エージェントを起動するたびに読みます。
 
 ```sh
-gasho-daemon setting on acp-relay
 gasho-daemon setting off acp-relay
+gasho-daemon setting on acp-relay
 ```
 
 Off にしても、動いている中継のセッションは、そのまま中継で動きます。次にエージェントを起動するとき（休止から戻るとき）から、gasho-daemon の子になります。
