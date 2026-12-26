@@ -333,7 +333,16 @@ impl PluginRunner {
             let timeout_ms = if timeout_ms == 0 { 15_000 } else { timeout_ms };
             let timeout = Duration::from_millis(timeout_ms.clamp(1000, 120_000) as u64);
             return match w
-                .request(&plugin, session, method.clone(), params, timeout, write, caller)
+                .request(
+                    &request_id,
+                    &plugin,
+                    session,
+                    method.clone(),
+                    params,
+                    timeout,
+                    write,
+                    caller,
+                )
                 .await
             {
                 Ok(data) => reply(data, None),
@@ -1089,6 +1098,19 @@ mod tests {
         fn command(&self, _m: Value) -> BoxFuture<'static, gasho_protocol::CommandResult> {
             Box::pin(async { serde_json::from_value(json!({"ok": false})).unwrap() })
         }
+        fn launch(
+            &self,
+            _options: gasho_wasm_host::core::LaunchOptions,
+        ) -> BoxFuture<'static, gasho_protocol::CommandResult> {
+            self.command(Value::Null)
+        }
+        fn remove_unused(
+            &self,
+            _options: crate::daemon::plugin_work::RemoveUnused,
+        ) -> BoxFuture<'static, Result<gasho_protocol::CommandResult, String>> {
+            let r = self.command(Value::Null);
+            Box::pin(async { Ok(r.await) })
+        }
     }
 
     const OFFLINE: &str = "offline";
@@ -1113,6 +1135,7 @@ mod tests {
             host: Arc::new(NoHost),
             github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
             attachments: crate::wasm_plugins::Attachments::new(Arc::new(GitHubProxy::new("gh".into()))),
+            assets: crate::wasm_plugins::Assets::new(dir.path().join("images")),
             changed: Arc::new(|| {}),
         });
         let runner = PluginRunner::new(PluginOptions {

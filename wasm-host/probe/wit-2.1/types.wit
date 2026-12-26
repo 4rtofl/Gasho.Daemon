@@ -1,0 +1,114 @@
+package gasho:plugin@2.1.0;
+
+/// What the other interfaces share.
+///
+/// The rule of this package: a record, a variant or an enum is only for a shape that will not change. A plugin built
+/// for 2.0 has to load on a gasho-daemon of 2.9, and the component model takes a record with one more field, or a
+/// variant with one more case, for another type. What may grow is a resource, which gets new methods in a minor
+/// version (`@since`), as wasi:http's request-options does. The parts of a view's tree are the one exception: they
+/// come in revisions (see `parts`).
+interface types {
+  /// A JSON text (RFC 8259): only for what the plugin defines itself (its settings, its methods' params and results).
+  type json = string;
+
+  /// Milliseconds since the Unix epoch.
+  type timestamp = u64;
+
+  enum log-level {
+    debug,
+    info,
+    warn,
+    error,
+  }
+
+  /// Why something failed.
+  variant plugin-error {
+    /// For the person: shown as it is (PluginError of plugin API 1).
+    user(string),
+    /// Logged with the plugin's id; the person sees "処理に失敗しました".
+    internal(string),
+  }
+
+  /// How a command failed (process.run, github.read, github.write), as exec of plugin API 1 threw it.
+  record exec-error {
+    message: string,
+    /// Its exit code, when it ran and exited by itself.
+    exit-code: option<s32>,
+    /// The command is not there, or not one of gasho-plugin.json `commands`.
+    not-found: bool,
+    /// Stopped for taking too long, or for writing more than it may.
+    killed: bool,
+    stdout: string,
+    stderr: string,
+    /// The message is for the person (gh is not logged in, say).
+    for-person: bool,
+  }
+
+  record machine-info {
+    id: string,
+    name: string,
+  }
+
+  record github-repo {
+    owner: string,
+    name: string,
+  }
+
+  /// A repository gasho-daemon found inside a session's folder, when the folder is not itself in one.
+  record session-repo {
+    /// From the session's folder, "/"-separated.
+    path: string,
+    /// An absolute path on the working server.
+    dir: string,
+    github: option<github-repo>,
+    branch: option<string>,
+  }
+
+  /// A session, as it stood when it was read.
+  resource session {
+    id: func() -> string;
+    /// The id of the working server it runs on.
+    machine: func() -> string;
+    /// "claude", "codex", "antigravity", …: a string, so that a new agent is no new version of this package.
+    agent: func() -> string;
+    /// Its folder: an absolute path on its working server.
+    cwd: func() -> string;
+    name: func() -> option<string>;
+    /// Started from Gasho.
+    managed: func() -> bool;
+    /// "chat": a conversation that belongs to no folder (Just Chat).
+    profile: func() -> option<string>;
+    /// "idle", "busy", "waiting" or "unknown".
+    status: func() -> string;
+    github: func() -> option<github-repo>;
+    branch: func() -> option<string>;
+    repos: func() -> list<session-repo>;
+  }
+
+  /// A worktree, as it stood when it was read.
+  resource worktree {
+    /// The id of the working server it is on.
+    machine: func() -> string;
+    /// Its top folder: an absolute path.
+    path: func() -> string;
+    branch: func() -> option<string>;
+    /// The folder of its repository (of the main worktree, which all its worktrees share).
+    repo: func() -> option<string>;
+    github: func() -> option<github-repo>;
+    /// The ids of Gasho's sessions in it, in the order of their tabs.
+    sessions: func() -> list<string>;
+  }
+
+  /// A call of one of the plugin's methods (methods.call).
+  resource call-context {
+    /// The method's kind in gasho-plugin.json: "read", or "write" (the operations log records the call).
+    kind: func() -> string;
+    /// Who called: "app" (a part of Gasho.Web or Gasho.GPUI, or the plugin's app part), "hub" (the plugin's hub part,
+    /// through daemons.call), "daemon" (its daemon part on a working server, through hub.call) or "automation".
+    caller: func() -> string;
+    /// The working server whose daemon part made the call: for calls into the hub part.
+    machine: func() -> option<string>;
+    /// The session the call is about, when it names one.
+    session: func() -> option<session>;
+  }
+}

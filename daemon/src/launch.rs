@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use gasho_protocol::{
-    AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int,
+    AgentDefault, AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int,
     OrchestrationSettings, SessionInfo, SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField,
     WaitingInput,
 };
@@ -32,6 +32,7 @@ use crate::claude_tmp::{
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
 use crate::daemon::busy::SwitchError;
+use crate::daemon::plugin_work::STARTING;
 use crate::git::worktree_of;
 use crate::log;
 use crate::managed::{
@@ -71,6 +72,8 @@ pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
 /// removed.
 const CLAUDE_END_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_INPUT: usize = 20_000;
+/// Why an input longer than MAX_INPUT is refused.
+pub(crate) const TOO_LONG: &str = "入力が長すぎます。20,000 文字までにしてください。";
 /// How long the prompt box may take to let go of a text after Enter (see type_input).
 pub const ENTER_WAIT: Duration = Duration::from_secs(8);
 /// When it did not, how long to wait before looking at the box again.
@@ -98,21 +101,17 @@ const DIALOG_OPEN: &str = "dialog open";
 const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
 /// Said with an input typed after Claude Code's question about resuming the conversation was answered (see flush_in).
-const RESUMED_FOR_INPUT: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が会話を再開するか尋ねました。会話はそのまま再開しています。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
+const RESUMED_FOR_INPUT: &str = "次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。";
 
 /// Said when Claude Code's question about resuming the conversation keeps an input waiting, and gasho-daemon could not
 /// answer it.
-fn resume_unanswered(terminal: &str) -> String {
-    format!(
-        "Claude Code が端末で会話を再開するか尋ねていて、Gasho からは答えられませんでした。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んで Enter を押してください（Ctrl+] で抜けます）。入力は待たせてあり、答えたあとに送ります。"
-    )
-}
+const RESUME_UNANSWERED: &str = "会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。";
 
 /// What a session waits for while Claude Code's question about resuming the conversation holds back its waiting input,
 /// in a form gasho-daemon cannot answer (see launched_view).
 fn resume_waiting_for(terminal: &str) -> String {
     format!(
-        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
+        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} でターミナルにつなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
     )
 }
 
@@ -183,6 +182,8 @@ pub struct Launched {
     pub pins: crate::daemon::pins::Pins,
     /// The messages sent to a session at a time (daemon/scheduled.rs), kept beside managed.json.
     pub scheduled: crate::daemon::scheduled::Scheduled,
+    /// The folders a session is starting in (daemon/starting.rs).
+    pub(crate) starting: crate::daemon::starting::Starting,
 }
 
 impl Launched {
@@ -223,6 +224,7 @@ impl Launched {
             enter_wait: ENTER_WAIT,
             end_wait: REMOVE_WAIT,
             asleep: crate::asleep::Asleep::default(),
+            starting: Default::default(),
         }
     }
 }
@@ -286,8 +288,20 @@ fn other_question_open(screen: &str) -> bool {
         || at_bottom(screen, permission_prompt_re(), 15)
 }
 
+const UNKNOWN_PROFILE: &str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。";
+const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
+
+/// Antigravity's, or Qwen Code's.
+fn flavor_of(kind: AgentKind) -> &'static crate::antigravity::Flavor {
+    if kind == AgentKind::Qwen {
+        &crate::antigravity::QWEN
+    } else {
+        &crate::antigravity::ANTIGRAVITY
+    }
+}
+
 /// The word a protocol enum is written as ("high", "opus").
-fn word<T: serde::Serialize>(v: &T) -> Option<String> {
+pub(crate) fn word<T: serde::Serialize>(v: &T) -> Option<String> {
     serde_json::to_value(v).ok()?.as_str().map(String::from)
 }
 
@@ -825,6 +839,86 @@ impl Daemon {
         .await
     }
 
+    /// Whether a session started with `profile` in `cwd` is a chat (chat.rs): also one in a chat's folder.
+    fn is_chat_start(&self, profile: Option<SessionProfile>, cwd: &str) -> bool {
+        profile.is_some()
+            || self
+                .l()
+                .chat_folders
+                .contains(&crate::util::resolve(Path::new(cwd)).to_string_lossy())
+    }
+
+    /// The effort level and the model picked in Gasho for Claude Code's sessions (launch.defaults).
+    pub(crate) fn launch_defaults(&self) -> (Option<EffortLevel>, Option<SessionModel>) {
+        self.l().launch_defaults.lock().unwrap().clone()
+    }
+
+    /// A session of Codex, Antigravity or Qwen Code (`kind`), on `model` and at `effort` if given (nothing starts with a
+    /// `model` it does not offer), else on the `defaults` that it offers. The rest is as launch_with_profile takes it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn launch_agent(
+        self: &Arc<Self>,
+        kind: AgentKind,
+        cwd: &str,
+        name: Option<&str>,
+        effort: Option<&str>,
+        model: Option<&str>,
+        defaults: Option<AgentDefault>,
+        launched_by: Option<&str>,
+        profile: Option<SessionProfile>,
+        account: Option<&str>,
+        mut options: StartOptions,
+    ) -> CommandResult {
+        if profile == Some(SessionProfile::Unrecognized) {
+            return error(UNKNOWN_PROFILE);
+        }
+        let _starting = self.l().starting.begin(cwd);
+        options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        let account = match self.account_to_start(Some(kind), account, None) {
+            Ok(a) => a,
+            Err(e) => return error(e),
+        };
+        let chat = self.is_chat_start(profile, cwd);
+        if options.orchestration && (chat || kind == AgentKind::Qwen) {
+            return error(if chat {
+                CHAT_NO_ORCHESTRATION
+            } else {
+                "Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。"
+            });
+        }
+        let defaults = defaults.as_ref();
+        if kind == AgentKind::Codex {
+            return self
+                .launch_codex(
+                    cwd,
+                    name,
+                    effort,
+                    model,
+                    defaults,
+                    launched_by,
+                    chat,
+                    &options,
+                    Some(account),
+                )
+                .await;
+        }
+        // Qwen Code has no accounts (account_to_start refuses one asked for).
+        let account = (kind == AgentKind::Antigravity).then_some(account);
+        self.launch_antigravity(
+            flavor_of(kind),
+            cwd,
+            name,
+            effort,
+            model,
+            defaults,
+            launched_by,
+            chat,
+            &options,
+            account,
+        )
+        .await
+    }
+
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
     /// its model. `model`: Claude Code's as its --model takes it (an alias such as sonnet, or a model's name), another
     /// agent's by the id it lists it under: with one it does not list, nothing starts.
@@ -852,64 +946,46 @@ impl Daemon {
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
-            return error("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。");
+            return error(UNKNOWN_PROFILE);
         }
+        if let Some(kind @ (AgentKind::Codex | AgentKind::Antigravity | AgentKind::Qwen)) = agent {
+            return if chrome {
+                error(match kind {
+                    AgentKind::Codex => CODEX_NO_CHROME.to_string(),
+                    _ => format!(
+                        "{} のセッションは、Claude in Chrome つきでは起動できません。",
+                        flavor_of(kind).name
+                    ),
+                })
+            } else {
+                let defaults = self.agent_default(kind);
+                self.launch_agent(
+                    kind,
+                    cwd,
+                    name,
+                    effort,
+                    model,
+                    defaults,
+                    launched_by,
+                    profile,
+                    account,
+                    options,
+                )
+                .await
+            };
+        }
+        let _starting = self.l().starting.begin(cwd);
         options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
         };
-        let chat = profile.is_some()
-            || self
-                .l()
-                .chat_folders
-                .contains(&crate::util::resolve(Path::new(cwd)).to_string_lossy());
+        let chat = self.is_chat_start(profile, cwd);
         if chat && chrome {
             return error("チャットのセッションは、Claude in Chrome つきでは起動できません。");
         }
-        if options.orchestration && (chat || agent == Some(AgentKind::Qwen)) {
-            return error(if chat {
-                "チャットのセッションでは、オーケストレーションを使えません。"
-            } else {
-                "Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。"
-            });
-        }
-        if agent == Some(AgentKind::Codex) {
-            return if chrome {
-                error(CODEX_NO_CHROME)
-            } else {
-                let defaults = self.l().agent_defaults.lock().unwrap().codex.clone();
-                self.launch_codex(
-                    cwd,
-                    name,
-                    effort,
-                    model,
-                    defaults.as_ref(),
-                    launched_by,
-                    chat,
-                    &options,
-                    Some(account),
-                )
-                .await
-            };
-        }
-        if agent == Some(AgentKind::Antigravity) || agent == Some(AgentKind::Qwen) {
-            let flavor = if agent == Some(AgentKind::Qwen) {
-                &crate::antigravity::QWEN
-            } else {
-                &crate::antigravity::ANTIGRAVITY
-            };
-            return if chrome {
-                error(format!(
-                    "{} のセッションは、Claude in Chrome つきでは起動できません。",
-                    flavor.name
-                ))
-            } else {
-                // Qwen Code has no accounts (account_to_start refuses one asked for).
-                let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
-                self.launch_antigravity(flavor, cwd, name, effort, model, launched_by, chat, &options, account)
-                    .await
-            };
+        if options.orchestration && chat {
+            return error(CHAT_NO_ORCHESTRATION);
         }
         // An agent this version does not know is not started as Claude Code.
         if agent == Some(AgentKind::Unrecognized) {
@@ -1144,6 +1220,12 @@ impl Daemon {
         // (daemon/orchestration/reroute.rs).
         if o.options.subtask.is_some() {
             more.insert("autoContinueAtUsageLimit".into(), Value::Bool(false));
+        }
+        // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
+        // A confined subtask goes on being asked, as the session that gave it could not write there.
+        let confined = o.options.subtask.as_ref().is_some_and(|s| s.confined());
+        if !confined && let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
+            more.insert(crate::accounts::MEMORY_SETTING.into(), Value::String(memory));
         }
         let (status_args, status_env) = status_line_launch(
             &hook_socket,
@@ -1630,7 +1712,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
         // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
@@ -1639,7 +1721,7 @@ impl Daemon {
         let shell = (!message_only)
             .then(|| shell_input_problem(body, files.len()))
             .flatten();
-        if let Some(refused) = refused_command(body).or(shell) {
+        if let Some(refused) = refused_command(body).or(shell.map(String::from)) {
             return error(refused);
         }
         // A hibernated chat starts again with Read, as a chat started now does.
@@ -1985,7 +2067,7 @@ impl Daemon {
                     let waiting = self.managed().waiting(&id).first().and_then(|i| i.id.clone());
                     return Ok(Some(InputOutcome {
                         id: waiting,
-                        warnings: vec![resume_unanswered(terminal)],
+                        warnings: vec![RESUME_UNANSWERED.into()],
                         ..InputOutcome::default()
                     }));
                 }
@@ -2255,14 +2337,13 @@ impl Daemon {
                             Some(true) => {
                                 log!("{name}: closed the panel that {command} opened");
                                 self.l().command_typed.lock().unwrap().remove(terminal);
-                                out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面は、Gasho では操作できないので閉じました。"
-                                ));
+                                out.warnings
+                                    .push(format!("{command} の画面は Gasho から操作できないので、閉じました。"));
                             }
                             Some(false) => {
                                 log!("{name}: could not close the panel that {command} opened");
                                 out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面を閉じられませんでした。working server で gasho-daemon attach を使い、端末で閉じてください。"
+                                    "{command} の画面を閉じられませんでした。ターミナルで閉じてください。"
                                 ));
                             }
                             None => {}
@@ -3236,16 +3317,41 @@ impl Daemon {
         force: bool,
         pushed: &[String],
     ) -> CommandResult {
+        // It is removed though it is used.
+        self.remove_worktree_if(path, branch, force, pushed, None)
+            .await
+            .unwrap_or_else(error)
+    }
+
+    /// `remove_worktree`; with `unused_for`, only when nothing uses the worktree (worktree_in_use): by what (Err),
+    /// otherwise, with nothing ended nor removed.
+    pub(crate) async fn remove_worktree_if(
+        self: &Arc<Self>,
+        path: &str,
+        branch: Option<&str>,
+        force: bool,
+        pushed: &[String],
+        unused_for: Option<Duration>,
+    ) -> Result<CommandResult, String> {
         let w = match removable_worktree(path).await {
             Ok(w) => w,
-            Err(e) => return error(e),
+            Err(e) => return Ok(error(e)),
         };
+        let used = || async {
+            match unused_for {
+                Some(d) => self.worktree_in_use(Path::new(&w.path), d).await,
+                None => None,
+            }
+        };
+        if let Some(why) = used().await {
+            return Err(why);
+        }
         if let Some(b) = branch
             && Some(b) != w.branch.as_deref()
         {
-            return error(format!(
+            return Ok(error(format!(
                 "ブランチ {b} は、この worktree が checkout しているブランチではありません。"
-            ));
+            )));
         }
         let check = || async {
             if force {
@@ -3260,7 +3366,15 @@ impl Daemon {
             }
         };
         if let Some(refused) = check().await {
-            return refused;
+            return Ok(refused);
+        }
+        // Looked at again right before the sessions are ended: counting the changes took a while. One left out of the
+        // list meanwhile would be taken as ended below.
+        if unused_for.is_some() {
+            self.refresh_wait().await;
+        }
+        if let Some(why) = used().await {
+            return Err(why);
         }
         let top = Path::new(&w.path);
         let own: Vec<String> = self
@@ -3300,7 +3414,10 @@ impl Daemon {
             ended.extend(r.ended.clone().unwrap_or_default());
             if !r.ok || r.warning.is_some() {
                 let why = r.error.or(r.warning).unwrap_or_default();
-                return with_ended(error(format!("{why} worktree は削除していません。")), &ended);
+                return Ok(with_ended(
+                    error(format!("{why} worktree は削除していません。")),
+                    &ended,
+                ));
             }
         }
         let mut failed = Vec::new();
@@ -3312,20 +3429,28 @@ impl Daemon {
             }
         }
         if !failed.is_empty() {
-            return with_ended(
+            return Ok(with_ended(
                 error(format!(
                     "終了できないセッションがあるため、worktree は削除していません：{}",
                     failed.join("、")
                 )),
                 &ended,
-            );
+            ));
         }
         if let Some(late) = check().await {
-            return with_ended(late, &ended);
+            return Ok(with_ended(late, &ended));
+        }
+        // One began to start while the others were ended.
+        if unused_for.is_some() && self.l().starting.inside(top) {
+            if ended.is_empty() {
+                return Err(STARTING.into());
+            }
+            let why = format!("{STARTING} worktree は削除していません。");
+            return Ok(with_ended(error(why), &ended));
         }
         let warning = match remove_worktree(&w, force, branch.is_some()).await {
             Ok(w) => w,
-            Err(e) => return with_ended(error(e), &ended),
+            Err(e) => return Ok(with_ended(error(e), &ended)),
         };
         log!(
             "removed worktree {}{}{}{}",
@@ -3356,11 +3481,11 @@ impl Daemon {
         self.refresh_repos().await;
         let d = self.clone();
         tokio::spawn(async move { d.refresh_folders().await });
-        CommandResult {
+        Ok(CommandResult {
             ended: Some(ended),
             warning,
             ..result(true)
-        }
+        })
     }
 
     /// Asks the Gasho server, which keeps the names of worktrees, to name the one whose top folder is `top` (or to
@@ -3403,7 +3528,7 @@ impl Daemon {
             "session.launch" => {
                 let cwd = s("cwd").unwrap_or_default();
                 log!("session.launch in {cwd} from the control socket");
-                let (default_effort, default_model) = self.l().launch_defaults.lock().unwrap().clone();
+                let (default_effort, default_model) = self.launch_defaults();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("antigravity") => Some(AgentKind::Antigravity),
@@ -3639,13 +3764,13 @@ impl Daemon {
             .collect()
     }
 
-    /// The default model and effort chosen in Gasho for Antigravity's or Qwen Code's sessions (agent.defaults).
-    pub(crate) fn agent_default(&self, kind: AgentKind) -> Option<gasho_protocol::AgentDefault> {
+    /// The default model and effort chosen in Gasho for the sessions of Codex, Antigravity or Qwen Code (agent.defaults).
+    pub(crate) fn agent_default(&self, kind: AgentKind) -> Option<AgentDefault> {
         let d = self.l().agent_defaults.lock().unwrap();
-        if kind == AgentKind::Qwen {
-            d.qwen.clone()
-        } else {
-            d.antigravity.clone()
+        match kind {
+            AgentKind::Codex => d.codex.clone(),
+            AgentKind::Qwen => d.qwen.clone(),
+            _ => d.antigravity.clone(),
         }
     }
 
@@ -3871,7 +3996,7 @@ impl Daemon {
 /// The value of `--model` a session asked to start with a model (session.launch's `model`, launch.defaults') starts
 /// with: one of the /model picker's five or another of Claude Code's (4rtofl/Gasho.Epic#1159), as `--model` takes it.
 /// None for "default" (Claude Code's own), and for a value `--model` could not take.
-fn launch_model(model: Option<SessionModel>) -> Option<String> {
+pub(crate) fn launch_model(model: Option<SessionModel>) -> Option<String> {
     model
         .map(|m| m.0)
         .filter(|m| m != "default" && crate::model_catalog::is_value(m))

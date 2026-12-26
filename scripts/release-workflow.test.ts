@@ -60,8 +60,10 @@ test("the release builds the tests' components, and gives them to the tests, bef
   assert.ok(body.some((l) => l.includes("--target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml")));
   assert.ok(body.some((l) => /^echo "GASHO_WASM_PROBE=.*" >>"\$GITHUB_ENV"$/.test(l)));
   assert.ok(body.some((l) => /^echo "GASHO_WASM_PROBE_2_0=.*" >>"\$GITHUB_ENV"$/.test(l)));
+  assert.ok(body.some((l) => /^echo "GASHO_WASM_PROBE_2_1=.*" >>"\$GITHUB_ENV"$/.test(l)));
   assert.ok(body.some((l) => l.includes("--target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml")));
   assert.ok(body.some((l) => /^echo "GASHO_HUB_PROBE=.*" >>"\$GITHUB_ENV"$/.test(l)));
+  assert.ok(body.some((l) => /^echo "GASHO_HUB_PROBE_2_1=.*" >>"\$GITHUB_ENV"$/.test(l)));
 });
 
 test("the release builds the tests' components when it runs the tests, and as CI builds them", () => {

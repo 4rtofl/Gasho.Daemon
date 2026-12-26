@@ -187,6 +187,12 @@ async fn open_plain(file: &str) -> Result<(tokio::fs::File, std::fs::Metadata), 
 /// `length` bytes (at most MAX_MEDIA_PART; 0 for only what the file is) from `offset` of the file `file`, an absolute
 /// path. Fewer at the end of the file; none from beyond it.
 pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
+    let mime = media_type(file).map_or(OTHER_MIME, |(_, mime)| mime);
+    read_part_as(file, mime, offset, length).await
+}
+
+/// The same of a file whose type is known to be `mime`.
+pub async fn read_part_as(file: &str, mime: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
     if !file.starts_with('/') {
         return Err(failed("パスの指定が正しくありません。"));
     }
@@ -195,7 +201,6 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
     if !(0..=SAFE).contains(&offset) || !(0..=MAX_MEDIA_PART).contains(&length) {
         return Err(failed("読む範囲の指定が正しくありません。"));
     }
-    let mime = media_type(file).map_or(OTHER_MIME, |(_, mime)| mime);
     // A FIFO or a device would block, or never end: it is not opened. The open of a FIFO waits for a writer, so this is
     // known before it (from what a symbolic link points to, as the open follows it).
     let st = tokio::fs::metadata(file).await.map_err(|e| failed_by(&e))?;

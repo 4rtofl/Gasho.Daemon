@@ -51,7 +51,8 @@ pub fn check(tool: &str, input: &Value) -> Result<(), String> {
 pub struct Giving {
     /// The first model of each agent of the roster: its agent and its name there.
     models: Vec<(Value, Value)>,
-    /// The sessions of the subtasks the turn gave; none before it gave any.
+    /// The sessions of the subtasks the turn gave; none before it gave any, and while one still starts: that one has
+    /// no id to ask for, and a collect without sessions waits for it too.
     started: Option<Vec<Value>>,
     /// SUBTASKS, by the last answer.
     subtasks: String,
@@ -96,7 +97,8 @@ impl Giving {
             }
             DELEGATE => {
                 let tasks = list("tasks");
-                self.started = Some(tasks.iter().filter_map(|t| t.get("session").cloned()).collect());
+                let starting = tasks.iter().any(|t| t["status"] == "starting");
+                self.started = (!starting).then(|| tasks.iter().filter_map(|t| t.get("session").cloned()).collect());
                 self.subtasks = lines(&tasks);
             }
             COLLECT => self.subtasks = lines(&list("subtasks")),
