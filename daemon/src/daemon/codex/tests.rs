@@ -180,7 +180,8 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             trust: Some(true),
             agent: Some(AgentKind::Codex),
             effort: None,
-            model: None,
+            // An alias of Claude Code's, as a plugin may send with any agent: left, as before.
+            model: Some(SessionModel("opus".into())),
             profile: None,
             account: None,
             tables: None,
@@ -896,6 +897,98 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
     );
 }
 
+// 4rtofl/Gasho.Daemon#499: the model a launch names is one Codex offers with the account.
+#[tokio::test]
+async fn a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_codex_does_not_offer() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    f.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "gpt-a" } })));
+    let offered = || {
+        json!({ "data": [
+            { "id": "gpt-a", "model": "gpt-a", "isDefault": true, "supportedReasoningEfforts": [
+                { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "high", "description": "" },
+            ] },
+            { "id": "gpt-b", "model": "gpt-b", "isDefault": false, "supportedReasoningEfforts": [
+                { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "max", "description": "" },
+            ] },
+        ] })
+    };
+    f.server.handle("model/list", move |_, _| Ok(offered()));
+    d.on_hub_message(HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            qwen: None,
+            antigravity: None,
+            claude: None,
+            codex: Some(AgentDefault {
+                model: Some("gpt-a".into()),
+                effort: Some("max".into()),
+            }),
+        },
+    });
+    // The default model of launch.defaults is Claude Code's: Codex does not get it.
+    d.on_hub_message(HubToDaemon::LaunchDefaults {
+        effort: None,
+        model: Some(SessionModel("claude-mythos-5-2".into())),
+    });
+    let control = |model: &str, effort: Option<&str>| {
+        let mut req = json!({ "op": "session.launch", "cwd": folder, "agent": "codex", "model": model });
+        if let Some(e) = effort {
+            req["effort"] = json!(e);
+        }
+        d.on_control(req)
+    };
+    let screen = |id: &str, model: &str| {
+        let mut m = serde_json::to_value(launch_codex(&folder, id, None)).unwrap();
+        m["model"] = json!(model);
+        serde_json::from_value::<HubToDaemon>(m).unwrap()
+    };
+    // The default effort level stays the default of the model asked for.
+    assert_eq!(control("gpt-b", None).await, json!({ "ok": true, "sessionId": THREAD }));
+    let r = ask(&d, &mut sent, &mut seen, screen("there", "gpt-b")).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(
+        control("gpt-b", Some("low")).await,
+        json!({ "ok": true, "sessionId": THREAD })
+    );
+    let started = f.server.called("thread/start");
+    assert_eq!(
+        started.iter().map(|p| (&p["model"], &p["config"])).collect::<Vec<_>>(),
+        [
+            (&json!("gpt-b"), &json!({ "model_reasoning_effort": "max" })),
+            (&json!("gpt-b"), &json!({ "model_reasoning_effort": "max" })),
+            (&json!("gpt-b"), &json!({ "model_reasoning_effort": "low" })),
+        ]
+    );
+    // An effort level the model asked for does not have.
+    let r = control("gpt-b", Some("high")).await;
+    assert!(
+        r["error"].as_str().unwrap().contains("Codex（gpt-b）は Effort「high」"),
+        "{r}"
+    );
+
+    // One it does not offer, on either way in: nothing starts.
+    let r = control("gpt-gone", None).await;
+    assert_eq!(r["ok"], false, "{r}");
+    let said = r["error"].as_str().unwrap();
+    assert!(said.contains("「gpt-gone」") && said.contains("gpt-a・gpt-b"), "{said}");
+    // An alias of Claude Code's is none of Codex's either (only a screen's is left: a plugin may send one with any agent).
+    let r = control("opus", None).await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("「opus」"), "{r}");
+    let r = ask(&d, &mut sent, &mut seen, screen("gone", "gpt-gone")).await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("「gpt-gone」"), "{r}");
+    // Codex cannot say what it offers.
+    f.server.handle("model/list", |_, _| Err("no models".into()));
+    let r = control("gpt-b", None).await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("「gpt-b」"), "{r}");
+    assert_eq!(f.server.called("thread/start").len(), 3);
+}
+
 // 完了の条件 3 of 4rtofl/Gasho.Daemon#475: what a plugin sets goes before the defaults picked in Gasho, and what Codex
 // does not offer of it is left out, with why.
 #[tokio::test]
@@ -1108,6 +1201,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
     let launched = d
         .launch_codex(
             &f.folder.to_string_lossy(),
+            None,
             None,
             None,
             None,
@@ -1828,6 +1922,41 @@ async fn with_the_setting_codex_acp_on_a_session_of_codex_runs_over_codex_acp_an
     assert!(text.ends_with("!ls"), "{text}");
 }
 
+// 4rtofl/Gasho.Daemon#499
+#[tokio::test]
+async fn over_codex_acp_a_launch_starts_on_the_model_it_names_and_not_at_all_on_one_codex_does_not_offer() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, _sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let launch =
+        |model: &str| d.on_control(json!({ "op": "session.launch", "cwd": folder, "agent": "codex", "model": model }));
+    let r = launch("gpt-5.1-mini").await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": r["sessionId"] }));
+    let id = r["sessionId"].as_str().unwrap();
+    assert_eq!(acp.thread(id).unwrap().model, "gpt-5.1-mini");
+    // Known before a conversation opens (session/options): none is opened.
+    let r = launch("gpt-gone").await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("「gpt-gone」"), "{r}");
+    assert_eq!(acp.params("session/new").len(), 1);
+    // A codex-acp that names them only once a conversation is open: the conversation is closed again.
+    acp.world.lock().unwrap().without_options = true;
+    assert!(d.remove(id).await.ok);
+    until("the process ended", 5000, || acp.world.lock().unwrap().running == 0).await;
+    let r = launch("gpt-gone").await;
+    assert!(r["error"].as_str().unwrap().contains("「gpt-gone」"), "{r}");
+    assert!(d.codex_acp.sessions().is_empty());
+    assert_eq!(acp.params("session/new").len(), 2);
+    until("the process ended", 5000, || acp.world.lock().unwrap().running == 0).await;
+    let r = launch("gpt-5.1-mini").await;
+    assert_eq!(
+        acp.thread(r["sessionId"].as_str().unwrap()).unwrap().model,
+        "gpt-5.1-mini"
+    );
+}
+
 #[tokio::test]
 async fn with_the_setting_off_or_without_codex_acp_a_session_of_codex_runs_over_the_app_server() {
     // On, but codex-acp is not found.
@@ -2523,7 +2652,7 @@ async fn the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_to
     let (at, cwd) = (d.clone(), folder.clone());
     let started = tokio::spawn(async move {
         let (kind, name) = (AgentKind::Codex, Some("調査"));
-        at.launch_agent(kind, &cwd, name, None, None, None, None, None, false, false)
+        at.launch_agent(kind, &cwd, name, None, None, None, None, None, None, false, false)
             .await
     });
     until("the start", 10_000, || !f.server.called("thread/start").is_empty()).await;

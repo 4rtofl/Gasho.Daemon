@@ -1031,6 +1031,12 @@ export interface MachineInfo {
    * an older gasho-daemon refuses a session.launch that carries it.
    */
   canLaunchTables?: boolean;
+  /**
+   * Whether gasho-daemon takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's
+   * `model` (4rtofl/Gasho.Daemon#499). Send one only when it is true: an older gasho-daemon starts the session without
+   * it.
+   */
+  canLaunchAgentModel?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -3548,6 +3554,12 @@ export type DaemonToHub =
        * carries it (it knows no such field), so it is sent only to one that says this.
        */
       canLaunchTables?: boolean;
+      /**
+       * Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model`
+       * (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the
+       * session without it.
+       */
+      canLaunchAgentModel?: boolean;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /** Answers github.refs. */
@@ -4151,7 +4163,9 @@ export type SessionCommand =
    * (ServerInfo.defaultEffort) to a launch of Claude Code without one. A model that does not have it starts with one it
    * has, or none. `model`: likewise (`--model`, ServerInfo.defaultModel); "default" passes nothing. A launch from the
    * control socket gets them from launch.defaults. Codex and Antigravity start with their defaults of agent.defaults
-   * (Antigravity: `effort` is one of Claude Code's levels, set as the nearest thinking level its model has).
+   * (Antigravity: `effort` is one of Claude Code's levels, set as the nearest thinking level its model has). `model`
+   * with Codex, Antigravity or Qwen Code: the id of a model the agent offers (AgentModel.id), only to a gasho-daemon
+   * that says canLaunchAgentModel; one the agent does not offer starts nothing, and the result says why.
    */
   /**
    * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon

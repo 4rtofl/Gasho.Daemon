@@ -177,6 +177,7 @@ impl Daemon {
                         &o.cwd,
                         o.name.as_deref(),
                         None,
+                        None,
                         defaults,
                         None,
                         profile,

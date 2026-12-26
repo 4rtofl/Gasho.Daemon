@@ -1545,7 +1545,18 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
     };
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            Some(&defaults),
+            None,
+            false,
+            false,
+            false,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1615,7 +1626,18 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
         let cwd = s.cwd.clone();
         async move {
             sessions
-                .start(&cwd, None, asked, Some(&defaults), None, false, false, false, None)
+                .start(
+                    &cwd,
+                    None,
+                    asked,
+                    None,
+                    Some(&defaults),
+                    None,
+                    false,
+                    false,
+                    false,
+                    None,
+                )
                 .await
                 .unwrap()
         }
@@ -1656,7 +1678,7 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     let s = Setup::new();
     let (id, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, false, false, None)
+        .start(&s.cwd, None, None, None, None, None, true, false, false, None)
         .await
         .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
@@ -1805,7 +1827,7 @@ async fn a_conversation_has_set_steps_and_is_given_the_tools_of_one_started_now_
     );
     let (chat, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, false, false, None)
+        .start(&s.cwd, None, None, None, None, None, true, false, false, None)
         .await
         .unwrap();
     assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));
@@ -2013,7 +2035,7 @@ async fn a_session_starts_in_auto_and_is_put_in_it_again_after_session_resume_an
     // Never used: it comes back with session/load.
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -2040,7 +2062,7 @@ async fn without_auto_a_session_starts_in_the_default_mode_and_says_so_at_its_st
     s.agy.world.lock().unwrap().without_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     assert_eq!(
@@ -2069,7 +2091,7 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
     s.agy.world.lock().unwrap().refuse_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     let warning = warning.expect("a warning");
@@ -2090,7 +2112,7 @@ async fn when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_def
     s.agy.world.lock().unwrap().ignore_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     assert_eq!(
