@@ -3332,9 +3332,14 @@ impl AgySessions {
         if entries.is_empty() {
             return;
         }
-        if let Some(s) = self.lock().sessions.get_mut(id) {
-            s.saved.cards.attach(&mut entries);
-        }
+        // Checked without the lock (Cards::placed).
+        let placed = self
+            .lock()
+            .sessions
+            .get(id)
+            .map(|s| s.saved.cards.placed(&entries))
+            .unwrap_or_default();
+        placed.attach(&mut entries);
         let began = if entries.iter().any(|e| e.role == TranscriptEntryRole::User) {
             self.lock()
                 .sessions
@@ -4096,8 +4101,8 @@ impl AgySessions {
     /// A page of a session's conversation: its entries, where it starts, how many there are, and why it could not be
     /// read.
     pub fn page(&self, id: &str, before: Option<i64>, limit: i64) -> (Vec<TranscriptEntry>, i64, i64, Option<String>) {
-        let mut inner = self.lock();
-        let Some(s) = inner.sessions.get_mut(id) else {
+        let inner = self.lock();
+        let Some(s) = inner.sessions.get(id) else {
             return (Vec::new(), 0, 0, Some("session not found".into()));
         };
         let entries = s.whole();
@@ -4105,8 +4110,10 @@ impl AgySessions {
         let end = before.unwrap_or(total).clamp(0, total);
         let start = (end - limit.max(0)).max(0);
         let mut page = entries[start as usize..end as usize].to_vec();
+        let placed = s.saved.cards.placed(&page);
         drop(entries);
-        s.saved.cards.attach(&mut page);
+        drop(inner);
+        placed.attach(&mut page);
         (page, start, total, None)
     }
 

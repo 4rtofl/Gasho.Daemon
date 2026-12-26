@@ -5,9 +5,13 @@
 //! What g2_check says of a G2RUSL text: the crate's check, then the check of the figures in it (visuals.rs), whose
 //! contents the crate leaves unchecked. A figure is checked as the card shows it first, and what is wrong in it is told
 //! at its line and column in the text, as the crate tells the rest.
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+
 use g2rusl::tree::Part;
 use g2rusl::{Diagnostic, Github, Level, Live, Now, Program, Session, Tree};
+use indexmap::IndexMap;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::util::clip;
 use crate::visuals;
@@ -16,6 +20,8 @@ use crate::visuals;
 pub const MAX_WORDS: usize = 4000;
 /// What is told of the figures of a text at most: one wrong shape can be wrong in every item.
 const MAX_FIGURE_ISSUES: usize = 20;
+/// The texts whose words are remembered: the latest ones.
+const MAX_REMEMBERED: usize = 512;
 /// The codes of what is wrong in a figure, beside the crate's ("S…", "T…", "D…").
 const FIGURE_ERROR: &str = "F01";
 const FIGURE_WARNING: &str = "F02";
@@ -52,6 +58,40 @@ pub fn check(source: &str) -> Result<Passed, Vec<Diagnostic>> {
         words: clip(&g2rusl::describe(&first), MAX_WORDS),
         found,
     })
+}
+
+/// What the texts checked since gasho-daemon started say, by what they are: None for one that does not pass.
+type Remembered = IndexMap<[u8; 32], Option<Arc<str>>>;
+
+fn all_remembered() -> MutexGuard<'static, Remembered> {
+    static ALL: LazyLock<Mutex<Remembered>> = LazyLock::new(Mutex::default);
+    ALL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn key_of(source: &str) -> [u8; 32] {
+    Sha256::digest(source.as_bytes()).into()
+}
+
+/// What `words` has found of a text, if it has been asked.
+#[cfg(test)]
+pub(crate) fn remembered(source: &str) -> Option<Option<Arc<str>>> {
+    all_remembered().get(&key_of(source)).cloned()
+}
+
+/// What the card of a text shows first, in words; None for one that does not pass. What a text gets depends on nothing
+/// but itself, so it is checked once for all the sessions that place it. A check takes a while: not to be asked with
+/// the lock of what others wait for.
+pub fn words(source: &str) -> Option<Arc<str>> {
+    let key = key_of(source);
+    if let Some(known) = all_remembered().get(&key) {
+        return known.clone();
+    }
+    let found = check(source).ok().map(|p| Arc::from(p.words));
+    let mut all = all_remembered();
+    if all.len() >= MAX_REMEMBERED {
+        all.shift_remove_index(0);
+    }
+    all.entry(key).or_insert(found).clone()
 }
 
 /// What is wrong in the figures of a text. One with something live is looked at as if it had been read: until then

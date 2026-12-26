@@ -1830,7 +1830,9 @@ impl CodexSessions {
             .get(start as usize..end as usize)
             .map(<[TranscriptEntry]>::to_vec)
             .unwrap_or_default();
-        t.cards.attach(&mut page);
+        let placed = t.cards.placed(&page);
+        drop(inner);
+        placed.attach(&mut page);
         (page, start, total, None)
     }
 
@@ -2641,9 +2643,13 @@ impl CodexSessions {
         if entries.is_empty() {
             return;
         }
-        if let Some(t) = self.lock().thread(id, serial) {
-            t.cards.attach(&mut entries);
-        }
+        // Checked without the lock (Cards::placed).
+        let placed = self
+            .lock()
+            .thread(id, serial)
+            .map(|t| t.cards.placed(&entries))
+            .unwrap_or_default();
+        placed.attach(&mut entries);
         let began = if entries.iter().any(|e| e.role != TranscriptEntryRole::Assistant) {
             self.lock()
                 .thread(id, serial)

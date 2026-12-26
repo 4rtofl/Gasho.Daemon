@@ -35,9 +35,12 @@ pub struct Cards {
     /// The calls of g2_check not answered yet: what each was given, once it is known.
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     calls: IndexMap<String, Option<String>>,
-    /// The card of each text checked again since gasho-daemon started: None for one that no longer passes.
-    #[serde(skip)]
-    checked: HashMap<String, Option<ReplyCard>>,
+}
+
+/// The texts that some entries place, taken out of their session (`Cards::placed`), by their tickets.
+#[derive(Debug, Default)]
+pub struct Placed {
+    texts: HashMap<String, String>,
 }
 
 /// Whether a tool, by its name in a record of Claude Code's form, is Gasho's g2_check.
@@ -80,9 +83,7 @@ impl Cards {
             return;
         }
         let ticket = g2rusl::ticket(&source);
-        if self.texts.shift_remove(&ticket).is_some_and(|old| old != source) {
-            self.checked.remove(&ticket);
-        }
+        self.texts.shift_remove(&ticket);
         self.texts.insert(ticket, source);
         self.trim();
     }
@@ -101,40 +102,64 @@ impl Cards {
     fn trim(&mut self) {
         let mut bytes: usize = self.texts.values().map(String::len).sum();
         while self.texts.len() > MAX_TEXTS || bytes > MAX_KEPT {
-            let Some((ticket, source)) = self.texts.shift_remove_index(0) else {
+            let Some((_, source)) = self.texts.shift_remove_index(0) else {
                 break;
             };
             bytes -= source.len();
-            self.checked.remove(&ticket);
         }
     }
 
-    /// The card of a ticket, its text checked again; none for a ticket the session has no text of.
-    fn card(&mut self, ticket: &str) -> Option<ReplyCard> {
-        let source = self.texts.get(ticket)?;
-        self.checked
-            .entry(ticket.into())
-            .or_insert_with(|| {
-                let passed = super::check::check(source).ok()?;
-                Some(ReplyCard {
-                    ticket: ticket.into(),
-                    source: source.clone(),
-                    words: passed.words,
-                })
-            })
-            .clone()
+    /// The texts that `entries` place. Nothing is checked here: a session's manager asks this with its lock held, and
+    /// attaches them (`Placed::attach`) without it.
+    pub fn placed(&self, entries: &[TranscriptEntry]) -> Placed {
+        let mut texts = HashMap::new();
+        if self.texts.is_empty() {
+            return Placed { texts };
+        }
+        for e in entries.iter().filter(|e| is_the_agents(e)) {
+            for b in &e.blocks {
+                let TranscriptBlock::Text { text, .. } = b else {
+                    continue;
+                };
+                for ticket in tickets(text) {
+                    if let Some(source) = self.texts.get(ticket) {
+                        texts.entry(ticket.to_string()).or_insert_with(|| source.clone());
+                    }
+                }
+            }
+        }
+        Placed { texts }
     }
 
-    /// Puts the cards of the agent's texts into `entries`, about to be sent. Past MAX_SENT, the older go without.
-    pub fn attach(&mut self, entries: &mut [TranscriptEntry]) {
+    /// Puts the cards of the agent's texts into `entries`, about to be sent.
+    pub fn attach(&self, entries: &mut [TranscriptEntry]) {
+        self.placed(entries).attach(entries);
+    }
+}
+
+/// Whether an entry is the agent's own words: only those have cards.
+fn is_the_agents(e: &TranscriptEntry) -> bool {
+    e.role == TranscriptEntryRole::Assistant && e.is_sidechain != Some(true)
+}
+
+impl Placed {
+    /// The card of a ticket, its text checked again; none for a ticket the session has no text of.
+    fn card(&self, ticket: &str) -> Option<ReplyCard> {
+        let source = self.texts.get(ticket)?;
+        Some(ReplyCard {
+            ticket: ticket.into(),
+            source: source.clone(),
+            words: super::check::words(source)?.to_string(),
+        })
+    }
+
+    /// Puts the cards into the entries they were looked for in. Past MAX_SENT, the older go without.
+    pub fn attach(&self, entries: &mut [TranscriptEntry]) {
         if self.texts.is_empty() {
             return;
         }
         let mut left = MAX_SENT;
-        for e in entries.iter_mut().rev() {
-            if e.role != TranscriptEntryRole::Assistant || e.is_sidechain == Some(true) {
-                continue;
-            }
+        for e in entries.iter_mut().rev().filter(|e| is_the_agents(e)) {
             for b in &mut e.blocks {
                 let TranscriptBlock::Text { text, cards } = b else {
                     continue;
