@@ -185,6 +185,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
         }),
         stop_server: Arc::new(|_| Box::pin(async {})),
+        started_before: Vec::new(),
         default_account: Arc::new(|| HOME.into()),
         describe: Arc::new(move |_| {
             let folder = folder.clone();
@@ -1612,6 +1613,49 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(t.server.called("turn/interrupt").last().unwrap()["turnId"], "turn-7");
 }
 
+// 4rtofl/Gasho.Daemon#528: an update of gasho-daemon stopped the app-server it had started, and the turns in it.
+#[tokio::test]
+async fn a_turn_goes_on_in_the_app_server_while_gasho_daemon_starts_again_and_the_next_one_tells_its_end() {
+    let t = Setup::new();
+    let (first, _, stopped) = sessions_starting(&t, Ok(true));
+    first
+        .launch("/work", None, None, None, None, false, false, false, None)
+        .await
+        .unwrap();
+    first.input(THREAD, said("長い作業")).await;
+    assert_eq!(Setup::info_of(&first).status, SessionStatus::Busy);
+
+    first.detach_all();
+    until("left", 5000, || t.server.clients() == 0).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+
+    t.server.set_status(json!({ "type": "active", "activeFlags": [] }));
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "turn-1", "status": "inProgress" }], "nextCursor": null }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("the turn goes on", 5000, || {
+        Setup::info_of(&again).status == SessionStatus::Busy
+    })
+    .await;
+    t.server.notify(
+        "item/completed",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "終わりました" } }),
+    );
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    assert_eq!(t.named("Stop")[0].summary.as_deref(), Some("終わりました"));
+    assert_eq!(t.appended(), ["m1"]);
+    until("idle", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    assert!(t.named("StopFailure").is_empty());
+}
+
 // The session that launched a thread is kept with it, and read again after a restart of gasho-daemon.
 #[tokio::test]
 async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
@@ -2924,7 +2968,7 @@ async fn each_account_has_an_app_server_of_its_own_whose_limits_its_sessions_sho
 }
 
 #[tokio::test]
-async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_one_stops_with_gasho_daemon() {
+async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_none_stops_with_gasho_daemon() {
     let t = Setup::new();
     let work = work_server(&t, 70);
     let (sessions, stopped) = sessions_of_two(&t, &work);
@@ -2949,15 +2993,62 @@ async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_on
     sessions.stop_idle().await;
     assert_eq!(*stopped.lock().unwrap(), [WORK]);
 
-    // Started again by its next session; all stop as gasho-daemon ends.
+    // Started again by its next session; gasho-daemon leaves both as it ends.
     sessions
         .launch("/work", None, None, None, None, false, false, false, Some(WORK.into()))
         .await
         .unwrap();
-    sessions.stop_all().await;
-    let mut all = stopped.lock().unwrap().clone();
-    all.sort();
-    assert_eq!(all, [WORK, WORK, HOME]);
+    sessions.detach_all();
+    until("left", 5000, || (t.server.clients(), work.clients()) == (0, 0)).await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+}
+
+/// The options of a gasho-daemon that starts after one that started the app-servers of `accounts`, which run still; and
+/// the accounts whose app-server it stops.
+fn started_before(t: &Setup, accounts: &[&str]) -> (CodexOptions, Arc<Mutex<Vec<String>>>) {
+    let stopped: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut o = options(&t.file, &t.server.socket, &t.folder);
+    o.started_before = accounts.iter().map(|a| a.to_string()).collect();
+    let s = stopped.clone();
+    o.stop_server = Arc::new(move |account| {
+        s.lock().unwrap().push(account.to_string());
+        Box::pin(async {})
+    });
+    (o, stopped)
+}
+
+#[tokio::test]
+async fn the_app_server_an_earlier_gasho_daemon_started_for_an_account_stops_once_no_session_runs_with_it() {
+    let t = Setup::new();
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "account": WORK, "hibernated": { "at": 1 } }]).to_string(),
+    )
+    .unwrap();
+    let (o, stopped) = started_before(&t, &[HOME, WORK]);
+    let sessions = CodexSessions::new(o);
+    sessions.load().await;
+    // A hibernated session runs with it, without a connection.
+    sessions.stop_idle().await;
+    assert!(stopped.lock().unwrap().is_empty());
+    sessions.remove(THREAD).await;
+    sessions.stop_idle().await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+    // Once, and not the default's.
+    sessions.stop_idle().await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+}
+
+#[tokio::test]
+async fn the_app_server_an_earlier_gasho_daemon_started_for_an_account_stops_as_it_is_logged_out() {
+    let t = Setup::new();
+    let (o, stopped) = started_before(&t, &[WORK]);
+    let sessions = CodexSessions::new(o);
+    assert_eq!(sessions.stop_account(WORK).await, 0);
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+    // One that no gasho-daemon started is left.
+    assert_eq!(sessions.stop_account(HOME).await, 0);
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
 }
 
 #[tokio::test]

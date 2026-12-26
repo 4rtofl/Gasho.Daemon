@@ -122,4 +122,40 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn a_process_is_in_the_scope_that_its_cgroup_ends_with() {
+        let own = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/gasho-codex-app-server-7bfe4583.scope\n";
+        assert!(in_scope(own, "gasho-codex-app-server-7bfe4583"));
+        assert!(!in_scope(own, "gasho-codex-app-server-11111111"));
+        // Started again from a terminal of the person's.
+        assert!(!in_scope(
+            "0::/user.slice/user-1000.slice/session-2.scope\n",
+            "gasho-codex-app-server-7bfe4583"
+        ));
+        // cgroup v1: a line for each hierarchy.
+        let v1 = "12:pids:/user.slice\n1:name=systemd:/user.slice/user@1000.service/gasho-codex-app-server-7bfe4583.scope\n0::/user.slice\n";
+        assert!(in_scope(v1, "gasho-codex-app-server-7bfe4583"));
+    }
+
+    #[tokio::test]
+    async fn the_app_servers_started_are_kept_for_the_next_gasho_daemon_until_they_are_taken_to_be_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("codex-app-servers.json");
+        let socket = dir.path().join("s.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let socket = socket.to_string_lossy().into_owned();
+        let servers = StartedServers::load(file.clone());
+        assert!(servers.accounts().is_empty());
+        servers.add("home", &socket, Some("gasho-codex-app-server-none".into()));
+        servers.add("work", &socket, None);
+
+        let next = StartedServers::load(file.clone());
+        assert_eq!(next.accounts(), ["home", "work"]);
+        // What listens on the socket (this process) does not run in the scope.
+        assert!(!next.take("home").unwrap().runs().await);
+        assert!(next.take("work").unwrap().runs().await);
+        assert!(next.take("work").is_none());
+        assert!(StartedServers::load(file).accounts().is_empty());
+    }
 }
