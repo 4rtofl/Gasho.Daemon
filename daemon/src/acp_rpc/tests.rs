@@ -790,19 +790,7 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             }
             _ = conn.steer.notified() => {}
         }
-        // The text being written is written to its end; then the prompt sent meanwhile is answered.
-        conn.chunk(&session, "agent_message_chunk", "書きおわり。");
-        let Some((second, more)) = conn.steered.lock().unwrap().take() else {
-            return;
-        };
-        *conn.active.lock().unwrap() = None;
-        conn.chunk(&session, "agent_message_chunk", &format!("足された発言：{more}"));
-        conn.update(
-            &session,
-            json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
-        );
-        conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
-        return;
+        "書きおわり。".to_string()
     } else {
         let kinds: Vec<&str> = params
             .get("prompt")
@@ -811,8 +799,18 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             .unwrap_or_default();
         format!("応答：{text}（{}）", kinds.join(","))
     };
+    let steered = conn.steered.lock().unwrap().take();
     *conn.active.lock().unwrap() = None;
-    finish(reply, "end_turn");
+    let Some((second, more)) = steered else {
+        return finish(reply, "end_turn");
+    };
+    // The text being written is written to its end; then the prompt sent meanwhile is answered.
+    conn.chunk(&session, "agent_message_chunk", &format!("{reply}足された発言：{more}"));
+    conn.update(
+        &session,
+        json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
+    );
+    conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
 }
 
 // ---- the connection itself ----
