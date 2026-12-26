@@ -364,32 +364,19 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn options(&mut self, el: &'a Element, part: &'static Part, bound: Option<&'a Declaration>) {
-        let options: Vec<&'a Element> = el.parts().filter(|e| &*e.name == "Option").collect();
+        // What is repeated, or shown on a condition, is counted and looked at when it is drawn.
+        let Some(options) = written_options(el) else { return };
         let count = options.len();
         if part.name == "Choice" && !(2..=5).contains(&count) && !self.document.cut {
-            let hint = if count > 5 {
-                "Select を使います"
-            } else {
-                "選択肢を足すか、選ばせずに Send だけにします"
-            };
-            self.error(
-                "D03",
-                el.span,
-                format!("Choice の選択肢は 2〜5 個です（{count} 個あります）。"),
-                hint,
-            );
+            let hint = options_hint(count);
+            let message = format!("Choice の選択肢は 2〜5 個です（{count} 個あります）。");
+            self.error("D03", el.span, message, hint);
         }
         let values: Option<Vec<&str>> = options.iter().map(|o| o.value("value")?.literal_text()).collect();
         let (Some(d), Some(values)) = (bound, values) else {
             return;
         };
-        let all_there = el.children.iter().all(|c| match c {
-            Child::Part(e) => &*e.name == "Option",
-            Child::Words(..) => true,
-            Child::Value(_) => false,
-        });
         if let Some(first) = d.value.literal_text().filter(|t| !t.is_empty())
-            && all_there
             && count > 0
             && !values.contains(&first)
         {
@@ -672,12 +659,8 @@ impl<'a> Checker<'a, '_> {
             let text = self.globals[input.state.index()]
                 .as_ref()
                 .is_some_and(|g| matches!(g.ty, Type::Text));
-            let options: Option<Vec<&str>> = input
-                .element
-                .parts()
-                .filter(|e| &*e.name == "Option")
-                .map(|o| o.value("value")?.literal_text())
-                .collect();
+            let options = written_options(input.element)
+                .and_then(|all| all.iter().map(|o| o.value("value")?.literal_text()).collect());
             if let (true, Some(options)) = (text, options) {
                 choices.insert(input.state, options);
             }
@@ -696,6 +679,26 @@ impl<'a> Checker<'a, '_> {
             let hint = format!("{name} == \"{last}\" も条件に書き、最後に、どれでもないときの値を書きます");
             self.warn("D19", span, message, hint);
         }
+    }
+}
+
+/// The options of a part when each is written there, not repeated nor shown on a condition.
+fn written_options(el: &Element) -> Option<Vec<&Element>> {
+    let options = el.children.iter().filter(|c| !matches!(c, Child::Words(..)));
+    options
+        .map(|c| match c {
+            Child::Part(e) if &*e.name == "Option" => Some(e),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How to mend a Choice that has not 2 to 5 options.
+pub(crate) fn options_hint(count: usize) -> &'static str {
+    if count > 5 {
+        "Select を使います"
+    } else {
+        "選択肢を足すか、選ばせずに Send だけにします"
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::diagnostic::{Checked, Diagnostic, Level, Problem, clipped, locate_all};
-use crate::draw::{Drawn, Outside, draw};
+use crate::draw::{Astray, Drawn, Outside, draw};
 use crate::eval::{Evaluator, Halt, Run};
 use crate::limits;
 use crate::look::look;
@@ -18,7 +18,7 @@ use crate::reach::{Unread, Used, reached};
 use crate::state::{Slot, State};
 use crate::syntax::*;
 use crate::tree::{Part, Tree};
-use crate::types::{self, Bounds, Facts, too_tall};
+use crate::types::{self, Bounds, Facts, options_hint, too_tall, valueless};
 use crate::value::Value;
 
 /// Why a tree is not made: the values make the text go over a limit (D09). The app keeps the last tree and says it.
@@ -181,6 +181,9 @@ pub fn check(source: &str) -> Checked {
     }
 }
 
+/// The characters of a label and a value a message has.
+const SHOWN: usize = 40;
+
 /// The declarations whose values never change, by their place.
 fn steady(document: &Document) -> Vec<bool> {
     let changes = reached(document, |d| matches!(d.keyword, Keyword::State | Keyword::Live));
@@ -201,6 +204,20 @@ impl Program {
             if d.keyword == Keyword::State {
                 let first = evaluator.value(&d.value)?;
                 let bounds = bounds.remove(&d.name).unwrap_or_default();
+                let takes = |b: &Bounds| b.kinds.is_empty() || b.kinds.iter().any(|k| first.is(*k));
+                if let Some(b) = bounds.iter().find(|b| !takes(b)) {
+                    let name = document.text(d.name);
+                    let (message, hint) = if matches!(first, Value::None) {
+                        valueless(name)
+                    } else {
+                        let kinds: Vec<_> = b.kinds.iter().map(|k| k.describe()).collect();
+                        (
+                            format!("「{name}」につなぐ部品の値は{}です。", kinds.join("か")),
+                            "state の初めの値の種類を変えます",
+                        )
+                    };
+                    return Halt::of("T10", b.span, message, hint);
+                }
                 slots.push(Slot {
                     name: document.text(d.name).into(),
                     at: d.value.span,
@@ -396,9 +413,26 @@ impl Program {
     }
 
     /// Finds the states that do not start as the text has them, by the tree it starts with.
-    fn first_values(&self, first: &Drawn, problems: &mut Vec<Problem>) {
-        let Inner { document, slots, .. } = &*self.inner;
-        let unread = Unread::new(document);
+    fn first_values(&self, first: &Drawn, unread: &Unread, problems: &mut Vec<Problem>) {
+        let slots = &self.inner.slots;
+        for Astray { slot, parts } in &first.astrays {
+            let mut options = Used::default();
+            for part in parts {
+                options.element(part);
+            }
+            if unread.is_in(&options) {
+                continue;
+            }
+            let slot = &slots[*slot];
+            let value = match &slot.first {
+                Value::Text(t) => clipped(t, SHOWN).into_owned(),
+                Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            let message = format!("「{}」の初めの値「{value}」が、選択肢にありません。", slot.name);
+            let hint = "初めの値を選択肢のどれかにします。選んでいない状態で始めるなら \"\" にします";
+            problems.push(Problem::error("D03", slot.at, message, hint));
+        }
         let mut told = HashSet::new();
         for Outside {
             element,
@@ -437,6 +471,8 @@ impl Program {
         let mut omitted = HashSet::new();
         let mut commands = HashSet::new();
         let mut talls = HashSet::new();
+        let mut choices = HashSet::new();
+        let unread = Unread::new(&self.inner.document);
         let mut steps = 0;
         let mut one = |state: &mut State, now: &Now, when: &str, problems: &mut Vec<Problem>| -> Option<Drawn<'_>> {
             if steps > limits::TRY_STEPS {
@@ -476,23 +512,36 @@ impl Program {
                             problems.push(Problem::warning("D02", el.span, message, too_tall()));
                         }
                     }
+                    for (el, count) in &drawn.choices {
+                        let mut used = Used::default();
+                        if !(2..=5).contains(count) && choices.insert(el.span) {
+                            used.element(el);
+                            if !unread.is_in(&used) {
+                                let message = format!("Choice の選択肢は 2〜5 個です（{when}、{count} 個あります）。");
+                                problems.push(Problem::error("D03", el.span, message, options_hint(*count)));
+                            }
+                        }
+                    }
                     look(&drawn.tree, when, &mut seen, problems);
                     Some(drawn)
                 }
                 Err(halt) => {
-                    let Halt { span, message, hint } = *halt;
-                    problems.push(Problem::error("D09", span, format!("{message}（{when}）"), hint));
+                    let Halt {
+                        code,
+                        span,
+                        message,
+                        hint,
+                    } = *halt;
+                    problems.push(Problem::error(code, span, format!("{message}（{when}）"), hint));
                     None
                 }
             }
         };
-        /// The characters of a label and a value a message has.
-        const SHOWN: usize = 40;
         let now = Now::default();
         let Some(first) = one(&mut self.start(), &now, "初めの値のとき", problems) else {
             return;
         };
-        self.first_values(&first, problems);
+        self.first_values(&first, &unread, problems);
         for (name, label, value) in values_to_try(&first.tree).into_iter().take(limits::TRIES) {
             let mut state = self.start();
             if state.set(&name, value.clone()).is_err() {

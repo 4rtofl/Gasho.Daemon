@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use serde::{Serialize, Serializer};
 
+use crate::catalog::Takes;
 use crate::limits::VALUE_DEPTH;
 
 #[derive(Clone, Debug, Default)]
@@ -117,6 +118,18 @@ impl Value {
         match self {
             Value::List(l) => Some(&l.items),
             _ => None,
+        }
+    }
+
+    /// Whether it is of the kind a part takes; one that takes anything takes nothing too.
+    pub(crate) fn is(&self, takes: Takes) -> bool {
+        match takes {
+            Takes::Number => matches!(self, Value::Number(_)),
+            Takes::Text => matches!(self, Value::Text(_)),
+            Takes::Flag => matches!(self, Value::Flag(_)),
+            Takes::List => matches!(self, Value::List(_)),
+            Takes::Record => matches!(self, Value::Record(_)),
+            _ => true,
         }
     }
 

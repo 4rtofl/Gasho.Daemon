@@ -13,9 +13,11 @@ use crate::limits;
 use crate::syntax::*;
 use crate::value::{Value, number_json};
 
-/// The calculation ends without an answer: a limit is met.
+/// The calculation ends without an answer: a limit is met, or a value makes what may not be.
 #[derive(Clone, Debug)]
 pub(crate) struct Halt {
+    /// D09, unless what stops it is no limit.
+    pub code: &'static str,
     pub span: Span,
     pub message: String,
     pub hint: String,
@@ -25,7 +27,12 @@ pub(crate) type Run<T> = Result<T, Box<Halt>>;
 
 impl Halt {
     pub fn new<T>(span: Span, message: impl Into<String>, hint: impl Into<String>) -> Run<T> {
+        Halt::of("D09", span, message, hint)
+    }
+
+    pub fn of<T>(code: &'static str, span: Span, message: impl Into<String>, hint: impl Into<String>) -> Run<T> {
         Err(Box::new(Halt {
+            code,
             span,
             message: message.into(),
             hint: hint.into(),
@@ -33,7 +40,7 @@ impl Halt {
     }
 
     pub fn problem(self) -> Problem {
-        Problem::error("D09", self.span, self.message, self.hint)
+        Problem::error(self.code, self.span, self.message, self.hint)
     }
 }
 

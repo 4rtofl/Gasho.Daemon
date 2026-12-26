@@ -236,7 +236,7 @@ const fn figure(name: &'static str, attributes: &'static [&'static [Attribute]])
     part(name, Group::Figure, Within::RootOrParts, Holds::Nothing, attributes)
 }
 
-const OPTIONS: Holds = Holds::Only(&["Option", "Each"]);
+const OPTIONS: Holds = Holds::Only(&["Option", "Each", "If"]);
 
 /// Every part.
 pub static PARTS: &[Part] = &[
@@ -335,7 +335,7 @@ pub static PARTS: &[Part] = &[
         &[CHOOSE, &[may("kind", Word(FieldKind::WORDS)), may("placeholder", Text)]],
     ),
     act("Select", OPTIONS, &[CHOOSE]),
-    act("Choice", Holds::Only(&["Option"]), &[CHOOSE]),
+    act("Choice", OPTIONS, &[CHOOSE]),
     act(
         "Checkbox",
         Holds::Nothing,

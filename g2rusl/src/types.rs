@@ -18,7 +18,7 @@ use crate::value::Value;
 mod rules;
 mod uses;
 
-pub(crate) use rules::{is_path, too_tall};
+pub(crate) use rules::{is_path, options_hint, too_tall};
 
 /// What the checks learned of a text without errors.
 #[derive(Debug, Default)]
@@ -34,6 +34,10 @@ pub(crate) struct Facts {
 #[derive(Debug)]
 pub(crate) struct Bounds {
     pub state: Name,
+    /// Its bind's place.
+    pub span: Span,
+    /// What the value of an input is one of; empty for a shape, which shows none.
+    pub kinds: &'static [Takes],
     /// Of a Slider or a Step, where they are written as numbers.
     pub least: Option<f64>,
     pub most: Option<f64>,
@@ -75,6 +79,8 @@ pub(crate) fn check(document: &Document, problems: &mut Vec<Problem>) -> Facts {
     }
     let bounds = checker.inputs.iter().map(|i| Bounds {
         state: i.state,
+        span: i.span,
+        kinds: i.kinds,
         least: i.element.value("min").and_then(Expr::literal_number),
         most: i.element.value("max").and_then(Expr::literal_number),
         choice: &*i.element.name == "Choice",
@@ -213,6 +219,7 @@ struct Input<'a> {
     state: Name,
     /// Its bind's place.
     span: Span,
+    kinds: &'static [Takes],
 }
 
 /// Where a part is.
@@ -1241,7 +1248,13 @@ impl<'a> Checker<'a, '_> {
     }
 
     /// The state a part is bound to: its type.
-    fn bind(&mut self, el: &'a Element, part: &'static Part, a: &'a Attribute, kinds: &[Takes]) -> Option<Type> {
+    fn bind(
+        &mut self,
+        el: &'a Element,
+        part: &'static Part,
+        a: &'a Attribute,
+        kinds: &'static [Takes],
+    ) -> Option<Type> {
         let span = a.value.span;
         let name = match &a.value.kind {
             ExprKind::Lost => return None,
@@ -1305,6 +1318,10 @@ impl<'a> Checker<'a, '_> {
                 format!("state {} の初めの値の種類を変えます", self.text(state)),
             );
         }
+        if part.is_input() && matches!(ty, Type::Nothing) {
+            let (message, hint) = valueless(self.text(state));
+            self.error("T10", span, message, hint);
+        }
         if part.is_input() && !self.bound.insert(state) {
             let message = format!("「{}」に 2 つの部品がつながっています。", self.text(state));
             self.error("T10", span, message, "部品ごとに別の state を用意します");
@@ -1313,6 +1330,7 @@ impl<'a> Checker<'a, '_> {
             element: el,
             state,
             span,
+            kinds: if part.is_input() { kinds } else { &[] },
         });
         Some(ty)
     }
@@ -1343,6 +1361,17 @@ impl<'a> Checker<'a, '_> {
             _ => {}
         }
     }
+}
+
+/// Of a state without a value that an input is bound to: the message and the hint.
+pub(crate) fn valueless(state: &str) -> (String, &'static str) {
+    (
+        format!(
+            "「{}」の初めの値がありません。部品につなぐ state には、値が要ります。",
+            shown(state)
+        ),
+        "選んでいない状態は \"\"、数は 0、並びは [] から始めます",
+    )
 }
 
 /// What only a `live` declaration calls.
