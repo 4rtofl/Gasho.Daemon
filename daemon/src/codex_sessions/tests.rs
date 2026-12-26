@@ -1756,12 +1756,10 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
 // 4rtofl/Gasho.Daemon#528: an update of gasho-daemon stopped the app-server it had started, and the turns in it.
 #[tokio::test]
 async fn a_turn_goes_on_in_the_app_server_while_gasho_daemon_starts_again_and_the_next_one_tells_its_end() {
-    let t = Setup::new();
+    let mut t = Setup::new();
     let (first, _, stopped) = sessions_starting(&t, Ok(true));
-    first
-        .launch("/work", None, None, None, None, false, false, false, None)
-        .await
-        .unwrap();
+    t.sessions = first.clone();
+    t.launch().await;
     first.input(THREAD, said("長い作業")).await;
     assert_eq!(Setup::info_of(&first).status, SessionStatus::Busy);
 
