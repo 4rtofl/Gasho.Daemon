@@ -650,7 +650,7 @@ fn a_value_changes_with_all_its_functions_use() {
 fn a_drawing_is_not_too_high() {
     let of = |declarations: &str, size: &str| {
         let canvas = format!("<Canvas {size} label=\"l\"><Circle x={{1}} y={{1}} r={{1}} /></Canvas>");
-        let scene = format!("<Scene {size} size={{10}} label=\"l\"><Sphere r={{1}} /></Scene>");
+        let scene = format!("<Scene {size} size={{10}} label=\"l\"><Sphere x={{0}} y={{0}} z={{0}} r={{1}} /></Scene>");
         [card(declarations, &canvas), card(declarations, &scene)]
     };
     let none = Vec::<&str>::new();

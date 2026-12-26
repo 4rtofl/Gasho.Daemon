@@ -85,10 +85,25 @@
           "signature_hash": "8cc43da7e2cc4d9b42d15d7c67374fac2338cd9ea98a104f0e567e4dc59292f8",
           "body_hash": "9fac645786f0ce2ec736527fba19c4d4bded5971e703cac2af52798d9d29683b"
         },
+        "g2rusl::tests::limits::a_function_takes_a_few_names": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "51f56a35f842ce388e377ed08c9c0e568dafd83529794d647ed2aa975861514e",
+          "body_hash": "6d2e13cb5bc80b2c41bbbed9c1aa81957f506aabc0001ed81d4de98314f666f1"
+        },
         "g2rusl::tests::limits::a_long_unit_is_not_copied_for_each_number": {
           "file": "g2rusl/tests/limits.rs",
           "signature_hash": "0723cf5470748af57593d3ace939523d31f93749f77d47feb6e154161c02be45",
           "body_hash": "84e6ed77bb691e0226e5fdd6d9da18d692892b214b8b87a67db018a5ccfdc321"
+        },
+        "g2rusl::tests::limits::a_part_holds_no_more_than_the_items_of_a_repetition": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "1ea17305ea957c00d8114a67f62827366e10ef5fe741c321c1890146bf7dbff7",
+          "body_hash": "2bb22db2b434f130bacdf478685520a75670eb3325f4f83e1c17c45fedc46706"
+        },
+        "g2rusl::tests::limits::a_text_is_checked_soon_whatever_it_repeats": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "658198807eebfc06786f57534f6ccc251723bb5d55ebdb4beb75e679373ced1b",
+          "body_hash": "f51dc9f08228b4853fd5bc4ee9f6b591cc415a24bcb4c768e29fc9a968be2aa9"
         },
         "g2rusl::tests::limits::a_text_is_not_read_over_and_over": {
           "file": "g2rusl/tests/limits.rs",
@@ -142,6 +157,11 @@
           "file": "g2rusl/tests/behavior.rs",
           "signature_hash": "4d5f4509d7b7ecf39d5857eebaab094469af569b0a5e4c6bcfc1a337beec1aae",
           "body_hash": "a6d63b87861ee1729ce401f4609c7963133fc18ec19da1cbae3136c64d151fb3"
+        },
+        "g2rusl::tests::behavior::a_value_is_kept_until_what_is_live_is_read": {
+          "file": "g2rusl/tests/behavior.rs",
+          "signature_hash": "92b129d7f02b1da94be2400ae17f9d425dfc05df6a2e7ec15b812b11a9431e31",
+          "body_hash": "1a8746877e583308e87a9eb554d1d65dbaf382235c6ddbf28b655df5c3368938"
         },
         "g2rusl::tests::limits::a_run_that_stops_leaves_the_state_as_it_was": {
           "file": "g2rusl/tests/limits.rs",
