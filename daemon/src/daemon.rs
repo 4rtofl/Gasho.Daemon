@@ -790,8 +790,8 @@ impl Daemon {
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
         // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
-        self.codex.detach_all();
         tokio::join!(
+            self.codex.detach_all(),
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
             self.codex_acp.detach_all()
