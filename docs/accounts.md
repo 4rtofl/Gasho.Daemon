@@ -28,6 +28,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 | `accounts/api-conversations.json` | API 接続で動いた会話の id と、その API 接続の id。Gasho から消したあとに開き直した会話を、既定のアカウントへ送らないため | 0600 |
 | `terminals/<名前>.json` | セッションの端末の設定。API 接続のセッションでは、環境の `ANTHROPIC_AUTH_TOKEN` にキーが入る。セッションが終わると消える | 0600（フォルダーは 0700） |
 | `acp-relays/<antigravity\|qwen\|codex>/<名前>.json`・`.sock`・`.kept`・`.log` | 設定 `acp-relay` で、ACP のエージェントを動かす中継（`docs/acp-relay.md`）の設定（エージェントのコマンドと環境。アカウントの `HOME`・`CODEX_HOME` が入る。認証情報は入らない）・ソケット・gasho-daemon が離れていたあいだの出力・ログ。中継が終わると消える | 0600（フォルダーは 0700） |
+| `codex-app-servers.json` | gasho-daemon が起動した Codex の app-server の、アカウントの id・ソケット・見分けるしるし（systemd の scope の名前。scope が無い機械では、ソケットのファイルの inode と作った時刻）。app-server は gasho-daemon の更新や再起動のあとも動き続け、次の gasho-daemon が、使われなくなったものとログアウトしたアカウントのものをこれで見分けて止める。別に起動し直されたものは止めない。認証情報は入らない | 0600 |
 | `accounts/codex/<id>/` | そのアカウントの `CODEX_HOME`。自分のものは `auth.json`（Codex のログイン、平文）と app-server のソケット。ほかは `~/.codex` へのリンク | 0700 |
 | `accounts/antigravity/<id>/` | そのアカウントの agy の `HOME`（下の「Antigravity のアカウント」）。自分のものは `.gemini/antigravity-cli/antigravity-oauth-token`（agy のログイン、平文）と `.gemini/antigravity-cli/cache/`。ほかは、各段で home へのリンク | 0700 |
 | `model-catalog/` | Claude Code に、アカウントの選べるモデルを聞くときの作業フォルダー（下の「アカウントの選べるモデル」）。空のまま | 0700 |
