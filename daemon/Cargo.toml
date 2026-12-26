@@ -41,6 +41,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 unicode-normalization = "0.1"
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 ureq = "3"
+# Reads an address as Chromium reads it, to open none but http and https ones (browser/address.rs). wasmtime-wasi
+# already brings it.
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

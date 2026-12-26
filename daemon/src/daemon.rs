@@ -17,6 +17,7 @@ pub(crate) mod antigravity;
 pub(crate) mod ask_copy;
 pub(crate) mod automations;
 pub(crate) mod awaiting;
+mod browser;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
@@ -287,6 +288,7 @@ pub struct Daemon {
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
     pub(crate) shells: Arc<crate::shells::Shells>,
+    pub(crate) browsers: Arc<crate::browser::Browsers>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
@@ -339,6 +341,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         agent_effort: None,
         background: None,
         bridge_session_id: None,
+        browser: None,
         codex_limits: None,
         context: None,
         cost_usd: None,
@@ -501,6 +504,7 @@ impl Daemon {
                 Arc::new(move || hub.pending())
             },
         );
+        let browsers = browser::browsers(&cfg, &hub, &me);
         // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
         trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
@@ -534,6 +538,7 @@ impl Daemon {
             hooks_failed: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
             shells,
+            browsers,
             accounts,
             github_refs: crate::github_refs::GitHubRefs::default(),
             awaiting: awaiting::Awaiting::default(),
@@ -603,6 +608,7 @@ impl Daemon {
 
         d.refresh_folders().await;
         every(&d, FOLDERS_REFRESH, |d| async move { d.refresh_folders().await });
+        every(&d, browser::BROWSERS_SWEEP, |d| async move { d.sweep_browsers().await });
         d.registered.lock().await.load().await;
         d.refresh_repos().await;
         every(&d, REGISTERED_REFRESH, |d| async move {
@@ -780,13 +786,16 @@ impl Daemon {
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
     /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
-    /// asked (ask_copy.rs) stop too. The app-servers of Codex and the agents that run in relays (acp_relay.rs) do not.
+    /// asked (ask_copy.rs) and the sessions' browsers (browser.rs) stop too. The app-servers of Codex and the agents that
+    /// run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
         // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
+        // Together: launchd kills what has not ended 20 s after it was asked to.
         tokio::join!(
+            self.browsers.stop_all(),
             self.codex.detach_all(),
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
@@ -872,6 +881,7 @@ impl Daemon {
     fn on_ready(self: &Arc<Self>) {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
+        self.browsers.close_views();
         self.launch_on_ready();
         self.automations_on_ready();
         self.scheduled_on_ready();
@@ -1438,6 +1448,7 @@ impl Daemon {
         self.with_awaiting(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
+        self.with_browsers(&mut sessions);
         sessions
     }
 
@@ -1760,6 +1771,7 @@ impl Daemon {
             can_schedule_messages: Some(true),
             can_senju: Some(true),
             can_switch_account: Some(true),
+            can_browser: Some(true),
             can_launch_tables: Some(true),
             can_launch_agent_model: Some(true),
             can_launch_orchestration: Some(true),
@@ -1793,6 +1805,7 @@ impl Daemon {
         // The screen tools (screen.rs) first: an answer to one of their questions is theirs, whichever agent the
         // session runs.
         let Some(m) = self.on_screen_message(m) else { return };
+        let Some(m) = self.on_browser_message(m) else { return };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
@@ -1960,6 +1973,29 @@ impl Daemon {
             | H::AutomationChat { .. } => return,
             // Answered by on_screen_message.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
+            // Answered by on_browser_message.
+            H::BrowserOpen { .. }
+            | H::BrowserClose { .. }
+            | H::BrowserShow { .. }
+            | H::BrowserResize { .. }
+            | H::BrowserTabAdd { .. }
+            | H::BrowserTabClose { .. }
+            | H::BrowserTabSelect { .. }
+            | H::BrowserNavigate { .. }
+            | H::BrowserHistory { .. }
+            | H::BrowserInput { .. }
+            | H::BrowserFrameAck { .. }
+            | H::BrowserElementGet { .. }
+            | H::BrowserElementReveal { .. }
+            | H::BrowserMarksSet { .. }
+            | H::BrowserConsoleGet { .. }
+            | H::BrowserSelectionGet { .. }
+            | H::BrowserSelectChoose { .. }
+            | H::BrowserPortsGet { .. }
+            | H::BrowserDataClear { .. }
+            | H::BrowserControl { .. }
+            | H::BrowserInstall { .. }
+            | H::BrowserRefused { .. } => return,
             // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }

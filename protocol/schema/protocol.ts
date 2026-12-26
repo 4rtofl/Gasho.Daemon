@@ -261,6 +261,8 @@ export interface SessionInfo {
    * and from a gasho-daemon before it was added.
    */
   screenGrants?: ScreenGrant[];
+  /** The session's browser (IntegratedBrowser), while it runs. Absent from a gasho-daemon before it was added. */
+  browser?: SessionBrowser;
   /**
    * The automation whose conversation this session is (Automation.chatSessionId; a Reaction's, 4rtofl/Gasho.Epic#823):
    * the screens show it in the Reactions, not on the home nor among the worktrees. It stays with the session when it
@@ -1031,6 +1033,8 @@ export interface MachineInfo {
    * an older gasho-daemon refuses a session.launch that carries it.
    */
   canLaunchTables?: boolean;
+  /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
+  canBrowser?: boolean;
   /**
    * Whether gasho-daemon takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's
    * `model` (4rtofl/Gasho.Daemon#499). Send one only when it is true: an older gasho-daemon starts the session without
@@ -3499,6 +3503,281 @@ export type PluginHostToHub =
       timeoutMs?: Int;
     };
 
+/*
+ * IntegratedBrowser (4rtofl/Gasho.Epic#1554): the Chromium without a window that gasho-daemon runs for a session, shown
+ * in an app's panel. Gasho.Hub's docs/browser.md says how the messages go; these types are its.
+ */
+
+/** A rectangle in the page's coordinates: CSS px from the top left of the viewport (what is seen, scrolled or not). */
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type BrowserModifier = "alt" | "ctrl" | "meta" | "shift";
+
+/** x, y, dx, dy: the page's coordinates (CSS px of the viewport), never pixels of the image. */
+export type BrowserInput =
+  | {
+      type: "mouse";
+      action: "move" | "down" | "up" | "leave";
+      x: number;
+      y: number;
+      /** Always there for down and up. */
+      button?: MouseButton;
+      clicks?: Int;
+      modifiers?: BrowserModifier[];
+    }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number; modifiers?: BrowserModifier[] }
+  | {
+      type: "key";
+      action: "down" | "up";
+      /** KeyboardEvent.key and KeyboardEvent.code. */
+      key: string;
+      code: string;
+      /** What it types (down only). */
+      text?: string;
+      repeat?: boolean;
+      modifiers?: BrowserModifier[];
+    }
+  /** Commits text (an IME's, a paste), in place of what is being composed. */
+  | { type: "text"; text: string }
+  /** What an IME is composing, whole; "" gives it up. Offsets in UTF-16 units of `text`. */
+  | { type: "compose"; text: string; selectionStart: Int; selectionEnd: Int };
+
+export type BrowserStatus = "starting" | "ready" | "missing" | "installing" | "failed";
+
+export type BrowserPageErrorKind = "refused" | "dns" | "timeout" | "tls" | "blocked" | "crashed" | "failed";
+
+export interface BrowserTab {
+  id: string;
+  /** "": an empty tab, which the app draws. */
+  url: string;
+  title: string;
+  loading?: boolean;
+  canBack?: boolean;
+  canForward?: boolean;
+  /** Errors in the Console since the page was opened. */
+  errors: Int;
+  /** Why the page is not shown. */
+  error?: { kind: BrowserPageErrorKind; text: string };
+}
+
+/** The agent is operating the tab (acting), or waits as the person took over (held). */
+export interface BrowserAgent {
+  tab: string;
+  state: BrowserAgentState;
+}
+export type BrowserAgentState = "acting" | "held";
+
+/** Bytes of Chromium fetched so far. */
+export interface BrowserInstall {
+  received: Int;
+  total?: Int;
+}
+
+/** An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0. */
+export interface BrowserSelectOption {
+  /** What the page shows for it; never its value. */
+  label: string;
+  /** The name of its <optgroup>. */
+  group?: string;
+  disabled?: true;
+}
+
+/** The list of a <select>, which the app draws: it is not in the frames. */
+export interface BrowserSelectList {
+  /** The <select>. */
+  rect: BrowserRect;
+  options: BrowserSelectOption[];
+  /** The numbers of the options selected now. */
+  selected: Int[];
+  /** Any number of them may be selected. */
+  multiple?: true;
+  /** There are more options than these. */
+  truncated?: true;
+}
+
+export interface BrowserElement {
+  /** The tag and its first class ("button.btn"). */
+  label: string;
+  /** The accessible role and name; never a field's value. */
+  role?: string;
+  name?: string;
+  /** CSS selectors: one, or one for each iframe or shadow host on the way in, from the outermost. */
+  selector: string[];
+  rect: BrowserRect;
+  /** The address of its tab. */
+  url: string;
+}
+
+/** An element whose rectangle the app wants with every frame. */
+export interface BrowserMark {
+  id: string;
+  url: string;
+  selector: string[];
+}
+
+export interface BrowserMarkRect {
+  id: string;
+  /** Absent: it is not in the page now. */
+  rect?: BrowserRect;
+}
+
+export interface BrowserConsoleEntry {
+  level: "error" | "warning" | "info";
+  text: string;
+  /** Where it came from ("items.tsx:24"). */
+  source?: string;
+  at: Int;
+}
+
+/** A TCP port a process of the person's listens on, on the working server. */
+export interface BrowserPort {
+  port: Int;
+  /** The process's name ("vite"), without its arguments. */
+  process?: string;
+}
+
+export type BrowserCursorAction =
+  | "move"
+  | "click"
+  | "type"
+  | "key"
+  | "scroll"
+  | "navigate"
+  | "read"
+  | "console"
+  | "screenshot";
+
+export type BrowserRefusalReason =
+  | "invalid"
+  | "offline"
+  | "unsupported"
+  | "limit"
+  | "timeout"
+  | "noSession"
+  | "failed";
+
+/** SessionInfo.browser: the session has a browser. */
+export interface SessionBrowser {
+  tabs: Int;
+  agent?: BrowserAgentState;
+}
+
+/** The messages of a view that the Gasho server passes on as they are (an app's, once checked). */
+export type BrowserViewCommand =
+  | { type: "browser.close"; view: string }
+  | { type: "browser.show"; view: string; shown: boolean }
+  | { type: "browser.resize"; view: string; width: Int; height: Int; scale: number }
+  | { type: "browser.tab.add"; view: string; url?: string }
+  | { type: "browser.tab.close"; view: string; tab: string }
+  | { type: "browser.tab.select"; view: string; tab: string }
+  | { type: "browser.navigate"; view: string; tab: string; url: string }
+  | { type: "browser.history"; view: string; tab: string; action: "back" | "forward" | "reload" | "stop" }
+  | { type: "browser.input"; view: string; tab: string; input: BrowserInput }
+  /** Every frame up to `seq` was taken. */
+  | { type: "browser.frame.ack"; view: string; seq: Int }
+  | { type: "browser.element.get"; view: string; requestId: string; tab: string; x: number; y: number }
+  | { type: "browser.element.reveal"; view: string; tab: string; selector: string[] }
+  | { type: "browser.marks.set"; view: string; tab: string; marks: BrowserMark[] }
+  | { type: "browser.console.get"; view: string; requestId: string; tab: string }
+  | { type: "browser.selection.get"; view: string; requestId: string; tab: string }
+  /** The options chosen, all of them; without `selected`, the list was given up. */
+  | { type: "browser.select.choose"; view: string; tab: string; id: string; selected?: Int[] }
+  | { type: "browser.ports.get"; view: string; requestId: string }
+  /** The cookies and data of the session's browser, no other's. */
+  | { type: "browser.data.clear"; view: string; requestId: string }
+  | { type: "browser.control"; view: string; to: "user" | "agent" }
+  | { type: "browser.install"; view: string };
+
+/** A message refused; the view goes on. `message`: its type. */
+export interface BrowserRefused {
+  type: "browser.refused";
+  view?: string;
+  message: string;
+  requestId?: string;
+  seq?: Int;
+  error: string;
+}
+
+/** What gasho-daemon tells of a view, which the Gasho server passes on to the app that opened it. */
+export type BrowserViewEvent =
+  | {
+      type: "browser.state";
+      view: string;
+      status: BrowserStatus;
+      tabs: BrowserTab[];
+      /** The tab this view shows. */
+      tab?: string;
+      agent?: BrowserAgent;
+      install?: BrowserInstall;
+      error?: string;
+    }
+  | {
+      type: "browser.frame";
+      view: string;
+      tab: string;
+      seq: Int;
+      mime: "image/jpeg" | "image/webp" | "image/png";
+      /** The size of the image, in its pixels. */
+      width: Int;
+      height: Int;
+      /** The size of the viewport it shows, in CSS px: what every coordinate is in. */
+      cssWidth: number;
+      cssHeight: number;
+      marks?: BrowserMarkRect[];
+      /** The image, base64. */
+      data: string;
+    }
+  | {
+      type: "browser.element";
+      view: string;
+      requestId: string;
+      tab: string;
+      element?: BrowserElement;
+      error?: string;
+    }
+  | {
+      type: "browser.console";
+      view: string;
+      requestId: string;
+      tab: string;
+      entries: BrowserConsoleEntry[];
+      error?: string;
+    }
+  | {
+      type: "browser.selection";
+      view: string;
+      requestId: string;
+      tab: string;
+      /** "": nothing is selected, or in a password field. */
+      text: string;
+      /** More was selected: `text` is its start. */
+      truncated?: true;
+      error?: string;
+    }
+  | { type: "browser.ports"; view: string; requestId: string; ports: BrowserPort[]; error?: string }
+  | { type: "browser.data.cleared"; view: string; requestId: string; error?: string }
+  | {
+      type: "browser.cursor";
+      view: string;
+      tab: string;
+      action: BrowserCursorAction;
+      /** How long until it is done, in ms. */
+      inMs: Int;
+      x?: number;
+      y?: number;
+      name?: string;
+    }
+  | { type: "browser.focus"; view: string; tab: string; editable: boolean; rect?: BrowserRect }
+  /** The list of a <select> opened, by this view's input; without `list`, it closed. */
+  | { type: "browser.select"; view: string; tab: string; id: string; list?: BrowserSelectList }
+  | { type: "browser.closed"; view: string; error: string }
+  | BrowserRefused;
+
 // gasho-daemon -> gasho-hub
 export type DaemonToHub =
   | { type: "hello"; machineId: string; token: string; daemonVersion: string }
@@ -3617,6 +3896,8 @@ export type DaemonToHub =
       canReactions?: true;
       /** Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages. */
       canScheduleMessages?: boolean;
+      /** Answers browser.open and the messages of its views (IntegratedBrowser). */
+      canBrowser?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -3743,7 +4024,10 @@ export type DaemonToHub =
       device: string;
       command: ScreenCommand;
       permissionId?: string;
-    };
+    }
+  /** The answer to browser.open: the view is open (browser.state follows), or why not. */
+  | { type: "browser.opened"; view: string; error?: string; reason?: BrowserRefusalReason }
+  | BrowserViewEvent;
 
 // gasho-hub -> gasho-daemon
 export type HubToDaemon =
@@ -3864,10 +4148,36 @@ export type HubToDaemon =
    * The Senjus (registered devices of the kind "senju"), with their state and policy: sent after welcome to a
    * gasho-daemon that says canSenju, and whenever one changes. An older gasho-daemon ignores it.
    */
-  | { type: "senju"; devices: SenjuInfo[] };
+  | { type: "senju"; devices: SenjuInfo[] }
+  /**
+   * Opens a view (an id the Gasho server made) of the session's browser, starting it if it does not run; `url` opens a
+   * tab there, or selects the one that has it. Sent to a gasho-daemon that says canBrowser. Answered with
+   * browser.opened.
+   */
+  | {
+      type: "browser.open";
+      view: string;
+      sessionId: string;
+      width: Int;
+      height: Int;
+      scale: number;
+      url?: string;
+    }
+  | BrowserViewCommand
+  | BrowserRefused;
 
 // gasho-hub -> browser
 export type HubToClient =
+  /** The answer to browser.open: `view` when it opened, else why not. */
+  | {
+      type: "browser.opened";
+      requestId: string;
+      machine: string;
+      view?: string;
+      error?: string;
+      reason?: BrowserRefusalReason;
+    }
+  | BrowserViewEvent
   | {
       type: "snapshot";
       machines: MachineInfo[];
@@ -3978,6 +4288,18 @@ export type HubToClient =
 
 // browser -> gasho-hub
 export type ClientToHub =
+  /** Opens a view of the session's browser (MachineInfo.canBrowser). Answered with browser.opened. */
+  | {
+      type: "browser.open";
+      requestId: string;
+      machine: string;
+      sessionId: string;
+      width: Int;
+      height: Int;
+      scale: number;
+      url?: string;
+    }
+  | BrowserViewCommand
   | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }

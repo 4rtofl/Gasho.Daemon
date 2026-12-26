@@ -34,6 +34,28 @@ ael.Invariant("credentials_left_to_the_clis") {
     scope = [ref.component("accounts"), ref.component("daemon_core")]
 }
 
+ael.Invariant("browser_opens_only_the_web") {
+    title = "ブラウザーは http と https だけを開く"
+    category = "security"
+    statement = "IntegratedBrowser のタブは、直に頼まれても、リンク・転送・別窓・ページ自身の移動でも、http と https のほかのアドレスのページを見せない。"
+    description = "別のプログラムを開くリンク（mailto: など）も、working server のプログラムを開かない（docs/browser.md、4rtofl/Gasho.Epic#1554）。"
+    scope = [ref.component("integrated_browser")]
+}
+
+ael.Invariant("browser_is_reached_by_its_daemon_alone") {
+    title = "ブラウザーは gasho-daemon だけが操作できる"
+    category = "security"
+    statement = "IntegratedBrowser の Chromium は待ち受けるポートを開けず、gasho-daemon が持つパイプからだけ操作できる。gasho-daemon が終わると残らない。"
+    scope = [ref.component("integrated_browser")]
+}
+
+ael.Invariant("browser_checks_its_download") {
+    title = "Chromium は落としたものを確かめる"
+    category = "security"
+    statement = "取ってきた Chromium は、gasho-daemon に書いた大きさと SHA-256 に合わなければ、展開も起動もしない。利用者が頼むまで取ってこない。"
+    scope = [ref.component("integrated_browser")]
+}
+
 ael.Invariant("copies_leave_nothing") {
     title = "写しに聞いた跡を残さない"
     category = "safety"
@@ -67,6 +89,7 @@ ael.Component("daemon_core") {
         ref.component("plugins_automations")
         ref.component("workspace_tools")
         ref.component("agent_tools")
+        ref.component("integrated_browser")
         ref.component("daemon_foundation")
         ref.component("wasm_host")
         ael.Use(ref.component("mock_agents")) {purpose = "GASHO_MOCK_AGENTS=1 か --mock-agents のときだけ、本物のエージェントの代わりにモックを用意する。"}
@@ -327,6 +350,33 @@ impl.Bind(ref.component("agent_tools")) {
     ]
 }
 
+ael.Component("integrated_browser") {
+    title = "セッションごとのブラウザー"
+    statement = "セッションごとに画面なしの Chromium を動かし、タブを持ち、ページの画面を送って、マウスとキーを届ける。"
+    parent = ref.component("daemon")
+    satisfies = [ref.requirement("browse_pages")]
+    preserves = [
+        ref.invariant("browser_opens_only_the_web")
+        ref.invariant("browser_is_reached_by_its_daemon_alone")
+        ref.invariant("browser_checks_its_download")
+    ]
+    uses = [
+        ref.component("protocol")
+        ael.Use(ref.component("distribution")) {purpose = "Chromium を落として大きさと SHA-256 を確かめるのに、リリースを落とす関数を使う。"}
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("integrated_browser")) {
+    owns = [
+        impl.glob("daemon/src/browser.rs")
+        impl.glob("daemon/src/browser/**")
+    ]
+}
+
 ael.Component("mock_agents") {
     title = "エージェントのモック"
     statement = "Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックと、見本の会話・Reaction・仮の Senju を動かす。"
@@ -416,6 +466,35 @@ impl.Bind(ref.invariant("state_kept_to_its_owner")) {
 impl.Bind(ref.invariant("credentials_left_to_the_clis")) {
     unverified = [
         impl.Gap {reason = "gasho-daemon が認証情報のファイルを読まない・写さない・送らないことを確かめる試験は無い。読むコードを足しても、落ちる試験は無い。"}
+    ]
+}
+
+impl.Bind(ref.invariant("browser_opens_only_the_web")) {
+    verified_by = [
+        impl.symbol("only_http_and_https_are_opened", "daemon/src/browser/address/tests.rs", "http・https のほかのアドレスと、略した書き方を断ることを確かめる。")
+        impl.symbol("addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_for", "daemon/src/browser/tests.rs", "本物の Chromium で、file:・chrome:・blob: が、直・リンク・転送・別窓・iframe のどれでも開かないことを確かめる。")
+        impl.symbol("a_page_that_goes_to_a_mail_address_opens_no_program", "daemon/src/browser/tests.rs", "ページのスクリプトが mailto: に移ったとき、Linux では何もしない xdg-open が動き、macOS では Chromium が断ることを確かめる。")
+        impl.symbol("the_setting_keeps_chromium_from_opening_a_mail_program", "daemon/src/browser/tests.rs", "macOS で書く設定で、本物の Chromium が mailto: のプログラムを開かなくなることを、Linux で確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "mailto: のほかのスキームが working server のプログラムを開かないことを確かめる試験は無い。Chromium は確かめの窓を出し、答える人がいないので開かない。管理者が決めた Chrome のポリシーのある Mac で mailto: の設定が効かないことも、試験では見ていない。"}
+    ]
+}
+
+impl.Bind(ref.invariant("browser_is_reached_by_its_daemon_alone")) {
+    verified_by = [
+        impl.symbol("a_chromium_listens_on_no_port", "daemon/src/browser/tests.rs", "動いている Chromium のプロセスに、待ち受けている TCP のソケットが無いことを確かめる。")
+        impl.symbol("a_session_that_is_over_takes_its_chromium_and_its_data_with_it", "daemon/src/browser/tests.rs", "セッションを消したときと gasho-daemon を止めたときに、Chromium のプロセスが残らないことを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "gasho-daemon が強制終了したときに、パイプが閉じて Chromium が終わることを確かめる試験は無い。"}
+    ]
+}
+
+impl.Bind(ref.invariant("browser_checks_its_download")) {
+    verified_by = [
+        impl.symbol("a_chromium_that_does_not_match_its_hash_is_not_put_in_place", "daemon/src/browser/chromium/tests.rs", "SHA-256 と大きさの違うものを置かないことを確かめる。")
+        impl.symbol("a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches", "daemon/src/browser/tests.rs", "頼むまで取ってこないことと、SHA-256 の違うものを動かさないことを確かめる。")
     ]
 }
 

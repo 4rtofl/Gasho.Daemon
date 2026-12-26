@@ -46,7 +46,8 @@ function run(step: string[]): string[] {
 
 const COMPONENT = "name: the tests' components";
 const isComponent = (step: string[]) => step.some((l) => l.trim().replace(/^- /, "") === COMPONENT);
-const isTest = (step: string[]) => step.some((l) => /run: cargo test --workspace --locked/.test(l));
+// On the line of its run:, or on one of its own under `run: |`.
+const isTest = (step: string[]) => step.some((l) => /^\s*(- )?(run: )?cargo test --workspace --locked/.test(l));
 
 test("the release builds the tests' components, and gives them to the tests, before it runs them", () => {
   const release = steps(job(read(".github/workflows/release.yml"), "release"));
