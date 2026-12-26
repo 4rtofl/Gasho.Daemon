@@ -14,6 +14,7 @@ use crate::eval::{Evaluator, Halt, Run};
 use crate::limits;
 use crate::look::look;
 use crate::parse::parse;
+use crate::reach::reached;
 use crate::state::{Slot, State};
 use crate::syntax::*;
 use crate::tree::{Part, Tree};
@@ -182,24 +183,9 @@ pub fn check(source: &str) -> Checked {
 
 /// The declarations whose values never change, by their place.
 fn steady(document: &Document) -> Vec<bool> {
-    // By name: whether it changes. A name a function gives itself is not declared, and does not.
-    let mut changes = vec![false; document.names.len()];
-    let mut out = Vec::with_capacity(document.declarations.len());
-    for d in &document.declarations {
-        let mut left = vec![&d.value];
-        let mut moves = matches!(d.keyword, Keyword::State | Keyword::Live);
-        while let Some(e) = left.pop() {
-            match &e.kind {
-                ExprKind::Name(name) => moves |= changes[name.index()],
-                ExprKind::Call(call) => moves |= changes[call.name.index()],
-                _ => {}
-            }
-            left.extend(e.under());
-        }
-        changes[d.name.index()] = moves;
-        out.push(!moves && d.lambda().is_none());
-    }
-    out
+    let changes = reached(document, |d| matches!(d.keyword, Keyword::State | Keyword::Live));
+    let steady = |d: &Declaration| !changes[d.name.index()] && d.lambda().is_none();
+    document.declarations.iter().map(steady).collect()
 }
 
 impl Program {
