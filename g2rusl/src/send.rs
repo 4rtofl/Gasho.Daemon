@@ -5,13 +5,15 @@
 //! What a card may not send, whatever its text or the person's values make of it: a card is an agent's, and is to reach
 //! no file, network or command.
 
-/// What runs a text instead of reading it as words.
+/// What does more with a text than read its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Runs {
     /// "!…": gasho-daemon runs it in the shell.
     Shell,
     /// "/name …": a command of the agent's.
     Command,
+    /// "@name": the agent reads the file, or what else is named so.
+    File,
 }
 
 impl Runs {
@@ -20,6 +22,7 @@ impl Runs {
         match self {
             Runs::Shell => "「!」で始まる文は、シェルのコマンドとして実行されるので、カードからは送れません。",
             Runs::Command => "「/」で始まる文は、エージェントのコマンドとして実行されるので、カードからは送れません。",
+            Runs::File => "「@」で始まる名前のファイルなどを、エージェントが読み込むので、カードからは送れません。",
         }
     }
 
@@ -33,6 +36,10 @@ impl Runs {
             Runs::Command => (
                 "送る文が「/」と名前で始まるので、エージェントのコマンドとして実行されます。",
                 "/compact や /model は、カードからは送れません。してほしいことを、「/」の前に言葉を置いて書きます",
+            ),
+            Runs::File => (
+                "送る文に「@」で始まる名前があるので、エージェントがそのファイルなどを読み込みます。",
+                "「@」を付けずに、名前だけを書きます（@src/main.rs は src/main.rs）",
             ),
         }
     }
@@ -122,7 +129,28 @@ impl Opening {
 
 /// What runs `text`, if anything does.
 pub(crate) fn runs(text: &str) -> Option<Runs> {
-    Opening::Blank.read(text).end()
+    Opening::Blank
+        .read(text)
+        .end()
+        .or(names_file(text).then_some(Runs::File))
+}
+
+/// Whether an "@" in `text` names something to read, as Claude Code finds it: one that starts a word, and one before a
+/// quote wherever it is. What is not seen may be dropped on the way, so it hides neither.
+fn names_file(text: &str) -> bool {
+    let mut starts = true;
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        if c == '@' {
+            let named = starts && rest.clone().next().is_some_and(|c| !space(c));
+            let quoted = rest.clone().find(|c| space(*c) || !unseen(*c)) == Some('"');
+            if named || quoted {
+                return true;
+            }
+        }
+        starts = unseen(c);
+    }
+    false
 }
 
 /// `text` as a Send has it: from the first character that is seen. The end only loses its spaces: what is not seen
@@ -132,8 +160,9 @@ pub(crate) fn trimmed(text: &str) -> &str {
 }
 
 /// Why `text` is not to be sent from a card, or None. gasho-daemon runs an input that starts with "!" in the shell, and
-/// an agent runs one that starts with "/" and a name as its command; a path ("/home/a/b") is neither. `check` finds what
-/// it can (D21), but what is sent may be made of what the person writes, so an app asks this right before it sends.
+/// an agent runs one that starts with "/" and a name as its command; a path ("/home/a/b") is neither. It also reads the
+/// file an "@" names anywhere in it. `check` finds what it can (D21), but what is sent may be made of what the person
+/// writes, so an app asks this right before it sends.
 pub fn refused_send(text: &str) -> Option<&'static str> {
     runs(text).map(Runs::refusal)
 }
