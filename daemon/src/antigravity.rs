@@ -1904,11 +1904,8 @@ impl AgySessions {
             }
         }
         let Some(relay) = &self.o.relay else {
-            let mut inner = self.lock();
-            for (id, serial) in by_relay.values().flatten() {
-                if let Some(s) = inner.session(id, *serial) {
-                    s.saved.relay = None;
-                }
+            for sessions in by_relay.values() {
+                self.relay_gone(sessions);
             }
             return;
         };
@@ -1941,14 +1938,28 @@ impl AgySessions {
                             relay.relays.stop(&name).await;
                         }
                     }
-                    let mut inner = self.lock();
-                    for (id, serial) in &sessions {
-                        if let Some(s) = inner.session(id, *serial) {
-                            s.saved.relay = None;
-                        }
-                    }
+                    self.relay_gone(&sessions);
                 }
             }
+        }
+    }
+
+    /// No relay goes on with these sessions: what one was writing as the gasho-daemon before ended stays the entry it
+    /// was kept as, and is told now.
+    fn relay_gone(&self, sessions: &[(String, u64)]) {
+        let written: Vec<(&String, TranscriptEntry)> = {
+            let mut inner = self.lock();
+            sessions
+                .iter()
+                .filter_map(|(id, serial)| {
+                    let saved = &mut inner.session(id, *serial)?.saved;
+                    saved.relay.take().filter(|r| r.writing)?;
+                    Some((id, saved.entries.last()?.clone()))
+                })
+                .collect()
+        };
+        for (id, entry) in written {
+            self.appended(id, vec![entry]);
         }
     }
 
