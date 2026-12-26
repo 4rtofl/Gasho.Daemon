@@ -1696,7 +1696,7 @@ async fn a_turn_goes_on_in_the_app_server_while_gasho_daemon_starts_again_and_th
     let t = Setup::new();
     let (first, _, stopped) = sessions_starting(&t, Ok(true));
     first
-        .launch("/work", None, None, None, None, false, false, false, None)
+        .launch("/work", None, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     first.input(THREAD, said("長い作業")).await;
