@@ -417,41 +417,59 @@ impl<'a> Parser<'a> {
     /// The parameters of `x =>` or `(x, y) =>`, if that is next; otherwise nothing is read.
     fn lambda_head(&mut self) -> Option<Vec<Name>> {
         let from = self.at;
-        let mut words: Vec<&'a str> = Vec::new();
+        let mut words: Vec<(&'a str, Span)> = Vec::new();
         let one = |p: &mut Self| {
             p.while_is(is_space);
+            let from = p.at;
             let word = if p.peek().is_some_and(is_word_start) {
                 p.while_is(is_word)
             } else {
                 ""
             };
+            let span = p.since(from);
             p.while_is(is_space);
-            word
+            (word, span)
         };
         let read = if self.take("(") {
             loop {
                 let word = one(self);
-                if !word.is_empty() {
+                if !word.0.is_empty() {
                     words.push(word);
                 }
                 if self.take(")") {
                     break true;
                 }
-                if word.is_empty() || !self.take(",") {
+                if word.0.is_empty() || !self.take(",") {
                     break false;
                 }
             }
         } else {
             let word = one(self);
             words.push(word);
-            !word.is_empty()
+            !word.0.is_empty()
         };
         self.while_is(is_space);
         if read && self.take("=>") {
-            return Some(words.into_iter().map(|w| self.names.add(w)).collect());
+            return Some(self.parameters(words));
         }
         self.at = from;
         None
+    }
+
+    /// The names a function takes: a few, and each once.
+    fn parameters(&mut self, mut words: Vec<(&'a str, Span)>) -> Vec<Name> {
+        if let Some((_, span)) = words.get(limits::PARAMETERS) {
+            let message = format!("関数の引数が多すぎます（{} 個まで）。", limits::PARAMETERS);
+            self.report("D09", *span, message, "{ 名前: 値 } にまとめて渡します");
+            words.truncate(limits::PARAMETERS);
+        }
+        for (i, (word, span)) in words.iter().enumerate() {
+            if words[..i].iter().any(|(before, _)| before == word) {
+                let message = format!("引数の「{word}」が 2 つあります。");
+                self.report("T05", *span, message, "どちらかの名前を変えます");
+            }
+        }
+        words.into_iter().map(|(word, _)| self.names.add(word)).collect()
     }
 
     fn lambda_or_expression(&mut self) -> Read<Expr> {

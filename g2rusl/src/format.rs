@@ -168,6 +168,13 @@ impl Decimal {
         self
     }
 
+    /// Read from its few digits: written out, 1e300 would be 300 of them.
+    fn number(&self) -> Option<f64> {
+        let digits: String = self.digits.iter().map(|d| char::from(b'0' + d)).collect();
+        let sign = if self.negative { "-" } else { "" };
+        format!("{sign}0.{digits}0e{}", self.point).parse().ok()
+    }
+
     /// Written with at least `least` digits after the point, the whole part grouped by `group`.
     fn write(&self, least: usize, group: &str) -> String {
         let whole = self.point.max(0) as usize;
@@ -200,7 +207,7 @@ impl Decimal {
 /// `n` rounded to `places` digits after the point, as it is written.
 pub(crate) fn round(n: f64, places: f64) -> f64 {
     let places = places.clamp(-300.0, 300.0) as i32;
-    Decimal::of(n).round(places).write(0, "").parse().unwrap_or(n)
+    Decimal::of(n).round(places).number().unwrap_or(n)
 }
 
 /// The digits after the point of a number no format says: 3 significant ones below 1, fewer as it grows.

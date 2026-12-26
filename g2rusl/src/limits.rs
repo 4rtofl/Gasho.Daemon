@@ -19,6 +19,8 @@ pub const STEPS: u32 = 200_000;
 pub const SHAPES: usize = 800;
 /// The uses of functions that return parts.
 pub const PART_CALLS: usize = 200;
+/// The names a function takes.
+pub const PARAMETERS: usize = 16;
 /// The buttons that send.
 pub const SENDS: usize = 2;
 /// How long a sound may be, in seconds.

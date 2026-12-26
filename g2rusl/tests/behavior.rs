@@ -1303,7 +1303,7 @@ fn options_are_repeated_and_shown_on_a_condition() {
 /// The figures a text shows with the values the check tries, each with its place: gasho-daemon checks what is in them.
 #[test]
 fn the_figures_of_a_text_are_told_with_their_places() {
-    let chart = |label: &str, data: &str| format!("<BarChart source=\"s\" title=\"{label}\" data={{{data}}} />");
+    let chart = |label: &str, data: &str| format!("<DonutChart source=\"s\" title=\"{label}\" data={{{data}}} />");
     let rows = "[{ label: \"a\", value: 1 }, { label: \"b\", value: 2 }, { label: \"c\", value: 3 }, { label: \"d\", value: 4 }]";
     let source = card(
         &format!("data rows = {rows}\nstate on = false\nlive pr = github(\"4rtofl/Gasho.GPUI#636\")"),
@@ -1318,7 +1318,7 @@ fn the_figures_of_a_text_are_told_with_their_places() {
     let titles = |now: &Now| {
         let figures = program.figures(now);
         for figure in &figures {
-            assert!(source[figure.at..].starts_with("<BarChart "), "{}", figure.at);
+            assert!(source[figure.at..].starts_with("<DonutChart "), "{}", figure.at);
             let title = format!("title=\"{}\"", figure.json["title"].as_str().unwrap());
             assert!(source[figure.at..].split("/>").next().unwrap().contains(&title));
         }
