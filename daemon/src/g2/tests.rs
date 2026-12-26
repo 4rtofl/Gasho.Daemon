@@ -106,12 +106,59 @@ fn the_guide_says_what_cannot_be_sent_how_far_a_range_goes_and_what_a_checklist_
     let guide = guide();
     let line = |has: &[&str]| guide.lines().any(|l| has.iter().all(|h| l.contains(h)));
     assert!(line(&["Send", "「!」か「/」で始まる文は送れない", "/clear", "/home/"]));
-    for (sent, refused) in [("!ls", true), ("/clear", true), ("/home/me/a.txt を読む", false)] {
+    assert!(line(&["Send", "「@」で始まる言葉", "@src/main.rs"]));
+    for (sent, refused) in [
+        ("!ls", true),
+        ("/clear", true),
+        ("/home/me/a.txt を読む", false),
+        ("案は @src/main.rs", true),
+        ("案は src/main.rs", false),
+    ] {
         assert_eq!(g2rusl::refused_send(sent).is_some(), refused, "{sent}");
     }
     assert!(line(&["Slider", "Step", "9,007,199,254,740,991"]));
     assert_eq!(limits::RANGE, 9_007_199_254_740_991.0);
     assert!(line(&["Checklist", "消えた項目だけ"]));
+    let sizes = guide
+        .lines()
+        .find(|l| l.starts_with("文 "))
+        .expect("the line on the limits");
+    for said in [
+        format!(
+            "くり返しと、1 つの部品の選択肢と、Plot の線はそれぞれ {}",
+            limits::ITEMS
+        ),
+        format!("関数の引数 {} 個", limits::PARAMETERS),
+        format!("絵と立体の高さは幅の {} 倍", limits::TALL),
+    ] {
+        assert!(sizes.contains(&said), "{said}: {sizes}");
+    }
+    for (inner, more) in [
+        ("<Select bind={n} label=\"番号\">@</Select>", "<Option value={i} />"),
+        ("<Plot label=\"線\">@</Plot>", "<Series points={[{ x: 1, y: 2 }]} />"),
+    ] {
+        // Two repetitions, neither of them too long by itself.
+        let each =
+            |from: usize, count: usize| format!("<Each of={{range({from}, {})}} as=\"i\">{more}</Each>", from + count);
+        let left_out = |second: usize| {
+            let both = each(0, limits::ITEMS - 1) + &each(limits::ITEMS - 1, second);
+            let source = format!(
+                "state n = 0\n<Card title=\"t\">{}<Text>{{n}}</Text></Card>",
+                inner.replace('@', &both)
+            );
+            let program = g2rusl::check(&source).program.expect(inner);
+            let tree = program.run(&mut program.start(), &Now::default()).expect("a tree");
+            tree.nodes
+                .iter()
+                .find_map(|n| match &n.part {
+                    Part::Select(p) => Some(p.omitted),
+                    Part::Plot(p) => Some(p.omitted),
+                    _ => None,
+                })
+                .expect(inner)
+        };
+        assert_eq!((left_out(1), left_out(2)), (0, 1), "{inner}");
+    }
 }
 
 /// `inner` in the part `name`, that part where it may be. What else the parts need is left out.
@@ -159,7 +206,7 @@ fn the_guide_says_where_a_repetition_and_a_condition_may_be_as_the_check_has_it(
 #[test]
 fn what_the_guide_writes_in_its_sentences_passes_as_it_is() {
     type Case = (&'static str, &'static [(&'static str, &'static str)], &'static str);
-    let cases: [Case; 14] = [
+    let cases: [Case; 15] = [
         (
             "<Text>合わせて {count(slow)} 本です。</Text>",
             &[],
@@ -211,6 +258,11 @@ fn what_the_guide_writes_in_its_sentences_passes_as_it_is() {
             "state moving = false\n@\n<Card title=\"t\"><Play bind={moving} label=\"動かす\" /><Canvas width={400} height={100} label=\"l\"><Circle x={100 + t} y={50} r={10} /></Canvas></Card>",
         ),
         (
+            "<Each of={groups} as=\"g\"><Checklist bind={picks} label={g.name}>…</Checklist></Each>",
+            &[("…", "<Each of={g.items} as=\"x\"><Option value={x} /></Each>")],
+            "data groups = [{ name: \"画面\", items: [\"a\", \"b\"] }, { name: \"API\", items: [\"c\", \"d\"] }]\nstate picks = []\n<Card title=\"t\">@<Send text={`直すもの：${join(picks)}`}>送る</Send></Card>",
+        ),
+        (
             "stats={[ … ]}",
             &[("…", "{ label: \"件\", value: 3 }")],
             "<Card title=\"t\" source=\"見本\"><StatCard @ /></Card>",
@@ -251,12 +303,55 @@ fn what_the_guide_says_cannot_be_written_is_an_error() {
         format!("state n = \"\"\n<Card title=\"t\"><Choice bind={{n}} label=\"案\">{options}</Choice>{after}</Card>")
     };
     let card = |inner: &str| format!("<Card title=\"t\">{inner}</Card>");
+    let bound = |first: &str, input: &str| {
+        format!("state n = {first}\n<Card title=\"t\">{input}<Send text={{`値は ${{n}}`}}>送る</Send></Card>")
+    };
+    let slider = "<Slider bind={n} label=\"量\" min={0} max={9} />";
+    let step = "<Step bind={n} label=\"番号\" min={0} max={9} />";
+    let select = format!("<Select bind={{n}} label=\"案\">{TWO}</Select>");
+    let names: Vec<String> = (0..=limits::PARAMETERS).map(|i| format!("p{i}")).collect();
     let guide = guide();
     for (said, source, code) in [
         (
             "Choice は 2〜5 個",
             choice("<Option value=\"a\" />", "<Send text={n}>送る</Send>"),
             "D03",
+        ),
+        (
+            "描いたあとの数",
+            choice(
+                "<Each of={range(0, 6)} as=\"i\"><Option value={`案 ${i}`} /></Each>",
+                "<Send text={n}>送る</Send>",
+            ),
+            "D03",
+        ),
+        ("つなぐ state には値が要る", bound("null", &select), "T10"),
+        ("初めの値は、選択肢か範囲の中にする", bound("\"c\"", &select), "D03"),
+        ("初めの値は、選択肢か範囲の中にする", bound("20", slider), "D02"),
+        ("同じ state につなげる入力は 1 つ", bound("1", &format!("{slider}{step}")), "T10"),
+        (
+            "同じ state につなげる入力は 1 つ",
+            bound("1", &format!("<Each of={{[1, 2]}} as=\"i\">{slider}</Each>")),
+            "T10",
+        ),
+        (
+            "関数の引数",
+            format!(
+                "let f = ({}) => p0\n<Card title=\"t\"><Text>{{f({})}}</Text></Card>",
+                names.join(", "),
+                vec!["1"; names.len()].join(", ")
+            ),
+            "D09",
+        ),
+        (
+            "絵と立体の高さ",
+            card("<Canvas width={100} height={501} label=\"絵\"><Circle x={9} y={9} r={9} /></Canvas>"),
+            "D02",
+        ),
+        (
+            "「@」で始まる言葉",
+            card("<Send text=\"案は @src/main.rs\">送る</Send>"),
+            "D21",
         ),
         (
             "主の Send は 1 つ",
@@ -384,7 +479,13 @@ fn a_wrong_text_gets_the_line_and_column_of_what_is_wrong_how_to_put_it_right_an
 /// and one with "/" as a command of the agent's.
 #[test]
 fn a_text_that_sends_a_command_is_told_and_gets_no_ticket() {
-    for sent in ["\"!ls\"", "{\"!\" + \"ls\"}", "\"/clear\"", "\"/model opus\""] {
+    for sent in [
+        "\"!ls\"",
+        "{\"!\" + \"ls\"}",
+        "\"/clear\"",
+        "\"/model opus\"",
+        "\"案は @src/main.rs\"",
+    ] {
         let (said, told) = answer(&format!(
             "<Card title=\"t\">\n  <Send text={sent}>送る</Send>\n</Card>\n"
         ));
