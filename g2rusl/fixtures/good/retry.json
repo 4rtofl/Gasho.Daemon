@@ -1,0 +1,52 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "つなぎ直しの待ち",
+      "［絵：待ちの長さを横に並べた図。8 回で合わせて 121 秒］ 文字：切れた、121 秒、0 回つなぎ直した（0 秒）",
+      "［図：回ごとの待ち（秒）］",
+      "  系列 1：1 回目=1、2 回目=2、3 回目=4、4 回目=8、5 回目=16、6 回目=30、7 回目=30、8 回目=30（秒）",
+      "はじめの待ち：1 秒",
+      "伸ばす割合：2 倍",
+      "上限：30 秒",
+      "動かす：動いている"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"canvas","val":{"width":400,"height":96,"label":"待ちの長さを横に並べた図。8 回で合わせて 121 秒","shapes":[{"kind":"line","x1":20,"y1":48,"x2":380,"y2":48,"arrow":false,"paint":{"fill":"none","stroke":"faint","width":2},"rotate":0,"opacity":1},{"kind":"line","x1":20,"y1":48,"x2":20,"y2":48,"arrow":false,"paint":{"fill":"none","stroke":"accent","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":22.9752066116,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":28.9256198347,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":40.826446281,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":64.6280991736,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":112.231404959,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":201.487603306,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":290.743801653,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":380,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":20,"y":48,"r":3,"ry":3,"paint":{"fill":"ink","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"label","x":20,"y":20,"size":12,"align":"start","weight":"normal","fill":"soft","text":"切れた","rotate":0,"opacity":1},{"kind":"label","x":380,"y":20,"size":12,"align":"end","weight":"normal","fill":"soft","text":"121 秒","rotate":0,"opacity":1},{"kind":"label","x":20,"y":80,"size":13,"align":"start","weight":"strong","fill":"ink","text":"0 回つなぎ直した（0 秒）","rotate":0,"opacity":1}]}}},
+      {"part":{"tag":"plot","val":{"height":150,"min":0,"unit":"秒","label":"回ごとの待ち（秒）","series":[{"kind":"bar","color":"accent","dash":false,"points":[{"x":"1 回目","y":1},{"x":"2 回目","y":2},{"x":"3 回目","y":4},{"x":"4 回目","y":8},{"x":"5 回目","y":16},{"x":"6 回目","y":30},{"x":"7 回目","y":30},{"x":"8 回目","y":30}]}]}}},
+      {"part":{"tag":"slider","val":{"name":"base","label":"はじめの待ち","min":0.5,"max":5,"step":0.5,"unit":"秒","value":1,"assumed":false}},"key":"base"},
+      {"part":{"tag":"slider","val":{"name":"factor","label":"伸ばす割合","min":1,"max":3,"step":0.5,"unit":"倍","value":2,"assumed":false}},"key":"factor"},
+      {"part":{"tag":"slider","val":{"name":"cap","label":"上限","min":5,"max":60,"step":5,"unit":"秒","value":30,"assumed":false}},"key":"cap"},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[3,4]}}},
+      {"part":{"tag":"play","val":{"name":"moving","label":"動かす","on":true}},"key":"moving"},
+      {"part":{"tag":"send","val":{"label":"この値で実装する","text":"はじめ 1 秒、2 倍ずつ、上限 30 秒でつなぎ直すようにしてください。","style":"primary","enabled":true,"starts":true}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"つなぎ直しの待ち","theme":"forest","children":[0,1,2,5,6,7]}}}
+    ]}
+  },
+  {
+    "state": {"base":2,"cap":10},
+    "now": {"clocks":{"t":4}},
+    "text": [
+      "つなぎ直しの待ち",
+      "［絵：待ちの長さを横に並べた図。8 回で合わせて 64 秒］ 文字：切れた、64 秒、4 回つなぎ直した（32 秒）",
+      "［図：回ごとの待ち（秒）］",
+      "  系列 1：1 回目=2、2 回目=4、3 回目=8、4 回目=10、5 回目=10、6 回目=10、7 回目=10、8 回目=10（秒）",
+      "はじめの待ち：2 秒",
+      "伸ばす割合：2 倍",
+      "上限：10 秒",
+      "動かす：動いている"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"canvas","val":{"width":400,"height":96,"label":"待ちの長さを横に並べた図。8 回で合わせて 64 秒","shapes":[{"kind":"line","x1":20,"y1":48,"x2":380,"y2":48,"arrow":false,"paint":{"fill":"none","stroke":"faint","width":2},"rotate":0,"opacity":1},{"kind":"line","x1":20,"y1":48,"x2":200,"y2":48,"arrow":false,"paint":{"fill":"none","stroke":"accent","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":31.25,"y":48,"r":7,"ry":7,"paint":{"fill":"accent","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":53.75,"y":48,"r":7,"ry":7,"paint":{"fill":"accent","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":98.75,"y":48,"r":7,"ry":7,"paint":{"fill":"accent","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":155,"y":48,"r":7,"ry":7,"paint":{"fill":"accent","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":211.25,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":267.5,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":323.75,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":380,"y":48,"r":5,"ry":5,"paint":{"fill":"soft","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":200,"y":48,"r":3,"ry":3,"paint":{"fill":"ink","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"label","x":20,"y":20,"size":12,"align":"start","weight":"normal","fill":"soft","text":"切れた","rotate":0,"opacity":1},{"kind":"label","x":380,"y":20,"size":12,"align":"end","weight":"normal","fill":"soft","text":"64 秒","rotate":0,"opacity":1},{"kind":"label","x":20,"y":80,"size":13,"align":"start","weight":"strong","fill":"ink","text":"4 回つなぎ直した（32 秒）","rotate":0,"opacity":1}]}}},
+      {"part":{"tag":"plot","val":{"height":150,"min":0,"unit":"秒","label":"回ごとの待ち（秒）","series":[{"kind":"bar","color":"accent","dash":false,"points":[{"x":"1 回目","y":2},{"x":"2 回目","y":4},{"x":"3 回目","y":8},{"x":"4 回目","y":10},{"x":"5 回目","y":10},{"x":"6 回目","y":10},{"x":"7 回目","y":10},{"x":"8 回目","y":10}]}]}}},
+      {"part":{"tag":"slider","val":{"name":"base","label":"はじめの待ち","min":0.5,"max":5,"step":0.5,"unit":"秒","value":2,"assumed":false}},"key":"base"},
+      {"part":{"tag":"slider","val":{"name":"factor","label":"伸ばす割合","min":1,"max":3,"step":0.5,"unit":"倍","value":2,"assumed":false}},"key":"factor"},
+      {"part":{"tag":"slider","val":{"name":"cap","label":"上限","min":5,"max":60,"step":5,"unit":"秒","value":10,"assumed":false}},"key":"cap"},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[3,4]}}},
+      {"part":{"tag":"play","val":{"name":"moving","label":"動かす","on":true}},"key":"moving"},
+      {"part":{"tag":"send","val":{"label":"この値で実装する","text":"はじめ 2 秒、2 倍ずつ、上限 10 秒でつなぎ直すようにしてください。","style":"primary","enabled":true,"starts":true}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"つなぎ直しの待ち","theme":"forest","children":[0,1,2,5,6,7]}}}
+    ]}
+  }
+]

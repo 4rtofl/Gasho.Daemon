@@ -1,0 +1,29 @@
+state axis = "yaw"
+state angle = 25
+let name = axis == "yaw" ? "ヨー" : axis == "pitch" ? "ピッチ" : "ロール"
+let meaning = axis == "yaw" ? "縦の軸のまわりに、機首を左右に振る" : axis == "pitch" ? "翼の向きの軸のまわりに、機首を上げ下げする" : "胴の軸のまわりに、左右の翼を上げ下げする"
+
+<Card title="ヨー・ピッチ・ロール">
+  <Scene width={400} height={260} size={11} yaw={-30} pitch={25} label={`飛行機を${name}の軸で ${angle} 度傾けた様子。太い線が回る軸`}>
+    <Body turnX={axis == "roll" ? angle : 0} turnY={axis == "yaw" ? angle : 0} turnZ={axis == "pitch" ? angle : 0}>
+      <Tube x1={-3} y1={0} z1={0} x2={2.5} y2={0} z2={0} r={0.45} color="ink" />
+      <Tube x1={2.5} y1={0} z1={0} x2={3.6} y2={0} z2={0} r={0.45} r2={0} color="accent" />
+      <Box x={0.2} y={0} z={0} w={1.2} h={0.15} d={6} color="c2" />
+      <Box x={-2.6} y={0} z={0} w={0.7} h={0.12} d={2.4} color="c2" />
+      <Box x={-2.7} y={0.75} z={0} w={0.7} h={1.2} d={0.12} color="c3" />
+    </Body>
+    <Tube x1={0} y1={-2.5} z1={0} x2={0} y2={2.8} z2={0} r={axis == "yaw" ? 0.12 : 0.03} color={axis == "yaw" ? "accent" : "soft"} />
+    <Tube x1={0} y1={0} z1={-4} x2={0} y2={0} z2={4} r={axis == "pitch" ? 0.12 : 0.03} color={axis == "pitch" ? "accent" : "soft"} />
+    <Tube x1={-4.5} y1={0} z1={0} x2={4.8} y2={0} z2={0} r={axis == "roll" ? 0.12 : 0.03} color={axis == "roll" ? "accent" : "soft"} />
+    <Mark x={0} y={2.8} z={0}>ヨー軸</Mark>
+    <Mark x={0} y={0} z={4}>ピッチ軸</Mark>
+    <Mark x={4.8} y={0} z={0}>ロール軸</Mark>
+  </Scene>
+  <Segment bind={axis} label="軸">
+    <Option value="yaw" label="ヨー" />
+    <Option value="pitch" label="ピッチ" />
+    <Option value="roll" label="ロール" />
+  </Segment>
+  <Slider bind={angle} label="傾き" min={-45} max={45} step={5} unit="度" />
+  <Text>{name}は、{meaning}動きです。</Text>
+</Card>

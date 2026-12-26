@@ -1,0 +1,55 @@
+data parts = [
+  { id: "01", name: "フレーム", note: "ほかの部品はすべてここに付く。身長に合う大きさを先に決める" },
+  { id: "02", name: "後輪", note: "変速の歯車が付く。フレームの後ろの幅に合うものを選ぶ" },
+  { id: "03", name: "フォーク", note: "前輪を支える。先にフレームの頭の管へ通す" },
+  { id: "04", name: "クランク", note: "ペダルとチェーンの輪。フレームの下の管の規格に合わせる" },
+  { id: "05", name: "前輪", note: "フォークの先に挟んで、軸を締める" },
+  { id: "06", name: "サドル", note: "最後に付けて、足の届く高さに合わせる" },
+]
+state open = 65
+state part = "01"
+state moving = false
+live t = clock(moving ? 1 : 0)
+let k = moving ? (1 - cos(t * 70)) / 2 : open / 100
+let tone = id => part == id ? "ink" : "soft"
+let now = parts.filter(p => p.id == part)
+
+<Card title="自転車を組む" theme="rose">
+  <Canvas width={400} height={270} label="自転車の分解図。フレーム、前後の車輪、フォーク、クランク、サドルに分かれる">
+    <Each of={[{ id: "02", x: 104, side: -1 }, { id: "05", x: 296, side: 1 }]} as="w">
+      <Group x={w.x + w.side * 34 * k} y={184 + 12 * k} bind={part} value={w.id}>
+        <Each of={range(0, 360, 24)} as="a"><Line x1={0} y1={0} x2={cos(a) * 47} y2={sin(a) * 47} stroke="soft" width={0.7} opacity={0.6} /></Each>
+        <Circle x={0} y={0} r={50} stroke={tone(w.id)} width={6} />
+        <Circle x={0} y={0} r={4} stroke={tone(w.id)} width={3} />
+        <If test={w.id == "02"}>
+          <Circle x={0} y={0} r={11} stroke={tone(w.id)} width={1.5} />
+          <Circle x={0} y={0} r={15} stroke={tone(w.id)} width={1.5} />
+        </If>
+      </Group>
+    </Each>
+    <Group x={16 * k} y={-4 * k} bind={part} value="03">
+      <Path d="M262 98 L296 184" stroke={tone("03")} width={6} />
+      <Path d="M258 86 L254 72 L228 64 Q212 62 214 78 M254 72 L282 62 Q304 66 296 84 L288 84" stroke={tone("03")} width={5} />
+    </Group>
+    <Group x={0} y={42 * k} bind={part} value="04">
+      <Circle x={190} y={186} r={15} stroke={tone("04")} width={3} />
+      <Path d="M168 170 L178 170 L202 202 L212 202" stroke={tone("04")} width={4} />
+      <Circle x={190} y={186} r={4} fill={tone("04")} />
+    </Group>
+    <Group x={0} y={-30 * k} bind={part} value="06">
+      <Path d="M160 100 L155 80" stroke={tone("06")} width={5} />
+      <Path d="M132 80 Q134 72 152 74 L182 72 Q180 80 160 82 Q140 86 132 80 Z" fill={tone("06")} />
+    </Group>
+    <Path d="M104 184 L190 186 L160 102 L104 184 M160 102 L256 100 L190 186 M256 100 L262 86" stroke={tone("01")} width={7} bind={part} value="01" />
+    <Tag x={174} y={142} bind={part} value="01">01</Tag>
+    <Tag x={104 - 34 * k} y={184 + 12 * k + 50} bind={part} value="02">02</Tag>
+    <Tag x={300 + 16 * k} y={122} bind={part} value="03">03</Tag>
+    <Tag x={230} y={204 + 42 * k} bind={part} value="04">04</Tag>
+    <Tag x={334 + 34 * k} y={146 + 12 * k} bind={part} value="05">05</Tag>
+    <Tag x={157} y={54 - 30 * k} bind={part} value="06">06</Tag>
+  </Canvas>
+  <Text style="strong">{part} {join(now.name)}</Text>
+  <Text>{join(now.note)}</Text>
+  <Slider bind={open} label="離す" min={0} max={100} step={5} unit="%" />
+  <Play bind={moving} label="離す・組むをくり返す" />
+</Card>

@@ -1,0 +1,21 @@
+data pairs = ["A-T", "G-C", "T-A", "C-G"]
+state twist = 34
+state moving = true
+live t = clock(moving ? 1 : 0)
+
+<Card title="DNA の二重らせん" theme="violet" source="1 段 34 度は、よく見られる B 型の値">
+  <Scene width={400} height={300} size={9.6} yaw={t * 24} pitch={8} label="2 本の鎖がねじれて並ぶ、DNA の二重らせん">
+    <Each of={range(0, 18)} as="i">
+      <Body y={i * 0.36 - 3.1} turnY={i * twist}>
+        <Sphere x={1.5} y={0} z={0} r={0.24} color="#ffe59a" />
+        <Sphere x={-1.5} y={0} z={0} r={0.24} color="#8be0ff" />
+        <Tube x1={-1.5} y1={0} z1={0} x2={0} y2={0} z2={0} r={0.09} color={i % 2 == 0 ? "#b9f3c8" : "#ffb3c1"} />
+        <Tube x1={0} y1={0} z1={0} x2={1.5} y2={0} z2={0} r={0.09} color={i % 2 == 0 ? "#ff9d7a" : "#c9d4ff"} />
+      </Body>
+    </Each>
+  </Scene>
+  <Slider bind={twist} label="1 段のねじれ" min={0} max={60} step={2} unit="度" />
+  <Value label="ひと回りする段" value={twist == 0 ? "回らない" : `${round(360 / twist, 1)} 段`} />
+  <Text style="small">対の組み合わせは {join(pairs)} の 4 通り。色は 2 種類に分けて見せている</Text>
+  <Play bind={moving} label="回す" />
+</Card>

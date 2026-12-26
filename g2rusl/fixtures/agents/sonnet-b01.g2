@@ -1,0 +1,16 @@
+state hours = 24
+state keep = 14
+let days = keep * hours / 24
+let every = hours == 1 ? "1 時間ごと" : hours == 24 ? "毎日" : "毎週"
+
+<Card title="バックアップの間隔と残す数">
+  <Choice bind={hours} label="間隔" assumed>
+    <Option value={1} label="1 時間ごと" />
+    <Option value={24} label="毎日" />
+    <Option value={168} label="毎週" />
+  </Choice>
+  <Slider bind={keep} label="残す数" min={3} max={60} step={1} unit="個" assumed />
+  <Value label="戻れる期間" value={round(days, 1)} format={{ unit: "日前まで" }} />
+  <Text style="small">残す数 × 間隔（時間） ÷ 24。小数第 1 位に丸める</Text>
+  <Send text={`バックアップは${every}に取り、${keep} 個残す（${round(days, 1)} 日前まで戻れる）形にします。`}>この組み合わせを送る</Send>
+</Card>

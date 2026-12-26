@@ -1,0 +1,36 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "形をひととおり",
+      "［絵：いろいろな形］ 文字：x を選択、大",
+      "［図：2 つの系列］",
+      "  上：月=1、火=—（件）",
+      "  系列 2：0=0、1=1、2=2（件）",
+      "  系列 3：0=0、1=2、2=4（件）"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"canvas","val":{"width":400,"height":200,"label":"いろいろな形","shapes":[{"kind":"group","x":200,"y":100,"scale":1,"shapes":[{"kind":"rect","x":-10,"y":-5,"w":20,"h":10,"radius":2,"paint":{"fill":"none","stroke":"ink","width":1.5,"dash":[4,2]},"rotate":0,"opacity":1},{"kind":"path","d":"M0 0 L10 10 H20","close":false,"x":0,"y":0,"paint":{"fill":"none","stroke":"ink","width":2},"rotate":0,"opacity":1},{"kind":"path","points":[{"x":0,"y":0},{"x":10,"y":5},{"x":20,"y":6.12323399574e-16},{"x":30,"y":-5}],"close":true,"x":5,"y":0,"paint":{"fill":"c3","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"path","points":[{"x":0,"y":0},{"x":5,"y":5}],"close":true,"x":0,"y":0,"paint":{"fill":"none","stroke":"#1f5fbf","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":0.5},{"kind":"circle","x":20,"y":20,"r":6,"ry":6,"paint":{"fill":"accent","stroke":"none","width":2},"rotate":0,"opacity":1,"press":{"name":"cells","value":"a","on":true}},{"kind":"circle","x":40,"y":20,"r":6,"ry":6,"paint":{"fill":"faint","stroke":"none","width":2},"rotate":0,"opacity":1,"press":{"name":"cells","value":"b","on":false}},{"kind":"line","x1":0,"y1":190,"x2":0,"y2":190,"arrow":true,"paint":{"fill":"none","stroke":"ink","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":300,"y":50,"r":20,"ry":10,"paint":{"fill":"ink","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"label","x":300,"y":150,"size":14,"align":"center","weight":"strong","fill":"ink","text":"x を選択","rotate":0,"opacity":1,"press":{"name":"pick","value":"y","on":false}},{"kind":"tag","x":350,"y":20,"text":"大","rotate":0,"opacity":1,"press":{"name":"big","value":true,"on":false}}]}}},
+      {"part":{"tag":"plot","val":{"height":120,"min":0,"max":10,"unit":"件","label":"2 つの系列","series":[{"kind":"area","color":"c1","dash":false,"label":"上","points":[{"x":"月","y":1},{"x":"火"}]},{"kind":"line","color":"c2","dash":true,"points":[{"x":0,"y":0},{"x":1,"y":1},{"x":2,"y":2}]},{"kind":"line","color":"c3","dash":true,"points":[{"x":0,"y":0},{"x":1,"y":2},{"x":2,"y":4}]}]}}},
+      {"part":{"tag":"card","val":{"title":"形をひととおり","theme":"paper","children":[0,1]}}}
+    ]}
+  },
+  {
+    "state": {"cells":["b"],"pick":"y","big":true},
+    "now": {"clocks":{"t":45}},
+    "text": [
+      "形をひととおり",
+      "［絵：いろいろな形］ 文字：y を選択、大",
+      "［図：2 つの系列］",
+      "  上：月=1、火=—（件）",
+      "  系列 2：0=0、1=1、2=2（件）",
+      "  系列 3：0=0、1=2、2=4（件）"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"canvas","val":{"width":400,"height":200,"label":"いろいろな形","shapes":[{"kind":"group","x":200,"y":100,"scale":2,"shapes":[{"kind":"rect","x":-10,"y":-5,"w":20,"h":10,"radius":2,"paint":{"fill":"none","stroke":"ink","width":1.5,"dash":[4,2]},"rotate":0,"opacity":1},{"kind":"path","d":"M0 0 L10 10 H20","close":false,"x":0,"y":0,"paint":{"fill":"none","stroke":"ink","width":2},"rotate":0,"opacity":1},{"kind":"path","points":[{"x":0,"y":0},{"x":10,"y":5},{"x":20,"y":6.12323399574e-16},{"x":30,"y":-5}],"close":true,"x":5,"y":0,"paint":{"fill":"c3","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"path","points":[{"x":0,"y":0},{"x":5,"y":5}],"close":true,"x":0,"y":0,"paint":{"fill":"none","stroke":"#1f5fbf","width":2},"rotate":0,"opacity":1}],"rotate":45,"opacity":0.5},{"kind":"circle","x":20,"y":20,"r":6,"ry":6,"paint":{"fill":"faint","stroke":"none","width":2},"rotate":0,"opacity":1,"press":{"name":"cells","value":"a","on":false}},{"kind":"circle","x":40,"y":20,"r":6,"ry":6,"paint":{"fill":"accent","stroke":"none","width":2},"rotate":0,"opacity":1,"press":{"name":"cells","value":"b","on":true}},{"kind":"line","x1":0,"y1":190,"x2":0,"y2":190,"arrow":true,"paint":{"fill":"none","stroke":"ink","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":300,"y":50,"r":20,"ry":10,"paint":{"fill":"ink","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"label","x":300,"y":150,"size":14,"align":"center","weight":"strong","fill":"ink","text":"y を選択","rotate":0,"opacity":1,"press":{"name":"pick","value":"y","on":true}},{"kind":"tag","x":350,"y":20,"text":"大","rotate":0,"opacity":1,"press":{"name":"big","value":true,"on":true}}]}}},
+      {"part":{"tag":"plot","val":{"height":120,"min":0,"max":10,"unit":"件","label":"2 つの系列","series":[{"kind":"area","color":"c1","dash":false,"label":"上","points":[{"x":"月","y":1},{"x":"火"}]},{"kind":"line","color":"c2","dash":true,"points":[{"x":0,"y":0},{"x":1,"y":1},{"x":2,"y":2}]},{"kind":"line","color":"c3","dash":true,"points":[{"x":0,"y":0},{"x":1,"y":2},{"x":2,"y":4}]}]}}},
+      {"part":{"tag":"card","val":{"title":"形をひととおり","theme":"paper","children":[0,1]}}}
+    ]}
+  }
+]

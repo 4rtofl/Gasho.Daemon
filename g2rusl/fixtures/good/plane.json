@@ -1,0 +1,20 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "ヨー・ピッチ・ロール",
+      "［立体：飛行機をヨーの軸で 25 度傾けた様子。太い線が回る軸］ 文字：ヨー軸、ピッチ軸、ロール軸",
+      "軸：［ヨー］ ピッチ ロール",
+      "傾き：25 度",
+      "ヨーは、縦の軸のまわりに、機首を左右に振る動きです。"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"scene","val":{"width":400,"height":260,"size":11,"yaw":-30,"pitch":25,"label":"飛行機をヨーの軸で 25 度傾けた様子。太い線が回る軸","solids":[{"kind":"body","x":0,"y":0,"z":0,"turnX":0,"turnY":25,"turnZ":0,"scale":1,"solids":[{"kind":"tube","x1":-3,"y1":0,"z1":0,"x2":2.5,"y2":0,"z2":0,"r":0.45,"r2":0.45,"color":"ink","opacity":1},{"kind":"tube","x1":2.5,"y1":0,"z1":0,"x2":3.6,"y2":0,"z2":0,"r":0.45,"r2":0,"color":"accent","opacity":1},{"kind":"box","x":0.2,"y":0,"z":0,"w":1.2,"h":0.15,"d":6,"color":"c2","opacity":1},{"kind":"box","x":-2.6,"y":0,"z":0,"w":0.7,"h":0.12,"d":2.4,"color":"c2","opacity":1},{"kind":"box","x":-2.7,"y":0.75,"z":0,"w":0.7,"h":1.2,"d":0.12,"color":"c3","opacity":1}],"opacity":1},{"kind":"tube","x1":0,"y1":-2.5,"z1":0,"x2":0,"y2":2.8,"z2":0,"r":0.12,"r2":0.12,"color":"accent","opacity":1},{"kind":"tube","x1":0,"y1":0,"z1":-4,"x2":0,"y2":0,"z2":4,"r":0.03,"r2":0.03,"color":"soft","opacity":1},{"kind":"tube","x1":-4.5,"y1":0,"z1":0,"x2":4.8,"y2":0,"z2":0,"r":0.03,"r2":0.03,"color":"soft","opacity":1},{"kind":"mark","x":0,"y":2.8,"z":0,"text":"ヨー軸","opacity":1},{"kind":"mark","x":0,"y":0,"z":4,"text":"ピッチ軸","opacity":1},{"kind":"mark","x":4.8,"y":0,"z":0,"text":"ロール軸","opacity":1}]}}},
+      {"part":{"tag":"segment","val":{"name":"axis","label":"軸","options":[{"value":"yaw","label":"ヨー"},{"value":"pitch","label":"ピッチ"},{"value":"roll","label":"ロール"}],"value":"yaw","takesOther":false,"assumed":false}},"key":"axis"},
+      {"part":{"tag":"slider","val":{"name":"angle","label":"傾き","min":-45,"max":45,"step":5,"unit":"度","value":25,"assumed":false}},"key":"angle"},
+      {"part":{"tag":"text","val":{"text":"ヨーは、縦の軸のまわりに、機首を左右に振る動きです。","style":"normal","tone":"neutral"}}},
+      {"part":{"tag":"card","val":{"title":"ヨー・ピッチ・ロール","theme":"ink","children":[0,1,2,3]}}}
+    ]}
+  }
+]

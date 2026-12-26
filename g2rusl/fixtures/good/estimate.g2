@@ -1,0 +1,23 @@
+data jobs = [
+  { name: "linux-x64", minutes: 6 },
+  { name: "windows-x64", minutes: 11 },
+  { name: "darwin-arm64", minutes: 18 },
+]
+state prs = 30
+state drafts = 40
+let darwin = jobs.filter(j => j.name == "darwin-arm64")
+let before = sum(jobs.minutes) * prs
+let saved = sum(darwin.minutes) * prs * drafts / 100
+
+<Card title="1 日の CI の合計" source="見本の数">
+  <Slider bind={prs} label="1 日の PR の実行" min={5} max={100} step={5} unit="回" assumed />
+  <Slider bind={drafts} label="そのうち Draft" min={0} max={100} step={10} unit="%" assumed />
+  <Divider />
+  <Stack direction="row" gap="large" spread>
+    <Value label="今" value={before * 60} format="duration" />
+    <Value label="Draft で darwin を止めると" value={(before - saved) * 60} format="duration" tone="success" />
+    <Value label="減る割合" value={saved / before * 100} format={{ style: "percent", digits: 0 }} />
+  </Stack>
+  <Text style="small">合計 = 各ジョブの分の和 × 回数。darwin は Draft の割合だけ引く</Text>
+  <Reset>初めの値に戻す</Reset>
+</Card>
