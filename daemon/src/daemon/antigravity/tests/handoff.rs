@@ -186,6 +186,34 @@ async fn once_the_person_answers_that_it_is_not_handed_on_they_are_not_asked_abo
     assert_eq!(d.plugin_sessions().len(), 1);
 }
 
+// Told as one that had answered, it would be taken for done.
+#[tokio::test]
+async fn the_new_session_is_told_that_a_subtask_was_cut_until_it_goes_on() {
+    let mut f = Fixture::new();
+    let (d, mut sent, old, key) = commander(&mut f).await;
+    let task = json!([{ "prompt": "長く調べる", "isolation": "read", "name": "調査", "role": "実装" }]);
+    let given = delegated(&d, &key, task).await;
+    let id = given[0]["session"].as_str().unwrap();
+    writing(&d, id).await;
+    assert!(d.antigravity.interrupt(id).await.ok);
+    until(|| told(&d, id).status == SessionStatus::Idle).await;
+    agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+    let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+    let (new, first) = handed_on(&f, &d, &mut sent, &old, &h).await;
+    let line = |state: &str| format!("「調査」（Antigravity の {CARBON}）：{state}。ID {id}");
+    let cut = line(
+        "途中で中断している（作業は終わっていない）。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください",
+    );
+    assert!(first.contains(&cut), "{cut} is not in {first}");
+
+    said_to_mock(&d, &mut sent, id, "続けて").await;
+    agy_used(&d, &[(CARBON_NAME, 96.0, 2)]);
+    let h = asked_after(&d, &mut sent, &new, "続けて").await.unwrap();
+    let (_, first) = handed_on(&f, &d, &mut sent, &new, &h).await;
+    let done = line("返答を終えている");
+    assert!(first.contains(&done), "{done} is not in {first}");
+}
+
 #[tokio::test]
 async fn the_work_goes_on_in_a_new_session_which_is_told_of_it_and_has_its_subtasks() {
     let mut f = Fixture::new();
