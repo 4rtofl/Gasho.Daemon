@@ -672,15 +672,22 @@ pub fn status_line(screen: &str) -> Option<(EffortLevel, bool)> {
 /// screen does not show one of these: "bypass permissions" is left out on purpose, as starting in it asks for a
 /// confirmation that nobody would answer (permissionModeShown in managed.ts).
 pub fn permission_mode_shown(screen: &str) -> Option<&'static str> {
+    mode_shown(screen).filter(|m| *m != "bypassPermissions")
+}
+
+/// permission_mode_shown, with "bypassPermissions" too.
+pub fn mode_shown(screen: &str) -> Option<&'static str> {
     let lines = screen_lines(screen);
     let (_, bottom) = prompt_box(&lines)?;
     lines[bottom + 1..].iter().find_map(|line| {
-        let m = regex!(r"^\s*\S+\s+(manual mode|accept edits|plan mode|auto mode|don't ask) on\b").captures(line)?;
+        let m = regex!(r"^\s*\S+\s+(manual mode|accept edits|plan mode|auto mode|don't ask|bypass permissions) on\b")
+            .captures(line)?;
         Some(match &m[1] {
             "manual mode" => "manual",
             "accept edits" => "acceptEdits",
             "plan mode" => "plan",
             "auto mode" => "auto",
+            "bypass permissions" => "bypassPermissions",
             _ => "dontAsk",
         })
     })

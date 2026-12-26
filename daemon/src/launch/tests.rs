@@ -890,8 +890,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 None,
                 Some(SessionProfile::Chat),
                 None,
-                false,
-                false,
+                StartOptions::default(),
                 None,
             )
             .await;
@@ -939,8 +938,7 @@ fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_
                     None,
                     profile,
                     None,
-                    false,
-                    false,
+                    StartOptions::default(),
                     None,
                 )
                 .await;
@@ -1035,8 +1033,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     None,
                     Some(profile),
                     None,
-                    false,
-                    false,
+                    StartOptions::default(),
                     None,
                 )
                 .await
@@ -3905,8 +3902,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 None,
                 account,
-                false,
-                false,
+                StartOptions::default(),
                 None,
             )
         };
@@ -4045,8 +4041,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 None,
                 Some(SessionProfile::Chat),
                 None,
-                false,
-                false,
+                StartOptions::default(),
                 None,
             )
             .await;
@@ -4131,6 +4126,104 @@ fn a_session_is_given_the_tables_of_a_reply_only_when_its_launch_asks_and_the_se
     });
 }
 
+/// session.launch from the Gasho server, with the fields of `more`: its answer.
+async fn launched_from_the_screen(
+    d: &Arc<Daemon>,
+    sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    folder: &str,
+    more: Value,
+) -> Value {
+    let mut launch =
+        json!({ "type": "session.launch", "requestId": "r", "cwd": folder, "name": "司令塔", "trust": true });
+    launch
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    d.on_hub_message(serde_json::from_value(launch).unwrap());
+    loop {
+        let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+        if v["type"] == "command.result" && v["requestId"] == "r" {
+            return v["result"].clone();
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools and the paragraph on them are given only when session.launch asks for
+// them; without it the session is started with the same arguments as before. Its server's key names it to gasho-daemon.
+#[test]
+fn a_session_of_claude_code_has_the_orchestration_tools_only_when_its_launch_asks_and_its_key_names_it() {
+    rt().block_on(async {
+        for on in [false, true] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let more = if on { json!({ "orchestration": true }) } else { json!({}) };
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more).await;
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+            let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config=")).unwrap();
+            let config: Value = serde_json::from_str(config).unwrap();
+            let server = &config["mcpServers"]["gasho"];
+            let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
+            if !on {
+                assert_eq!(
+                    server,
+                    &json!({ "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "visuals,steps"] })
+                );
+                assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+                assert!(saved[0].get("orchestration").is_none());
+                continue;
+            }
+            assert_eq!(server["args"], json!(["mcp", "--tools", "visuals,steps,orchestration"]));
+            assert!(prompt.ends_with(crate::orchestration::RULE_TEXT));
+            let allowed = args.iter().find_map(|a| a.strip_prefix("--allowedTools=")).unwrap();
+            for t in crate::orchestration::NAMES {
+                assert!(allowed.split(',').any(|a| a == format!("mcp__gasho__{t}")), "{allowed}");
+            }
+            assert_eq!(saved[0]["orchestration"], true);
+            let call = |key: Value| json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+            let r = d.on_control(call(server["env"]["GASHO_SCREEN_KEY"].clone())).await;
+            assert_eq!(r["result"]["isError"], false, "{r}");
+            assert_eq!(d.on_control(call(json!("another"))).await["result"]["isError"], true);
+
+            // One it starts with `gasho-daemon session launch` has them not, also when the request says so.
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, _) = f.daemon_with_mcp(fake.clone());
+            let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+            parent.orchestration = true;
+            d.managed().add(parent);
+            let child = json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent", "orchestration": true });
+            let r = d.on_control(child).await;
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+        }
+    });
+}
+
+#[test]
+fn a_chat_and_a_session_of_qwen_code_are_not_started_with_the_orchestration_tools() {
+    rt().block_on(async {
+        for (more, why) in [
+            (json!({ "profile": "chat" }), "チャットのセッションでは"),
+            (json!({ "agent": "qwen" }), "Qwen Code のセッションでは"),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut more = more;
+            more["orchestration"] = json!(true);
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more).await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(r["error"].as_str().unwrap().contains(why), "{r}");
+            assert!(fake.started.lock().unwrap().is_empty());
+        }
+    });
+}
+
 // 4rtofl/Gasho.Epic#715
 #[test]
 fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used() {
@@ -4160,8 +4253,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     None,
                     account.as_deref(),
-                    false,
-                    false,
+                    StartOptions::default(),
                     None,
                 )
                 .await
@@ -4602,6 +4694,10 @@ fn memory_of(f: &Fixture, of: &Path) -> String {
 
 /// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
 async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<String> {
+    memory_given_with(f, folder, account, StartOptions::default()).await
+}
+
+async fn memory_given_with(f: &Fixture, folder: &Path, account: &str, options: StartOptions) -> Option<String> {
     saved_account(f);
     let folder = folder.to_string_lossy().into_owned();
     let mut fake = FakeStart::new(f);
@@ -4620,8 +4716,7 @@ async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<Strin
             None,
             None,
             Some(account),
-            false,
-            false,
+            options,
             None,
         )
         .await;
@@ -4666,6 +4761,37 @@ fn a_session_of_home_is_not_told_where_its_memory_is() {
         let f = fixture();
         let repo = repository(&f, "Foo.Bar");
         assert_eq!(memory_given(&f, &repo, "home").await, None);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#500: told the folder, Claude Code writes there without asking, which the session that gave it could
+// not have done.
+#[test]
+fn a_subtask_that_another_agents_session_gave_is_told_the_memory_only_when_that_session_could_write_there() {
+    use crate::orchestration::Isolation;
+    use crate::orchestration::access::{Access, Subtask};
+    rt().block_on(async {
+        for (access, foreign, told) in [
+            (Access::Ask, true, false),
+            (Access::Edit, true, false),
+            (Access::Auto, true, true),
+            // Claude Code's own session is told the folder too.
+            (Access::Edit, false, true),
+        ] {
+            let f = fixture();
+            let repo = repository(&f, "Foo.Bar");
+            let options = StartOptions {
+                subtask: Some(Subtask {
+                    access,
+                    isolation: Isolation::Worktree,
+                    foreign,
+                    base: None,
+                }),
+                ..StartOptions::default()
+            };
+            let given = memory_given_with(&f, &repo, ACCOUNT, options).await;
+            assert_eq!(given, told.then(|| memory_of(&f, &repo)), "{access:?} {foreign}");
+        }
     });
 }
 

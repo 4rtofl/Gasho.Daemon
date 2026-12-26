@@ -38,6 +38,7 @@ use crate::managed::{
     ManagedSession, ManagedSessions, QueuedInput, is_alive, is_rename, random_uuid, read_saved, refused_command,
     rename_command, safe_file_name, session_name, shell_input_problem, signal, terminal_name,
 };
+use crate::mcp::StartOptions;
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
     home_trust_question, idle_resume_question, mcp_question_open, model_picker_options, notice_key,
@@ -287,6 +288,7 @@ fn other_question_open(screen: &str) -> bool {
 }
 
 const UNKNOWN_PROFILE: &str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。";
+const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
 
 /// Antigravity's, or Qwen Code's.
 fn flavor_of(kind: AgentKind) -> &'static crate::antigravity::Flavor {
@@ -367,10 +369,8 @@ pub struct ClaudeStart {
     pub accept: Option<Accept>,
     /// The account of Claude Code it runs with (accounts.rs); the default when None.
     pub account: Option<String>,
-    /// Never with the screen tools (`--no-screen`; ManagedSession::no_screen).
-    pub no_screen: bool,
-    /// With the tables of a reply (session.launch's `tables`; ManagedSession::tables).
-    pub tables: bool,
+    /// What else it is given (ManagedSession::start_options).
+    pub options: StartOptions,
 }
 
 async fn sleep(d: Duration) {
@@ -625,8 +625,14 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                orchestration,
             } => {
                 let d = self.clone();
+                let options = StartOptions {
+                    tables: tables == Some(true),
+                    orchestration: orchestration == Some(true),
+                    ..StartOptions::default()
+                };
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
                 let effort = effort
                     .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
@@ -653,8 +659,7 @@ impl Daemon {
                             None,
                             profile,
                             account.as_deref(),
-                            false,
-                            tables == Some(true),
+                            options,
                             None,
                         )
                         .await
@@ -822,8 +827,7 @@ impl Daemon {
             launched_by,
             None,
             None,
-            false,
-            false,
+            StartOptions::default(),
             None,
         )
         .await
@@ -857,19 +861,25 @@ impl Daemon {
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
         account: Option<&str>,
-        no_screen: bool,
-        tables: bool,
+        mut options: StartOptions,
     ) -> CommandResult {
         if profile == Some(SessionProfile::Unrecognized) {
             return error(UNKNOWN_PROFILE);
         }
         let _starting = self.l().starting.begin(cwd);
-        let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
+        options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
         let account = match self.account_to_start(Some(kind), account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
         };
         let chat = self.is_chat_start(profile, cwd);
+        if options.orchestration && (chat || kind == AgentKind::Qwen) {
+            return error(if chat {
+                CHAT_NO_ORCHESTRATION
+            } else {
+                "Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。"
+            });
+        }
         let defaults = defaults.as_ref();
         if kind == AgentKind::Codex {
             return self
@@ -881,8 +891,7 @@ impl Daemon {
                     defaults,
                     launched_by,
                     chat,
-                    no_screen,
-                    tables,
+                    &options,
                     Some(account),
                 )
                 .await;
@@ -898,8 +907,7 @@ impl Daemon {
             defaults,
             launched_by,
             chat,
-            no_screen,
-            tables,
+            &options,
             account,
         )
         .await
@@ -910,8 +918,9 @@ impl Daemon {
     /// agent's by the id it lists it under: with one it does not list, nothing starts.
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
-    /// `tables`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`); one
-    /// launched from a session that has them (`launched_by`) has them too. Kept with the session.
+    /// `options`: what else it is given, kept with the session. One launched from a session with the tables of a reply
+    /// (`launched_by`) has them too; the orchestration tools are only given when asked for, not to a chat, and not to
+    /// Qwen Code, whose sessions are given no tool that gasho-daemon answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -926,8 +935,7 @@ impl Daemon {
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
         account: Option<&str>,
-        no_screen: bool,
-        tables: bool,
+        mut options: StartOptions,
         reaction: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
@@ -955,14 +963,13 @@ impl Daemon {
                     launched_by,
                     profile,
                     account,
-                    no_screen,
-                    tables,
+                    options,
                 )
                 .await
             };
         }
         let _starting = self.l().starting.begin(cwd);
-        let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
+        options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -970,6 +977,9 @@ impl Daemon {
         let chat = self.is_chat_start(profile, cwd);
         if chat && chrome {
             return error("チャットのセッションは、Claude in Chrome つきでは起動できません。");
+        }
+        if options.orchestration && chat {
+            return error(CHAT_NO_ORCHESTRATION);
         }
         // An agent this version does not know is not started as Claude Code.
         if agent == Some(AgentKind::Unrecognized) {
@@ -1011,8 +1021,7 @@ impl Daemon {
                     chrome,
                     chat,
                     account: Some(account.clone()),
-                    no_screen,
-                    tables,
+                    options: options.clone(),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1034,8 +1043,7 @@ impl Daemon {
         m.chrome = chrome;
         m.launched_by = parent;
         m.account = Some(account);
-        m.no_screen = no_screen;
-        m.tables = tables;
+        m.set_start_options(options);
         m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
@@ -1075,8 +1083,8 @@ impl Daemon {
     }
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply: only a start that asks for them gives
-    /// them (Tools::table).
+    /// tools while there is a Senju (screen_ready). Never the tables of a reply nor the orchestration tools: only a start
+    /// that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1133,6 +1141,13 @@ impl Daemon {
         if o.chrome {
             claude_args.push("--chrome".into());
         }
+        // A subtask goes no further than the session that gave it, whatever mode it was last in (resume_args).
+        if let Some(sub) = &o.options.subtask {
+            if let Some(at) = claude_args.iter().position(|a| a == "--permission-mode") {
+                claude_args.drain(at..(at + 2).min(claude_args.len()));
+            }
+            claude_args.extend(sub.claude_args());
+        }
         // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
         if let Some(at) = claude_args.iter().position(|a| a == "--resume")
             && let Some(id) = claude_args.get(at + 1)
@@ -1176,7 +1191,9 @@ impl Daemon {
             .clone();
         // Its status line reports the context window and the plan's usage limits to gasho-daemon. Work in a worktree
         // goes to a session of its own there, which Gasho shows.
-        let user = user_status_line(Path::new(dir), &self.cfg.claude_dir);
+        // A subtask of another agent's session runs none of the folder's commands (Subtask::claude_args).
+        let user = user_status_line(Path::new(dir), &self.cfg.claude_dir)
+            .filter(|_| !o.options.subtask.as_ref().is_some_and(|s| s.foreign));
         let mut more = Map::new();
         // A chat reads the files attached to it, which its hook alone holds it to: the person's `disableAllHooks` would
         // leave every file to Read.
@@ -1194,7 +1211,9 @@ impl Daemon {
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
         // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
-        if let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
+        // A confined subtask goes on being asked, as the session that gave it could not write there.
+        let confined = o.options.subtask.as_ref().is_some_and(|s| s.confined());
+        if !confined && let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
             more.insert(crate::accounts::MEMORY_SETTING.into(), Value::String(memory));
         }
         let (status_args, status_env) = status_line_launch(
@@ -1210,13 +1229,13 @@ impl Daemon {
         args.extend(claude_args.iter().cloned());
         args.extend(status_args);
         // Gasho's MCP server and the rule on its tools: the session keeps them. The screen tools are given as they are
-        // now (unless it was started without them), and not to a chat nor a Reaction's conversation; their key is made
-        // for this start, and bound to the session once its id is known.
+        // now (unless it was started without them), and neither they nor the orchestration tools to a chat or a
+        // Reaction's conversation; their key is made for this start, and bound to the session once its id is known.
         let reaction = if o.chat { None } else { self.reaction_rule(dir) };
-        let mut tools = self.mcp_tools();
-        tools.table = o.tables;
-        if o.no_screen || o.chat || reaction.is_some() {
+        let mut tools = self.mcp_tools().asked(&o.options);
+        if o.chat || reaction.is_some() {
             tools = tools.without_screen();
+            tools.orchestration = false;
         }
         // Bound once started: a fork resumes another session's conversation under an id of its own.
         let keys: &dyn crate::session_args::ScreenKeys = &**self;
@@ -3534,8 +3553,13 @@ impl Daemon {
                         s("launchedBy").as_deref(),
                         None,
                         s("account").as_deref(),
-                        flag("noScreen"),
-                        flag("tables"),
+                        // Not the orchestration tools: only the person's screen gives them (session.launch from the
+                        // Gasho server), not a session that starts another.
+                        StartOptions {
+                            no_screen: flag("noScreen"),
+                            tables: flag("tables"),
+                            ..StartOptions::default()
+                        },
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
                         // the requests of `gasho-daemon session launch`.
                         s("reactionId").as_deref(),
@@ -3615,6 +3639,7 @@ impl Daemon {
             }
             "daemon.status" => self.control_status(),
             crate::senju::tools::CALL_OP => self.screen_call(&req).await,
+            crate::orchestration::CALL_OP => self.orchestration_call(&req).await,
             "daemon.update" => {
                 let version = s("version").unwrap_or_default();
                 log!("daemon.update to {version} from the control socket");

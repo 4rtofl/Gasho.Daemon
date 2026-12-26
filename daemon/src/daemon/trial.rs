@@ -446,6 +446,17 @@ pub(super) mod tests {
         assert_eq!(last_of(&mut sent, "capabilities")["canLaunchAgentModel"], true);
     }
 
+    // 4rtofl/Gasho.Daemon#500: `orchestration` of session.launch is sent only to a gasho-daemon that says it takes it, and
+    // no session is given the orchestration tools by itself.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_that_a_launch_takes_orchestration_and_no_session_has_it_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchOrchestration"], true);
+        assert!(!d.mcp_tools().orchestration);
+    }
+
     // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
     // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
     // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.

@@ -160,7 +160,7 @@ impl Daemon {
 
     /// The session a key names now: by the id it was bound to, which a session of Claude Code may have had before
     /// /clear.
-    fn session_of_key(&self, key: &str) -> Option<String> {
+    pub(super) fn session_of_key(&self, key: &str) -> Option<String> {
         let id = self.screen.keys.lock().unwrap().get(key).cloned()?;
         if self.codex.has(&id) || self.acp_has(&id) {
             return Some(id);
@@ -588,19 +588,25 @@ fn refused(r: gasho_protocol::ScreenRefusal) -> ScreenResult {
     }
 }
 
-/// The op of the control socket that calls a screen tool: its fields checked (it comes from another process).
-pub(crate) fn parse_call(r: &serde_json::Map<String, Value>) -> Result<Value, String> {
+/// An op of the control socket that calls a tool (CALL_OP, or orchestration::CALL_OP): its fields checked (it comes from
+/// another process).
+pub(crate) fn parse_call(op: &str, r: &serde_json::Map<String, Value>) -> Result<Value, String> {
     let key = r.get("key").and_then(Value::as_str).ok_or("key must be a string")?;
     let tool = r.get("tool").and_then(Value::as_str).ok_or("tool must be a string")?;
-    if !tools::NAMES.contains(&tool) {
-        return Err(format!("unknown screen tool: {tool}"));
+    let known = if op == CALL_OP {
+        tools::NAMES.contains(&tool)
+    } else {
+        crate::orchestration::NAMES.contains(&tool)
+    };
+    if !known {
+        return Err(format!("unknown tool of {op}: {tool}"));
     }
     let arguments = match r.get("arguments") {
         None | Some(Value::Null) => json!({}),
         Some(a @ Value::Object(_)) => a.clone(),
         Some(_) => return Err("arguments must be an object".into()),
     };
-    Ok(json!({ "op": CALL_OP, "key": key, "tool": tool, "arguments": arguments }))
+    Ok(json!({ "op": op, "key": key, "tool": tool, "arguments": arguments }))
 }
 
 #[cfg(test)]

@@ -1501,7 +1501,7 @@ mod tests {
         }
         .with_screen(d.env.key.clone(), d.env.socket.clone().into());
         let (_dir, rpc, heard) = connected_with(|method, params| match method {
-            "session/request_permission" => match crate::antigravity::gasho_tool_allowed(params) {
+            "session/request_permission" => match crate::antigravity::gasho_tool_allowed("ServerName", params) {
                 Some(o) => json!({ "outcome": { "outcome": "selected", "optionId": o } }),
                 None => json!({ "outcome": { "outcome": "selected", "optionId": "deny" } }),
             },

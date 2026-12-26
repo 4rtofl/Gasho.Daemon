@@ -1041,6 +1041,11 @@ export interface MachineInfo {
    * it.
    */
   canLaunchAgentModel?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). Send it only when it is true:
+   * an older gasho-daemon refuses a session.launch that carries it.
+   */
+  canLaunchOrchestration?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -3839,6 +3844,11 @@ export type DaemonToHub =
        * session without it.
        */
       canLaunchAgentModel?: boolean;
+      /**
+       * Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch
+       * that carries it (it knows no such field), so it is sent only to one that says this.
+       */
+      canLaunchOrchestration?: boolean;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /** Answers github.refs. */
@@ -4497,7 +4507,11 @@ export type SessionCommand =
    * reply (data-table in visual_guide and visual_check, and the rule's paragraph telling its agent to write a table
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
-   * canLaunchTables: an older one refuses a session.launch with it.
+   * canLaunchTables: an older one refuses a session.launch with it. `orchestration`: the session may give parts of
+   * its work to the other agents and models of the working server (the orchestration_* tools of Gasho's MCP server, and
+   * the rule on them), kept with the session as `tables` is; for Claude Code, Codex and Antigravity. Absent, it is not
+   * given them (4rtofl/Gasho.Daemon#500). Only to a gasho-daemon that says canLaunchOrchestration: an older one refuses
+   * a session.launch with it.
    */
   | {
       type: "session.launch";
@@ -4510,6 +4524,7 @@ export type SessionCommand =
       profile?: SessionProfile;
       account?: string;
       tables?: boolean;
+      orchestration?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }

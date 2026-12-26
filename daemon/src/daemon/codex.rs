@@ -24,6 +24,7 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
+use crate::mcp::StartOptions;
 use crate::session_args::codex_instructions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
@@ -320,8 +321,7 @@ impl Daemon {
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -367,8 +367,7 @@ impl Daemon {
                             defaults,
                             parent,
                             chat,
-                            no_screen,
-                            tables,
+                            options,
                             account,
                         )
                         .await;
@@ -389,8 +388,7 @@ impl Daemon {
                 defaults,
                 parent,
                 chat,
-                no_screen,
-                tables,
+                options,
                 account,
             )
             .await
@@ -429,25 +427,13 @@ impl Daemon {
         defaults: Option<&AgentDefault>,
         parent: Option<gasho_protocol::SessionParent>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
         let account = account.unwrap_or_else(|| self.accounts.default_id(crate::accounts::Agent::Codex));
         match self
             .codex_acp
-            .start(
-                dir,
-                name,
-                effort,
-                model,
-                defaults,
-                parent,
-                chat,
-                no_screen,
-                tables,
-                Some(account),
-            )
+            .start(dir, name, effort, model, defaults, parent, chat, options, Some(account))
             .await
         {
             Ok((session_id, warning)) => {

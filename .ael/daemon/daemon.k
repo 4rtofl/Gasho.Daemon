@@ -340,6 +340,8 @@ ael.Component("agent_tools") {
 impl.Bind(ref.component("agent_tools")) {
     owns = [
         impl.glob("daemon/src/mcp.rs")
+        impl.glob("daemon/src/orchestration.rs")
+        impl.glob("daemon/src/orchestration/**")
         impl.glob("daemon/src/visuals.rs")
         impl.glob("daemon/src/visuals/**")
         impl.glob("daemon/src/steps.rs")

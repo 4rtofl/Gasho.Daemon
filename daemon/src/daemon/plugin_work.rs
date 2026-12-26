@@ -20,6 +20,7 @@ use super::Daemon;
 use crate::accounts::Agent;
 use crate::launch::{launch_model, word};
 use crate::managed::is_alive;
+use crate::mcp::StartOptions;
 use crate::sessions::{RegistryInfo, read_running};
 use crate::util::{is_inside, now_ms};
 
@@ -160,6 +161,10 @@ impl Daemon {
             .profile
             .as_ref()
             .map(|p| serde_json::from_value(json!(p)).unwrap_or(SessionProfile::Unrecognized));
+        let options = StartOptions {
+            tables: o.tables,
+            ..StartOptions::default()
+        };
         match agent {
             Some(kind @ (AgentKind::Codex | AgentKind::Antigravity | AgentKind::Qwen)) => {
                 let mut defaults = self.agent_default(kind);
@@ -182,8 +187,7 @@ impl Daemon {
                         None,
                         profile,
                         None,
-                        false,
-                        o.tables,
+                        options,
                     )
                     .await;
                 // The agents say "既定の" of what they were given to start with: these are the plugin's.
@@ -241,8 +245,7 @@ impl Daemon {
                         None,
                         profile,
                         None,
-                        false,
-                        o.tables,
+                        options,
                         None,
                     )
                     .await;

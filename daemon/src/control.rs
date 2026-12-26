@@ -300,7 +300,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
         }
         "daemon.status" => put("op", json!(op)),
         // A call of a screen tool (`gasho-daemon mcp`): it only calls; no op here makes a grant or sets a policy.
-        crate::senju::tools::CALL_OP => return crate::daemon::screen::parse_call(&r),
+        op @ (crate::senju::tools::CALL_OP | crate::orchestration::CALL_OP) => {
+            return crate::daemon::screen::parse_call(op, &r);
+        }
         "daemon.update" => {
             let version = s("version", false)?;
             put("op", json!(op));

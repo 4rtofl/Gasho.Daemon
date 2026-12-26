@@ -4797,6 +4797,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
 ///          "type": "boolean"
 ///        },
+///        "canLaunchOrchestration": {
+///          "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
+///          "type": "boolean"
+///        },
 ///        "canLaunchTables": {
 ///          "description": "Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
 ///          "type": "boolean"
@@ -6203,6 +6207,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_launch_agent_model: ::std::option::Option<bool>,
+        ///Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
+        #[serde(
+            rename = "canLaunchOrchestration",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_orchestration: ::std::option::Option<bool>,
         ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchTables",
@@ -9992,6 +10003,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "name": {
 ///          "type": "string"
 ///        },
+///        "orchestration": {
+///          "type": "boolean"
+///        },
 ///        "profile": {
 ///          "$ref": "#/definitions/SessionProfile"
 ///        },
@@ -12223,6 +12237,8 @@ pub enum HubToDaemon {
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        orchestration: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         profile: ::std::option::Option<SessionProfile>,
         #[serde(rename = "requestId")]

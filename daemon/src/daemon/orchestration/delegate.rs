@@ -1,0 +1,465 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// orchestration_delegate: each subtask is given to a session of its own, in the folder of the session that gives it or
+// in a new worktree of its repository, on the model asked for or the first of its role's that can be used. Nothing of a
+// call can take a subtask elsewhere, or further than its session may go (orchestration/access.rs).
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gasho_protocol::{AgentKind, SessionParent};
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use super::super::Daemon;
+use super::{Offer, candidates, with_unread};
+use crate::accounts::{AGY_DIR, Agent};
+use crate::launch::{InputFrom, MAX_INPUT, Switches};
+use crate::log;
+use crate::managed::random_hex;
+use crate::mcp::StartOptions;
+use crate::orchestration::access::{Access, Subtask, already_allowed};
+use crate::orchestration::profiles::role;
+use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
+use crate::util::js_len;
+use crate::worktrees::{AddedWorktree, add_worktree, remove_worktree};
+
+/// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
+const MAX_PROMPT: usize = MAX_INPUT - 1000;
+/// The effort levels the agents have, lowest first: a subtask's is set as the nearest its model has.
+const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+/// How often, and how many times, the screen of a Claude Code is read for its permission mode, which a frame being
+/// drawn may not show.
+const MODE_STEP: Duration = Duration::from_millis(200);
+const MODE_TRIES: usize = 10;
+
+/// The subtasks being started: those that take longer than orchestration_delegate waits are told of by
+/// orchestration_collect.
+#[derive(Default)]
+pub(crate) struct Subtasks {
+    unstarted: Mutex<Vec<Unstarted>>,
+    /// git makes one worktree at a time: two at once can want the same lock.
+    worktrees: tokio::sync::Mutex<()>,
+}
+
+struct Unstarted {
+    number: u64,
+    /// The session that gave it.
+    by: String,
+    name: String,
+    /// Why it did not start; none while it is starting.
+    error: Option<String>,
+}
+
+impl Subtasks {
+    pub(super) fn begin(&self, by: &str, name: &str) -> u64 {
+        let mut all = self.unstarted.lock().unwrap();
+        let number = all.iter().map(|u| u.number + 1).max().unwrap_or(0);
+        all.push(Unstarted {
+            number,
+            by: by.into(),
+            name: name.into(),
+            error: None,
+        });
+        number
+    }
+
+    pub(super) fn end(&self, number: u64, error: Option<&String>) {
+        let mut all = self.unstarted.lock().unwrap();
+        match error {
+            None => all.retain(|u| u.number != number),
+            Some(e) => {
+                if let Some(u) = all.iter_mut().find(|u| u.number == number) {
+                    u.error = Some(e.clone());
+                }
+            }
+        }
+    }
+
+    /// Whether one that `by` gave is still starting.
+    pub(super) fn starting(&self, by: &str) -> bool {
+        let all = self.unstarted.lock().unwrap();
+        all.iter().any(|u| u.by == by && u.error.is_none())
+    }
+
+    /// Those that `by` gave without a session: the name of each, with why it did not start, which is told once (none:
+    /// still starting).
+    pub(super) fn take_unstarted(&self, by: &str) -> Vec<(String, Option<String>)> {
+        let mut all = self.unstarted.lock().unwrap();
+        let told = all.iter().filter(|u| u.by == by);
+        let told = told.map(|u| (u.name.clone(), u.error.clone())).collect();
+        all.retain(|u| u.by != by || u.error.is_none());
+        told
+    }
+}
+
+/// The session that gives subtasks.
+#[derive(Clone)]
+struct Giver {
+    at: SessionParent,
+    agent: AgentKind,
+    access: Access,
+}
+
+/// The model a subtask runs on, and the effort level it starts at (none: the model's own).
+#[derive(Debug, PartialEq)]
+pub(super) struct Pick {
+    pub(super) offer: Offer,
+    pub(super) effort: Option<String>,
+}
+
+/// The model for `task` among those `offered`: the one it names, else the first candidate of its role (of its agent's,
+/// when it names one).
+pub(super) fn pick(task: &Task, offered: &[Offer]) -> Result<Pick, String> {
+    let of_agent = |o: &&Offer| task.agent.is_none_or(|a| a == o.agent);
+    let offer = if let Some(account) = &task.account {
+        offered
+            .iter()
+            .filter(of_agent)
+            .find(|o| o.account.as_ref() == Some(account))
+            .ok_or_else(|| format!("この account のモデルは、いま使えません：{account}"))?
+    } else if let Some(model) = &task.model {
+        let Some(agent) = task.agent else {
+            return Err("model は、agent と一緒に渡してください。".into());
+        };
+        offered
+            .iter()
+            .find(|o| o.agent == agent && o.model == *model && o.account.is_none())
+            .ok_or_else(|| {
+                format!(
+                    "このモデルは、いま使えるモデルにありません：{model}（orchestration_roster で確かめてください）"
+                )
+            })?
+    } else if let Some(name) = &task.role {
+        let role = role(name).ok_or_else(|| format!("この役割はありません：{name}"))?;
+        candidates(role, offered)
+            .into_iter()
+            .find(of_agent)
+            .ok_or_else(|| format!("役割「{name}」の候補に、いま使えるモデルがありません。orchestration_roster で選んで、agent と model を渡してください。"))?
+    } else {
+        return Err("role か、agent と model を渡してください。".into());
+    };
+    let effort = match &task.effort {
+        Some(e) if !EFFORTS.contains(&e.as_str()) => {
+            return Err(format!(
+                "この effort はありません：{e}（{} のどれか）",
+                EFFORTS.join("・")
+            ));
+        }
+        Some(e) => crate::antigravity::level_for(&LEVELS, e, &offer.efforts),
+        None => None,
+    };
+    Ok(Pick {
+        offer: offer.clone(),
+        effort,
+    })
+}
+
+/// The name of a subtask's session: the one it was given, else the start of its instructions.
+fn name_of(task: &Task) -> String {
+    let first = task.prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+    task.name
+        .as_deref()
+        .and_then(crate::dialogs::title_name)
+        .or_else(|| crate::dialogs::title_name(&first.chars().take(40).collect::<String>()))
+        .unwrap_or_else(|| "サブタスク".into())
+}
+
+/// The name of a subtask's worktree and of its branch: what of its name every file system and git take, and a few
+/// letters that no other has.
+pub(super) fn folder_name(name: &str) -> String {
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let slug: String = words.join("-").chars().take(40).collect();
+    let slug = if slug.is_empty() { "subtask" } else { &slug };
+    format!("{}-{}", slug.trim_end_matches('-'), random_hex(3))
+}
+
+/// The first message of a subtask's session, in a worktree on `branch` if it has one of its own. It never starts with
+/// "!" or "/", which an agent may take for a command. `commits`: a commit does not stop it to ask the person.
+pub(super) fn message(prompt: &str, branch: Option<&str>, commits: bool) -> String {
+    let end = if commits {
+        "終わったらコミットしてください"
+    } else {
+        "コミットはしないでください（ここでのコミットは、利用者の確認で止まることがあります）。変えたファイルは、そのまま残して終えてください"
+    };
+    let place = match branch {
+        None => "ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。"
+            .to_string(),
+        Some(b) => format!(
+            "ここは、このサブタスクのために作った worktree です（ブランチ {b}）。変更はこの中だけで行い、{end}。別の worktree やセッションは作らないでください。"
+        ),
+    };
+    format!(
+        "Gasho の別のセッションから任されたサブタスクです。最後の返答がそのまま任せた側に渡るので、分かったこと・変えたこと・確かめたことを、最後の返答にまとめてください。{place}\n\n{prompt}"
+    )
+}
+
+impl Daemon {
+    /// The agent of the session `id`.
+    fn agent_of(&self, id: &str) -> AgentKind {
+        if self.codex.has(id) {
+            AgentKind::Codex
+        } else {
+            self.acp_of(id).map_or(AgentKind::Claude, |a| a.flavor().kind)
+        }
+    }
+
+    /// How far the session `id` goes without asking the person, now.
+    async fn access_of(&self, id: &str) -> Access {
+        if self.codex.has(id) {
+            return self.codex.access(id);
+        }
+        if let Some(acp) = self.acp_of(id) {
+            return acp.access(id);
+        }
+        let Some(terminal) = self.managed().find(id).map(|m| m.terminal.clone()) else {
+            return Access::Read;
+        };
+        for _ in 0..MODE_TRIES {
+            if let Ok(screen) = self.l().terminals.screen(&terminal).await
+                && let Some(mode) = crate::screen::mode_shown(&screen.plain)
+            {
+                return Access::of_claude(Some(mode));
+            }
+            tokio::time::sleep(MODE_STEP).await;
+        }
+        log!("the screen of {id} does not show its permission mode; it is taken for one that changes nothing");
+        Access::Read
+    }
+
+    /// How long a call of the session `id` is answered in at the latest: codex-acp takes no other limit than Codex's
+    /// default for a tool, a minute.
+    pub(super) fn longest_wait(&self, id: &str) -> Duration {
+        Duration::from_secs(if self.codex_acp.has(id) {
+            SHORT_WAIT_SECONDS
+        } else {
+            MAX_WAIT_SECONDS
+        })
+    }
+
+    /// Starts the subtasks of `call` for the session `me`, all at once, and says how each went. Those still starting
+    /// when the call must be answered go on.
+    pub(super) async fn delegate(self: &Arc<Self>, me: &str, call: Delegate) -> Result<Value, String> {
+        let until = Instant::now() + self.longest_wait(me);
+        if call.tasks.is_empty() || call.tasks.len() > MAX_TASKS {
+            return Err(format!(
+                "サブタスクは、1 回に 1 つから {MAX_TASKS} つまで渡してください。"
+            ));
+        }
+        let at = self.parent_at(me).ok_or("このセッションのフォルダーが分かりません。")?;
+        let giver = Giver {
+            at,
+            agent: self.agent_of(me),
+            access: self.access_of(me).await,
+        };
+        let unread = self.read_unknown_models().await;
+        let offered = self.offered();
+        let starts: Vec<_> = call
+            .tasks
+            .into_iter()
+            .map(|task| {
+                let name = name_of(&task);
+                let picked = pick(&task, &offered);
+                let number = self.subtasks.begin(&giver.at.session_id, &name);
+                let (d, giver, called) = (self.clone(), giver.clone(), name.clone());
+                // Of its own: it goes on when the call is given up on.
+                let start = tokio::spawn(async move {
+                    let r = match picked {
+                        Ok(p) => d.start_subtask(&giver, &task, &called, p).await,
+                        Err(e) => Err(e),
+                    };
+                    d.subtasks.end(number, r.as_ref().err());
+                    r
+                });
+                (name, number, start)
+            })
+            .collect();
+        let mut tasks = Vec::new();
+        for (name, number, start) in starts {
+            let error = match tokio::time::timeout_at(until, start).await {
+                Err(_) => {
+                    tasks.push(json!({ "name": name, "status": "starting" }));
+                    continue;
+                }
+                Ok(Ok(Ok(started))) => {
+                    tasks.push(started);
+                    continue;
+                }
+                Ok(Ok(Err(e))) => e,
+                Ok(Err(e)) => e.to_string(),
+            };
+            log!("a subtask of {me} did not start: {error}");
+            self.subtasks.end(number, None);
+            tasks.push(json!({ "name": name, "status": "failed", "error": error }));
+        }
+        Ok(with_unread(json!({ "tasks": tasks }), unread))
+    }
+
+    /// Starts one subtask, and sends it its instructions. A worktree made for one that does not start is taken away.
+    async fn start_subtask(
+        self: &Arc<Self>,
+        giver: &Giver,
+        task: &Task,
+        name: &str,
+        Pick { offer, effort }: Pick,
+    ) -> Result<Value, String> {
+        if task.prompt.trim().is_empty() {
+            return Err("prompt が空です。".into());
+        }
+        if js_len(&task.prompt) > MAX_PROMPT {
+            return Err(format!(
+                "prompt が長すぎます（{MAX_PROMPT} 文字まで）。長い材料は、ファイルのパスで渡してください。"
+            ));
+        }
+        let made = match task.isolation {
+            Isolation::Read => None,
+            Isolation::Worktree if giver.access == Access::Read => {
+                return Err("このセッションは、ファイルを変えない設定（計画モードや読み取り専用のサンドボックス）で動いているため、worktree のサブタスクは任せられません。".into());
+            }
+            Isolation::Worktree => {
+                let _one = self.subtasks.worktrees.lock().await;
+                Some(add_worktree(Path::new(&giver.at.cwd), &folder_name(name)).await?)
+            }
+        };
+        let started = self
+            .start_subtask_in(giver, task, name, &offer, effort.as_deref(), made.as_ref())
+            .await;
+        let (id, warning) = match started {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(m) = &made
+                    && let Err(left) = remove_worktree(&m.worktree, true, true).await
+                {
+                    log!("left the worktree of a subtask that did not start: {left}");
+                }
+                return Err(e);
+            }
+        };
+        log!("{} gave the subtask {id} ({name})", giver.at.session_id);
+        let mut answer = json!({
+            "name": name,
+            "status": "started",
+            "session": id,
+            "agent": offer.agent,
+            "model": offer.model,
+            "isolation": task.isolation,
+        });
+        if let Some(e) = effort {
+            // A model that no session has run on yet may lack the level: its agent took the nearest.
+            let sessions = self.plugin_sessions();
+            let set = sessions.into_iter().find(|s| s.session_id == id);
+            answer["effort"] = json!(set.and_then(|s| s.agent_effort).unwrap_or(e));
+        }
+        if let Some(w) = warning {
+            answer["warning"] = json!(w);
+        }
+        if let Some(m) = made {
+            answer["folder"] = json!(m.worktree.path);
+            answer["branch"] = json!(m.worktree.branch);
+        }
+        Ok(answer)
+    }
+
+    /// The session of a subtask, started with its instructions: its id, and what was not as asked.
+    async fn start_subtask_in(
+        self: &Arc<Self>,
+        giver: &Giver,
+        task: &Task,
+        name: &str,
+        offer: &Offer,
+        effort: Option<&str>,
+        made: Option<&AddedWorktree>,
+    ) -> Result<(String, Option<String>), String> {
+        let cwd = made.map_or_else(|| PathBuf::from(&giver.at.cwd), |m| m.cwd.clone());
+        let sub = Subtask {
+            access: giver.access,
+            isolation: task.isolation,
+            foreign: giver.agent != offer.agent,
+            base: made.map(|m| m.base.clone()),
+        };
+        if sub.confined()
+            && let Some(why) = self.goes_further(offer.agent, &cwd).await
+        {
+            return Err(format!(
+                "{why}、このセッションの権限より広く動けてしまうので、このエージェントには任せられません。別のエージェントを選んでください。"
+            ));
+        }
+        // A session of Claude Code works in a folder that Claude Code trusts already; a worktree is that of a commit of
+        // it, and with another agent's session the settings of the folder are not read (Subtask::claude_args).
+        let trust = giver.agent == AgentKind::Claude || made.is_some();
+        let started = self
+            .launch_with_profile(
+                &cwd.to_string_lossy(),
+                Some(name),
+                trust,
+                Some(offer.agent),
+                false,
+                effort,
+                // An API connection runs its own.
+                offer.account.is_none().then_some(offer.model.as_str()),
+                Some(&giver.at.session_id),
+                None,
+                offer.account.as_deref(),
+                // Not the orchestration tools, so that a subtask gives none; nor the person's screen.
+                StartOptions {
+                    no_screen: true,
+                    subtask: Some(sub),
+                    ..StartOptions::default()
+                },
+                None,
+            )
+            .await;
+        let Some(id) = started.session_id.filter(|_| started.ok) else {
+            return Err(started.error.unwrap_or_else(|| "起動できませんでした。".into()));
+        };
+        let branch = made.and_then(|m| m.worktree.branch.as_deref());
+        // Only Claude Code in auto mode is known to commit without asking. The git folder of a worktree is outside of it:
+        // Codex's sandbox keeps it read-only, agy's does not show it, and Qwen Code says nothing of it. By the mode it is
+        // in: with a model that auto mode does not take, Claude Code starts in its manual one.
+        let commits = branch.is_some() && offer.agent == AgentKind::Claude && self.access_of(&id).await == Access::Auto;
+        let sent = self
+            .input_from(
+                &format!("orchestration-{}", random_hex(8)),
+                &id,
+                &message(&task.prompt, branch, commits),
+                Switches::default(),
+                Vec::new(),
+                InputFrom::Automation,
+            )
+            .await;
+        if !sent.ok {
+            self.remove(&id).await;
+            return Err(format!("指示文を送れませんでした：{}", sent.error.unwrap_or_default()));
+        }
+        Ok((id, started.warning))
+    }
+
+    /// Why a confined subtask of `agent` in `cwd` would go further than the session that gives it, if it would.
+    async fn goes_further(&self, agent: AgentKind, cwd: &Path) -> Option<String> {
+        if agent == AgentKind::Codex && crate::settings::read(&self.cfg.state_dir).codex_acp {
+            return Some(
+                "設定 codex-acp が入っていて、Codex の MCP サーバーと確認の相手をセッションごとに変えられないため"
+                    .into(),
+            );
+        }
+        let home = match agent {
+            AgentKind::Codex => self.accounts.home_dir(Agent::Codex),
+            AgentKind::Antigravity => self.accounts.home_dir(Agent::Antigravity).join(AGY_DIR),
+            AgentKind::Qwen => crate::util::home_dir().join(".qwen"),
+            _ => return None,
+        };
+        // By its real path, as git names the top folder.
+        let folder = tokio::fs::canonicalize(cwd).await.unwrap_or_else(|_| cwd.to_path_buf());
+        let top = match crate::git::worktree_of(&folder).await {
+            Some(w) => PathBuf::from(w.path),
+            None => folder.clone(),
+        };
+        already_allowed(agent, &home, &folder, &top)
+    }
+}

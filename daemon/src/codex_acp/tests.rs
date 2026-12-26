@@ -20,7 +20,10 @@ use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::until;
 use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch};
 use crate::codex_sessions::Folder;
-use crate::session_args::Tools;
+use crate::mcp::StartOptions;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
+use crate::session_args::{ScreenKeys, Tools};
 
 /// Each process started: (its folder, the account it runs with, the rule given to it).
 type Starts = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
@@ -39,6 +42,8 @@ struct Setup {
     relayed: bool,
     relays: PathBuf,
     keep: Option<u64>,
+    /// With the keys that the orchestration tools are given with (AgyOptions::screen_keys).
+    keyed: bool,
 }
 
 impl Setup {
@@ -59,6 +64,7 @@ impl Setup {
             relayed: false,
             relays: PathBuf::new(),
             keep: None,
+            keyed: false,
         };
         s.relays = s._dir.path().join("acp-relays").join("codex");
         s.sessions = s.make();
@@ -121,7 +127,9 @@ impl Setup {
                 steps: true,
                 ..Tools::default()
             }),
-            screen_keys: None,
+            screen_keys: self
+                .keyed
+                .then(|| Arc::new(crate::session_args::tests::OneKey::default()) as Arc<dyn ScreenKeys>),
             start: Arc::new(move |cwd, _chat, account, instructions, handler| {
                 starts
                     .lock()
@@ -182,8 +190,7 @@ impl Setup {
                 None,
                 None,
                 chat,
-                false,
-                false,
+                &StartOptions::default(),
                 account.map(String::from),
             )
             .await
@@ -372,8 +379,7 @@ async fn a_session_started_with_the_default_model_and_effort_has_them_in_session
             Some(&defaults),
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             None,
         )
         .await
@@ -396,7 +402,17 @@ async fn a_session_started_with_the_default_model_and_effort_has_them_in_session
     };
     let (_, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, Some(&other), None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            None,
+            Some(&other),
+            None,
+            false,
+            &StartOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert!(warning.unwrap().contains("gpt-0"));
@@ -421,8 +437,7 @@ async fn without_session_options_the_defaults_are_set_once_the_session_has_opene
             Some(&defaults),
             None,
             false,
-            false,
-            false,
+            &StartOptions::default(),
             None,
         )
         .await
@@ -511,6 +526,67 @@ async fn allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options(
             &json!({ "outcome": { "outcome": "selected", "optionId": option } })
         );
     }
+}
+
+// 4rtofl/Gasho.Daemon#500: as over the app-server, where Gasho's MCP server is given as approved.
+#[tokio::test]
+async fn with_the_orchestration_tools_a_call_of_gashos_mcp_server_is_allowed_once_and_another_servers_is_asked_for() {
+    let mut s = Setup::new();
+    s.keyed = true;
+    s.sessions = s.make();
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    s.send(&id, "権限が要る gasho の道具").await;
+    until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_once")).await;
+    s.idle(&id).await;
+    assert!(s.info(&id).permission_requests.is_none());
+    assert!(!s.events().iter().any(|(e, _)| e == "Notification"));
+
+    // The arguments of a call name no server.
+    s.send(&id, "権限が要るほかの道具").await;
+    let permission = s.waiting(&id).await;
+    let asked = s.info(&id).permission_requests.unwrap()[0].clone();
+    assert_eq!(asked.tool_name, "mcp__other__orchestration_delegate");
+    assert_eq!(
+        s.sessions.answer(&id, &permission, PermissionDecision::Deny, None),
+        None
+    );
+    s.idle(&id).await;
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools change nothing in a session started without them, also beside one
+// that has them (one codex-acp runs both).
+#[tokio::test]
+async fn without_the_orchestration_tools_the_person_is_asked_about_a_call_of_gashos_mcp_server() {
+    let mut s = Setup::new();
+    s.keyed = true;
+    s.sessions = s.make();
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    s.sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    let id = s.launch().await;
+    s.send(&id, "権限が要る gasho の道具").await;
+    let permission = s.waiting(&id).await;
+    let asked = s.info(&id).permission_requests.unwrap()[0].clone();
+    assert_eq!(asked.tool_name, "mcp__gasho__orchestration_delegate");
+    assert_eq!(
+        s.sessions.answer(&id, &permission, PermissionDecision::Allow, None),
+        None
+    );
+    until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_once")).await;
+    s.idle(&id).await;
 }
 
 #[tokio::test]
@@ -1328,6 +1404,34 @@ async fn a_fork_is_made_with_session_fork_at_the_end_of_the_last_turn_and_goes_o
     );
 }
 
+// 4rtofl/Gasho.Daemon#500
+#[tokio::test]
+async fn a_subtask_and_its_fork_are_put_in_the_mode_it_is_kept_to() {
+    let s = Setup::new();
+    let kept = Subtask {
+        access: Access::Ask,
+        isolation: Isolation::Worktree,
+        foreign: false,
+        base: Some("c0ffee".into()),
+    };
+    let options = StartOptions {
+        subtask: Some(kept.clone()),
+        ..StartOptions::default()
+    };
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(warning, None);
+    let mode = |id: &str| s.acp.thread(id).unwrap().mode;
+    assert_eq!(mode(&id).as_deref(), Some("read-only"));
+    s.answered(&id, "一つめ").await;
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(mode(&fork).as_deref(), Some("read-only"));
+    assert_eq!(s.sessions.subtask(&fork), Some(kept));
+}
+
 // 4
 #[tokio::test]
 async fn renaming_a_session_sends_session_set_title_and_the_past_conversations_have_the_name() {
@@ -1643,4 +1747,20 @@ async fn in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again() {
     s.idle(&id).await;
     let stops = s.events().iter().filter(|(e, _)| e == "Stop").count();
     assert_eq!(stops, 1);
+}
+
+// 4rtofl/Gasho.Daemon#530.
+#[tokio::test]
+async fn a_turn_of_codex_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again() {
+    let mut s = Setup::new();
+    let id = s.launch().await;
+    s.send(&id, "区切り").await;
+    until(|| s.acp.received("session/prompt").len() == 1).await;
+    for _ in 0..3 {
+        s.restart().await;
+        let cut = (TranscriptEntryRole::System, CODEX.turn_cut());
+        assert_eq!(s.texts(&id).iter().filter(|t| **t == cut).count(), 1);
+        assert_eq!(s.events().iter().filter(|(e, _)| e == "StopFailure").count(), 1);
+    }
+    assert_eq!(s.acp.received("session/prompt").len(), 1);
 }
