@@ -2,11 +2,11 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The settings of this working server that change what gasho-daemon does on its own (4rtofl/Gasho.Epic#1179): each is
-// off until it is turned on, here with `gasho-daemon setting on <name>` (4rtofl/Gasho.Epic#1016: such a change is asked
-// for, never made by gasho-daemon itself). They are kept in the state folder's settings.json, which this file alone
-// reads and writes; gasho-daemon reads it again each time a session starts, so a change holds from the next session
-// on, and over restarts. A setting not in the file is off.
+// The settings of this working server that change what gasho-daemon does on its own (4rtofl/Gasho.Epic#1179), turned on
+// and off with `gasho-daemon setting on|off <name>` (4rtofl/Gasho.Epic#1016: such a change is asked for, never made by
+// gasho-daemon itself). They are kept in the state folder's settings.json, which this file alone reads and writes;
+// gasho-daemon reads it again each time a session starts, so a change holds from the next session on, and over
+// restarts. A setting not in the file is as Settings::default() has it: codex-acp off, acp-relay on.
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -24,7 +24,7 @@ pub const KNOWN: [(&str, &str); 2] = [
     ),
     (
         ACP_RELAY,
-        "ACP のセッション（Codex・Antigravity・Qwen Code）を、gasho-daemon とは別の中継のプロセスで動かす",
+        "ACP のセッション（Antigravity・Qwen Code と、codex-acp で動かす Codex）を、gasho-daemon とは別の中継のプロセスで動かし、gasho-daemon を起動し直してもターンを続ける",
     ),
 ];
 
@@ -32,10 +32,20 @@ pub const KNOWN: [(&str, &str); 2] = [
 pub const FILE: &str = "settings.json";
 
 /// The settings as they are now.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub codex_acp: bool,
     pub acp_relay: bool,
+}
+
+/// The settings where nothing was set.
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            codex_acp: false,
+            acp_relay: true,
+        }
+    }
 }
 
 impl Settings {
@@ -65,17 +75,23 @@ fn read_object(file: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// The settings kept in `state_dir`. A file that cannot be read leaves every setting off (and is logged).
+/// Whether the file holds the setting `name` as on, or, without it, whether it is on where nothing was set.
+fn is_on(o: &Map<String, Value>, name: &str) -> bool {
+    o.get(name)
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| Settings::default().get(name).unwrap_or(false))
+}
+
+/// The settings kept in `state_dir`. A file that cannot be read leaves each as where nothing was set (and is logged).
 pub fn read(state_dir: &Path) -> Settings {
     let file = file_of(state_dir);
     let o = read_object(&file).unwrap_or_else(|e| {
-        crate::log!("could not read {e}; every setting is off");
+        crate::log!("could not read {e}; every setting is as where nothing was set");
         Map::new()
     });
-    let on = |name: &str| o.get(name).and_then(Value::as_bool).unwrap_or(false);
     Settings {
-        codex_acp: on(CODEX_ACP),
-        acp_relay: on(ACP_RELAY),
+        codex_acp: is_on(&o, CODEX_ACP),
+        acp_relay: is_on(&o, ACP_RELAY),
     }
 }
 
@@ -87,7 +103,7 @@ pub fn set(state_dir: &Path, name: &str, on: bool) -> Result<bool, String> {
     }
     let file = file_of(state_dir);
     let mut o = read_object(&file)?;
-    let before = o.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let before = is_on(&o, name);
     if before == on && o.contains_key(name) {
         return Ok(false);
     }
