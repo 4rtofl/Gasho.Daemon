@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use super::limits;
 use super::login::{self, Account, Cli};
 use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
 use crate::managed::random_uuid;
@@ -181,6 +182,7 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
         );
     };
     let (five, week) = me.used();
+    let marked = super::mock_home().and_then(|h| limits::used(&h, limits::AGY, now));
     let left = |used: u64| 1.0 - used as f64 / 100.0;
     let bucket = |window: &str, used: u64, resets: Option<i64>| {
         let mut b = json!({ "window": window, "remaining_fraction": left(used) });
@@ -198,7 +200,10 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
                 "description": "Models within this group: Gemini 4 (mock)",
                 "buckets": [
                     bucket("weekly", week, Some(now + 43 * HOUR)),
-                    bucket("5h", five, Some(now + 2 * HOUR)),
+                    match marked {
+                        Some((percent, resets)) => bucket("5h", percent, Some(resets)),
+                        None => bucket("5h", five, Some(now + 2 * HOUR)),
+                    },
                 ],
             },
             {
@@ -856,6 +861,14 @@ impl Agent {
                         break;
                     }
                 }
+                Step::Limit(l) => {
+                    // The mocks' folder: the store is <home>/agy/sessions (store_in).
+                    let home = self.store.dir.ancestors().nth(2);
+                    if home.is_some_and(|h| limits::step(h, limits::AGY, l, now_ms()).is_some()) {
+                        declined(&mut turn, &limits::agy_text(limits::RESETS_MS));
+                        break;
+                    }
+                }
                 Step::Fail(m) => {
                     failure = Some(m);
                     break;
@@ -1335,7 +1348,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 17);
+        assert_eq!(names.len(), 1 + 20);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.

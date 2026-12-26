@@ -1,0 +1,38 @@
+{
+  "id": "orchestrate-limit",
+  "name": "任せた先が利用枠の上限",
+  "description": "役割「実装」でサブタスクを 1 つ任せ、任せた先が利用枠の上限で止まると、次の候補に替わるところを見せる（オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 195,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。役割「実装」で、利用枠の上限で止まる作業を 1 つ任せます。"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "上限で止まる作業",
+            "prompt": "利用枠の上限で止まるところまで進めてください。",
+            "isolation": "read",
+            "role": "実装"
+          }
+        ]
+      }
+    },
+    {
+      "text": "任せました。終わるのを待ちます。\n\n{subtasks}"
+    },
+    {
+      "orchestration": "orchestration_collect"
+    },
+    {
+      "text": "任せた作業の結果です。\n\n{subtasks}\n\n替わったときは、止まったセッションも一覧に残ります（モック）。"
+    }
+  ]
+}

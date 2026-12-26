@@ -109,6 +109,8 @@ pub(crate) struct World {
     pub ignore_auto: bool,
     /// configOptions names no model (not seen of the real agy).
     pub without_models: bool,
+    /// The models whose turns end at once with this text, as agy ends one at a usage limit: without an error.
+    pub spent: HashMap<&'static str, &'static str>,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -708,6 +710,14 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         );
         conn.result(&id, json!({ "stopReason": stop, "usage": usage(19461) }));
     };
+    let spent = {
+        let w = conn.world.lock().unwrap();
+        w.spent.get(w.conversations[&session].model.as_str()).copied()
+    };
+    if let Some(last) = spent {
+        *conn.active.lock().unwrap() = None;
+        return finish(last.into(), "end_turn");
+    }
     let call_id = format!(
         "call_{}",
         conn.next_ask.load(Ordering::SeqCst) * 1000 + text.len() as u64

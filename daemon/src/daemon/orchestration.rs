@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use gasho_protocol::{AgentKind, AgentStatus, OrchestrationCandidate, OrchestrationEffort, OrchestrationSettings};
+use gasho_protocol::{
+    AgentKind, AgentStatus, OrchestrationCandidate, OrchestrationEffort, OrchestrationLimit, OrchestrationModel,
+    OrchestrationSettings,
+};
 use serde_json::{Value, json};
 
 use super::Daemon;
@@ -18,12 +21,15 @@ use crate::accounts::Agent;
 use crate::antigravity::AgySessions;
 use crate::log;
 use crate::model_catalog::default_effort;
+use crate::orchestration::limits::reason_of;
 use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
 
 mod collect;
 pub(super) mod delegate;
+pub(super) mod limits;
+pub(super) mod reroute;
 
 /// How long a call waits for the agents to say which models they offer: a part of what the shortest call may take
 /// (SHORT_WAIT_SECONDS).
@@ -51,11 +57,26 @@ impl Offer {
     }
 }
 
-/// The models to give work of `role` to among those `offered`, the best first.
-fn candidates<'a>(role: &Role, offered: &'a [Offer]) -> Vec<&'a Offer> {
+/// `o`, as the settings and the screens name it.
+fn model_of(o: &Offer) -> OrchestrationModel {
+    OrchestrationModel {
+        agent: o.agent,
+        account: o.account.clone(),
+        model: o.model.clone(),
+    }
+}
+
+/// The models to give work of `role` to among those `offered`, the best first, each with the usage limit that keeps it
+/// from being used now, if one does (`limit_on`).
+fn candidates<'a>(
+    role: &Role,
+    offered: &'a [Offer],
+    limit_on: &dyn Fn(&Offer) -> Option<OrchestrationLimit>,
+) -> Vec<(&'a Offer, Option<OrchestrationLimit>)> {
     role.candidates
         .iter()
         .filter_map(|c| offered.iter().find(|o| o.is(c)))
+        .map(|o| (o, limit_on(o)))
         .collect()
 }
 
@@ -71,7 +92,7 @@ fn arguments<T: serde::de::DeserializeOwned>(req: &Value) -> Result<T, String> {
 }
 
 /// orchestration_roster's answer.
-fn roster(guide: &Guide, offered: &[Offer]) -> Value {
+fn roster(guide: &Guide, offered: &[Offer], limit_on: &dyn Fn(&Offer) -> Option<OrchestrationLimit>) -> Value {
     let named = |o: &Offer| {
         let mut m = json!({ "agent": o.agent, "model": o.model });
         if let Some(a) = &o.account {
@@ -79,7 +100,11 @@ fn roster(guide: &Guide, offered: &[Offer]) -> Value {
         }
         m
     };
-    let roles: Vec<(&Role, Vec<&Offer>)> = guide.roles.iter().map(|r| (r, candidates(r, offered))).collect();
+    let roles: Vec<_> = guide
+        .roles
+        .iter()
+        .map(|r| (r, candidates(r, offered, limit_on)))
+        .collect();
     let models: Vec<Value> = offered
         .iter()
         .map(|o| {
@@ -92,7 +117,7 @@ fn roster(guide: &Guide, offered: &[Offer]) -> Value {
             }
             let good_at: Vec<&str> = roles
                 .iter()
-                .filter(|(_, c)| c.contains(&o))
+                .filter(|(_, c)| c.iter().any(|(c, _)| *c == o))
                 .map(|(r, _)| r.name.as_str())
                 .collect();
             m["roles"] = json!(good_at);
@@ -102,10 +127,13 @@ fn roster(guide: &Guide, offered: &[Offer]) -> Value {
     let roles: Vec<Value> = roles
         .into_iter()
         .map(|(r, offers)| {
-            let candidate = |o: &Offer| {
+            let candidate = |(o, limit): (&Offer, Option<OrchestrationLimit>)| {
                 let mut c = named(o);
                 if let Some(e) = own_effort(r, o) {
                     c["effort"] = json!(e);
+                }
+                if let Some(l) = limit {
+                    c["limit"] = json!(reason_of(&l));
                 }
                 c
             };
@@ -153,7 +181,9 @@ impl Daemon {
             Some(me) => match s("tool") {
                 tools::ROSTER => {
                     let unread = self.read_unknown_models().await;
-                    Ok(with_unread(roster(&self.guide(), &self.offered()), unread))
+                    let guide = self.guide();
+                    let limit_on = |o: &Offer| self.limit_on(o, guide.limits.worker.0);
+                    Ok(with_unread(roster(&guide, &self.offered(), &limit_on), unread))
                 }
                 tools::DELEGATE => match arguments(req) {
                     Ok(call) => self.delegate(&me, call).await,

@@ -19,6 +19,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+use super::limits;
 use super::login::{self, Account, Cli, Identity};
 use super::scenario::{self, Agent, Conversation, Event, Outcome, Step, Store, Turn, Usage};
 use crate::managed::random_uuid;
@@ -109,9 +110,11 @@ fn rate_limits() -> Value {
 fn rate_limits_of(me: Option<Identity>) -> Value {
     let (five_hour, week) = me.as_ref().map_or((0, 0), Identity::used);
     let now = now_s();
+    let marked = super::mock_home().and_then(|h| limits::used(&h, limits::CODEX, now_ms()));
+    let (five_hour, resets) = marked.map_or((five_hour, now + 3 * 3600), |(percent, ms)| (percent, ms / 1000));
     json!({
         "limitId": "codex", "limitName": null,
-        "primary": { "usedPercent": five_hour, "windowDurationMins": 300, "resetsAt": now + 3 * 3600 },
+        "primary": { "usedPercent": five_hour, "windowDurationMins": 300, "resetsAt": resets },
         "secondary": { "usedPercent": week, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400 },
         "credits": null, "planType": me.and_then(|m| m.plan),
     })
@@ -998,6 +1001,14 @@ impl Server {
                         break;
                     }
                 }
+                Step::Limit(l) => {
+                    let home = super::mock_home();
+                    if home.is_some_and(|h| limits::step(&h, limits::CODEX, l, now_ms()).is_some()) {
+                        turn.error = Some(limits::CODEX_TEXT.into());
+                        outcome = Outcome::Failed;
+                        break;
+                    }
+                }
                 Step::Fail(message) => {
                     self.notify(
                         "error",
@@ -1096,7 +1107,10 @@ fn outcome_word(o: &Outcome) -> &'static str {
 fn turn_json(t: &Turn, cwd: &str, with_items: bool) -> Value {
     json!({
         "id": t.id, "status": outcome_word(&t.outcome),
-        "error": t.error.as_ref().map(|m| json!({ "message": m })),
+        "error": t.error.as_ref().map(|m| {
+            let info = (m == limits::CODEX_TEXT).then_some("usageLimitExceeded");
+            json!({ "message": m, "codexErrorInfo": info })
+        }),
         "startedAt": t.started_ms / 1000, "completedAt": t.completed_ms.map(|m| m / 1000),
         "items": if with_items { items_of(t, cwd) } else { Vec::new() },
     })

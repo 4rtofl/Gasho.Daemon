@@ -4,19 +4,24 @@
 
 use std::sync::Arc;
 
-use gasho_protocol::{AgentKind, AgentStatus, Int, ModelOption, SessionInfo, SessionModel};
+use gasho_protocol::{
+    AgentKind, AgentStatus, Int, ModelOption, OrchestrationLimit, OrchestrationLimitKind, OrchestrationModel,
+    SessionInfo, SessionModel,
+};
 use gasho_wasm_host::core::Message;
 use serde_json::{Value, json};
 
 use super::super::Daemon;
 use super::super::trial::tests::{make, make_with};
 use super::collect::{State, state_by, state_of};
-use super::delegate::{folder_name, message, pick};
-use super::{Offer, candidates, roster};
-use crate::accounts::{ApiConn, HOME};
+use super::delegate::{self, Pick, folder_name, message};
+use super::limits::KnownLimits;
+use super::{Offer, model_of};
+use crate::accounts::{Agent, ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
 use crate::managed::ManagedSession;
-use crate::orchestration::profiles::Guide;
+use crate::orchestration::limits::{self, Window};
+use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{Collect, Task};
 
 const SID: &str = "s-1";
@@ -43,6 +48,20 @@ fn api(model: &str) -> Offer {
 /// What the tools go by with these orchestration.settings.
 fn guide(settings: Value) -> Guide {
     Guide::new(serde_json::from_value(settings).unwrap())
+}
+
+/// pick, candidates and roster, with no usage limit against any model.
+fn pick(task: &Task, guide: &Guide, offered: &[Offer]) -> Result<Pick, String> {
+    delegate::pick(task, guide, offered, &[], &|_| None)
+}
+
+fn candidates<'a>(role: &Role, offered: &'a [Offer]) -> Vec<&'a Offer> {
+    let all = super::candidates(role, offered, &|_| None);
+    all.into_iter().map(|(o, _)| o).collect()
+}
+
+fn roster(guide: &Guide, offered: &[Offer]) -> Value {
+    super::roster(guide, offered, &|_| None)
 }
 
 #[test]
@@ -757,4 +776,264 @@ async fn a_subtask_that_failed_after_its_call_was_answered_is_told_once_by_the_n
     let failed = json!([{ "name": "遅い起動", "status": "failed", "error": "起動できませんでした。" }]);
     assert_eq!(collect(30).await, failed);
     assert_eq!(collect(30).await, json!([]));
+}
+
+/// The week of `models` (all of the plan's, or a family's), used to `percent` and reset at `resets_at`.
+fn week(models: limits::Models, percent: f64, resets_at: i64) -> Window {
+    Window {
+        name: match &models {
+            limits::Models::Family(f) => Some(f.clone()),
+            _ => None,
+        },
+        models,
+        minutes: Some(7 * 24 * 60),
+        percent: Some(percent),
+        resets_at: Some(resets_at),
+    }
+}
+
+/// A limit of each model named: how it is under it, and when that is reset.
+fn limited<'a>(
+    of: &'a [(&'a str, OrchestrationLimitKind, Option<i64>)],
+) -> impl Fn(&Offer) -> Option<OrchestrationLimit> + 'a {
+    move |o| {
+        let (_, kind, resets_at) = of.iter().find(|(m, ..)| *m == o.model)?;
+        let w = Window {
+            resets_at: *resets_at,
+            ..week(limits::Models::All, 93.0, 0)
+        };
+        Some(w.told(o.agent, HOME, *kind))
+    }
+}
+
+// 4rtofl/Gasho.Daemon#511
+#[test]
+fn a_role_passes_over_the_models_under_a_usage_limit_and_says_which_and_why() {
+    use OrchestrationLimitKind::{Near, Reached};
+    let offered = [
+        offer(AgentKind::Claude, "opus", &["low", "medium", "high"]),
+        offer(AgentKind::Codex, "gpt-6.3-astra", &["medium"]),
+        offer(AgentKind::Antigravity, "gemini-4-carbon", &["low"]),
+        offer(AgentKind::Antigravity, "gemini-4-neon", &["high"]),
+    ];
+    let guide = Guide::default();
+    let near = limited(&[("opus", Near, Some(9_000)), ("gpt-6.3-astra", Reached, Some(5_000))]);
+    let role = task(json!({ "role": "実装" }));
+    let p = delegate::pick(&role, &guide, &offered, &[], &near).unwrap();
+    // At the effort level of its own nearest to the one recommended for the work.
+    assert_eq!(
+        (p.offer.model.as_str(), p.effort.as_deref()),
+        ("gemini-4-carbon", Some("low"))
+    );
+    let passed: Vec<_> = p.rerouted.iter().map(|r| (r.from.clone(), r.limit.kind)).collect();
+    assert_eq!(
+        passed,
+        [(model_of(&offered[0]), Near), (model_of(&offered[1]), Reached)]
+    );
+    assert_eq!(p.limit, None);
+
+    // The candidates of the agent that the call names, and the first free one: nothing was passed over.
+    let of_agy = task(json!({ "role": "実装", "agent": "antigravity" }));
+    let p = delegate::pick(&of_agy, &guide, &offered, &[], &near).unwrap();
+    assert_eq!((p.offer.model.as_str(), p.rerouted.len()), ("gemini-4-carbon", 0));
+
+    // Those it was given to already are not tried again.
+    let tried: Vec<OrchestrationModel> = [&offered[0], &offered[2]].map(model_of).into();
+    let p = delegate::pick(&role, &guide, &offered, &tried, &near).unwrap();
+    assert_eq!(p.offer.model, "gemini-4-neon");
+    let passed: Vec<&str> = p.rerouted.iter().map(|r| r.from.model.as_str()).collect();
+    assert_eq!(passed, ["gpt-6.3-astra"]);
+
+    // The roster says it of each role's candidates.
+    let r = super::roster(&guide, &offered, &near);
+    let told = &r["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["role"] == "実装")
+        .unwrap()["candidates"];
+    assert!(told[0]["limit"].as_str().unwrap().contains("93%"), "{told}");
+    assert!(
+        told[1]["limit"].as_str().unwrap().contains("上限に達しています"),
+        "{told}"
+    );
+    assert!(told[2].get("limit").is_none(), "{told}");
+}
+
+#[test]
+fn with_every_model_of_a_role_under_a_limit_the_one_reset_first_is_told_with_when() {
+    use OrchestrationLimitKind::{Near, Reached};
+    let offered = [
+        offer(AgentKind::Claude, "opus", &[]),
+        offer(AgentKind::Antigravity, "gemini-4-carbon", &[]),
+        offer(AgentKind::Antigravity, "gemini-4-neon", &[]),
+    ];
+    let role = task(json!({ "role": "実装" }));
+    let refused = |limits: &[(&str, OrchestrationLimitKind, Option<i64>)]| {
+        delegate::pick(&role, &Guide::default(), &offered, &[], &limited(limits)).unwrap_err()
+    };
+    let (first, later) = (1_790_000_000_000, 1_790_100_000_000);
+    let e = refused(&[
+        ("opus", Near, Some(later)),
+        ("gemini-4-carbon", Reached, None),
+        ("gemini-4-neon", Reached, Some(first)),
+    ]);
+    let when = limits::local_time(first).unwrap();
+    assert!(
+        e.contains(&format!(
+            "いちばん早くリセットされるのは Antigravity の gemini-4-neon（{when}）"
+        )),
+        "{e}"
+    );
+    // Why each is not used.
+    assert!(
+        e.contains("93%") && e.contains("Claude Code の opus：") && e.contains("gemini-4-carbon："),
+        "{e}"
+    );
+    let e = refused(&["opus", "gemini-4-carbon", "gemini-4-neon"].map(|m| (m, Reached, None)));
+    assert!(e.contains("分かりません"), "{e}");
+}
+
+#[test]
+fn a_model_the_call_names_is_not_changed_for_another_and_its_limit_is_told() {
+    use OrchestrationLimitKind::{Near, Reached};
+    let offered = [
+        offer(AgentKind::Claude, "opus", &[]),
+        offer(AgentKind::Antigravity, "gemini-4-carbon", &[]),
+    ];
+    for more in [
+        json!({ "agent": "claude", "model": "opus" }),
+        json!({ "agent": "claude", "model": "opus", "role": "実装" }),
+    ] {
+        let asked = task(more.clone());
+        let on = |kind| {
+            let limits = [("opus", kind, Some(1_790_000_000_000))];
+            delegate::pick(&asked, &Guide::default(), &offered, &[], &limited(&limits))
+        };
+        // Near it, it can still do the work.
+        let p = on(Near).unwrap();
+        assert_eq!((p.offer.model.as_str(), p.rerouted.len()), ("opus", 0), "{more}");
+        assert_eq!(p.limit.map(|l| l.kind), Some(Near), "{more}");
+        let e = on(Reached).unwrap_err();
+        assert!(
+            e.contains("上限に達しています（リセット：") && e.contains("ほかのモデルには替えていません"),
+            "{more}: {e}"
+        );
+    }
+}
+
+#[test]
+fn what_is_known_of_a_plan_holds_until_it_is_reset_or_old_and_nothing_known_is_nothing_against_it() {
+    const MIN: i64 = 60_000;
+    let known = KnownLimits::default();
+    let plan = (Agent::Claude, HOME.to_string());
+    let on = |model: &str, from: i64, now: i64| known.on(&plan, model, model, from, now).map(|l| (l.kind, l.percent));
+    assert_eq!(on("opus", 90, 0), None);
+
+    let opus = || limits::Models::Family("Opus".into());
+    known.told(plan.clone(), vec![week(opus(), 93.0, 1000 * MIN)], 0);
+    let near = Some((OrchestrationLimitKind::Near, Some(93.0)));
+    assert_eq!(on("opus", 90, MIN), near);
+    // By the share the person set, of another model, and of another account.
+    assert_eq!(on("opus", 94, MIN), None);
+    assert_eq!(on("sonnet", 90, MIN), None);
+    let other = (Agent::Claude, "acc-2".to_string());
+    assert_eq!(known.on(&other, "opus", "opus", 90, MIN), None);
+    // Read too long ago to go by; and reset since.
+    assert_eq!(on("opus", 90, 6 * MIN), None);
+    known.told(plan.clone(), vec![week(opus(), 93.0, 2 * MIN)], 0);
+    assert_eq!((on("opus", 90, MIN), on("opus", 90, 2 * MIN)), (near, None));
+
+    // One that a session stopped at: whatever was read since, until it is reset.
+    known.stopped_at(plan.clone(), week(opus(), 100.0, 60 * MIN), 0);
+    known.told(plan.clone(), Vec::new(), 58 * MIN);
+    assert_eq!(
+        on("opus", 90, 59 * MIN).map(|l| l.0),
+        Some(OrchestrationLimitKind::Reached)
+    );
+    assert_eq!(on("opus", 90, 60 * MIN), None);
+    // For an hour when nothing tells when that is.
+    let untold = Window {
+        resets_at: None,
+        ..week(opus(), 100.0, 0)
+    };
+    known.stopped_at(plan.clone(), untold, 100 * MIN);
+    assert!(on("opus", 90, 159 * MIN).is_some());
+    assert_eq!(on("opus", 90, 160 * MIN), None);
+}
+
+#[test]
+fn a_window_read_as_used_up_is_one_that_is_reached_and_goes_before_those_that_are_near() {
+    const MIN: i64 = 60_000;
+    let known = KnownLimits::default();
+    let plan = (Agent::Claude, HOME.to_string());
+    let all = || limits::Models::All;
+    let on = |windows: Vec<Window>| {
+        known.told(plan.clone(), windows, 0);
+        let l = known.on(&plan, "opus", "opus", 90, MIN)?;
+        Some((l.kind, l.resets_at.map(|t| t.0)))
+    };
+    let reached = |at: i64| Some((OrchestrationLimitKind::Reached, Some(at)));
+    let near = |at: i64| Some((OrchestrationLimitKind::Near, Some(at)));
+    assert_eq!(on(vec![week(all(), 99.9, 60 * MIN)]), near(60 * MIN));
+    assert_eq!(on(vec![week(all(), 100.0, 60 * MIN)]), reached(60 * MIN));
+    // Though the one that is near is reset later; and of two that are reached, the one reset last.
+    let spent = week(all(), 100.0, 60 * MIN);
+    assert_eq!(on(vec![spent.clone(), week(all(), 95.0, 900 * MIN)]), reached(60 * MIN));
+    assert_eq!(on(vec![spent, week(all(), 100.0, 900 * MIN)]), reached(900 * MIN));
+}
+
+#[test]
+fn a_plan_is_read_again_only_after_a_while_also_when_it_did_not_answer() {
+    const MIN: i64 = 60_000;
+    let known = KnownLimits::default();
+    let plan = |a: Agent| (a, HOME.to_string());
+    let (claude, agy) = (plan(Agent::Claude), plan(Agent::Antigravity));
+    let due = |now: i64| known.due(vec![claude.clone(), agy.clone(), claude.clone()], now);
+    let start = 1_790_000_000_000;
+    assert_eq!(due(start), [claude.clone(), agy.clone()]);
+    assert!(due(start + MIN).is_empty());
+    // The screen read one of them meanwhile.
+    known.told(claude.clone(), Vec::new(), start + 4 * MIN);
+    assert_eq!(due(start + 5 * MIN), std::slice::from_ref(&agy));
+    assert_eq!(due(start + 9 * MIN), std::slice::from_ref(&claude));
+}
+
+#[tokio::test]
+async fn what_a_turn_of_claude_code_stopped_at_is_read_from_its_transcript_also_when_that_is_written_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let info = crate::daemon::new_session_for_tests(SID, "/work");
+    d.state.lock().unwrap().tracked.insert(SID.into(), info);
+    let project = dir
+        .path()
+        .join("claude-dir/projects")
+        .join(crate::history::project_dir_name("/work"));
+    std::fs::create_dir_all(&project).unwrap();
+    let file = project.join(format!("{SID}.jsonl"));
+    let user = json!({ "type": "user", "message": { "role": "user", "content": "調べて" } });
+    std::fs::write(&file, format!("{user}\n")).unwrap();
+    assert_eq!(d.limit_hit(SID, false).await, None);
+
+    let error = |more: Value| {
+        let mut v = json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "API Error: Request rejected (429)" }] } });
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        format!("{user}\n{v}\n")
+    };
+    // The hook is run before the line is there.
+    let reads = tokio::spawn({
+        let d = d.clone();
+        async move { d.limit_hit(SID, true).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let limit = json!({ "apiError": "usage_limit_reached", "apiErrorParams": { "rate_limit_info": {
+        "status": "rejected", "resetsAt": 1_790_000_000, "rateLimitType": "five_hour" } } });
+    std::fs::write(&file, error(limit)).unwrap();
+    assert_eq!(reads.await.unwrap().unwrap().resets_at, Some(1_790_000_000_000));
+
+    // Too many requests at a time: a failure like any other.
+    std::fs::write(&file, error(json!({}))).unwrap();
+    assert_eq!(d.limit_hit(SID, true).await, None);
 }

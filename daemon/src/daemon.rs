@@ -300,6 +300,11 @@ pub struct Daemon {
     pub(crate) screen: screen::ScreenTools,
     /// The subtasks being started for the sessions that give them (orchestration/delegate.rs).
     subtasks: orchestration::delegate::Subtasks,
+    /// What the subtasks' sessions were given, and what is done about those that stopped at a usage limit
+    /// (orchestration/reroute.rs).
+    reroutes: orchestration::reroute::Reroutes,
+    /// What is known of the usage limits of the agents' plans (orchestration/limits.rs).
+    limits: orchestration::limits::KnownLimits,
     /// What the orchestration tools go by (orchestration/profiles.rs).
     guide: Mutex<Arc<Guide>>,
 }
@@ -368,6 +373,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
+        rerouted: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         started_at: None,
@@ -543,6 +549,8 @@ impl Daemon {
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
             subtasks: orchestration::delegate::Subtasks::default(),
+            reroutes: orchestration::reroute::Reroutes::new(&cfg_state_dir),
+            limits: orchestration::limits::KnownLimits::default(),
             guide: Mutex::default(),
         });
         let _ = me.set(Arc::downgrade(&d));
@@ -920,12 +928,13 @@ impl Daemon {
         text("cwd").is_some_and(|cwd| self.runs_for_plugin(cwd, text("session_id").unwrap_or_default()))
     }
 
-    fn on_hook(self: &Arc<Self>, payload: &Value) {
+    pub(crate) fn on_hook(self: &Arc<Self>, payload: &Value) {
         if self.is_from_plugin(payload) {
             return;
         }
         self.hook_seen(payload);
         self.note_transcript_path(payload);
+        self.note_permission_mode(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
@@ -933,6 +942,9 @@ impl Daemon {
         if ev.event == "UserPromptSubmit" {
             self.turn_started(&ev.session_id);
             self.forget_stopped_turn(&ev.session_id);
+        }
+        if ev.event == "StopFailure" {
+            self.subtask_stopped(&ev.session_id);
         }
         if ev.event == "Stop" {
             self.title_turn(&ev.session_id, payload);
@@ -1440,6 +1452,7 @@ impl Daemon {
         sessions.extend(self.codex_view());
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
+        self.with_rerouted(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
         sessions

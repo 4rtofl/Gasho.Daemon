@@ -96,6 +96,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:plain` | ふつう | （どれも無い） | 受け取った文を引いて返事を書き、コマンド（`ls`）を実行し、「/」と言葉の一覧を返す |
 | `/mock:ask` | 許可 | `許可`・`permission`・`approve` | コマンド（`touch gasho-mock.txt`）の実行の許可を求める。許可すると「作りました」と返し、拒否すると実行せずに止める |
 | `/mock:error` | エラー | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
+| `/mock:limit` | 利用枠の上限 | `上限` | 少し返事を書いたあと、本物と同じ形で、利用枠の上限で止まる。ほかのモデルが上限で止まったあとなら、止まらずに最後まで進む（下の「利用枠の上限」） |
 | `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
 | `/mock:images` | 本文の画像 | `画像`・`image` | 本文の画像を、画面がその場に出すかを確かめる。返事を書く前に、小さな PNG（4 色の帯を市松の枠が囲む、192 × 120）をセッションのフォルダーの `gasho-mock/mock-image.png` に書く。そのあと、短い説明の文と交えて、Markdown の画像を 3 つ書く：書いた PNG（相対パス）、Web の画像（Gasho.Web のアイコンを、コミットを指した raw.githubusercontent.com の URL で）、無いファイル（`gasho-mock/missing-image.png`）。`SendUserFile` では送らない（送るのは「ファイル・画像を送る」） |
 | `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。ローソク足だけは、銘柄の名前と取引所（`name`・`exchange`）のあるものと無いものの 2 つを書く。表（`data-table`、Beta 機能 `reply-data-table`）は、4 種類の列（text・number・sparkline・delta）と 24 行で、並べ替え・検索・「さらに表示」を試せる。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
@@ -115,9 +116,11 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:orchestrate-read` | 並列で調べる | （「/」からだけ） | オーケストレーションの道具で、使えるエージェントとモデルを見て（`orchestration_roster`）、ファイルを変えない調べもの 3 つを並列で任せ（`orchestration_delegate`）、終わるのを待って（`orchestration_collect`）、返答をまとめて答える（下の「オーケストレーション」） |
 | `/mock:orchestrate-worktree` | 並列で変える | （「/」からだけ） | ファイルを変える作業 2 つを、それぞれの worktree とブランチで並列に任せ、返答と変更（ブランチ、コミットしていない変更の数）をまとめて答える |
 | `/mock:orchestrate-ask` | 任せた先が確認待ち | （「/」からだけ） | 許可の要る作業と調べものを 1 つずつ任せ、1 つ目が許可を求めて止まったところで、確認待ちと答える |
+| `/mock:orchestrate-limit` | 任せた先が利用枠の上限 | （「/」からだけ） | 役割「実装」で作業を 1 つ任せる。任せた先は利用枠の上限で止まり、次の候補のセッションが続きをして、替えた理由と一緒に答える（下の「利用枠の上限」） |
+| `/mock:limit-near` | 利用枠が残りわずか | （「/」からだけ） | いま動いているモデルの利用枠を、5 分のあいだ、96% まで使ったことにする（下の「利用枠の上限」） |
 | `/mock:older-page-error` | 古いページの失敗 | （「/」からだけ。Claude Code だけ） | コマンド（`cat notes/01.md` など）を 40 回実行して、最新のページ（80 件）に入りきらない長さの記録を書き、このセッションの次の古いページの読み込みを、一度だけ失敗させる（下の「古いページの失敗」） |
 
-待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・オーケストレーションの 3 つ・古いページの失敗は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・オーケストレーションの 4 つ・利用枠が残りわずか・古いページの失敗は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -181,9 +184,10 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `older_page_error` | | このセッションの次の古いページの読み込みを、この文の失敗にする印を、モックのフォルダーに置く（下の「古いページの失敗」）。画面には何も出さない。空でない文。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `limit` | | `near` なら、いま動いているモデルの利用枠を残りわずかにする。`reached` なら、使い切ったことにして、そのエージェントの本物と同じ形でターンを止める。ほかのモデルの利用枠を使い切った印があれば、止めずに続ける（下の「利用枠の上限」） |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は `question` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error` は、`sample` のあるシナリオには置けません。
+`{answer}` は `question` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error`・`limit` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
@@ -354,7 +358,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 ### オーケストレーション
 
-オーケストレーションのシナリオ（`/mock:orchestrate-read`・`/mock:orchestrate-worktree`・`/mock:orchestrate-ask`）は、1 つのセッション（司令塔）が、ほかのエージェントとモデルに作業を並列で任せる動き（4rtofl/Gasho.Epic#1735）を、触って確かめるためのものです（4rtofl/Gasho.Daemon#501）。道具は本当に呼ぶので、gasho-daemon は、任せた数だけモックのセッションを起動します。セッションの一覧、司令塔とのつながり（`launchedBy`）、確認のカード、worktree は、本物のときと同じに出ます。
+オーケストレーションのシナリオ（`/mock:orchestrate-read`・`/mock:orchestrate-worktree`・`/mock:orchestrate-ask`・`/mock:orchestrate-limit`）は、1 つのセッション（司令塔）が、ほかのエージェントとモデルに作業を並列で任せる動き（4rtofl/Gasho.Epic#1735）を、触って確かめるためのものです（4rtofl/Gasho.Daemon#501）。道具は本当に呼ぶので、gasho-daemon は、任せた数だけモックのセッションを起動します。セッションの一覧、司令塔とのつながり（`launchedBy`）、確認のカード、worktree は、本物のときと同じに出ます。
 
 #### 確かめる手順
 
@@ -366,11 +370,26 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 | `/mock:orchestrate-read` | 同じフォルダーで動くセッションが 3 つ増える（「構成を調べる」「README を読む」「試験を調べる」）。3 つが終わると、司令塔が、それぞれのエージェント・モデル・返答を 1 行ずつ並べて答える。worktree は増えない |
 | `/mock:orchestrate-worktree` | worktree が 2 つ増え（ブランチは `add-icon-<6 文字>` と `add-banner-<6 文字>`）、その中で動くセッションが 1 つずつ増える。どちらも画像を 1 つ書くので、司令塔の答えに、ブランチと「コミットしていない変更 1 件」が付く |
 | `/mock:orchestrate-ask` | セッションが 2 つ増える。「許可の要る作業」が確認のカードを出して止まり、司令塔は「確認待ち」と答えてターンを終える。「許可の要る作業」を開いて許可すると、続きを書いて終わる |
+| `/mock:orchestrate-limit` | 「上限で止まる作業」のセッションが 1 つ増え、利用枠の上限で止まる。続けて、次の候補のセッションが同じ名前で増え、最後まで進む。司令塔の答えに、どのモデルから、どの利用枠のために替えたかが付く。止まったセッションも一覧に残る |
 
 - gasho-daemon を起動したばかりで、どのエージェントのセッションもまだ動かしていなくても、そのまま送れます。使えるモデルの一覧は、道具が呼ばれたときに gasho-daemon が読みます
 - `/mock:orchestrate-worktree` は、コミットのある git のリポジトリのフォルダーで起動したセッションで送ります。リポジトリでないと、2 つとも起動せず、司令塔がその理由を答えます
 - オーケストレーションを On にせずに起動したセッションに同じ文を送ると、「このセッションには、オーケストレーションの道具がありません。…」と書いて止まり、セッションは増えません
 - 増えたセッションと worktree は残ります。要らなくなったら、本物のときと同じに、画面から消します
+
+#### 利用枠の上限
+
+利用枠のために候補を替える動き（4rtofl/Gasho.Epic#1737）を確かめるシナリオです（4rtofl/Gasho.Daemon#511）。`limit` の歩みは、モックのフォルダーの `limit.json` に、どの利用枠を何 % 使ったかの印を置きます。
+
+- 印は 5 分で消えます（リセットの時刻も 5 分後と言います）。印は 1 つだけで、新しいものが前のものに替わります
+- 印のある利用枠は、使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`、agy の `usage --json`）にも、その % とリセットの時刻で出ます。Claude Code は、Opus の週・Sonnet の週・5 時間（ほかのモデル）のうち、いま動いているモデルのもの、Codex と Antigravity は 5 時間のものです
+- 使い切った印があるあいだ、ほかの利用枠のモデルは `limit` の歩みで止まらず、最後まで進みます。引き継いだセッションが、同じ文を受け取っても終われるようにするためです
+
+確かめる手順は、次のとおりです。
+
+1. 途中で上限に達する：オーケストレーションを On にして起動したセッションで、`/mock:orchestrate-limit` を送る。役割「実装」のはじめの候補が止まり、次の候補が続きをする
+2. 前もって飛ばす：1 の 5 分以内に、もう一度 `/mock:orchestrate-limit` を送る。はじめの候補は飛ばされ、次の候補だけが起動する
+3. 残りわずか：役割「実装」のはじめの候補のモデルでセッションを起動し、`/mock:limit-near` を送る。gasho-daemon が残枠を読み直したあと（長くて 5 分。画面で使用量を開いて読み直しても同じ）に、別のセッションで `/mock:orchestrate-limit` を送ると、そのモデルが飛ばされる
 
 #### 任せ方
 
@@ -395,7 +414,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 - モックの Claude Code は、モデルの一覧（`claude -p` の `initialize`）に、本物の `/model` と同じ 5 つ（`default`・`opus`・`fable`・`sonnet`・`haiku`）を答えます。どのアカウントでも同じです
 - 使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`、agy の `usage --json`）は、アカウントの番号から作った、アカウントごとの値です（`home` は今までと同じ 12%・40%）
   - agy の `usage --json` は、本物と同じ形で、2 つのグループ（`Gemini Models`・`Claude and GPT models`）の 5 時間と週の枠を答えます。モックのモデル（`Gemini 4 (mock)`）は `Gemini Models` にあり、その枠がアカウントの値です。`Claude and GPT models` の枠は、使っていない（0%）・リセット時刻なしです。ログインしていないアカウントには、本物と同じく、エラーを出して 1 で終えます
-  - gasho-daemon が agy の使用量を読むのは、Beta 機能 `antigravity-usage` が有効なときです
+  - 画面が agy の使用量を見せるのは、Beta 機能 `antigravity-usage` が有効なときです。オーケストレーションの道具で任せるときは、それに関わらず読みます
 - アカウントは、gasho-daemon が渡すフォルダー（Claude Code の `CLAUDE_CONFIG_DIR`、Codex の `CODEX_HOME`、agy の `HOME`）で分けます。ログインは、本物の CLI と同じ所のファイル（`.credentials.json`・`auth.json`・`.gemini/antigravity-cli/antigravity-oauth-token`）に、作り物のメールアドレスとプランを書きます。トークンは書きません
 - そのフォルダーがモックのフォルダー（`mock-agents/`）の外なら、`home` とみなし、読みも書きもしません。本物の `~/.claude`・`~/.codex`・`~/.gemini` に触れないためです
 - モックを有効にすると、gasho-daemon は、アカウントの一覧（`accounts.json`・`accounts/`）を、本物のものと分けて `mock-agents/` に置きます。Codex と Antigravity の `home` も、`mock-agents/codex/` と `mock-agents/agy-home/` にします。アカウントのフォルダーは `home` の中へのリンクを持つので、どれもモックのフォルダーの中を指します。モックを有効にしていないときは、どれも変わりません

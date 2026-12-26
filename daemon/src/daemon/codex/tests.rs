@@ -22,6 +22,8 @@ use crate::config::DaemonConfig;
 use crate::daemon::Daemon;
 use crate::launch::Launched;
 use crate::mcp::StartOptions;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
@@ -2785,4 +2787,85 @@ async fn the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_to
     let r = opened.await.unwrap();
     assert!(r.ok, "{r:?}");
     assert!(!starting().await);
+}
+
+// 4rtofl/Gasho.Daemon#511: what it had said until then was told as its answer.
+#[tokio::test]
+async fn a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_had_said_and_as_done_once_it_went_on() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let mut giver = crate::managed::ManagedSession::new("claude-1", "t-1", 1, &folder, "作業");
+    giver.orchestration = true;
+    d.managed().add(giver);
+    d.bind_screen_key("k", "claude-1");
+    f.server.handle("config/read", |_, _| Ok(json!({ "config": {} })));
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Read,
+            isolation: Isolation::Read,
+            foreign: false,
+            base: None,
+        }),
+        ..StartOptions::default()
+    };
+    let parent = SessionParent {
+        session_id: "claude-1".into(),
+        cwd: folder.clone(),
+    };
+    d.codex
+        .launch(&folder, None, None, None, None, Some(parent), false, &options, None)
+        .await
+        .unwrap();
+    let user = |id: &str, text: &str| json!({ "type": "userMessage", "id": id, "content": [{ "type": "text", "text": text }] });
+    let agent = |id: &str, text: &str| json!({ "type": "agentMessage", "id": id, "text": text });
+    let items = json!([
+        { "turnId": "turn-1", "item": user("u1", "調べて") },
+        { "turnId": "turn-1", "item": agent("m1", "調べはじめました。") },
+    ]);
+    f.server.handle("thread/items/list", move |_, _| {
+        Ok(json!({ "data": items, "nextCursor": null }))
+    });
+    f.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "turn-1", "status": "interrupted" }], "nextCursor": null }))
+    });
+    let told = async || {
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": {} });
+        let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
+        let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        answer["subtasks"][0].clone()
+    };
+    let cut = told().await;
+    assert_eq!(
+        (&cut["status"], &cut["reply"]),
+        (&json!("failed"), &json!("調べはじめました。")),
+        "{cut}"
+    );
+    assert!(cut["error"].as_str().unwrap().contains("途中で中断"), "{cut}");
+
+    // The person has it go on.
+    for (method, params) in [
+        ("turn/started", json!({ "turn": { "id": "turn-2" } })),
+        ("item/completed", json!({ "item": user("u2", "続けて") })),
+        ("item/completed", json!({ "item": agent("m2", "調べおわりました。") })),
+        (
+            "turn/completed",
+            json!({ "turn": { "id": "turn-2", "status": "completed", "items": [] } }),
+        ),
+    ] {
+        f.server.notify(method, params);
+    }
+    let mut seen = Vec::new();
+    until("the end of the turn", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        let ended = |m: &Value| m["type"] == "hook" && m["event"]["event"] == "Stop";
+        seen.iter().any(ended)
+    })
+    .await;
+    let done = told().await;
+    assert_eq!(
+        (&done["status"], &done["reply"]),
+        (&json!("done"), &json!("調べおわりました。")),
+        "{done}"
+    );
 }

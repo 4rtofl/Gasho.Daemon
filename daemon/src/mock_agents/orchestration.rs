@@ -144,7 +144,24 @@ fn line(t: &Value) -> String {
     let branch = branch.map(|b| format!("。ブランチ `{b}`")).unwrap_or_default();
     let left = t.pointer("/changes/uncommitted").and_then(Value::as_array);
     let left = left.map(|l| format!("、コミットしていない変更 {} 件", l.len()));
-    format!("- {}{who}：{how}{branch}{}", s("name"), left.unwrap_or_default())
+    let from = t.get("rerouted").and_then(Value::as_array).into_iter().flatten();
+    let from: Vec<String> = from
+        .map(|r| {
+            let at = |p: &str| r.pointer(p).and_then(Value::as_str).unwrap_or_default();
+            format!(
+                "。{}・{} から替えた：{}",
+                at("/from/agent"),
+                at("/from/model"),
+                at("/reason")
+            )
+        })
+        .collect();
+    format!(
+        "- {}{who}：{how}{branch}{}{}",
+        s("name"),
+        left.unwrap_or_default(),
+        from.concat()
+    )
 }
 
 /// What gasho-daemon answers a turn that gives two subtasks, one of which waits for the person, for the tests of the

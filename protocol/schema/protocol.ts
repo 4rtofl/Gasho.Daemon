@@ -228,6 +228,11 @@ export interface SessionInfo {
    */
   launchedBy?: SessionParent;
   /**
+   * A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session
+   * and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.
+   */
+  rerouted?: OrchestrationRerouted[];
+  /**
    * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
    * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
    * a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may
@@ -908,6 +913,18 @@ export interface OrchestrationRole {
 }
 
 /**
+ * From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a
+ * subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session
+ * is to take over from the one that gives the subtasks.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationLimits {
+  worker?: Int;
+  commander?: Int;
+}
+
+/**
  * What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is
  * absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session
  * with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces
@@ -921,6 +938,7 @@ export interface OrchestrationSettings {
   commander?: { agent: AgentKind; account?: string; model?: string };
   models?: OrchestrationProfile[];
   roles?: OrchestrationRole[];
+  limits?: OrchestrationLimits;
 }
 
 /**
@@ -935,6 +953,32 @@ export interface OrchestrationDefaults {
     recommended?: { effort: OrchestrationLevel; hard?: OrchestrationLevel };
     candidates: OrchestrationModel[];
   }[];
+  /** Absent from a gasho-daemon that goes by no usage limit. */
+  limits?: { worker: Int; commander: Int };
+}
+
+/** A usage limit of a plan that a model is under. */
+export interface OrchestrationLimit {
+  agent: AgentKind;
+  /** The agent's account whose limit it is (AgentAccount.id). */
+  account?: string;
+  /**
+   * `minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group
+   * of models that it is the limit of, as the agent names it; absent for one of all of them.
+   */
+  window: { minutes?: Int; name?: string };
+  /** near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it. */
+  kind: "near" | "reached";
+  /** The share used, 0 to 100, when it was read. */
+  percent?: number;
+  /** When it can be used again (ms since the epoch), when that is known. */
+  resetsAt?: Int;
+}
+
+/** A model that a subtask was not given to, or not left with, and the limit that was why. */
+export interface OrchestrationRerouted {
+  from: OrchestrationModel;
+  limit: OrchestrationLimit;
 }
 
 /**

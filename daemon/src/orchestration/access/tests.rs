@@ -26,6 +26,7 @@ fn the_modes_of_each_agent_are_put_on_one_scale_and_one_that_cannot_be_told_is_t
     for (mode, access) in [
         (Some("plan"), Access::Read),
         (Some("manual"), Access::Ask),
+        (Some("default"), Access::Ask),
         (Some("dontAsk"), Access::Ask),
         (Some("acceptEdits"), Access::Edit),
         (Some("auto"), Access::Auto),
@@ -67,6 +68,32 @@ fn the_modes_of_each_agent_are_put_on_one_scale_and_one_that_cannot_be_told_is_t
     ] {
         assert_eq!(Access::of_acp(mode), access, "{mode:?}");
     }
+}
+
+// 4rtofl/Gasho.Daemon#511
+#[test]
+fn the_mode_that_claude_code_noted_last_is_read_from_its_transcript() {
+    let line = |l: Value| format!("{l}\n");
+    let mode = |m: &str| line(json!({ "type": "permission-mode", "permissionMode": m, "sessionId": "s" }));
+    let said = |m: &str| {
+        let message = json!({ "role": "user", "content": "\"permissionMode\":\"auto\"" });
+        line(json!({ "type": "user", "permissionMode": m, "message": message }))
+    };
+    let limit = line(json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit" }));
+    let noted = |lines: &[String]| Access::noted_by_claude(&lines.concat());
+    assert_eq!(
+        noted(&[mode("default"), mode("auto"), limit.clone()]),
+        Some(Access::Auto)
+    );
+    assert_eq!(
+        noted(&[mode("auto"), said("default"), limit.clone()]),
+        Some(Access::Ask)
+    );
+    assert_eq!(noted(&[mode("auto"), mode("a new mode")]), Some(Access::Read));
+    // What a tool was given or a message says is no note.
+    let used = json!({ "type": "tool_use", "name": "x", "input": { "permissionMode": "auto" } });
+    let used = line(json!({ "type": "assistant", "message": { "content": [used] } }));
+    assert_eq!(noted(&[used, limit]), None);
 }
 
 #[test]

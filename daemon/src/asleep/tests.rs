@@ -1055,6 +1055,95 @@ fn a_subtask_of_claude_code_is_told_to_commit_only_while_it_is_in_auto_mode() {
     });
 }
 
+/// Adds `lines` to the transcript of the session `id`.
+fn write_transcript(s: &Setup, id: &str, lines: &[Value]) {
+    use std::io::Write;
+    let file = s.claude_dir.join("projects").join("p").join(format!("{id}.jsonl"));
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    for l in lines {
+        writeln!(out, "{l}").unwrap();
+    }
+}
+
+/// What a Claude Code notes when it stops at the week's limit of Opus.
+fn stopped_at_opus() -> Value {
+    let message = json!({ "role": "assistant", "model": "<synthetic>", "content": [{ "type": "text", "text": "You've hit your Opus limit" }] });
+    let limit = json!({ "status": "rejected", "resetsAt": now_ms() / 1000 + 3600, "rateLimitType": "seven_day_opus" });
+    json!({ "type": "assistant", "uuid": "limit", "timestamp": crate::util::iso_time(now_ms()), "message": message, "isApiErrorMessage": true,
+            "error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorParams": { "rate_limit_info": limit } })
+}
+
+/// A hook of the session SID, or of the subagent `agent` of it, that names a permission mode.
+fn hook_in(s: &Setup, mode: &str, agent: Option<&str>) {
+    let mut hook = json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID, "cwd": s.folder, "prompt": "直して",
+                           "permission_mode": mode });
+    if let Some(agent) = agent {
+        hook["agent_id"] = agent.into();
+    }
+    s.d.on_hook(&hook);
+}
+
+/// Under the prompt box of a Claude Code that waits for its usage limit to be reset
+/// (code.claude.com/docs/en/interactive-mode), without its mode.
+const AT_LIMIT: &str =
+    "  Usage limit reached · limit resets 3:45pm\n  Continuing automatically at 3:45pm · esc to cancel";
+
+// 4rtofl/Gasho.Daemon#511: the session that gives the work and its subtask are under the same limit.
+#[test]
+fn a_subtask_goes_on_in_the_mode_its_giver_noted_last_when_the_screen_of_that_tells_of_a_limit_instead() {
+    const NEXT: &str = "44444444-2222-3333-4444-777777777777";
+    rt().block_on(async {
+        // What it noted is auto mode; its hooks may tell of a narrower one.
+        for (told, mode) in [(None, "auto"), (Some("auto"), "auto"), (Some("default"), "manual")] {
+            let s = setup().await;
+            let git = |args: &[&str]| {
+                let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+                let ok = Command::new("git").args(who).args(args).current_dir(&s.folder).status();
+                assert!(ok.unwrap().success(), "{args:?}");
+            };
+            git(&["init", "--quiet", "--initial-branch=main"]);
+            git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            write_transcript(&s, FORK, &[stopped_at_opus()]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "直す", "isolation": "worktree", "role": "実装" },
+            ] } });
+            let r = s.d.on_control(call).await;
+            assert_eq!(s.term.t().started.len(), 1, "{r}");
+
+            write_transcript(&s, SID, &[json!({ "type": "permission-mode", "permissionMode": "auto", "sessionId": SID })]);
+            if let Some(mode) = told {
+                hook_in(&s, mode, None);
+            }
+            // A subagent has a mode of its own.
+            hook_in(&s, "plan", Some("a1"));
+            // The list of sessions has only the subtask now: it leaves out the one that gave it, which runs on.
+            s.d.refresh_wait().await;
+            s.term.t().footer_started = Some(AT_LIMIT.into());
+            *s.term.listed_as.lock().unwrap() = NEXT.into();
+            s.d.subtask_stopped(FORK);
+            until("the next model", || s.term.t().started.len() == 2).await;
+            let args = s.term.t().started[1].args.clone();
+            let after = |flag: &str| args.iter().position(|a| a == flag).map(|at| args[at + 1].as_str());
+            assert_eq!(after("--permission-mode"), Some(mode), "{told:?}: {args:?}");
+            assert_eq!(after("--model"), Some("sonnet"), "{args:?}");
+        }
+    });
+}
+
 #[test]
 fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was_last_in() {
     rt().block_on(async {

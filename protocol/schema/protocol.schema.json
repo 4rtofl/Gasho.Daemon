@@ -6035,6 +6035,23 @@
       "additionalProperties": false,
       "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
       "properties": {
+        "limits": {
+          "additionalProperties": false,
+          "description": "Absent from a gasho-daemon that goes by no usage limit.",
+          "properties": {
+            "commander": {
+              "$ref": "#/definitions/Int"
+            },
+            "worker": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "worker",
+            "commander"
+          ],
+          "type": "object"
+        },
         "models": {
           "items": {
             "$ref": "#/definitions/OrchestrationProfile"
@@ -6110,6 +6127,67 @@
       ],
       "type": "string"
     },
+    "OrchestrationLimit": {
+      "additionalProperties": false,
+      "description": "A usage limit of a plan that a model is under.",
+      "properties": {
+        "account": {
+          "description": "The agent's account whose limit it is (AgentAccount.id).",
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "kind": {
+          "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+          "enum": [
+            "near",
+            "reached"
+          ],
+          "type": "string"
+        },
+        "percent": {
+          "description": "The share used, 0 to 100, when it was read.",
+          "type": "number"
+        },
+        "resetsAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it can be used again (ms since the epoch), when that is known."
+        },
+        "window": {
+          "additionalProperties": false,
+          "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+          "properties": {
+            "minutes": {
+              "$ref": "#/definitions/Int"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "agent",
+        "window",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "OrchestrationLimits": {
+      "additionalProperties": true,
+      "description": "From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.",
+      "properties": {
+        "commander": {
+          "$ref": "#/definitions/Int"
+        },
+        "worker": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "type": "object"
+    },
     "OrchestrationModel": {
       "additionalProperties": true,
       "description": "A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.",
@@ -6161,6 +6239,23 @@
       ],
       "type": "object"
     },
+    "OrchestrationRerouted": {
+      "additionalProperties": false,
+      "description": "A model that a subtask was not given to, or not left with, and the limit that was why.",
+      "properties": {
+        "from": {
+          "$ref": "#/definitions/OrchestrationModel"
+        },
+        "limit": {
+          "$ref": "#/definitions/OrchestrationLimit"
+        }
+      },
+      "required": [
+        "from",
+        "limit"
+      ],
+      "type": "object"
+    },
     "OrchestrationRole": {
       "additionalProperties": true,
       "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
@@ -6204,6 +6299,9 @@
             "agent"
           ],
           "type": "object"
+        },
+        "limits": {
+          "$ref": "#/definitions/OrchestrationLimits"
         },
         "models": {
           "items": {
@@ -12572,6 +12670,13 @@
           "description": "Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).",
           "items": {
             "$ref": "#/definitions/SessionRepo"
+          },
+          "type": "array"
+        },
+        "rerouted": {
+          "description": "A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.",
+          "items": {
+            "$ref": "#/definitions/OrchestrationRerouted"
           },
           "type": "array"
         },

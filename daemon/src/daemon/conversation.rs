@@ -120,6 +120,8 @@ pub(super) struct Reading {
     read_due: Mutex<HashMap<String, tokio::time::Instant>>,
     /// The transcripts that the hooks of the sessions not yet following one name (see note_transcript_path).
     named: Mutex<HashMap<String, PathBuf>>,
+    /// The permission mode that the hooks of each session named last (see note_permission_mode).
+    modes: Mutex<HashMap<String, String>>,
     /// The sessions whose transcript is read for the first time, without their conversation's lock (see follow), each
     /// with what tells the end of that read (the channel closes).
     first_reads: Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>,
@@ -144,6 +146,7 @@ impl Reading {
             polling: AtomicBool::new(false),
             read_due: Mutex::new(HashMap::new()),
             named: Mutex::new(HashMap::new()),
+            modes: Mutex::new(HashMap::new()),
             first_reads: Mutex::new(HashMap::new()),
         }
     }
@@ -335,6 +338,20 @@ impl Daemon {
         self.reading.named.lock().unwrap().insert(id.into(), path);
     }
 
+    /// A hook names the session's permission mode (`permission_mode`; not every event does, StopFailure for one). One
+    /// that fires in a subagent (`agent_id`) names that of the subagent.
+    pub(super) fn note_permission_mode(&self, payload: &Value) {
+        let text = |key| payload.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+        if let (Some(id), Some(mode), None) = (text("session_id"), text("permission_mode"), text("agent_id")) {
+            self.reading.modes.lock().unwrap().insert(id.into(), mode.into());
+        }
+    }
+
+    /// The permission mode that the hooks of the session named last, since gasho-daemon started.
+    pub(super) fn mode_in_hooks(&self, id: &str) -> Option<String> {
+        self.reading.modes.lock().unwrap().get(id).cloned()
+    }
+
     /// Where the transcript of a session that follows none is now: the file its hooks named, that of the folder Claude
     /// Code makes of the session's folder, and, at most every SEARCH_EVERY, any folder of ~/.claude/projects.
     async fn look_for_transcript(&self, id: &str, c: &mut Conversation) -> Option<PathBuf> {
@@ -485,8 +502,15 @@ impl Daemon {
     /// The sessions that ended: their conversations are dropped, and what they wrote since they were last counted is
     /// counted (their days stay after they are gone).
     pub(super) async fn forget_conversations(&self) {
+        let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
+        {
+            // `claude agents` may leave out one that runs on. Without its hooks' mode, only what its transcript noted
+            // would tell how far a subtask of it may go, which may be further.
+            let managed = self.managed();
+            let mut modes = self.reading.modes.lock().unwrap();
+            modes.retain(|id, _| tracked.contains(id) || managed.has(id));
+        }
         let gone: Vec<(String, Shared)> = {
-            let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
             let mut all = self.reading.conversations.lock().unwrap();
             let ids: Vec<String> = all.keys().filter(|id| !tracked.contains(id)).cloned().collect();
             self.reading.named.lock().unwrap().retain(|id, _| tracked.contains(id));

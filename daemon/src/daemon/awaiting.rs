@@ -92,6 +92,7 @@ impl Daemon {
 
     /// A turn of the session started: what it waited for has come, or the person went on.
     pub(crate) fn turn_started(&self, session_id: &str) {
+        self.reroutes.went_on(session_id);
         if self.awaiting.0.lock().unwrap().remove(session_id).is_some() {
             self.emit_sessions();
         }

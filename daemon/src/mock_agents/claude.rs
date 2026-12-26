@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use super::limits;
 use super::login::{self, Account, Cli};
 use super::scenario::{self, Agent, Step, Usage};
 use crate::history::project_dir_name;
@@ -190,10 +191,21 @@ fn control_answer(request: &Value) -> Value {
             Some(me) => {
                 let at = |h: i64| iso_time(now_ms() + h * 3_600_000);
                 let (five_hour, week) = me.used();
+                // What a step Limit marked (limits.rs), else what is made up.
+                let window = |who: &str, percent: u64, hours: i64| {
+                    let marked = super::mock_home().and_then(|h| limits::used(&h, who, now_ms()));
+                    match marked {
+                        Some((percent, resets)) => json!({ "utilization": percent, "resets_at": iso_time(resets) }),
+                        None => json!({ "utilization": percent, "resets_at": at(hours) }),
+                    }
+                };
+                let mut opus = window("claude-opus", 21, 72);
+                opus["display_name"] = json!("Opus");
                 json!({ "subscription_type": me.plan, "rate_limits": {
-                    "five_hour": { "utilization": five_hour, "resets_at": at(3) },
+                    "five_hour": window("claude", five_hour, 3),
                     "seven_day": { "utilization": week, "resets_at": at(72) },
-                    "seven_day_sonnet": { "utilization": 8, "resets_at": at(72) },
+                    "seven_day_sonnet": window("claude-sonnet", 8, 72),
+                    "model_scoped": [opus],
                 }})
             }
             None => json!({}),
@@ -403,6 +415,20 @@ impl Transcript {
     pub fn notice(&mut self, text: &str, at: i64) {
         let r = json!({ "type": "user", "origin": { "kind": "task-notification" },
                         "message": { "role": "user", "content": text } });
+        self.write(Self::obj(r), at);
+    }
+
+    /// The turn stopped at the usage limit `kind`, which is reset at `resets_at` (ms): as Claude Code 2.1.354 writes it.
+    pub fn limit_error(&mut self, text: &str, kind: &str, resets_at: i64, at: i64) {
+        let r = json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit",
+        "apiError": "usage_limit_reached",
+        "apiErrorParams": { "plan_limit_line": text,
+            "rate_limit_info": { "status": "rejected", "resetsAt": resets_at / 1000, "rateLimitType": kind } },
+        "message": {
+            "id": format!("msg_mock_{}", &random_uuid()[..8]), "type": "message", "role": "assistant",
+            "model": "<synthetic>", "content": [{ "type": "text", "text": text }],
+            "usage": usage_json(&Usage::default()),
+        }});
         self.write(Self::obj(r), at);
     }
 
@@ -1973,6 +1999,20 @@ impl Session {
                         started.push(left);
                     }
                 }
+                Step::Limit(l) => {
+                    let limit = limits::Claude::of(&self.transcript.lock().unwrap().model);
+                    let home = self.home.as_deref();
+                    if let Some(at) = home.and_then(|h| limits::step(h, limit.who, l, now_ms())) {
+                        let resets = crate::orchestration::limits::local_time(at).unwrap_or_default();
+                        let text = format!("You've hit your {} limit · resets {resets}", limit.name);
+                        let mut transcript = self.transcript.lock().unwrap();
+                        transcript.limit_error(&text, limit.kind, at, now_ms());
+                        drop(transcript);
+                        self.ui.say(format!("⎿  {text}"));
+                        ended = Ended::Failed("rate_limit".into());
+                        break;
+                    }
+                }
                 Step::Fail(m) => {
                     self.transcript.lock().unwrap().api_error(&m, now_ms());
                     self.ui.say(format!("⎿  API Error: {m}"));
@@ -3004,9 +3044,12 @@ mod tests {
                 "figures.md",
                 "files.md",
                 "images.md",
+                "limit-near.md",
+                "limit.md",
                 "long.md",
                 "older-page-error.md",
                 "orchestrate-ask.md",
+                "orchestrate-limit.md",
                 "orchestrate-read.md",
                 "orchestrate-worktree.md",
                 "plain.md",
