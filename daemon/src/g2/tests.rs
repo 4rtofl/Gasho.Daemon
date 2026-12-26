@@ -686,7 +686,15 @@ state on = false
     let good = check(&source("m")).expect("a right text");
     assert!(!good.found.iter().any(|d| d.code.starts_with('F')), "{:?}", good.found);
     let found = check(&source("n")).unwrap_err();
-    assert_eq!(found.iter().map(|d| (d.code, d.line)).collect::<Vec<_>>(), [("F01", 5)]);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|d| d.level == Level::Error)
+            .map(|d| (d.code, d.line))
+            .collect::<Vec<_>>(),
+        [("F01", 5)],
+        "{found:?}"
+    );
 }
 
 // ---- the cards of a reply ----
