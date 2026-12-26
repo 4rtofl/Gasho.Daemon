@@ -472,10 +472,22 @@ impl Server {
         }
     }
 
+    /// The conversation `id`. As Codex reads one, a turn that has no end and that no app-server works in was
+    /// interrupted: its app-server ended before it did.
     fn load(&self, id: &str) -> Result<Conversation, (i64, String)> {
-        self.store
+        // Held while the store is read: a turn is in it before it leaves `running`.
+        let running = self.running.lock().unwrap();
+        let mut c = self
+            .store
             .load(id)
-            .ok_or_else(|| failed(format!("no rollout found for thread id {id}")))
+            .ok_or_else(|| failed(format!("no rollout found for thread id {id}")))?;
+        let going_on = running.get(id).map(|r| r.turn.as_str());
+        for t in &mut c.turns {
+            if t.outcome == Outcome::InProgress && going_on != Some(t.id.as_str()) {
+                t.outcome = Outcome::Interrupted;
+            }
+        }
+        Ok(c)
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut Conversation)) -> Option<Conversation> {
@@ -1524,6 +1536,50 @@ mod tests {
         assert_eq!(statuses, ["completed", "completed", "completed", "completed", "failed"]);
         let missing = rpc.request("thread/resume", json!({ "threadId": "nope" })).await;
         assert!(missing.unwrap_err().to_string().contains("no rollout found"));
+    }
+
+    // 4rtofl/Gasho.Daemon#537: a turn stopped with its app-server was read as one still going on, which no thread did.
+    #[tokio::test]
+    async fn a_turn_left_by_an_app_server_that_ended_is_read_as_interrupted_and_the_others_as_they_ended() {
+        let (dir, rpc, _heard) = connected(true).await;
+        let mut left = scenario::sample_conversation("left", "/w", now_ms(), Agent::Codex);
+        let last = left.turns.last_mut().unwrap();
+        (last.outcome, last.error, last.completed_ms) = (Outcome::InProgress, None, None);
+        let turn = last.id.clone();
+        store_of(dir.path()).save(&left).unwrap();
+        let resumed = rpc
+            .request("thread/resume", json!({ "threadId": "left", "excludeTurns": true }))
+            .await
+            .unwrap();
+        assert_eq!(resumed["thread"]["status"]["type"], "idle");
+        let turns = rpc
+            .request(
+                "thread/turns/list",
+                json!({ "threadId": "left", "sortDirection": "asc" }),
+            )
+            .await
+            .unwrap();
+        let statuses: Vec<&str> = turns["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            statuses,
+            ["completed", "completed", "completed", "completed", "interrupted"]
+        );
+
+        // The one an app-server works in goes on.
+        let server = Server::new(store_of(dir.path()));
+        let cancel = Arc::default();
+        server
+            .running
+            .lock()
+            .unwrap()
+            .insert("left".into(), Running { turn, cancel });
+        let read = server.load("left").unwrap();
+        assert_eq!(read.turns.last().unwrap().outcome, Outcome::InProgress);
     }
 
     // The script of the steps: set_steps is an mcpToolCall of the server gasho, which gasho-daemon names

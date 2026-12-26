@@ -281,6 +281,19 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 見出しは、Claude Code のセッションと同じく、返事の最初の行の印（✅ 完了・⏳ 途中・❓ 確認）から取り、印が無ければ Claude Code の Haiku が作ります（`daemon/src/turn_titles.rs`）。Codex と Antigravity のセッションでも、Haiku は Claude Code の既定のアカウントで動きます。Claude Code の無い working server では、印のある返事にだけ見出しが付きます。
 
+### 中断の表示
+
+ターンの途中で gasho-daemon と Codex の app-server が両方止まると、次に起動した gasho-daemon が、そのターンを中断として会話に出します。モックの app-server は、本物と同じく、自分が動かしていない途中のターンを「中断」として返します。
+
+#### 確かめる手順
+
+1. Codex のセッションで `/mock:figures` を送る。12 秒ほど書き続けるので、そのあいだに次の 2 つを行う
+2. gasho-daemon を止める
+3. state のフォルダーで `mock-agents/bin/codex app-server daemon stop` を実行し、モックの app-server を止める
+4. gasho-daemon を起動し直す。会話のそのやりとりに「中断」が付き、セッションの一覧に「エラー」が出る。もう一度起動し直しても、中断は増えない
+
+3 を飛ばすと、app-server がターンを続け、起動し直したあとの会話に返事が最後まで出て「完了」になります。`/mock:ask` は使えません。モックの app-server は、許可を待つあいだに gasho-daemon が離れると、断られたものとしてターンを終えます。
+
 ### 画面の道具と仮の Senju
 
 画面のシナリオ（`/mock:screen`・`/mock:screen-operate`・`/mock:screen-refused`）は、Beta 機能 `senju`（4rtofl/Gasho.Epic#782）の画面、つまり問いのカード、セッションのカードの画面の許可、端末の画面の Senju の節を、触って確かめるためのものです（4rtofl/Gasho.Daemon#246）。
