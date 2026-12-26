@@ -51,10 +51,11 @@ pub(crate) struct Mark {
 }
 
 pub(crate) struct Evaluator<'a> {
-    document: &'a Document,
     /// By name.
     globals: Vec<Value>,
     functions: Vec<Option<&'a Lambda>>,
+    /// By name: which of the states it is, in the order they are declared.
+    states: Vec<Option<usize>>,
     locals: Vec<Local>,
     /// The first of the locals that are seen: a function sees only its own.
     frame: usize,
@@ -68,13 +69,19 @@ const TEXT_STEP: usize = 16;
 impl<'a> Evaluator<'a> {
     pub fn new(document: &'a Document) -> Evaluator<'a> {
         let mut functions = vec![None; document.names.len()];
+        let mut states = vec![None; document.names.len()];
+        let mut count = 0;
         for d in &document.declarations {
             functions[d.name.index()] = d.lambda();
+            if d.keyword == Keyword::State {
+                states[d.name.index()] = Some(count);
+                count += 1;
+            }
         }
         Evaluator {
-            document,
             globals: vec![Value::None; document.names.len()],
             functions,
+            states,
             locals: Vec::new(),
             frame: 0,
             steps: 0,
@@ -115,13 +122,13 @@ impl<'a> Evaluator<'a> {
         let ExprKind::Name(name) = e.kind else { return None };
         match self.local(name) {
             Some(local) => local.state,
-            None => {
-                let mut declared = self.document.declarations.iter();
-                declared
-                    .any(|d| d.name == name && d.keyword == Keyword::State)
-                    .then_some(name)
-            }
+            None => self.slot(name).map(|_| name),
         }
+    }
+
+    /// Which of the states `name` is.
+    pub fn slot(&self, name: Name) -> Option<usize> {
+        self.states[name.index()]
     }
 
     pub fn mark(&self) -> Mark {

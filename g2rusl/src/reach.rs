@@ -78,3 +78,31 @@ pub(crate) fn reached(document: &Document, from: impl Fn(&Declaration) -> bool) 
     }
     out
 }
+
+/// What a text reads from the app (`live`), as `check` sees it: nothing of it is known yet.
+pub(crate) struct Unread {
+    any: bool,
+    /// By name: whether it hangs on it.
+    names: Vec<bool>,
+    declared: Vec<bool>,
+}
+
+impl Unread {
+    pub fn new(document: &Document) -> Unread {
+        let mut declared = vec![false; document.names.len()];
+        for d in &document.declarations {
+            declared[d.name.index()] = true;
+        }
+        Unread {
+            any: document.declarations.iter().any(|d| d.keyword == Keyword::Live),
+            names: reached(document, |d| d.keyword == Keyword::Live),
+            declared,
+        }
+    }
+
+    /// Whether what is `used` may hang on it. What a name given around it is, is not known.
+    pub fn is_in(&self, used: &Used) -> bool {
+        let given = |name: &Name| !self.declared[name.index()] && !used.given.contains(name);
+        self.any && used.names.iter().any(|name| self.names[name.index()] || given(name))
+    }
+}

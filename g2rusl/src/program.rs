@@ -9,12 +9,12 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::diagnostic::{Checked, Diagnostic, Level, Problem, clipped, locate_all};
-use crate::draw::{Drawn, draw};
+use crate::draw::{Drawn, Outside, draw};
 use crate::eval::{Evaluator, Halt, Run};
 use crate::limits;
 use crate::look::look;
 use crate::parse::parse;
-use crate::reach::reached;
+use crate::reach::{Unread, Used, reached};
 use crate::state::{Slot, State};
 use crate::syntax::*;
 use crate::tree::{Part, Tree};
@@ -203,7 +203,7 @@ impl Program {
                 let bounds = bounds.remove(&d.name).unwrap_or_default();
                 slots.push(Slot {
                     name: document.text(d.name).into(),
-                    id: d.name,
+                    at: d.value.span,
                     least: bounds.iter().find_map(|b| b.least),
                     most: bounds.iter().find_map(|b| b.most),
                     other: bounds.iter().any(|b| b.choice) && matches!(first, Value::Text(_)),
@@ -272,9 +272,9 @@ impl Program {
         State::read(self.inner.slots.clone(), saved)
     }
 
-    /// The tree of the screen. A value that is no longer one of its options goes back to the first, or out of a
-    /// Checklist's; and one out of a range that moved goes into it: `state` has them after this. When it is `Stopped`,
-    /// `state` is as it was.
+    /// The tree of the screen. A value that nothing bound to its state offers any more goes back to the first, or out of
+    /// a Checklist's; and one out of its range goes into it: `state` has them after this. Of a value the person has not
+    /// set it is the text's own that is fitted so, each time anew. When it is `Stopped`, `state` is as it was.
     pub fn run(&self, state: &mut State, now: &Now) -> Result<Tree, Stopped> {
         let mut next = self.own(state);
         let (drawn, _) = self.settle(&mut next, now).map_err(|h| self.stopped(*h))?;
@@ -317,7 +317,7 @@ impl Program {
         for (d, settled) in document.declarations.iter().zip(settled) {
             let value = match (settled, d.keyword) {
                 (Some(value), _) => value.clone(),
-                (None, Keyword::State) => match state.slot_of(d.name) {
+                (None, Keyword::State) => match evaluator.slot(d.name) {
                     Some(slot) => state.value(slot).clone(),
                     None => Value::None,
                 },
@@ -363,20 +363,17 @@ impl Program {
     }
 
     /// The tree, once `state` is what it says: and the steps it took.
-    fn settle(&self, state: &mut State, now: &Now) -> Run<(Drawn, u32)> {
+    fn settle(&self, state: &mut State, now: &Now) -> Run<(Drawn<'_>, u32)> {
         let Inner { document, facts, .. } = &*self.inner;
+        // The text's own values fit what there is now, whatever they did before.
+        state.unfit();
         let mut steps = 0;
         let mut left = limits::SETTLE;
         loop {
             let mut evaluator = self.declared(state, now)?;
             let drawn = match &document.root {
                 Some(root) => draw(&mut evaluator, root, state, facts.art)?,
-                None => Drawn {
-                    tree: Tree::default(),
-                    settles: Vec::new(),
-                    omissions: Vec::new(),
-                    commands: Vec::new(),
-                },
+                None => Drawn::default(),
             };
             steps += evaluator.steps();
             left -= 1;
@@ -389,12 +386,47 @@ impl Program {
                     // What is offered may hang on what is chosen, and taking one out takes out the next: before the
                     // last time, all of it is, and nothing that is gone is left.
                     Some(Value::List(_)) if left == 1 => {
-                        state.put(settle.slot, Value::list(Vec::new()).unwrap_or_default());
+                        state.fit(settle.slot, Value::list(Vec::new()).unwrap_or_default());
                     }
-                    Some(value) => state.put(settle.slot, value),
+                    Some(value) => state.fit(settle.slot, value),
                     None => state.unset(settle.slot),
                 }
             }
+        }
+    }
+
+    /// Finds the states that do not start as the text has them, by the tree it starts with.
+    fn first_values(&self, first: &Drawn, problems: &mut Vec<Problem>) {
+        let Inner { document, slots, .. } = &*self.inner;
+        let unread = Unread::new(document);
+        let mut told = HashSet::new();
+        for Outside {
+            element,
+            slot,
+            min,
+            max,
+        } in &first.outsides
+        {
+            // A range that hangs on what the app will know is not known yet.
+            let mut range = Used::default();
+            for name in ["min", "max"] {
+                if let Some(e) = element.value(name) {
+                    range.expr(e);
+                }
+            }
+            if unread.is_in(&range) || !told.insert(*slot) {
+                continue;
+            }
+            let slot = &slots[*slot];
+            let n = slot.first.as_number().unwrap_or_default();
+            let message = format!(
+                "「{}」の初めの値 {n} が、<{}> の範囲（{min}〜{max}）の外なので、{} から始まります。",
+                slot.name,
+                element.name,
+                n.clamp(*min, *max)
+            );
+            let hint = "初めの値を範囲に入れるか、min・max を広げます";
+            problems.push(Problem::warning("D02", slot.at, message, hint));
         }
     }
 
@@ -405,14 +437,14 @@ impl Program {
         let mut omitted = HashSet::new();
         let mut commands = HashSet::new();
         let mut steps = 0;
-        let mut one = |state: &mut State, now: &Now, when: &str, problems: &mut Vec<Problem>| -> Option<Tree> {
+        let mut one = |state: &mut State, now: &Now, when: &str, problems: &mut Vec<Problem>| -> Option<Drawn<'_>> {
             if steps > limits::TRY_STEPS {
                 return None;
             }
             match self.settle(state, now) {
                 Ok((drawn, took)) => {
                     steps += took;
-                    for o in drawn.omissions {
+                    for o in &drawn.omissions {
                         if omitted.insert(o.span) {
                             let message = format!(
                                 "くり返しが {} を超えるので、{} 件を省いて出します（{when}）。",
@@ -427,14 +459,14 @@ impl Program {
                             ));
                         }
                     }
-                    for (span, runs) in drawn.commands {
-                        if commands.insert(span) {
+                    for (span, runs) in &drawn.commands {
+                        if commands.insert(*span) {
                             let (message, hint) = runs.problem();
-                            problems.push(Problem::error("D21", span, format!("{message}（{when}）"), hint));
+                            problems.push(Problem::error("D21", *span, format!("{message}（{when}）"), hint));
                         }
                     }
                     look(&drawn.tree, when, &mut seen, problems);
-                    Some(drawn.tree)
+                    Some(drawn)
                 }
                 Err(halt) => {
                     let Halt { span, message, hint } = *halt;
@@ -449,7 +481,8 @@ impl Program {
         let Some(first) = one(&mut self.start(), &now, "初めの値のとき", problems) else {
             return;
         };
-        for (name, label, value) in values_to_try(&first).into_iter().take(limits::TRIES) {
+        self.first_values(&first, problems);
+        for (name, label, value) in values_to_try(&first.tree).into_iter().take(limits::TRIES) {
             let mut state = self.start();
             if state.set(&name, value.clone()).is_err() {
                 continue;

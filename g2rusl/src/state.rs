@@ -10,14 +10,15 @@ use std::sync::Arc;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::limits;
-use crate::syntax::Name;
+use crate::syntax::Span;
 use crate::value::{Value, number_json};
 
 /// A state of a text.
 #[derive(Debug)]
 pub(crate) struct Slot {
     pub name: Arc<str>,
-    pub id: Name,
+    /// Its first value's place in the text.
+    pub at: Span,
     /// The value it has before the person sets it.
     pub first: Value,
     /// Of a Slider's or a Step's, as they are written.
@@ -32,6 +33,8 @@ struct Set {
     value: Value,
     /// The person wrote it for 「その他」.
     other: bool,
+    /// The text's own first value, fitted to what there is: the person has not set it.
+    fitted: bool,
 }
 
 /// The values the person has set; the others are the text's first ones.
@@ -141,6 +144,7 @@ impl State {
                 state.set[i] = Some(Set {
                     value,
                     other: other.is_some(),
+                    fitted: false,
                 });
             }
         }
@@ -155,17 +159,13 @@ impl State {
         self.slots.iter().position(|s| &*s.name == name).ok_or(Refused::Unknown)
     }
 
-    pub(crate) fn slot_of(&self, name: Name) -> Option<usize> {
-        self.slots.iter().position(|s| s.id == name)
-    }
-
     pub(crate) fn value(&self, slot: usize) -> &Value {
         self.set[slot].as_ref().map_or(&self.slots[slot].first, |s| &s.value)
     }
 
     /// Whether the person has set it.
     pub(crate) fn is_set(&self, slot: usize) -> bool {
-        self.set[slot].is_some()
+        self.set[slot].as_ref().is_some_and(|s| !s.fitted)
     }
 
     pub(crate) fn is_other(&self, slot: usize) -> bool {
@@ -177,7 +177,29 @@ impl State {
     }
 
     pub(crate) fn put(&mut self, slot: usize, value: Value) {
-        self.set[slot] = Some(Set { value, other: false });
+        self.set[slot] = Some(Set {
+            value,
+            other: false,
+            fitted: false,
+        });
+    }
+
+    /// Changes a value to one there is: whether the person has set it stays as it is.
+    pub(crate) fn fit(&mut self, slot: usize, value: Value) {
+        self.set[slot] = Some(Set {
+            value,
+            other: false,
+            fitted: !self.is_set(slot),
+        });
+    }
+
+    /// Puts back the text's own values: they are fitted to what there is each time.
+    pub(crate) fn unfit(&mut self) {
+        for set in &mut self.set {
+            if set.as_ref().is_some_and(|s| s.fitted) {
+                *set = None;
+            }
+        }
     }
 
     /// The value of a state now.
@@ -203,6 +225,7 @@ impl State {
         self.set[slot] = Some(Set {
             value: text.into(),
             other: true,
+            fitted: false,
         });
         Ok(())
     }
@@ -247,7 +270,7 @@ fn plain(json: &serde_json::Value) -> Option<Value> {
     }
 }
 
-/// The values that are set, by name; one written for 「その他」 is `{"other": text}`.
+/// The values the person has set, by name; one written for 「その他」 is `{"other": text}`.
 impl Serialize for State {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         fn json(value: &Value) -> serde_json::Value {
@@ -262,11 +285,13 @@ impl Serialize for State {
         let mut map = to.serialize_map(None)?;
         for (slot, set) in self.slots.iter().zip(&self.set) {
             match set {
-                Some(Set { value, other: false }) => map.serialize_entry(&*slot.name, &json(value))?,
-                Some(Set { value, other: true }) => {
+                None | Some(Set { fitted: true, .. }) => {}
+                Some(Set {
+                    value, other: false, ..
+                }) => map.serialize_entry(&*slot.name, &json(value))?,
+                Some(Set { value, other: true, .. }) => {
                     map.serialize_entry(&*slot.name, &serde_json::json!({ "other": json(value) }))?;
                 }
-                None => {}
             }
         }
         map.end()
