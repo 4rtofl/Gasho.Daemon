@@ -1155,3 +1155,32 @@ async fn where_no_relay_can_be_started_agy_runs_as_gasho_daemons_child() {
     until(|| f.agy.conversation(&id).unwrap().said.len() == 2).await;
     assert!(f.relays().is_empty());
 }
+
+// 4rtofl/Gasho.Daemon#530: gasho-daemon finds a turn cut as it starts, before it is connected to the Gasho server. What it
+// said of the conversation then was dropped, and one open in a browser went on showing the turn as completed.
+#[tokio::test]
+async fn a_turn_found_cut_before_the_first_connection_is_told_in_the_conversation_once_connected() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    f.send(&d, &id, "区切りて").await;
+    d.exit().await;
+    drop(d);
+
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.hub.set_connected_for_tests(None);
+    d.antigravity.load().await;
+    d.hub.set_connected_for_tests(Some(Duration::ZERO));
+    d.on_ready();
+    let mut seen = Vec::new();
+    sent_now(&mut sent, &mut seen);
+    let told: Vec<&Value> = seen.iter().filter(|m| m["type"] == "transcript.append").collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["sessionId"], json!(id));
+    assert_eq!(told[0]["entries"][0]["interrupted"], json!(true));
+    // After the session it is of, and before the hook event of its end.
+    let place = |what: &dyn Fn(&Value) -> bool| seen.iter().position(what).unwrap();
+    let row = place(&|m| m["type"] == "transcript.append");
+    assert!(place(&|m| m["type"] == "sessions") < row);
+    assert!(row < place(&|m| m["event"]["event"] == "StopFailure"));
+}
