@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+use encoding_rs::{EUC_JP, Encoding, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE};
 use gasho_protocol::{DirEntry, DirEntryKind, DirListing, FileContent, FileContentImage, FileStamp, Int};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -34,6 +36,10 @@ const MAX_NAME_BYTES: usize = 255;
 const HIDDEN: [&str; 1] = [".git"];
 /// How much of a file is looked at for a NUL byte, which text files do not hold (as Git does).
 const SNIFF_BYTES: usize = 8000;
+/// The encodings file.get reads a text in, by their names in the Encoding Standard.
+const ENCODINGS: [&Encoding; 5] = [UTF_8, SHIFT_JIS, EUC_JP, UTF_16LE, UTF_16BE];
+/// The `encoding` of a file.get that has the text's own encoding told.
+const AUTO: &str = "auto";
 
 /// Images shown as pictures, by their extension. SVG is text, and is opened as text.
 fn image_type(rel: &str) -> Option<&'static str> {
@@ -176,12 +182,113 @@ async fn read_up_to(file: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// The text of a UTF-8 file, its byte order mark kept; None for a binary file or one in another encoding.
+/// Whether the start of `bytes` holds a NUL byte (SNIFF_BYTES).
+fn has_nul(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0)
+}
+
+/// The text of a UTF-8 file, its byte order mark kept; None for a binary file or one in another encoding (decode).
 pub fn decode_text(bytes: &[u8]) -> Option<String> {
-    if bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0) {
+    if has_nul(bytes) {
         return None;
     }
     String::from_utf8(bytes.to_vec()).ok()
+}
+
+/// A text of a file, as file.get's `encoding` had it read.
+struct Decoded {
+    text: String,
+    encoding: &'static Encoding,
+    /// The file is the UTF-8 text told, so that saving it keeps what was not edited.
+    utf_8: bool,
+}
+
+/// The encoding that file.get's `encoding` names; None to have the text's own told.
+fn encoding_asked(name: &str) -> Result<Option<&'static Encoding>, Failed> {
+    if name == AUTO {
+        return Ok(None);
+    }
+    match ENCODINGS.into_iter().find(|e| e.name() == name) {
+        Some(encoding) => Ok(Some(encoding)),
+        None => Err(fail(format!("この文字コードでは読めません：{name}"))),
+    }
+}
+
+/// The text of a file read in `encoding`, what is not in it as U+FFFD; or, when it is None, in the encoding the text is
+/// in. None for what is not a text (in that encoding, or in any of ENCODINGS).
+fn decode(bytes: &[u8], encoding: Option<&'static Encoding>) -> Option<Decoded> {
+    if encoding.is_none_or(|e| e == UTF_8)
+        && let Some(text) = decode_text(bytes)
+    {
+        return Some(Decoded {
+            text,
+            encoding: UTF_8,
+            utf_8: true,
+        });
+    }
+    let (encoding, sure) = match encoding {
+        Some(encoding) => (encoding, true),
+        None => detect(bytes)?,
+    };
+    let (text, broken) = encoding.decode_without_bom_handling(bytes);
+    let is_text = if has_only_text(text.as_bytes()) {
+        sure || !broken
+    } else {
+        // A text may hold other control characters, as one in UTF-8 may: it is in the encoding, but for its ends, which
+        // may be cut within a character, and a few places.
+        let within = text.trim_matches(char::REPLACEMENT_CHARACTER);
+        let not_in_it = within.matches(char::REPLACEMENT_CHARACTER).count();
+        sure && !has_nul(text.as_bytes()) && not_in_it * 100 <= text.chars().count()
+    };
+    is_text.then(|| Decoded {
+        text: text.into_owned(),
+        encoding,
+        utf_8: false,
+    })
+}
+
+/// The encoding of a text that is not UTF-8, and whether it is sure of it (the text has UTF-16's byte order mark).
+/// The guess leans to the Japanese ones, as a browser's does for a page of `.jp`: a few accented Latin letters
+/// (windows-1252) are told to be Shift_JIS's half-width katakana.
+fn detect(bytes: &[u8]) -> Option<(&'static Encoding, bool)> {
+    if let Some((encoding, _)) = Encoding::for_bom(bytes).filter(|(e, _)| *e != UTF_8) {
+        return Some((encoding, true));
+    }
+    // The others have the control characters as the same bytes. The guess is slow: a binary file is told without it.
+    if !has_only_text(bytes) || is_broken_utf_8(bytes) {
+        return None;
+    }
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    detector.feed(bytes, true);
+    let guess = detector.guess(Some(b"jp"), Utf8Detection::Deny);
+    ENCODINGS.contains(&guess).then_some((guess, false))
+}
+
+/// Whether a text that is not UTF-8 is one broken in a few places, as a log cut within a character: some of these are
+/// right in Shift_JIS as well. `bytes` has more than 8 bytes of characters beyond ASCII for each of the places, which a
+/// text in another encoding hardly has but for a word or two.
+fn is_broken_utf_8(bytes: &[u8]) -> bool {
+    let (mut beyond_ascii, mut broken) = (0, 0);
+    for chunk in bytes.utf8_chunks() {
+        beyond_ascii += chunk.valid().bytes().filter(|b| !b.is_ascii()).count();
+        broken += usize::from(!chunk.invalid().is_empty());
+    }
+    beyond_ascii > 8 * broken
+}
+
+/// Whether `text` holds none of the control characters that a binary file does and few texts have (but for the Ctrl+Z
+/// that DOS ended a text with).
+fn has_only_text(text: &[u8]) -> bool {
+    let text = text.strip_suffix(b"\x1a").unwrap_or(text);
+    !text
+        .iter()
+        .any(|&b| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r' | b'\x0c' | b'\x1b'))
+}
+
+/// Whether a file that starts with `bytes` is a UTF-8 text as far as they go; `cut`: it goes on after them, maybe within
+/// a character.
+fn is_utf_8(bytes: &[u8], cut: bool) -> bool {
+    !has_nul(bytes) && std::str::from_utf8(bytes).map_or_else(|e| cut && e.error_len().is_none(), |_| true)
 }
 
 // ---- names in the order of `localeCompare(b, "en", { numeric: true })` ----
@@ -375,11 +482,13 @@ fn writable(file: &Path) -> bool {
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
 
-/// The file `rel` inside the session's folder `root` (see FileContent).
-pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed> {
+/// The file `rel` inside the session's folder `root` (see FileContent), its text read in `encoding` (file.get's).
+/// Without one, only a UTF-8 text is told, as to the apps from before there were any.
+pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Result<FileContent, Failed> {
     if rel.is_empty() {
         return Err(fail("ファイルを指定してください。"));
     }
+    let asked = encoding.map(encoding_asked).transpose()?;
     let (real, _) = locate(root, rel).await?;
     let st = tokio::fs::metadata(&real)
         .await
@@ -399,6 +508,7 @@ pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed>
     };
     let mut known = FileContent {
         binary: None,
+        encoding: None,
         hash: None,
         image: None,
         mtime: Int(mtime_ms(&st)),
@@ -429,8 +539,23 @@ pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed>
         });
         return Ok(known);
     }
-    match decode_text(&bytes) {
-        Some(text) => known.text = Some(text),
+    let Some(asked) = asked else {
+        match decode_text(&bytes) {
+            Some(text) => known.text = Some(text),
+            None => known.binary = Some(true),
+        }
+        return Ok(known);
+    };
+    // Not on the one thread of gasho-daemon, which the guess at the encoding of a large text would hold up.
+    let read = tokio::task::spawn_blocking(move || decode(&bytes, asked))
+        .await
+        .map_err(|e| fail(format!("読めませんでした：{e}")))?;
+    match read {
+        Some(read) => {
+            known.text = Some(read.text);
+            known.encoding = Some(read.encoding.name().into());
+            known.writable &= read.utf_8;
+        }
         None => known.binary = Some(true),
     }
     Ok(known)
@@ -439,7 +564,8 @@ pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed>
 /// Writes `content` as UTF-8 to the file `rel` inside the session's folder `root`. With `base_hash`, only while the
 /// file still holds what had that hash: otherwise it changed since it was read (Claude may have edited it), nothing is
 /// written, and `conflict` says so. With `create`, makes a new file in a folder that is there, and never overwrites.
-/// An existing file is written in place, so it keeps its permissions (and stays the file its links point to).
+/// An existing file is written in place, so it keeps its permissions (and stays the file its links point to); one that
+/// is not a UTF-8 text is not written over.
 pub async fn write_file_at(
     root: &Path,
     rel: &str,
@@ -499,16 +625,17 @@ pub async fn write_file_at(
         if !st.is_file() {
             return Err(fail(format!("ふつうのファイルではないので、保存できません：{rel}")));
         }
-        if let Some(base_hash) = base_hash {
-            let now = read_up_to(&target, MAX_TEXT_BYTES + 1)
-                .await
-                .map_err(|e| fail(access_error(&e, rel)))?;
-            if sha256(&now) != base_hash {
-                return Err(Failed {
-                    error: "このファイルは、開いたあとで変更されています。".into(),
-                    conflict: true,
-                });
-            }
+        let now = read_up_to(&target, MAX_TEXT_BYTES + 1)
+            .await
+            .map_err(|e| fail(access_error(&e, rel)))?;
+        if base_hash.is_some_and(|hash| sha256(&now) != hash) {
+            return Err(Failed {
+                error: "このファイルは、開いたあとで変更されています。".into(),
+                conflict: true,
+            });
+        }
+        if !is_utf_8(&now, now.len() > MAX_TEXT_BYTES) {
+            return Err(fail(format!("UTF-8 のテキストではないので、保存できません：{rel}")));
         }
         tokio::fs::write(&target, bytes)
             .await
@@ -609,23 +736,23 @@ mod tests {
         );
         assert_eq!(list_dir(&root, "nope").await.unwrap_err().error, "見つかりません：nope");
         assert_eq!(
-            read_file_at(&root, "out").await.unwrap_err().error,
+            read_file_at(&root, "out", None).await.unwrap_err().error,
             "セッションのフォルダーの外を指すリンクは開けません。"
         );
 
-        let f = read_file_at(&root, "src/a.ts").await.unwrap();
+        let f = read_file_at(&root, "src/a.ts", None).await.unwrap();
         assert_eq!(
             (f.text.as_deref(), f.size.0, f.writable),
             (Some("export {};\n"), 11, true)
         );
         assert_eq!(f.hash.as_deref(), Some(sha256(b"export {};\n").as_str()));
-        assert_eq!(read_file_at(&root, "bin").await.unwrap().binary, Some(true));
+        assert_eq!(read_file_at(&root, "bin", None).await.unwrap().binary, Some(true));
         assert_eq!(
-            read_file_at(&root, "p.png").await.unwrap().image.unwrap().data,
+            read_file_at(&root, "p.png", None).await.unwrap().image.unwrap().data,
             "iVBORw=="
         );
         assert_eq!(
-            read_file_at(&root, "src").await.unwrap_err().error,
+            read_file_at(&root, "src", None).await.unwrap_err().error,
             "フォルダーです：src"
         );
 
@@ -658,6 +785,281 @@ mod tests {
                 .unwrap_err()
                 .error,
             "見つかりません：nope.txt"
+        );
+    }
+
+    const ENCODED: &str = "名前,住所\r\n山田,東京都\r\n";
+
+    /// `text` as a file in `encoding` holds it, with a byte order mark in UTF-16.
+    fn encoded(text: &str, encoding: &str) -> Vec<u8> {
+        let units = || std::iter::once(0xfeff).chain(text.encode_utf16());
+        match encoding {
+            "UTF-16LE" => units().flat_map(u16::to_le_bytes).collect(),
+            "UTF-16BE" => units().flat_map(u16::to_be_bytes).collect(),
+            label => {
+                let encoding = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap();
+                encoding.encode(text).0.into_owned()
+            }
+        }
+    }
+
+    /// A folder with the files `files`.
+    fn folder(files: &[(&str, &[u8])]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, bytes) in files {
+            std::fs::write(tmp.path().join(name), bytes).unwrap();
+        }
+        tmp
+    }
+
+    // 4rtofl/Gasho.Epic#1273, as are those that follow.
+    #[tokio::test]
+    async fn a_japanese_text_in_another_encoding_is_told_in_utf_8_with_the_name_of_its_encoding() {
+        // Byte for byte, as they are in a file.
+        for (bytes, encoding, text) in [
+            (&b"\x93\xfa\x96\x7b\x8c\xea"[..], "Shift_JIS", "日本語"),
+            (b"\xc6\xfc\xcb\xdc\xb8\xec", "EUC-JP", "日本語"),
+            (b"\xff\xfe\xe5\x65\x2c\x67\x9e\x8a", "UTF-16LE", "\u{feff}日本語"),
+            (b"\xfe\xff\x65\xe5\x67\x2c\x8a\x9e", "UTF-16BE", "\u{feff}日本語"),
+            // The Ctrl+Z that DOS ended a text with.
+            (b"\x93\xfa\x96\x7b\x8c\xea\r\n\x1a", "Shift_JIS", "日本語\r\n\u{1a}"),
+        ] {
+            let tmp = folder(&[("a.txt", bytes)]);
+            let f = read_file_at(tmp.path(), "a.txt", Some("auto")).await.unwrap();
+            assert_eq!(
+                (f.text.as_deref(), f.encoding.as_deref(), f.binary, f.size.0),
+                (Some(text), Some(encoding), None, bytes.len() as i64),
+                "{encoding}"
+            );
+            assert_eq!(
+                f.hash,
+                Some(sha256(bytes)),
+                "{encoding}: of the bytes as they are in the file"
+            );
+        }
+        for encoding in ["Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE"] {
+            let tmp = folder(&[("a.csv", &encoded(ENCODED, encoding))]);
+            let f = read_file_at(tmp.path(), "a.csv", Some("auto")).await.unwrap();
+            assert_eq!(f.encoding.as_deref(), Some(encoding));
+            assert_eq!(f.text.unwrap().trim_start_matches('\u{feff}'), ENCODED, "{encoding}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_is_read_in_the_encoding_asked_for() {
+        // Without a byte order mark, UTF-16 is not told by itself.
+        let utf_16 = &encoded(ENCODED, "UTF-16LE")[2..];
+        let tmp = folder(&[("sjis.csv", &encoded(ENCODED, "Shift_JIS")), ("utf16.csv", utf_16)]);
+        let read = async |rel: &str, encoding: &str| {
+            let f = read_file_at(tmp.path(), rel, Some(encoding)).await.unwrap();
+            assert_eq!(f.encoding.as_deref(), f.text.as_ref().map(|_| encoding), "{rel}");
+            f.text
+        };
+        assert_eq!(read("sjis.csv", "Shift_JIS").await.as_deref(), Some(ENCODED));
+        assert_eq!(read("utf16.csv", "UTF-16LE").await.as_deref(), Some(ENCODED));
+        // What is not in the encoding asked for is shown so, for the person to pick another.
+        for encoding in ["EUC-JP", "UTF-8"] {
+            let text = read("sjis.csv", encoding).await.unwrap();
+            assert!(text.contains('\u{fffd}') && text.contains(','), "{encoding}: {text}");
+        }
+        assert_eq!(
+            read_file_at(tmp.path(), "utf16.csv", Some("auto"))
+                .await
+                .unwrap()
+                .binary,
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_encoding_not_known_is_refused_with_why() {
+        let tmp = folder(&[("a.txt", b"hi")]);
+        for encoding in ["", "latin1", "UTF-7", "shift_jis"] {
+            assert_eq!(
+                read_file_at(tmp.path(), "a.txt", Some(encoding))
+                    .await
+                    .unwrap_err()
+                    .error,
+                format!("この文字コードでは読めません：{encoding}")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_image_an_archive_and_a_program_are_binary_in_any_encoding() {
+        let files: [(&str, &[u8]); 6] = [
+            ("png", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01"),
+            ("zip", b"PK\x03\x04\x14\0\0\0\x08\0\x93\xfa\x96\x7b"),
+            ("elf", b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0"),
+            ("mach-o", b"\xcf\xfa\xed\xfe\x07\0\0\x01\x03\0\0\0"),
+            ("exe", b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff\0\0"),
+            // In neither UTF-16 has it a U+0000.
+            ("gz", b"\x1f\x8b\x08\0\xb5\x5d\x8d\x66\0\x03\xd8\xd8\x41\x41"),
+        ];
+        let tmp = folder(&files);
+        for (name, _) in files {
+            let known = read_file_at(tmp.path(), name, None).await.unwrap();
+            assert_eq!((known.binary, known.text.as_deref()), (Some(true), None), "{name}");
+            for encoding in ["auto", "UTF-8", "Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE"] {
+                let f = read_file_at(tmp.path(), name, Some(encoding)).await.unwrap();
+                assert_eq!(f, known, "{name} in {encoding}");
+            }
+        }
+        // One known to be an image by its name is still given as one.
+        let tmp = folder(&[("p.png", b"\x89PNG")]);
+        let f = read_file_at(tmp.path(), "p.png", Some("Shift_JIS")).await.unwrap();
+        assert_eq!(
+            (f.text, f.encoding, f.image.unwrap().data.as_str()),
+            (None, None, "iVBORw==")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_text_with_control_characters_is_read_in_the_encoding_picked_for_it() {
+        // The BEL and the BS of a log, which a UTF-8 text may hold too.
+        let log = "\u{7}警告\u{8}\r\n";
+        for encoding in ["Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE"] {
+            let tmp = folder(&[("a.log", &encoded(log, encoding))]);
+            let f = read_file_at(tmp.path(), "a.log", Some(encoding)).await.unwrap();
+            assert_eq!(
+                f.text.as_deref().map(|text| text.trim_start_matches('\u{feff}')),
+                Some(log),
+                "{encoding}"
+            );
+            // Only a byte order mark tells such a text from a binary file.
+            let f = read_file_at(tmp.path(), "a.log", Some("auto")).await.unwrap();
+            assert_eq!(
+                f.text.is_some(),
+                encoding.starts_with("UTF-16"),
+                "{encoding}, not picked"
+            );
+        }
+        // Cut within a character, too, a short one and a long one.
+        for (encoding, times) in ["Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE"]
+            .into_iter()
+            .flat_map(|encoding| [(encoding, 1), (encoding, 100)])
+        {
+            let logged = log.repeat(times);
+            let mut cut = encoded(&format!("{logged}警"), encoding);
+            cut.pop();
+            let tmp = folder(&[("a.log", &cut)]);
+            let f = read_file_at(tmp.path(), "a.log", Some(encoding)).await.unwrap();
+            assert_eq!(
+                f.text.as_deref().map(|text| text.trim_start_matches('\u{feff}')),
+                Some(format!("{logged}\u{fffd}").as_str()),
+                "{encoding}, {times} times"
+            );
+        }
+        // A binary file without a NUL has them among bytes that are not in the encoding.
+        let tmp = folder(&[("a.gpg", b"\x85\x02\x0c\x03\xff\x91\x07")]);
+        for encoding in ["UTF-8", "Shift_JIS", "EUC-JP"] {
+            let f = read_file_at(tmp.path(), "a.gpg", Some(encoding)).await.unwrap();
+            assert_eq!((f.binary, f.text), (Some(true), None), "{encoding}");
+        }
+    }
+
+    // Such a text can be right in Shift_JIS as well, in which it is garbage.
+    #[tokio::test]
+    async fn a_utf_8_text_cut_within_a_character_is_not_told_to_be_in_another_encoding() {
+        let cuts: [(&str, &[u8], &[u8]); 4] = [
+            ("2024/01/02 10:00 起動しました\n", b"", b"\xe8\xb5"),
+            ("2024/01/02 10:00 起動しました\n", b"\xb7", b""),
+            ("temp 25°C ± 1\n", b"", b"\xc2"),
+            ("temp 25°C ± 1\n", b"\xb0", b""),
+        ];
+        for (line, before, after) in cuts {
+            let log = line.repeat(30);
+            let cut = [before, log.as_bytes(), after].concat();
+            let tmp = folder(&[("a.log", &cut)]);
+            let f = read_file_at(tmp.path(), "a.log", Some("auto")).await.unwrap();
+            assert_eq!((f.text, f.binary), (None, Some(true)));
+            let f = read_file_at(tmp.path(), "a.log", Some("UTF-8")).await.unwrap();
+            assert!(f.text.unwrap().contains(&log) && !f.writable);
+        }
+    }
+
+    // gasho-daemon runs on one thread: nothing else goes on until a poll returns.
+    #[tokio::test]
+    async fn a_large_text_whose_encoding_is_told_does_not_hold_the_rest_up() {
+        use std::time::{Duration, Instant};
+
+        let large = encoded(&ENCODED.repeat(20_000), "Shift_JIS");
+        let tmp = folder(&[("large.csv", &large)]);
+        let start = Instant::now();
+        assert!(decode(&large, None).is_some());
+        let told_in = start.elapsed();
+
+        let mut longest = Duration::ZERO;
+        let mut read = std::pin::pin!(read_file_at(tmp.path(), "large.csv", Some("auto")));
+        let f = std::future::poll_fn(|cx| {
+            let start = Instant::now();
+            let polled = read.as_mut().poll(cx);
+            longest = longest.max(start.elapsed());
+            polled
+        })
+        .await
+        .unwrap();
+        assert_eq!(f.encoding.as_deref(), Some("Shift_JIS"));
+        assert!(longest < told_in / 2, "held up for {longest:?}, told in {told_in:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_utf_8_is_not_written() {
+        let sjis = encoded(ENCODED, "Shift_JIS");
+        let utf_16 = encoded(ENCODED, "UTF-16LE");
+        // UTF-8 as far as a file too large to be shown is looked at, which ends within a character.
+        let large = "あ".repeat(MAX_TEXT_BYTES / 2);
+        let tmp = folder(&[
+            ("sjis.csv", &sjis),
+            ("utf16.csv", &utf_16),
+            ("bin", b"a\0b"),
+            ("large.txt", large.as_bytes()),
+        ]);
+        for (name, bytes) in [("sjis.csv", &sjis[..]), ("utf16.csv", &utf_16), ("bin", b"a\0b")] {
+            for hash in [None, Some(sha256(bytes))] {
+                let refused = write_file_at(tmp.path(), name, "x", hash.as_deref(), false).await;
+                assert_eq!(
+                    refused.unwrap_err(),
+                    fail(format!("UTF-8 のテキストではないので、保存できません：{name}"))
+                );
+            }
+            assert_eq!(std::fs::read(tmp.path().join(name)).unwrap(), bytes, "{name}");
+        }
+        for encoding in ["auto", "Shift_JIS", "UTF-8"] {
+            let f = read_file_at(tmp.path(), "sjis.csv", Some(encoding)).await.unwrap();
+            assert!(f.text.is_some() && !f.writable, "read in {encoding}");
+        }
+        write_file_at(tmp.path(), "large.txt", "x", None, false).await.unwrap();
+
+        // A UTF-8 text read in another encoding is not to be saved as it was read.
+        std::fs::write(tmp.path().join("utf8.txt"), ENCODED).unwrap();
+        let f = read_file_at(tmp.path(), "utf8.txt", Some("Shift_JIS")).await.unwrap();
+        assert!(!f.writable);
+    }
+
+    #[tokio::test]
+    async fn a_utf_8_text_is_told_as_before_with_the_name_of_its_encoding_when_asked() {
+        let tmp = folder(&[
+            ("a.txt", ENCODED.as_bytes()),
+            ("bom.txt", b"\xef\xbb\xbfhi"),
+            ("empty.txt", b""),
+            ("sjis.txt", &encoded(ENCODED, "Shift_JIS")),
+        ]);
+        for name in ["a.txt", "bom.txt", "empty.txt"] {
+            let known = read_file_at(tmp.path(), name, None).await.unwrap();
+            assert!(known.text.is_some() && known.writable, "{name}");
+            assert_eq!(known.encoding, None, "{name}: not asked for");
+            for encoding in ["auto", "UTF-8"] {
+                let f = read_file_at(tmp.path(), name, Some(encoding)).await.unwrap();
+                assert_eq!(f.encoding.as_deref(), Some("UTF-8"), "{name}");
+                assert_eq!(FileContent { encoding: None, ..f }, known, "{name}");
+            }
+        }
+        // An app that does not ask for encodings is told what it was told before.
+        let f = read_file_at(tmp.path(), "sjis.txt", None).await.unwrap();
+        assert_eq!(
+            (f.text, f.encoding, f.binary, f.writable),
+            (None, None, Some(true), true)
         );
     }
 }

@@ -1480,6 +1480,10 @@
               "description": "Answers usage.get with agent antigravity: agy is found.",
               "type": "boolean"
             },
+            "canReadFileEncodings": {
+              "description": "Takes file.get's `encoding`.",
+              "type": "boolean"
+            },
             "canReadGitHubRefs": {
               "description": "Answers github.refs.",
               "type": "boolean"
@@ -2505,10 +2509,14 @@
     },
     "FileContent": {
       "additionalProperties": false,
-      "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+      "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.",
       "properties": {
         "binary": {
           "type": "boolean"
+        },
+        "encoding": {
+          "description": "The encoding `text` was read in (\"Shift_JIS\"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.",
+          "type": "string"
         },
         "hash": {
           "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
@@ -2548,7 +2556,7 @@
           "type": "boolean"
         },
         "writable": {
-          "description": "gasho-daemon may write it (the file's permissions).",
+          "description": "gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).",
           "type": "boolean"
         }
       },
@@ -3668,6 +3676,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "encoding": {
+              "type": "string"
+            },
             "path": {
               "type": "string"
             },

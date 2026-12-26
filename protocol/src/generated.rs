@@ -3380,6 +3380,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Answers usage.get with agent antigravity: agy is found.",
 ///          "type": "boolean"
 ///        },
+///        "canReadFileEncodings": {
+///          "description": "Takes file.get's `encoding`.",
+///          "type": "boolean"
+///        },
 ///        "canReadGitHubRefs": {
 ///          "description": "Answers github.refs.",
 ///          "type": "boolean"
@@ -4392,6 +4396,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_read_antigravity_usage: ::std::option::Option<bool>,
+        ///Takes file.get's `encoding`.
+        #[serde(
+            rename = "canReadFileEncodings",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_read_file_encodings: ::std::option::Option<bool>,
         ///Answers github.refs.
         #[serde(
             rename = "canReadGitHubRefs",
@@ -5439,13 +5450,13 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
         value.parse()
     }
 }
-///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.
+///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.",
 ///  "type": "object",
 ///  "required": [
 ///    "mtime",
@@ -5456,6 +5467,10 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///  "properties": {
 ///    "binary": {
 ///      "type": "boolean"
+///    },
+///    "encoding": {
+///      "description": "The encoding `text` was read in (\"Shift_JIS\"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.",
+///      "type": "string"
 ///    },
 ///    "hash": {
 ///      "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
@@ -5495,7 +5510,7 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///      "type": "boolean"
 ///    },
 ///    "writable": {
-///      "description": "gasho-daemon may write it (the file's permissions).",
+///      "description": "gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).",
 ///      "type": "boolean"
 ///    }
 ///  },
@@ -5508,6 +5523,9 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 pub struct FileContent {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub binary: ::std::option::Option<bool>,
+    ///The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub encoding: ::std::option::Option<::std::string::String>,
     ///SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hash: ::std::option::Option<::std::string::String>,
@@ -5522,7 +5540,7 @@ pub struct FileContent {
     pub text: ::std::option::Option<::std::string::String>,
     #[serde(rename = "tooLarge", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub too_large: ::std::option::Option<bool>,
-    ///gasho-daemon may write it (the file's permissions).
+    ///gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).
     pub writable: bool,
 }
 impl ::std::convert::From<&FileContent> for FileContent {
@@ -7780,6 +7798,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "encoding": {
+///          "type": "string"
+///        },
 ///        "path": {
 ///          "type": "string"
 ///        },
@@ -9549,6 +9570,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "file.get")]
     FileGet {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        encoding: ::std::option::Option<::std::string::String>,
         path: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
