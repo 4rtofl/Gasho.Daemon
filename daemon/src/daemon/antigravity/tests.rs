@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use gasho_protocol::{AgentDefault, AgentDefaults, AgentInfo, AgentKind, AgentStatus, HubToDaemon, PermissionDecision};
+use gasho_protocol::{
+    AgentDefault, AgentDefaults, AgentInfo, AgentKind, AgentStatus, HubToDaemon, PermissionDecision, SessionStatus,
+};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -65,7 +67,14 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// With the setting acp-relay off: agy runs as gasho-daemon's child.
     fn new() -> Fixture {
+        let f = Fixture::with_nothing_set();
+        crate::settings::set(f.tmp.path(), crate::settings::ACP_RELAY, false).unwrap();
+        f
+    }
+
+    fn with_nothing_set() -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let agy = FakeAgy::new();
         let bin = format!("fake-agy:{}", crate::managed::random_uuid());
@@ -91,6 +100,43 @@ impl Fixture {
         f.qwen = qwen.to_string_lossy().into_owned();
         TEST_AGY.lock().unwrap().push((f.qwen.clone(), f.agy.clone()));
         f
+    }
+
+    /// The relays that run for agy.
+    fn relays(&self) -> Vec<String> {
+        crate::acp_relay::tests::fake_relays(&self.tmp.path().join("acp-relays").join("antigravity"), &self.agy).names()
+    }
+
+    /// gasho-daemon ends, and starts again with what it kept.
+    async fn restart(&self, d: Arc<Daemon>) -> Arc<Daemon> {
+        d.exit().await;
+        drop(d);
+        let (d, _sent) = self.daemon(Some(AgentStatus::Available));
+        d.antigravity.load().await;
+        d
+    }
+
+    /// A session of agy started in the folder.
+    async fn launch(&self, d: &Arc<Daemon>) -> String {
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": self.folder, "agent": "antigravity" }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        r["sessionId"].as_str().unwrap().to_string()
+    }
+
+    /// Sends `text` to the session, and waits until agy has it.
+    async fn send(&self, d: &Arc<Daemon>, id: &str, text: &str) {
+        let r = d
+            .on_control(json!({ "op": "session.input", "sessionId": id, "text": text }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        until(|| {
+            self.agy
+                .conversation(id)
+                .is_some_and(|c| c.said.iter().any(|(r, t)| *r == "user" && t == text))
+        })
+        .await;
     }
 
     /// A daemon whose agy is the stand-in, found as `status`.
@@ -1749,4 +1795,143 @@ async fn the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session
     let r = started.await.unwrap();
     assert!(r.ok, "{r:?}");
     assert!(!starting().await);
+}
+
+// ---- the relay agy runs in unless it is turned off (the setting acp-relay; 4rtofl/Gasho.Daemon#529) ----
+
+#[tokio::test]
+async fn with_nothing_set_a_turn_of_antigravity_goes_on_while_gasho_daemon_starts_again_and_is_told_to_its_end() {
+    let f = Fixture::with_nothing_set();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    assert_eq!(f.relays().len(), 1);
+    f.send(&d, &id, "区切りて").await;
+
+    let d = f.restart(d).await;
+    assert_eq!(d.antigravity.sessions()[0].status, SessionStatus::Busy);
+    f.agy.release();
+    until(|| d.antigravity.sessions()[0].status == SessionStatus::Idle).await;
+    let said: String = d
+        .said_in(&id, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.role == "assistant")
+        .map(|m| m.text)
+        .collect();
+    assert!(said.contains("書きはじめ。") && said.contains("書きおわり。"), "{said}");
+    // The same process of agy all along.
+    assert_eq!(f.agy.world.lock().unwrap().started, 1);
+}
+
+// The relay gives what agy said meanwhile as gasho-daemon starts, before it is connected to the Gasho server: dropped
+// then, the reply was missing from a conversation open in a browser until it was opened again.
+#[tokio::test]
+async fn with_nothing_set_a_reply_that_ended_while_gasho_daemon_was_away_is_told_whole_once_it_is_connected() {
+    let f = Fixture::with_nothing_set();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    f.send(&d, &id, "区切りて").await;
+    d.exit().await;
+    drop(d);
+    f.agy.release();
+
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.hub.set_connected_for_tests(None);
+    d.antigravity.load().await;
+    until(|| d.antigravity.sessions()[0].status == SessionStatus::Idle).await;
+    d.hub.set_connected_for_tests(Some(Duration::ZERO));
+    d.on_ready();
+    let mut seen = Vec::new();
+    sent_now(&mut sent, &mut seen);
+    let told: Vec<&Value> = seen.iter().filter(|m| m["type"] == "transcript.append").collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["sessionId"], json!(id));
+    let entries = told[0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(
+        entries[0]["blocks"],
+        json!([{ "type": "text", "text": "書きはじめ。書きおわり。応答：区切りて（text）" }])
+    );
+}
+
+#[tokio::test]
+async fn with_nothing_set_a_permission_agy_waits_for_is_still_asked_after_gasho_daemon_starts_again_and_is_answered() {
+    let f = Fixture::with_nothing_set();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    f.send(&d, &id, "権限を試す").await;
+    until(|| d.antigravity.sessions()[0].permission_requests.is_some()).await;
+
+    let d = f.restart(d).await;
+    until(|| d.antigravity.sessions()[0].permission_requests.is_some()).await;
+    let asked = d.antigravity.sessions()[0].permission_requests.as_ref().unwrap()[0]
+        .id
+        .clone();
+    assert!(
+        d.antigravity
+            .answer(&id, &asked, PermissionDecision::Allow, None)
+            .is_none()
+    );
+    until(|| {
+        let c = f.agy.conversation(&id).unwrap();
+        c.said.last().is_some_and(|(_, t)| t.contains("許可を受けました"))
+    })
+    .await;
+    until(|| d.antigravity.sessions()[0].status == SessionStatus::Idle).await;
+}
+
+#[tokio::test]
+async fn with_the_relay_turned_off_agy_is_gasho_daemons_child_and_its_session_hibernates_as_gasho_daemon_starts_again()
+{
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    f.send(&d, &id, "やあ").await;
+    assert!(f.relays().is_empty());
+    until(|| d.antigravity.sessions()[0].status == SessionStatus::Idle).await;
+
+    let d = f.restart(d).await;
+    assert!(d.antigravity.sessions()[0].hibernation.is_some());
+}
+
+#[tokio::test]
+async fn where_no_relay_can_be_started_agy_runs_as_gasho_daemons_child() {
+    let f = Fixture::with_nothing_set();
+    // No folder can be made for the relays.
+    std::fs::write(f.tmp.path().join("acp-relays"), "").unwrap();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    f.send(&d, &id, "やあ").await;
+    until(|| f.agy.conversation(&id).unwrap().said.len() == 2).await;
+    assert!(f.relays().is_empty());
+}
+
+// 4rtofl/Gasho.Daemon#530: gasho-daemon finds a turn cut as it starts, before it is connected to the Gasho server. What it
+// said of the conversation then was dropped, and one open in a browser went on showing the turn as completed.
+#[tokio::test]
+async fn a_turn_found_cut_before_the_first_connection_is_told_in_the_conversation_once_connected() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    f.send(&d, &id, "区切りて").await;
+    d.exit().await;
+    drop(d);
+
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.hub.set_connected_for_tests(None);
+    d.antigravity.load().await;
+    d.hub.set_connected_for_tests(Some(Duration::ZERO));
+    d.on_ready();
+    let mut seen = Vec::new();
+    sent_now(&mut sent, &mut seen);
+    let told: Vec<&Value> = seen.iter().filter(|m| m["type"] == "transcript.append").collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["sessionId"], json!(id));
+    assert_eq!(told[0]["entries"][0]["interrupted"], json!(true));
+    // After the session it is of, and before the hook event of its end.
+    let place = |what: &dyn Fn(&Value) -> bool| seen.iter().position(what).unwrap();
+    let row = place(&|m| m["type"] == "transcript.append");
+    assert!(place(&|m| m["type"] == "sessions") < row);
+    assert!(row < place(&|m| m["event"]["event"] == "StopFailure"));
 }
