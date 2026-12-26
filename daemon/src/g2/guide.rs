@@ -33,6 +33,7 @@ const EXPRESSIONS: &str = r#"
 ## 式
 属性は 名前={式} か 名前="文字列"、文の中は {式} と書く（<Text>合わせて {count(slow)} 本です。</Text>）。中身は開きと閉じのタグの間に書き、無ければ /> で終える。true を渡す属性は、名前だけでよい。
 くり返しと分かれ目：<Each of={並び} as="p">…</Each>、<If test={条件}>…</If>。Each の中では p_index が 0 からの番号になる。
+文に入れた数（{式} でも `${ }` でも、Send の text でも）は、読みやすく丸めて桁区切りを付ける（1234567 は 1,234,567、3.14159 は 3.14）。ID・ポート番号・細かい桁の要る値は、文字列の state で受ける（state port = "8080" と <Field bind={port} label="ポート" kind="text" />）。変わらない値なら、文字列の data にする。
 + - * / %、== != < > <= >=、&& || !、条件 ? 値 : 値、`文 ${式}`。
 { } の値は 値.項目 か 値["項目"] で引く。並び[番号] で 1 つ引ける。並び.項目 で、その項目だけの並びになる（jobs.minutes）。並び.filter(x => 条件) と 並び.map((x, i) => 値) が使える。i は 0 からの番号。{ } を返すときは ({ … }) と囲む。
 自分の関数：let 名前 = (x, y) => 式。同じ式や色の決まりを何度も書くときに使う。部品も返せる（let gear = (x, n) => <Group x={x}>…</Group>。使う所には {gear(100, 12)}）。自分を呼ぶことはできない。
@@ -91,7 +92,10 @@ fn about(group: Group) -> (&'static str, &'static str) {
             "図（gasho-ui の図。Card の外に 1 つだけ置いてもよい）",
             "- 中身の形は次のとおり（? は省ける）。各項目が、そのまま属性になる（\"stats\": [ … ] は stats={[ … ]}）\n",
         ),
-        Group::Repeat => ("くり返しと分かれ目（部品・形・選択肢の、どこにでも置ける）", ""),
+        Group::Repeat => (
+            "くり返しと分かれ目",
+            "- いちばん外と、中身が文の部品（Text など）には置けない。文の中では 条件 ? 文 : 文 を使う\n",
+        ),
     }
 }
 
@@ -99,7 +103,7 @@ const RULES: &str = r#"- 使うのは、利用者が動かす・選ぶ・印を�
 - Choice は 2〜5 個。多ければ Select。主の Send は 1 つ
 - 送ると実装・修正・削除・マージなどの作業が始まる Send には starts を付ける（引いて送る形になる。1 枚に 1 つ）。選んで答えるだけ、結果を伝えるだけの Send には付けない
 - 値をつないだ部品は、計算に使うか、Send の text に入れて会話に返す（どちらも無いと誤りになる）。Send は押すとその文を利用者の発言として送る。ほかのことはできない
-- Send の text に「!」で始まる文は送れない（誤りになる）。シェルのコマンドとして流れるため。利用者が書く値で始めるときも、前に言葉を付ける
+- Send の text に「!」か「/」で始まる文は送れない（誤りになる）。シェルのコマンドや、/clear・/model などのコマンドとして流れるため。/home/… のような道で始まる文は送れる。利用者が書く値で始めるときも、前に言葉を付ける
 - 選んだものは、色だけでなく太さや Tag でも分かるようにする。絵の名前と読み取ってほしいことを label に書く
 - 確かめていない初めの値には assumed を付ける。計算の式と丸めは <Text style="small"> に書く
 - 数は、コマンドやファイルで確かめた値だけを使い、出どころを source に書く。数が 3 つ以下なら図にしない
@@ -124,6 +128,23 @@ fn holds(h: Holds) -> String {
         Holds::Solids => "中身は立体・Each・If".into(),
         Holds::Only(names) => format!("中身は {}", names.join("・")),
     }
+}
+
+/// Where the part `name`, which may be wherever what it holds may, is placed: in what holds parts, but for those of
+/// them that take only others (as the crate's check has it).
+fn placed(name: &str) -> String {
+    let without: Vec<&str> = PARTS
+        .iter()
+        .filter(|p| p.within != Within::Anywhere)
+        .filter(|p| matches!(p.holds, Holds::Only(names) if !names.contains(&name)))
+        .map(|p| p.name)
+        .collect();
+    let except = if without.is_empty() {
+        "（どれでも）".into()
+    } else {
+        format!("（{} の中には置けない）", without.join("・"))
+    };
+    format!("- <{name}> を置ける所：中に部品・形・立体・選択肢・行・線・音を並べる部品の中{except}\n")
 }
 
 /// The attributes said once for a group: those that more than one of its parts takes in the same way, and that its
@@ -163,7 +184,12 @@ fn line(p: &Part, shared: &[&Attribute]) -> String {
                 .any(|s| s.name == a.name && s.takes == a.takes && s.required == a.required)
     };
     let own: Vec<String> = p.attributes().filter(|a| !is_shared(a)).map(attribute).collect();
-    let mut out = format!("- <{}> {}", p.name, holds(p.holds));
+    let inner = if p.within == Within::Anywhere {
+        "中身は、置いた所に置けるもの".into()
+    } else {
+        holds(p.holds)
+    };
+    let mut out = format!("- <{}> {inner}", p.name);
     if !own.is_empty() {
         out.push_str(&format!("。{}", own.join("、")));
     }
@@ -223,6 +249,9 @@ fn parts() -> String {
         }
         if !shared.is_empty() {
             out.push_str(&shared_line(group, &shared));
+        }
+        for p in of(group).filter(|p| p.within == Within::Anywhere) {
+            out.push_str(&placed(p.name));
         }
         out.push_str(notes);
         if group == Group::Figure {
