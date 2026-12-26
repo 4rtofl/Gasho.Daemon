@@ -1372,6 +1372,7 @@ fn fits(part: &Part, container: Option<&'static Part>) -> Option<(&'static str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostic::COMPARED;
 
     #[test]
     fn pull_requests() {
@@ -1390,6 +1391,50 @@ mod tests {
         ] {
             assert!(!is_pull_request(wrong), "{wrong}");
         }
+    }
+
+    /// Looking for what a wrong name may mean takes steps: however many names there are and however often it is wrong,
+    /// no more are compared than there are steps.
+    #[test]
+    fn names_are_compared_within_the_steps() {
+        let compared = |source: &str| {
+            COMPARED.with(|c| c.set(0));
+            assert!(crate::check(source).program.is_none());
+            COMPARED.with(std::cell::Cell::get)
+        };
+        let card = |declarations: &str, body: &str| format!("{declarations}<Card title=\"t\">{body}</Card>");
+        let functions: String = (0..1_200).map(|i| format!("let abcdefg{i} = x => 1\n")).collect();
+        let mut doubling = String::from("let f0 = x => abcdefh(x)\n");
+        for i in 1..=16 {
+            doubling += &format!("let f{i} = x => f{0}(x) + f{0}(x)\n", i - 1);
+        }
+        let texts = [
+            card(&(functions + &doubling), "<Text>{f16(1)}</Text>"),
+            card(
+                &(0..1_300).map(|i| format!("let abcd{i} = 1\n")).collect::<String>(),
+                &(0..1_000).map(|i| format!("{{abce{i}}}")).collect::<String>(),
+            ),
+            card(
+                &format!(
+                    "let part = () => <Stack>{}</Stack>\n",
+                    "<Text abc=\"1\">a</Text>".repeat(500)
+                ),
+                &"{part()}".repeat(200),
+            ),
+        ];
+        for source in texts {
+            let count = compared(&source);
+            assert!(
+                0 < count && count <= limits::STEPS as usize,
+                "{count}: {}",
+                &source[..60]
+            );
+        }
+        // One that is wrong at one place is looked for once.
+        let known = catalog::Function::NAMES.len();
+        assert!(compared(&card("", "<Text>{rouns(1)}</Text>")) <= known);
+        let twice = "let f = x => rouns(x)\n";
+        assert!(compared(&card(twice, "<Text>{f(1)}{f(1)}{f(1)}</Text>")) <= known + 1);
     }
 
     #[test]

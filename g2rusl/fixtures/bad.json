@@ -94,6 +94,8 @@
   {"name":"絵の無いカードの theme","source":"<Card title=\"t\" theme=\"ocean\"><Text>a</Text></Card>\n","expect":[{"code":"D20","line":1,"column":17}]},
   {"name":"シェルのコマンドになる文","source":"<Card title=\"t\">\n  <Send text=\"!ls\">送る</Send>\n</Card>\n","expect":[{"code":"D21","line":2,"column":14}]},
   {"name":"選ぶとシェルのコマンドになる文","source":"state n = \"a\"\n\n<Card title=\"t\">\n  <Choice bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"!ls\" /></Choice>\n  <Send text={n}>送る</Send>\n</Card>\n","expect":[{"code":"D21","line":5,"column":15}]},
+  {"name":"エージェントのコマンドになる文","source":"<Card title=\"t\">\n  <Send text=\"/compact\">送る</Send>\n</Card>\n","expect":[{"code":"D21","line":2,"column":14}]},
+  {"name":"高すぎる絵","source":"<Card title=\"t\">\n  <Canvas width={1} height={10000} label=\"l\"><Circle x={1} y={1} r={1} /></Canvas>\n</Card>\n","expect":[{"code":"D02","line":2,"column":21}]},
   {"name":"いくつもの誤り","source":"const runs = 3\nstate plan = \"\"\n<Card title=\"x\">\n  <Buton>{runs}</Buton>\n  <Choice bind={pln} label=\"案\"><Option value=\"a\" /><Option value=\"b\" /></Choice>\n  <Send text=\"はい\" color=\"red\">送る</Send>\n</Card>\n","expect":[{"code":"S06","line":1,"column":1},{"code":"T08","line":4,"column":4},{"code":"T10","line":5,"column":17},{"code":"T09","line":6,"column":19}]},
   {"name":"読めない式のあとの誤り","source":"<Card title=\"t\">\n  <Text>{1 + }</Text>\n  <Text>{nai}</Text>\n  <Badge tone=\"green\">x</Badge>\n</Card>\n","expect":[{"code":"S03","line":2,"column":14},{"code":"T01","line":3,"column":10},{"code":"T11","line":4,"column":15}]}
 ]

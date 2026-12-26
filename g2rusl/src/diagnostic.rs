@@ -207,6 +207,12 @@ pub(crate) fn locate_all(source: &str, mut problems: Vec<Problem>) -> Vec<Diagno
     kept.iter().map(|p| p.locate(source)).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The names `near` has compared, for the tests of what the checks may take.
+    pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The name of `all` nearest to `name`, if one is near enough to be what was meant.
 pub(crate) fn near<'a>(name: &str, all: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     // A name this long is no slip of a known one, and comparing it would take long.
@@ -223,6 +229,8 @@ pub(crate) fn near<'a>(name: &str, all: impl IntoIterator<Item = &'a str>) -> Op
         if other.len() > LONGEST {
             continue;
         }
+        #[cfg(test)]
+        COMPARED.with(|c| c.set(c.get() + 1));
         let d = distance(&name, &other);
         if d < least && d * 2 <= name.len().max(other.len()) {
             least = d;
