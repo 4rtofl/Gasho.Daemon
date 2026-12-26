@@ -3,12 +3,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What g2_check says of a G2RUSL text: the crate's check, then the check of the figures in it (visuals.rs), whose
-//! contents the crate leaves unchecked. A figure is checked as the card shows it first, and what is wrong in it is told
-//! at its line and column in the text, as the crate tells the rest.
+//! contents the crate leaves unchecked. A figure is checked with the values the crate tries the text with, so that one that
+//! shows only when something is chosen, pressed or turned on is checked too, and what is wrong in it is told at its line
+//! and column in the text, as the crate tells the rest.
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use g2rusl::tree::Part;
-use g2rusl::{Diagnostic, Github, Level, Live, Now, Program, Session, Tree};
+use g2rusl::{Diagnostic, Github, Level, Live, Now, Program, Session};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -48,7 +50,9 @@ pub fn check(source: &str) -> Result<Passed, Vec<Diagnostic>> {
         Ok(tree) => tree,
         Err(stopped) => return Err(vec![*stopped]),
     };
-    found.extend(figures(&program, &first));
+    // A figure alone has no card to say its title.
+    let alone = matches!(first.root().map(|n| &n.part), Some(Part::Figure(_)));
+    found.extend(figures(&program, alone));
     found.sort_by_key(|d| d.level);
     if found.iter().any(|d| d.level == Level::Error) {
         return Err(found);
@@ -94,77 +98,87 @@ pub fn words(source: &str) -> Option<Arc<str>> {
     all.entry(key).or_insert(found).clone()
 }
 
-/// What is wrong in the figures of a text. One with something live is looked at as if it had been read: until then
-/// what it gives is empty, which a figure of it would only be told to be wrong for.
-fn figures(program: &Program, first: &Tree) -> Vec<Diagnostic> {
-    let lives = program.lives();
-    let read;
-    let tree = if lives.is_empty() {
-        first
-    } else {
-        match program.run(&mut program.start(), &as_read(&lives)) {
-            Ok(t) => {
-                read = t;
-                &read
-            }
-            Err(_) => first,
-        }
-    };
+/// What is wrong in a figure, before its place in the text is looked for: the errors sort first, then as they came.
+struct Wrong<'a> {
+    level: Level,
+    /// Where the figure's tag starts, and its name.
+    tag: usize,
+    name: &'a str,
+    issue: visuals::check::Issue,
+}
+
+/// What is wrong in the figures of a text, each thing once for a place: a figure is there with many values. One with
+/// something live is looked at as if it had been read: until then what it gives is empty, which a figure of it would only
+/// be told to be wrong for.
+fn figures(program: &Program, alone: bool) -> Vec<Diagnostic> {
     let source = program.source();
-    let shown: Vec<&Value> = tree
-        .nodes
-        .iter()
-        .filter_map(|n| match &n.part {
-            Part::Figure(json) => Some(json),
-            _ => None,
-        })
-        .collect();
-    let mut out = Vec::new();
-    for (i, json) in shown.iter().enumerate() {
-        let component = json["component"].as_str().unwrap_or_default();
-        let mut result = visuals::check_visual(&json.to_string(), true);
+    let mut seen = HashSet::new();
+    let mut all = Vec::new();
+    for figure in program.figures(&as_read(&program.lives())) {
+        let tag = figure.at;
+        let name = name_at(source, tag);
+        let result = visuals::check_visual(&figure.json.to_string(), true);
         // The crate tells of a missing source, and looks at the card's too; the card has the title.
-        let alone = matches!(tree.root().map(|n| &n.part), Some(Part::Figure(_)));
-        result
+        let warnings = result
             .warnings
-            .retain(|w| w.path != "source" && (alone || w.path != "title"));
-        if result.errors.is_empty() && result.warnings.is_empty() {
-            continue;
-        }
-        let nth = shown[..i].iter().filter(|j| j["component"] == component).count();
-        let (name, tag) = place_of(source, component, nth);
-        let issues = result
-            .errors
-            .iter()
-            .map(|e| (Level::Error, FIGURE_ERROR, e))
-            .chain(result.warnings.iter().map(|w| (Level::Warning, FIGURE_WARNING, w)));
-        for (level, code, issue) in issues {
-            if out.len() >= MAX_FIGURE_ISSUES {
-                return out;
+            .into_iter()
+            .filter(|w| w.path != "source" && (alone || w.path != "title"));
+        let issues = result.errors.into_iter().map(|e| (Level::Error, e));
+        for (level, issue) in issues.chain(warnings.map(|w| (Level::Warning, w))) {
+            if seen.insert((tag, issue.path.clone(), issue.message.clone())) {
+                all.push(Wrong {
+                    level,
+                    tag,
+                    name,
+                    issue,
+                });
             }
-            let field = issue.path.split(['.', '[']).next().unwrap_or_default();
-            let (at, length) = tag
-                .and_then(|t| attribute_of(source, t + 1 + name.len(), field))
-                .map_or((tag.unwrap_or(0), name.len() + 1), |at| (at, field.len()));
-            let place = if issue.path.is_empty() {
-                name.to_string()
-            } else {
-                format!("{name} の {}", issue.path)
-            };
-            let hint = crate::g2::guide::figure_of(name)
-                .map_or_else(String::new, |e| format!("{name} の形は {}", clip(e.shape, 300)));
-            out.push(located(
-                source,
-                at,
-                length,
-                level,
-                code,
-                format!("{place}：{}", issue.message),
-                hint,
-            ));
         }
     }
-    out
+    // Before it is cut: a warning is not to be told in the place of an error, which keeps the ticket back.
+    all.sort_by_key(|w| w.level);
+    all.truncate(MAX_FIGURE_ISSUES);
+    all.into_iter().map(|w| told(source, w)).collect()
+}
+
+/// What is wrong in a figure, at the attribute it is in, else at the figure's tag.
+fn told(source: &str, wrong: Wrong) -> Diagnostic {
+    let Wrong {
+        level,
+        tag,
+        name,
+        issue,
+    } = wrong;
+    let field = issue.path.split(['.', '[']).next().unwrap_or_default();
+    let (at, length) =
+        attribute_of(source, tag + 1 + name.len(), field).map_or((tag, name.len() + 1), |at| (at, field.len()));
+    let place = if issue.path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} の {}", issue.path)
+    };
+    let hint =
+        super::guide::figure_of(name).map_or_else(String::new, |e| format!("{name} の形は {}", clip(e.shape, 300)));
+    let code = match level {
+        Level::Error => FIGURE_ERROR,
+        Level::Warning => FIGURE_WARNING,
+    };
+    located(
+        source,
+        at,
+        length,
+        level,
+        code,
+        format!("{place}：{}", issue.message),
+        hint,
+    )
+}
+
+/// The name of the tag whose `<` is at `tag`.
+fn name_at(source: &str, tag: usize) -> &str {
+    let rest = source.get(tag + 1..).unwrap_or_default();
+    let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+    &rest[..end]
 }
 
 /// What the app may come to know of these: enough for a figure of it to have its values.
@@ -201,49 +215,6 @@ fn as_read(lives: &[Live]) -> Now {
         }
     }
     now
-}
-
-/// The part's name of a gasho-ui component, and where the `nth` tag of it starts in the text (the last one, for a
-/// figure that a repetition or a function draws more than once).
-fn place_of<'a>(source: &str, component: &'a str, nth: usize) -> (&'a str, Option<usize>) {
-    let name = g2rusl::catalog::PARTS
-        .iter()
-        .map(|p| p.name)
-        .find(|n| super::guide::figure_of(n).is_some_and(|e| e.id == component))
-        .unwrap_or(component);
-    let comments = comments(source);
-    let mut last = None;
-    let tag = format!("<{name}");
-    let tags = source.match_indices(&tag).filter(|(at, t)| {
-        let whole = !source[at + t.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-        whole && !comments.iter().any(|c| c.contains(at))
-    });
-    for (i, (at, _)) in tags.enumerate() {
-        last = Some(at);
-        if i == nth {
-            break;
-        }
-    }
-    (name, last)
-}
-
-/// Where the comments are: `/* … */`, and lines that are `// …`.
-fn comments(source: &str) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(start) = source[from..].find("/*").map(|i| from + i) {
-        let end = source[start + 2..].find("*/").map_or(source.len(), |i| start + i + 4);
-        out.push(start..end);
-        from = end;
-    }
-    let mut at = 0;
-    for line in source.split_inclusive('\n') {
-        if line.trim_start().starts_with("//") {
-            out.push(at..at + line.len());
-        }
-        at += line.len();
-    }
-    out
 }
 
 /// Where the attribute `name` of a tag is, whose attributes start at `from`. The text has passed the crate's check:
