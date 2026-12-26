@@ -553,3 +553,58 @@ fn a_run_that_stops_leaves_the_state_as_it_was() {
     run(&program, &mut state);
     assert_eq!(state.get("pick").and_then(g2rusl::Value::as_text), Some("a"));
 }
+
+/// A function takes a few names, each once.
+#[test]
+fn a_function_takes_a_few_names() {
+    let of = |names: &[String]| {
+        let given = vec!["1"; names.len()].join(", ");
+        let text = card(
+            &format!("let f = ({}) => p0", names.join(", ")),
+            &format!("<Text>{{f({given})}}</Text>"),
+        );
+        errors(&text)
+    };
+    let names = |count: usize| (0..count).map(|i| format!("p{i}")).collect::<Vec<_>>();
+    assert_eq!(of(&names(limits::PARAMETERS)), Vec::<&str>::new());
+    assert!(of(&names(limits::PARAMETERS + 1)).contains(&"D09"));
+    assert_eq!(of(&["p0".into(), "p0".into()]), ["T05"]);
+}
+
+/// The options of an input and the series of a plot are no more than the items of a repetition, however they are
+/// repeated: the rest is counted.
+#[test]
+fn a_part_holds_no_more_than_the_items_of_a_repetition() {
+    let each = |inner: &str| {
+        format!("<Each of={{range(0, 50)}} as=\"i\"><Each of={{range(0, 50)}} as=\"j\">{inner}</Each></Each>")
+    };
+    let options = each("<Option value={i * 50 + j} />");
+    for part in ["Select", "Segment", "Checklist"] {
+        let first = if part == "Checklist" { "[]" } else { "0" };
+        let text = card(
+            &format!("state n = {first}"),
+            &format!("<{part} bind={{n}} label=\"n\">{options}</{part}><Text>{{join([n])}}</Text>"),
+        );
+        assert!(warnings(&text).contains(&"D18"), "{part}");
+        let tree = first_of(&text);
+        let (count, omitted) = match &tree {
+            Part::Select(p) | Part::Segment(p) => (p.options.len(), p.omitted),
+            Part::Checklist(p) => (p.options.len(), p.omitted),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((count, omitted), (limits::ITEMS, 2_500 - limits::ITEMS), "{part}");
+    }
+    let series = each("<Series points={[{ x: 1, y: 2 }]} />");
+    let Part::Plot(plot) = first_of(&card("", &format!("<Plot label=\"l\">{series}</Plot>"))) else {
+        panic!()
+    };
+    assert_eq!(
+        (plot.series.len(), plot.omitted),
+        (limits::ITEMS, 2_500 - limits::ITEMS)
+    );
+}
+
+/// The first part of the tree a text starts with.
+fn first_of(text: &str) -> Part {
+    first(text).nodes.swap_remove(0).part
+}

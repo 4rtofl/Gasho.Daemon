@@ -338,6 +338,11 @@ mod tests {
     #[test]
     fn a_half_is_rounded_away_from_zero_by_the_digits_written() {
         assert_eq!(round(1.005, 2.0), 1.01);
+        for n in [1e300, -1e300, f64::MAX, 1.5e-300, 9_007_199_254_740_993.0] {
+            assert_eq!(round(n, 0.0), if n.abs() < 1.0 { 0.0 } else { n });
+            assert_eq!(round(n, 300.0), n);
+        }
+        assert_eq!(round(1.26e300, -299.0), 1.3e300);
         assert_eq!(round(2.5, 0.0), 3.0);
         assert_eq!(round(-2.5, 0.0), -3.0);
         assert_eq!(round(1250.0, -2.0), 1300.0);
