@@ -255,8 +255,16 @@ impl FakeAgy {
 
     /// Writes a piece of the agent's answer in a conversation, from its latest process (as it does while it works).
     pub fn say(&self, session: &str, text: &str) {
-        let m = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update":
-            { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } } });
+        self.tell(
+            session,
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }),
+        );
+    }
+
+    /// Tells an update of the session from its latest process.
+    pub fn tell(&self, session: &str, update: Value) {
+        let m = json!({ "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": session, "update": update } });
         if let Some(out) = self.world.lock().unwrap().outs.last() {
             let _ = out.send(format!("{m}\n"));
         }

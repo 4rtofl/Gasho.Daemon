@@ -2266,6 +2266,92 @@ async fn in_a_relay_a_session_of_qwen_code_goes_on_with_its_turn_over_a_restart_
     a_turn_goes_on_over_a_restart(&QWEN).await;
 }
 
+/// What the session's agent is writing, not an entry yet.
+fn being_written(s: &Setup, id: &str) -> Option<String> {
+    let inner = s.sessions.lock();
+    inner.sessions[id].chunk.as_ref().map(|(_, text)| text.clone())
+}
+
+/// A session in a relay, its agent in the middle of writing "書きはじめ。" and gasho-daemon ended then.
+async fn stopped_while_writing() -> (Setup, String) {
+    let s = Setup::relayed(&ANTIGRAVITY);
+    let id = s.launch().await;
+    s.sessions.input(&id, said("区切りて"), &AgySwitch::default()).await;
+    until(|| being_written(&s, &id).as_deref() == Some("書きはじめ。")).await;
+    s.stop().await;
+    (s, id)
+}
+
+/// What the agent wrote in the session, by its entries.
+fn replies(s: &Setup, id: &str) -> Vec<String> {
+    let texts = s.texts(id).into_iter();
+    texts.filter(|(r, _)| *r == Assistant).map(|(_, t)| t).collect()
+}
+
+// 4rtofl/Gasho.Daemon#529: cut in two entries, a reply showed only its second half, as Gasho shows a turn's last.
+#[tokio::test]
+async fn in_a_relay_a_reply_being_written_over_restarts_of_gasho_daemon_is_one_entry_told_once() {
+    let (mut s, id) = stopped_while_writing().await;
+    for more in ["つづき。", "またつづき。"] {
+        s.agy.say(&id, more);
+        s.start_again().await;
+        until(|| being_written(&s, &id).is_some_and(|t| t.ends_with(more))).await;
+        // Told half, the browsers would not take the rest: they add no entry twice.
+        assert!(replies(&s, &id).is_empty());
+        s.stop().await;
+    }
+    s.start_again().await;
+    s.agy.release();
+    s.idle(&id).await;
+    let whole = "書きはじめ。つづき。またつづき。書きおわり。応答：区切りて（text）";
+    assert_eq!(replies(&s, &id), [whole]);
+    let told = s.appended.lock().unwrap().clone();
+    let told: Vec<_> = told.iter().filter(|e| e.role == Assistant).map(|e| &e.uuid).collect();
+    let entries = s.sessions.page(&id, None, 100).0;
+    assert_eq!(told, [&entries.last().unwrap().uuid]);
+}
+
+#[tokio::test]
+async fn in_a_relay_another_message_said_after_a_restart_is_not_joined_to_the_one_being_written() {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    let id = s.launch().await;
+    let message = |id: &str, text: &str| json!({ "sessionUpdate": "agent_message_chunk", "messageId": id, "content": { "type": "text", "text": text } });
+    s.agy.tell(&id, message("m1", "一つめ。"));
+    until(|| being_written(&s, &id).is_some()).await;
+    s.stop().await;
+    s.agy.tell(&id, message("m2", "二つめ。"));
+    s.start_again().await;
+    until(|| being_written(&s, &id).as_deref() == Some("二つめ。")).await;
+    assert_eq!(replies(&s, &id), ["一つめ。"]);
+}
+
+#[tokio::test]
+async fn in_a_relay_what_was_being_written_stays_in_the_conversation_when_the_relay_has_ended() {
+    let (mut s, id) = stopped_while_writing().await;
+    s.agy.end();
+    until(|| s.running_relays().is_empty()).await;
+    s.start_again().await;
+    assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(replies(&s, &id), ["書きはじめ。"]);
+}
+
+// A gasho-daemon up to 1.132 knows no `writing`: it reads what was being written as an entry, and leaves one so.
+#[tokio::test]
+async fn in_a_relay_what_was_being_written_is_an_entry_to_an_older_gasho_daemon_and_one_it_left_is_read_as_it_is() {
+    let (mut s, id) = stopped_while_writing().await;
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+    let last = kept[0]["entries"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "assistant");
+    assert_eq!(last["blocks"], json!([{ "type": "text", "text": "書きはじめ。" }]));
+
+    assert!(kept[0]["relay"].as_object_mut().unwrap().remove("writing").is_some());
+    std::fs::write(&s.file, kept.to_string()).unwrap();
+    s.start_again().await;
+    s.agy.release();
+    s.idle(&id).await;
+    assert_eq!(replies(&s, &id), ["書きはじめ。", "書きおわり。応答：区切りて（text）"]);
+}
+
 #[tokio::test]
 async fn in_a_relay_a_permission_asked_while_gasho_daemon_was_away_is_shown_after_it_is_back_and_its_answer_reaches_agy()
  {
@@ -2424,6 +2510,123 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     until(|| s.running_relays().len() == 1).await;
     assert!(!s.running_relays().contains(&orphan));
     assert!(s.info(&id).hibernation.is_none());
+}
+
+/// How many times the conversation says that a turn was cut as gasho-daemon and the agent stopped (marked as
+/// interrupted: Gasho shows the turn as such by the mark), and how many failures were told.
+fn cuts(s: &Setup, id: &str) -> (usize, usize) {
+    let why = s.flavor.turn_cut();
+    let cut = |e: &TranscriptEntry| {
+        e.role == System
+            && e.interrupted == Some(true)
+            && matches!(&e.blocks[..], [TranscriptBlock::Text { text }] if *text == why)
+    };
+    let told = s.appended.lock().unwrap().iter().filter(|e| cut(e)).count();
+    let kept = s.sessions.page(id, None, 1000).0.iter().filter(|e| cut(e)).count();
+    assert_eq!(kept, told, "the browsers were told of it as it was kept");
+    (kept, s.events().iter().filter(|e| *e == "StopFailure").count())
+}
+
+// 4rtofl/Gasho.Daemon#530: a turn that stopped with gasho-daemon left the conversation as it was, without a word.
+async fn a_turn_cut_with_gasho_daemon_is_told_once(flavor: &'static Flavor) {
+    let mut s = Setup::new();
+    s.flavor = flavor;
+    s.sessions = s.make();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("区切りて"), &AgySwitch::default()).await;
+    received_prompt(&s, &id, "区切りて").await;
+    s.stop().await;
+    s.start_again().await;
+    assert_eq!(s.texts(&id).last().unwrap(), &(System, flavor.turn_cut()));
+    assert_eq!(cuts(&s, &id), (1, 1));
+    assert_eq!(s.info(&id).status, SessionStatus::Idle);
+    for _ in 0..2 {
+        s.stop().await;
+        s.start_again().await;
+        assert_eq!(cuts(&s, &id), (1, 1));
+    }
+    // The person sends it again if they want it: gasho-daemon does not.
+    assert_eq!(s.agy.received("session/prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_of_antigravity_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again() {
+    a_turn_cut_with_gasho_daemon_is_told_once(&ANTIGRAVITY).await;
+}
+
+#[tokio::test]
+async fn a_turn_of_qwen_code_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again() {
+    a_turn_cut_with_gasho_daemon_is_told_once(&QWEN).await;
+}
+
+// 4rtofl/Gasho.Daemon#530: what was being written was not told as gasho-daemon ended, for a relay to go on with it.
+#[tokio::test]
+async fn what_a_turn_cut_with_gasho_daemon_was_writing_is_told_before_it_is_told_cut() {
+    let (mut s, id) = stopped_while_writing().await;
+    s.agy.end();
+    until(|| s.running_relays().is_empty()).await;
+    s.appended.lock().unwrap().clear();
+    for _ in 0..2 {
+        s.start_again().await;
+        let told: Vec<String> = s.appended.lock().unwrap().iter().map(|e| e.uuid.clone()).collect();
+        let entries = s.sessions.page(&id, None, 100).0;
+        let kept: Vec<String> = entries.iter().rev().take(2).rev().map(|e| e.uuid.clone()).collect();
+        assert_eq!(told, kept);
+        s.stop().await;
+    }
+    let texts = s.texts(&id);
+    let cut = (System, ANTIGRAVITY.turn_cut());
+    assert_eq!(texts[texts.len() - 2..], [(Assistant, "書きはじめ。".into()), cut]);
+}
+
+#[tokio::test]
+async fn a_turn_cut_as_gasho_daemon_was_killed_is_told_as_it_starts_again() {
+    let mut s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("区切りて"), &AgySwitch::default()).await;
+    // Killed, it does not write what it knows as it ends: what it wrote as the turn began is what the next one has.
+    until(|| {
+        let kept = std::fs::read_to_string(&s.file).unwrap_or_default();
+        kept.contains("区切りて") && !kept.contains("\"queue\"")
+    })
+    .await;
+    s.start_again().await;
+    assert_eq!(cuts(&s, &id), (1, 1));
+}
+
+#[tokio::test]
+async fn in_a_relay_a_turn_is_told_as_cut_only_when_the_relay_ended_with_agy_while_gasho_daemon_was_away() {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    let id = s.launch().await;
+    // One that ended meanwhile, and one that goes on.
+    s.sessions.input(&id, said("区切りて一"), &AgySwitch::default()).await;
+    received_prompt(&s, &id, "区切りて一").await;
+    s.stop().await;
+    s.agy.release();
+    answered(&s, &id, 1).await;
+    s.start_again().await;
+    s.idle(&id).await;
+    s.sessions.input(&id, said("区切りて二"), &AgySwitch::default()).await;
+    received_prompt(&s, &id, "区切りて二").await;
+    s.stop().await;
+    s.start_again().await;
+    assert_eq!(s.info(&id).status, SessionStatus::Busy);
+    s.agy.release();
+    s.idle(&id).await;
+    s.stop().await;
+    s.start_again().await;
+    assert_eq!(cuts(&s, &id), (0, 0));
+
+    s.sessions.input(&id, said("区切りて三"), &AgySwitch::default()).await;
+    received_prompt(&s, &id, "区切りて三").await;
+    s.stop().await;
+    s.agy.end();
+    until(|| s.running_relays().is_empty()).await;
+    s.start_again().await;
+    assert_eq!(cuts(&s, &id), (1, 1));
+    s.stop().await;
+    s.start_again().await;
+    assert_eq!(cuts(&s, &id), (1, 1));
 }
 
 // ---- the orchestration tools (orchestration.rs) ----
