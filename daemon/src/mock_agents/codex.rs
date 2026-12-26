@@ -1526,6 +1526,50 @@ mod tests {
         assert!(missing.unwrap_err().to_string().contains("no rollout found"));
     }
 
+    // 4rtofl/Gasho.Daemon#537: a turn stopped with its app-server was read as one still going on, which no thread did.
+    #[tokio::test]
+    async fn a_turn_left_by_an_app_server_that_ended_is_read_as_interrupted_and_the_others_as_they_ended() {
+        let (dir, rpc, _heard) = connected(true).await;
+        let mut left = scenario::sample_conversation("left", "/w", now_ms(), Agent::Codex);
+        let last = left.turns.last_mut().unwrap();
+        (last.outcome, last.error, last.completed_ms) = (Outcome::InProgress, None, None);
+        let turn = last.id.clone();
+        store_of(dir.path()).save(&left).unwrap();
+        let resumed = rpc
+            .request("thread/resume", json!({ "threadId": "left", "excludeTurns": true }))
+            .await
+            .unwrap();
+        assert_eq!(resumed["thread"]["status"]["type"], "idle");
+        let turns = rpc
+            .request(
+                "thread/turns/list",
+                json!({ "threadId": "left", "sortDirection": "asc" }),
+            )
+            .await
+            .unwrap();
+        let statuses: Vec<&str> = turns["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            statuses,
+            ["completed", "completed", "completed", "completed", "interrupted"]
+        );
+
+        // The one an app-server works in goes on.
+        let server = Server::new(store_of(dir.path()));
+        let cancel = Arc::default();
+        server
+            .running
+            .lock()
+            .unwrap()
+            .insert("left".into(), Running { turn, cancel });
+        let read = server.load("left").unwrap();
+        assert_eq!(read.turns.last().unwrap().outcome, Outcome::InProgress);
+    }
+
     // The script of the steps: set_steps is an mcpToolCall of the server gasho, which gasho-daemon names
     // mcp__gasho__set_steps, with the list as its input.
     #[test]
