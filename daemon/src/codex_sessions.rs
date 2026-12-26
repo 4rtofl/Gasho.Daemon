@@ -3246,13 +3246,13 @@ async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcErro
 
 /// The thread's last turn, without its items.
 async fn last_turn(rpc: &CodexRpc, id: &str) -> Result<Option<Value>, RpcError> {
-    let r = rpc
-        .request(
-            "thread/turns/list",
-            json!({ "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded" }),
-        )
-        .await?;
-    Ok(r.get("data").and_then(Value::as_array).and_then(|d| d.first()).cloned())
+    let params = json!({ "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded" });
+    match rpc.request("thread/turns/list", params).await {
+        Ok(r) => Ok(r.get("data").and_then(Value::as_array).and_then(|d| d.first()).cloned()),
+        // A thread has no turns to list until its first message: a command for the shell may have run in it.
+        Err(e) if is_rpc_failure(&e, "not materialized") => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Why an input cannot switch the thread to `model` and `effort`. Codex takes any, and fails the turn on a model it

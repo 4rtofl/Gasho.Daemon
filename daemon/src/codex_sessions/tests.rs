@@ -1822,6 +1822,20 @@ async fn a_turn_cut_with_the_app_server_while_gasho_daemon_goes_on_is_told_as_cu
     assert!(t.named("Stop").is_empty());
 }
 
+#[tokio::test]
+async fn a_thread_with_no_message_yet_whose_command_ended_while_gasho_daemon_was_away_is_loaded_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, typed("!sleep 1")).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    t.server.handle("thread/turns/list", |_, _| {
+        Err("thread thread-1 is not materialized yet".into())
+    });
+    started_again(&t, &t.sessions).await;
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    assert!(t.named("StopFailure").is_empty());
+}
+
 // The session that launched a thread is kept with it, and read again after a restart of gasho-daemon.
 #[tokio::test]
 async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
