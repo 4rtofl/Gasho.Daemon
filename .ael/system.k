@@ -81,7 +81,7 @@ ael.Invariant("g2rusl_same_in_same_out") {
 ael.Invariant("g2rusl_state_not_trusted") {
     title = "書き出した値を信用しない"
     category = "security"
-    statement = "読み戻した利用者の値のうち、文に無い名前・違う種類・長すぎる値・範囲の外の値は捨て、初めの値にする。計算が上限で止まったときは、利用者の値を変えない。"
+    statement = "読み戻した利用者の値のうち、文に無い名前・違う種類・長すぎる値・範囲の外の値は捨て、初めの値にする。計算が上限で止まったときと、文が読む今の値がまだ届いていないときは、利用者の値を変えない。"
     scope = [ref.component("g2rusl")]
 }
 
@@ -344,6 +344,9 @@ impl.Bind(ref.invariant("g2rusl_always_ends")) {
         impl.symbol("trees_over_the_limits_are_errors", "g2rusl/tests/limits.rs", "部品・形・音・ボタンの上限を超える文が D09 になることを確かめる。")
         impl.symbol("a_long_unit_is_not_copied_for_each_number", "g2rusl/tests/limits.rs", "長い単位を、数のたびに写さずに誤りにすることを確かめる。")
         impl.symbol("a_text_shown_over_and_over_is_an_error", "g2rusl/tests/limits.rs", "長い文字をくり返し出す文が、木の文字の合計の上限で D09 になることを確かめる。")
+        impl.symbol("a_text_is_checked_soon_whatever_it_repeats", "g2rusl/tests/limits.rs", "同じ誤りや似た名前を並べた文でも、検査の仕事が歩数に数えられて、時間のうちに終わることを確かめる。")
+        impl.symbol("a_function_takes_a_few_names", "g2rusl/tests/limits.rs", "引数の多すぎる関数が D09 になることを確かめる。")
+        impl.symbol("a_part_holds_no_more_than_the_items_of_a_repetition", "g2rusl/tests/limits.rs", "くり返しを重ねても、1 つの部品の選択肢と線が 200 を超えないことを確かめる。")
         impl.symbol("a_text_cut_anywhere_is_an_error", "g2rusl/tests/fixtures.rs", "正しい文を途中で切っても、落ちずに誤りになることを確かめる。")
         impl.symbol("broken_texts_do_not_panic", "g2rusl/tests/fixtures.rs", "決まった乱数で壊した文を検査して動かしても、panic しないことを確かめる。")
     ]
@@ -359,6 +362,7 @@ impl.Bind(ref.invariant("g2rusl_same_in_same_out")) {
 impl.Bind(ref.invariant("g2rusl_state_not_trusted")) {
     verified_by = [
         impl.symbol("a_state_is_written_down_and_read_back", "g2rusl/tests/behavior.rs", "書き出して読み戻した値が同じで、文に合わない値は初めの値になることを確かめる。")
+        impl.symbol("a_value_is_kept_until_what_is_live_is_read", "g2rusl/tests/behavior.rs", "アプリが今の値を読む前の範囲と選択肢では、利用者の値が変わらないことを確かめる。")
         impl.symbol("a_run_that_stops_leaves_the_state_as_it_was", "g2rusl/tests/limits.rs", "計算が上限で止まっても、利用者の値が変わらないことを確かめる。")
     ]
 }
