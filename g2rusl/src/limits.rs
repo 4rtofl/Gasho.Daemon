@@ -58,5 +58,6 @@ pub(crate) const DIAGNOSTICS: usize = 40;
 /// The values `check` tries a text with, and the steps they may take together.
 pub(crate) const TRIES: usize = 24;
 pub(crate) const TRY_STEPS: u32 = 2_000_000;
-/// The times the values are settled in one run (`Program::run`).
+/// The times the values are settled in one run (`Program::run`), and one more for each state: a value may hang on the
+/// one before it. Together they take no more steps than this many calculations.
 pub(crate) const SETTLE: usize = 8;

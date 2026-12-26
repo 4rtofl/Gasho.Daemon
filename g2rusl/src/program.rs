@@ -291,12 +291,24 @@ impl Program {
 
     /// The tree of the screen. A value that nothing bound to its state offers any more goes back to the first, or out of
     /// a Checklist's; and one out of its range goes into it: `state` has them after this. Of a value the person has not
-    /// set it is the text's own that is fitted so, each time anew. When it is `Stopped`, `state` is as it was.
+    /// set it is the text's own that is fitted so, each time anew. While `now` has not all of what the text reads
+    /// (`lives`), what there is to choose may not be all: the tree is drawn with values that fit it, and `state` stays as
+    /// it was, as it does when it is `Stopped`.
     pub fn run(&self, state: &mut State, now: &Now) -> Result<Tree, Stopped> {
         let mut next = self.own(state);
         let (drawn, _) = self.settle(&mut next, now).map_err(|h| self.stopped(*h))?;
-        *state = next;
+        if self.has_all(now) {
+            *state = next;
+        }
         Ok(drawn.tree)
+    }
+
+    /// Whether `now` has all that is read for the text.
+    fn has_all(&self, now: &Now) -> bool {
+        self.lives().iter().all(|live| match live {
+            Live::Github(to) => now.github.contains_key(to),
+            Live::Session => now.session.is_some(),
+        })
     }
 
     /// Moves the clocks on by `seconds`. Whether any moves: while none does, nothing is to be drawn every frame.
@@ -385,7 +397,9 @@ impl Program {
         // The text's own values fit what there is now, whatever they did before.
         state.unfit();
         let mut steps = 0;
-        let mut left = limits::SETTLE;
+        let mut left = limits::SETTLE + state.slots().len();
+        // The one that goes over it and the last are within SETTLE calculations.
+        let most = (limits::SETTLE as u32 - 2) * limits::STEPS;
         loop {
             let mut evaluator = self.declared(state, now)?;
             let drawn = match &document.root {
@@ -394,6 +408,9 @@ impl Program {
             };
             steps += evaluator.steps();
             left -= 1;
+            if steps > most {
+                left = left.min(1);
+            }
             // A value moves what it is measured by, over and over: what is drawn is as good as any.
             if drawn.settles.is_empty() || left == 0 {
                 return Ok((drawn, steps));
