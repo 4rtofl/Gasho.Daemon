@@ -225,12 +225,13 @@
       "type": "object"
     },
     "AgentOperation": {
-      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.",
       "enum": [
         "model",
         "effort",
         "ultracode",
         "fast",
+        "simplify",
         "files",
         "fork",
         "background",
@@ -1421,6 +1422,10 @@
               "type": "boolean"
             },
             "canLaunch": {
+              "type": "boolean"
+            },
+            "canLaunchG2rusl": {
+              "description": "Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.",
               "type": "boolean"
             },
             "canLaunchTables": {
@@ -3009,6 +3014,32 @@
         "changedFiles": {
           "$ref": "#/definitions/Int"
         },
+        "checks": {
+          "additionalProperties": false,
+          "description": "A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.",
+          "properties": {
+            "done": {
+              "$ref": "#/definitions/Int"
+            },
+            "state": {
+              "enum": [
+                "pending",
+                "success",
+                "failure"
+              ],
+              "type": "string"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "state",
+            "done",
+            "total"
+          ],
+          "type": "object"
+        },
         "closedAt": {
           "type": "string"
         },
@@ -3759,6 +3790,9 @@
             "effort": {
               "$ref": "#/definitions/EffortLevel"
             },
+            "g2rusl": {
+              "type": "boolean"
+            },
             "model": {
               "$ref": "#/definitions/SessionModel"
             },
@@ -3954,6 +3988,9 @@
             },
             "sessionId": {
               "type": "string"
+            },
+            "simplify": {
+              "type": "boolean"
             },
             "text": {
               "type": "string"
@@ -5804,9 +5841,13 @@
         {
           "const": "files",
           "type": "string"
+        },
+        {
+          "const": "simplify",
+          "type": "string"
         }
       ],
-      "description": "What gasho-daemon can do with an input besides typing it: switch these, and carry files."
+      "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`)."
     },
     "InputFile": {
       "additionalProperties": false,
@@ -11354,6 +11395,30 @@
       ],
       "type": "object"
     },
+    "ReplyCard": {
+      "additionalProperties": false,
+      "description": "A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).",
+      "properties": {
+        "source": {
+          "description": "The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check.",
+          "type": "string"
+        },
+        "ticket": {
+          "description": "The 6 letters and digits of the ticket (\"6tqf2d\"), without its brackets.",
+          "type": "string"
+        },
+        "words": {
+          "description": "What the card shows with its first values, in words: 4000 characters at most, a longer one cut with \"… (+N chars)\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "source",
+        "words"
+      ],
+      "type": "object"
+    },
     "RepoWorktree": {
       "additionalProperties": false,
       "properties": {
@@ -12346,6 +12411,10 @@
           "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
           "type": "string"
         },
+        "simplify": {
+          "description": "Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`). Absent while it is not, and from an older gasho-daemon.",
+          "type": "boolean"
+        },
         "startedAt": {
           "$ref": "#/definitions/Int"
         },
@@ -12939,6 +13008,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "cards": {
+              "items": {
+                "$ref": "#/definitions/ReplyCard"
+              },
+              "type": "array"
+            },
             "text": {
               "type": "string"
             },

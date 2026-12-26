@@ -225,7 +225,7 @@ impl.Bind(ref.component("protogen")) {
 ael.Component("terminal_host") {
     title = "セッションの端末"
     statement = "セッションごとに 1 つ動き、疑似端末で Claude Code を動かして画面を持つ gasho-terminal-host と、セッションの hook。"
-    description = "同じバイナリが、status line の中継（statusline-relay）、worktree の hook（worktree-guard-hook）、質問の hook（question-hook）、チャットの Read の hook（chat-read-hook）にもなる（terminal-host/src/main.rs）。"
+    description = "同じバイナリが、status line の中継（statusline-relay）、worktree の hook（worktree-guard-hook）、質問の hook（question-hook）、発言の hook（prompt-hook）、チャットの Read の hook（chat-read-hook）にもなる（terminal-host/src/main.rs）。"
     implements = [ref.interface("terminal_host_socket")]
     satisfies = [ref.requirement("run_agent_sessions")]
     preserves = [ref.invariant("sessions_outlive_daemon")]

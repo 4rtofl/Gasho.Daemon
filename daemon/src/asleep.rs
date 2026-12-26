@@ -873,7 +873,7 @@ impl Daemon {
             chrome: m.chrome,
             chat: m.is_chat(),
             no_screen: m.no_screen,
-            tables: m.tables,
+            parts: m.parts(),
             account: account.clone(),
             accept: Some({
                 let id = id.clone();
@@ -1002,6 +1002,7 @@ impl Daemon {
                 s.pid = Int(pid);
                 s.launched_at = Int(now_ms());
                 s.reads_attachments = started.reads_attachments;
+                s.prompt_hook = true;
                 // What was scheduled ended with the Claude Code before this one.
                 s.set_scheduled_at(None);
                 s.hibernated = None;
@@ -1159,7 +1160,7 @@ impl Daemon {
                     resuming: true,
                     account: Some(account.clone()),
                     no_screen: source.no_screen,
-                    tables: source.tables,
+                    parts: source.parts(),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1231,6 +1232,7 @@ impl Daemon {
             copy.account = Some(account);
             copy.no_screen = source.no_screen;
             copy.tables = source.tables;
+            copy.g2rusl = source.g2rusl;
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {

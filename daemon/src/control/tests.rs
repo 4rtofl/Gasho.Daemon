@@ -183,6 +183,15 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "reactionId": "a1" })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
+    // The interactive cards of a reply (4rtofl/Gasho.Daemon#410), only as true.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "g2rusl": true })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "g2rusl": true }))
+    );
+    assert_ne!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "g2rusl": "yes" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "g2rusl": true }))
+    );
     // The tables of a reply (4rtofl/Gasho.Daemon#343), only as true.
     assert_eq!(
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "tables": true })),
@@ -1395,6 +1404,42 @@ fn launch_with_tables_asks_a_daemon_that_knows_it_and_sends_it() {
                         json!({ "op": "session.launch", "cwd": "/x", "tables": true })
                     );
                 }
+            }
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#410: --g2rusl asks for the interactive cards of a reply, likewise.
+#[test]
+fn launch_with_g2rusl_asks_a_daemon_that_knows_it_and_sends_it() {
+    rt().block_on(async {
+        for (options, knows) in [(json!(["effort", "tables"]), false), (json!(["effort", "tables", "g2rusl"]), true)] {
+            let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            let status: &'static Value =
+                Box::leak(Box::new(json!({ "ok": true, "version": "1.110.0", "launchOptions": options })));
+            let io = cli(
+                move |req| {
+                    calls.borrow_mut().push(req.clone());
+                    let answer = match req["op"].as_str().unwrap() {
+                        "daemon.status" => status.clone(),
+                        "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                        _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": "claude" }] }),
+                    };
+                    boxed(std::future::ready(Ok(answer)))
+                },
+                printed(),
+            );
+            let r = session_command(&args(&["launch", "--cwd", "/x", "--g2rusl"]), &io).await;
+            if knows {
+                r.unwrap();
+                assert_eq!(
+                    calls.borrow()[1],
+                    json!({ "op": "session.launch", "cwd": "/x", "g2rusl": true })
+                );
+            } else {
+                let e = r.unwrap_err();
+                assert!(e.contains("does not know --g2rusl"), "{e}");
+                assert_eq!(calls.borrow().len(), 1);
             }
         }
     });

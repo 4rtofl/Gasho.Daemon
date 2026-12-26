@@ -49,6 +49,9 @@ const QUOTED: &str = "{quoted}";
 const WORDS: &str = "{words}";
 const ANSWER: &str = "{answer}";
 
+/// What a text after a step "card" has replaced, as the file is read, with the line that places the card before it.
+const CARD: &str = "{card}";
+
 /// One thing the agent does in a turn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -56,7 +59,8 @@ pub enum Step {
     Text(String),
     /// A command, run (as the mock says) without asking, or once it is allowed.
     Command { command: String, output: String, ask: bool },
-    /// A tool of Gasho's MCP server (TOOLS), called with `input`, which answers `output`.
+    /// A tool of Gasho's MCP server (tool_answer), called with `input`, which answers `output`. A step "card" is one of
+    /// g2_check, given a file of scenarios/ (`<name>.g2`).
     Tool { name: String, input: Value, output: String },
     /// `gasho-daemon session wait --for … --then …` (wait_command), run as the agent of a session Gasho started runs
     /// it: the turn is to go on later by itself (daemon/awaiting.rs).
@@ -150,11 +154,12 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 15] = [
+const KINDS: [(&str, &[&str]); 16] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
+    ("card", &["refused"]),
     ("screen", &["input", "may_refuse"]),
     ("wait", &["then"]),
     ("automation", &[]),
@@ -386,6 +391,25 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             let output = tool_answer(&name, &input).map_err(|e| format!("{name} の歩み：{e}"))?;
             Step::Tool { name, input, output }
         }
+        "card" => {
+            let name = text("card")?;
+            let found = files.iter().find(|(n, _)| *n == name && n.ends_with(".g2"));
+            let (_, source) = found.ok_or_else(|| format!("card の {name} が scenarios/ にありません"))?;
+            let refused = flag("refused")?;
+            let (output, told) = crate::g2::check::answer(source);
+            if told["ok"].as_bool() == Some(refused) {
+                return Err(if refused {
+                    format!("card の {name} は、g2_check を通ります（refused は、通らない文に付けます）")
+                } else {
+                    format!("card の {name} は、g2_check を通りません：{output}")
+                });
+            }
+            Step::Tool {
+                name: crate::g2::CHECK.into(),
+                input: json!({ "source": source }),
+                output,
+            }
+        }
         "screen" => {
             let tool = text("screen")?;
             let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
@@ -519,7 +543,7 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
     if f.fallback && !f.words.is_empty() {
         return Err("fallback のシナリオは、言葉では選ばないので、words を持ちません".into());
     }
-    let steps = f
+    let mut steps = f
         .steps
         .iter()
         .enumerate()
@@ -527,6 +551,21 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
         .collect::<Result<Vec<Step>, String>>()?;
     if steps.is_empty() {
         return Err("steps が要ります".into());
+    }
+    let mut placed: Option<String> = None;
+    for (i, step) in steps.iter_mut().enumerate() {
+        match step {
+            Step::Tool { name, input, .. } if name == crate::g2::CHECK => {
+                placed = input["source"].as_str().map(crate::g2::line_of);
+            }
+            Step::Text(t) if t.contains(CARD) => {
+                let Some(line) = &placed else {
+                    return Err(format!("{CARD} は、card の歩みより後の文にだけ書けます（steps[{i}]）"));
+                };
+                *t = t.replace(CARD, line);
+            }
+            _ => {}
+        }
     }
     if steps[..steps.len() - 1].iter().any(|s| matches!(s, Step::Fail(_))) {
         return Err("fail の歩みは、最後にだけ置けます".into());
@@ -1161,13 +1200,20 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 20] = [
+    const IDS: [&str; 27] = [
         "plain",
         "ask",
         "error",
         "long",
         "images",
         "figures",
+        "g2-choose",
+        "g2-move",
+        "g2-draw",
+        "g2-solid",
+        "g2-sound",
+        "g2-live",
+        "g2-wrong",
         "steps",
         "wait",
         "question",
@@ -1221,9 +1267,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 20);
-        assert_eq!(all().offered(Agent::Codex).count(), 15);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 14);
+        assert_eq!(all().offered(Agent::Claude).count(), 27);
+        assert_eq!(all().offered(Agent::Codex).count(), 22);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 21);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
@@ -1692,6 +1738,40 @@ mod tests {
         assert!(!r.ok && !r.errors.is_empty());
         // The daemon cuts a text of 40,000 characters (MAX_TEXT of transcript.rs and codex_map.rs).
         assert!(figures().chars().count() < 40_000);
+    }
+
+    // 4rtofl/Gasho.Daemon#410: each of the interactive cards is checked before the reply that places it.
+    #[test]
+    fn the_scenarios_of_cards_place_a_text_that_g2_check_passed_and_one_places_tickets_that_did_not() {
+        for agent in Agent::ALL {
+            for id in IDS.iter().filter(|i| i.starts_with("g2-")) {
+                let (steps, _) = reply_to(&format!("/mock:{id}"), None, 0, agent);
+                let [Step::Tool { name, input, output }, Step::Text(said)] = &steps[..] else {
+                    panic!("{id}: {steps:?}")
+                };
+                assert_eq!(name, crate::g2::CHECK);
+                let mut cards = crate::g2::Cards::default();
+                cards.add(input["source"].as_str().unwrap().to_string());
+                let block = gasho_protocol::TranscriptBlock::Text {
+                    text: said.clone(),
+                    cards: None,
+                };
+                let mut entries = vec![crate::g2::cards::assistant_for_tests(vec![block])];
+                cards.attach(&mut entries);
+                let gasho_protocol::TranscriptBlock::Text { cards, .. } = &entries[0].blocks[0] else {
+                    panic!()
+                };
+                let placed = crate::g2::cards::tickets(said);
+                if *id == "g2-wrong" {
+                    assert!(output.starts_with("置けません。") && output.contains("5:"), "{output}");
+                    assert_eq!((placed.len(), cards), (2, &None));
+                } else {
+                    let cards = cards.as_ref().expect(id);
+                    assert_eq!((placed.len(), cards.len()), (1, 1), "{id}");
+                    assert!(output.contains(&crate::g2::placed(&cards[0].ticket)), "{id}: {output}");
+                }
+            }
+        }
     }
 
     // The scenarios that wait are chosen from "/" only: they have no words, so the fallback lists none of them, and its

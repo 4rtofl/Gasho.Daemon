@@ -29,6 +29,7 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::{own_clean_env, session_name};
+use crate::mcp::ReplyParts;
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
@@ -36,10 +37,15 @@ use crate::util::js_len;
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
-/// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, and offer agy's commands
-/// after "/". It has no "!" (agy asks before every command), no work in the background, and is not forked: ACP's
-/// session/fork has not been tried with the real agy.
-const AGY_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
+/// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, offer agy's commands after
+/// "/", and be told to simplify its replies. It has no "!" (agy asks before every command), no work in the background,
+/// and is not forked: ACP's session/fork has not been tried with the real agy.
+const AGY_OPERATIONS: [AgentOperation; 4] = [
+    AgentOperation::Effort,
+    AgentOperation::Files,
+    AgentOperation::Skills,
+    AgentOperation::Simplify,
+];
 
 /// What a session of Antigravity can do: AGY_OPERATIONS, switch the model once agy's models are known (a session of it
 /// has run on this working server), and be started as a chat.
@@ -692,7 +698,7 @@ impl Daemon {
     /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
     /// agy is not installed or not logged in, and how to mend it. `account`: the account of Antigravity to start with
     /// (Daemon::account_to_start), kept with the session. `flavor`: Qwen Code's, for a session of it (never as a chat,
-    /// and with no account). `tables`: with the tables of a reply (Tools::table).
+    /// and with no account). `parts`: what its replies may hold (session.launch's `tables` and `g2rusl`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
@@ -704,7 +710,7 @@ impl Daemon {
         launched_by: Option<&str>,
         chat: bool,
         no_screen: bool,
-        tables: bool,
+        parts: ReplyParts,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -763,7 +769,7 @@ impl Daemon {
                 parent,
                 chat,
                 no_screen,
-                tables,
+                parts,
                 account.map(|_| picked),
             )
             .await
@@ -901,6 +907,7 @@ impl Daemon {
             id: (!request_id.is_empty()).then(|| request_id.to_string()),
             text: body.to_string(),
             shell,
+            simplify: switches.simplify,
             ..AgyInput::default()
         };
         if !files.is_empty() {

@@ -272,7 +272,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     if let Some(c) = caps {
         assert_eq!(
             c["agents"]["antigravity"],
-            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "chat"] })
+            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "chat"] })
         );
     }
     let r = ask(
@@ -290,6 +290,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             profile: None,
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;
@@ -569,7 +570,10 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     })
     .await;
     let agy = antigravity_told(&seen).unwrap();
-    assert_eq!(agy["operations"], json!(["model", "effort", "files", "skills", "chat"]));
+    assert_eq!(
+        agy["operations"],
+        json!(["model", "effort", "files", "skills", "simplify", "chat"])
+    );
     let models = agy["models"].as_array().unwrap();
     assert_eq!(models.len(), 8);
     assert_eq!(
@@ -592,6 +596,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         agent_effort: effort.map(String::from),
         files: None,
         via: None,
+        simplify: None,
     };
     let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
     assert_eq!(
@@ -641,7 +646,7 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
     sent_now(&mut sent, &mut seen);
     assert_eq!(
         antigravity_told(&seen).unwrap()["operations"],
-        json!(["effort", "files", "skills", "chat"])
+        json!(["effort", "files", "skills", "simplify", "chat"])
     );
     let r = ask(&d, &mut sent, &mut seen, chat_launch("on", &f.folder)).await;
     assert_eq!(r["ok"], json!(true), "{r}");
@@ -680,6 +685,7 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
             data: base64::engine::general_purpose::STANDARD.encode(data),
         }]),
         via: None,
+        simplify: None,
     };
     let attached = f.tmp.path().join("attachments").join(&id);
     let r = ask(&d, &mut sent, &mut seen, attach("pdf", "a.pdf", b"%PDF-1.4")).await;
@@ -746,6 +752,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             profile: None,
             account: account.map(String::from),
             tables: None,
+            g2rusl: None,
         },
     )
     .await
@@ -887,8 +894,19 @@ async fn the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session
     let (at, cwd) = (d.clone(), f.folder.clone());
     let started = tokio::spawn(async move {
         let kind = AgentKind::Antigravity;
-        at.launch_agent(kind, &cwd, None, None, None, None, None, None, false, false)
-            .await
+        at.launch_agent(
+            kind,
+            &cwd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            Default::default(),
+        )
+        .await
     });
     // Held: it is no longer among what is to be held.
     until(|| !f.agy.world.lock().unwrap().hold.contains_key("session/new")).await;

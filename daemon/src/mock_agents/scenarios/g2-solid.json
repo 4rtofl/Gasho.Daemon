@@ -1,0 +1,19 @@
+{
+  "id": "g2-solid",
+  "name": "動くカード：立体",
+  "description": "回して見られる立体のある、G2RUSL の動くカードを置く",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 44,
+  "steps": [
+    {
+      "card": "g2-solid.g2"
+    },
+    {
+      "text": "DNA は、2 本の鎖がねじれて並び、1 段ごとに少しずつ向きが変わります。\n\n{card}\n\nねじれを 0 にすると、はしごの形になります。"
+    }
+  ]
+}

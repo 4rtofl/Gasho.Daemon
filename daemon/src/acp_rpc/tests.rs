@@ -84,7 +84,7 @@ fn level_after(level: &str, model: &str) -> String {
 pub(crate) struct FakeConversation {
     pub cwd: String,
     pub title: Option<String>,
-    /// What was said: (user or agent, text).
+    /// What was said: (user or agent, text), and other updates ("update", its JSON).
     pub said: Vec<(&'static str, String)>,
     pub model: String,
     /// Empty on a model without thinking levels.
@@ -242,8 +242,13 @@ impl FakeAgy {
 
     /// Writes a piece of the agent's answer in a conversation, from its latest process (as it does while it works).
     pub fn say(&self, session: &str, text: &str) {
-        let m = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update":
-            { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } } });
+        let chunk = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+        self.tell(session, chunk);
+    }
+
+    /// Tells an update of a conversation, from its latest process.
+    pub fn tell(&self, session: &str, update: Value) {
+        let m = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } });
         if let Some(out) = self.world.lock().unwrap().outs.last() {
             let _ = out.send(format!("{m}\n"));
         }
@@ -541,6 +546,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             };
             if method == "session/load" {
                 for (role, text) in &said {
+                    if *role == "update" {
+                        conn.update(&session, serde_json::from_str(text).unwrap());
+                        continue;
+                    }
                     let kind = if *role == "user" {
                         "user_message_chunk"
                     } else {

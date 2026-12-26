@@ -41,7 +41,7 @@ pub(crate) const DEVICE_CODE: &str = "ABCD-1234";
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FakeThread {
     pub cwd: String,
-    /// What was said: (user or agent, text).
+    /// What was said: (user or agent, text), and other updates ("update", its JSON).
     pub said: Vec<(&'static str, String)>,
     pub model: String,
     pub effort: String,
@@ -466,6 +466,10 @@ impl Conn {
     fn replay(&self, session: &str, said: &[(&'static str, String)], title: Option<&str>, cursors: bool) {
         let mut turns = 0;
         for (i, (role, text)) in said.iter().enumerate() {
+            if *role == "update" {
+                self.update(session, serde_json::from_str(text).unwrap());
+                continue;
+            }
             let kind = if *role == "user" {
                 "user_message_chunk"
             } else {

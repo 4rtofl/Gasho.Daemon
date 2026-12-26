@@ -168,6 +168,11 @@ export interface SessionInfo {
    */
   fast?: boolean;
   /**
+   * Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`).
+   * Absent while it is not, and from an older gasho-daemon.
+   */
+  simplify?: boolean;
+  /**
    * Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069).
    * Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise,
    * and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API
@@ -577,8 +582,27 @@ export interface SentFiles {
   attach?: boolean;
 }
 
+/**
+ * A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line
+ * `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).
+ */
+export interface ReplyCard {
+  /** The 6 letters and digits of the ticket ("6tqf2d"), without its brackets. */
+  ticket: string;
+  /** The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check. */
+  source: string;
+  /** What the card shows with its first values, in words: 4000 characters at most, a longer one cut with "… (+N chars)". */
+  words: string;
+}
+
 export type TranscriptBlock =
-  | { type: "text"; text: string }
+  /**
+   * `cards`: the G2RUSL texts of the tickets the text places, each once, in the order placed (4 at most). Only tickets
+   * of texts that g2_check passed in the same session; the line of any other ticket has no card and is shown as it is.
+   * `text` is as the agent wrote it, its tickets' lines too. A page has 4 MB of cards at most: the oldest are left out.
+   * Absent without any, and from an older gasho-daemon.
+   */
+  | { type: "text"; text: string; cards?: ReplyCard[] }
   /**
    * `sent`: the call sent files to the person (SendUserFile), which the screen shows instead of the call's fold (an
    * older screen shows the fold, as for any call; an older gasho-daemon does not say). The files are read from the working
@@ -804,9 +828,20 @@ export type AgentStatus = "available" | "loginRequired" | "unknown";
  * What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be
  * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions
  * can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by
- * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
+ * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.
  */
-export type AgentOperation = "model" | "effort" | "ultracode" | "fast" | "files" | "fork" | "background" | "skills" | "shell" | "chat";
+export type AgentOperation =
+  | "model"
+  | "effort"
+  | "ultracode"
+  | "fast"
+  | "simplify"
+  | "files"
+  | "fork"
+  | "background"
+  | "skills"
+  | "shell"
+  | "chat";
 
 /** An agent installed on a working server. */
 export interface AgentInfo {
@@ -1031,6 +1066,11 @@ export interface MachineInfo {
    * an older gasho-daemon refuses a session.launch that carries it.
    */
   canLaunchTables?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410). Send `g2rusl` only when it is true:
+   * an older gasho-daemon refuses a session.launch that carries it.
+   */
+  canLaunchG2rusl?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -3548,6 +3588,8 @@ export type DaemonToHub =
        * carries it (it knows no such field), so it is sent only to one that says this.
        */
       canLaunchTables?: boolean;
+      /** Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is. */
+      canLaunchG2rusl?: boolean;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /** Answers github.refs. */
@@ -4104,8 +4146,11 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
  */
 export type SwitchField = "model" | "effort" | "ultracode" | "fast";
 
-/** What gasho-daemon can do with an input besides typing it: switch these, and carry files. */
-export type InputFeature = SwitchField | "files";
+/**
+ * What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified
+ * (session.input's `simplify`).
+ */
+export type InputFeature = SwitchField | "files" | "simplify";
 
 /** A model as Claude Code's /model picker names it on a working server ("Opus 5.5"; for "default", the model it stands for). */
 export interface ModelOption {
@@ -4162,6 +4207,9 @@ export type SessionCommand =
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
    * canLaunchTables: an older one refuses a session.launch with it.
+   * `g2rusl`: give the session G2RUSL, the interactive cards of a reply (g2_guide and g2_check, and the rule's paragraph
+   * on them; 4rtofl/Gasho.Epic#1460), kept with it as `tables` is; from a screen that draws them (Gasho Canary). Absent,
+   * it is not given them. Only to a gasho-daemon that says canLaunchG2rusl.
    */
   | {
       type: "session.launch";
@@ -4174,6 +4222,7 @@ export type SessionCommand =
       profile?: SessionProfile;
       account?: string;
       tables?: boolean;
+      g2rusl?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
@@ -4209,6 +4258,10 @@ export type SessionCommand =
    * model first, then fast mode. `fast`: Claude Code's `/fast on|off`, refused (`unapplied`) for a model without fast
    * mode (Sonnet, Haiku) and for agents other than Claude Code. While fast mode is on, Claude Code's auto mode cannot
    * be used.
+   * `simplify`: from this input on, tell the agent (true) or no longer tell it (false) to simplify its replies: no
+   * interactive cards, and shorter texts (4rtofl/Gasho.Epic#1460). As it was when absent. It is this session's alone,
+   * kept while it hibernates; a new session and a fork begin without it. What the agent is told is not shown as the
+   * person's message. Only to an agent whose `operations` has it.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
    * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
    * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
@@ -4221,6 +4274,7 @@ export type SessionCommand =
       effort?: EffortLevel;
       ultracode?: boolean;
       fast?: boolean;
+      simplify?: boolean;
       agentModel?: string;
       agentEffort?: string;
       files?: InputFile[];
@@ -4583,6 +4637,12 @@ export interface GitHubRefItem {
   changedFiles?: Int;
   headRefName?: string;
   baseRefName?: string;
+  /**
+   * A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have
+   * ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all
+   * ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.
+   */
+  checks?: { state: "pending" | "success" | "failure"; done: Int; total: Int };
 }
 
 /** Who opened an issue or a pull request. */

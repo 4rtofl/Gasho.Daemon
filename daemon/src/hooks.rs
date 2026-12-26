@@ -542,6 +542,9 @@ pub enum Received {
     Hook(Value),
     /// What a session's status line relay sent (POST /statusline).
     StatusLine(Value),
+    /// A message about to reach Claude in a session Gasho started (POST /prompt): answered with what is told with it.
+    /// Not one of the hooks: "hooks install" may tell of the same message there.
+    Prompt(Value),
 }
 
 /// A hook whose response waits: for the body of the reply (None: an empty one). `dropped` is called when the connection
@@ -549,6 +552,15 @@ pub enum Received {
 pub struct Hold {
     pub reply: oneshot::Receiver<Option<Value>>,
     pub dropped: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Hold {
+    /// One answered at once.
+    pub fn answered(body: Value) -> Hold {
+        let (tx, reply) = oneshot::channel();
+        let _ = tx.send(Some(body));
+        Hold { reply, dropped: None }
+    }
 }
 
 /// What the hook server calls with each request: a hook it holds returns how.
@@ -660,8 +672,14 @@ async fn handle(
         on,
     } = server;
     let target = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("");
-    let status_line = target == "/statusline";
-    if req.method() != Method::POST || (target != "/hooks" && !status_line) {
+    let received: fn(Value) -> Received = match target {
+        "/hooks" => Received::Hook,
+        "/statusline" => Received::StatusLine,
+        "/prompt" => Received::Prompt,
+        _ => return Ok(empty(StatusCode::NOT_FOUND, false)),
+    };
+    let (hook, status_line) = (target == "/hooks", target == "/statusline");
+    if req.method() != Method::POST {
         return Ok(empty(StatusCode::NOT_FOUND, false));
     }
     let headers = req.headers();
@@ -710,19 +728,14 @@ async fn handle(
             None
         }
     };
-    if via == Via::Port && !status_line && !payload.as_ref().is_some_and(is_question) {
+    let older = status_line || (hook && payload.as_ref().is_some_and(is_question));
+    if via == Via::Port && !older {
         return Ok(rejections.reject(
             StatusCode::FORBIDDEN,
             "on 127.0.0.1, where only the questions and the status line of the sessions an older gasho-daemon started are taken (run \"hooks install\" again if the hooks are HTTP ones)".into(),
         ));
     }
-    let hold = payload.and_then(|p| {
-        on(if status_line {
-            Received::StatusLine(p)
-        } else {
-            Received::Hook(p)
-        })
-    });
+    let hold = payload.and_then(|p| on(received(p)));
     let Some(hold) = hold else {
         return Ok(empty(StatusCode::OK, true));
     };
@@ -913,7 +926,7 @@ mod tests {
                         dropped: None,
                     })
                 }
-                Received::StatusLine(p) => {
+                Received::StatusLine(p) | Received::Prompt(p) => {
                     got.lock().unwrap().push(p);
                     None
                 }
@@ -1031,6 +1044,27 @@ mod tests {
             }
             assert_eq!(*dropped.lock().unwrap(), 1);
         });
+    }
+
+    // 4rtofl/Gasho.Daemon#410: what is told to Claude with a message, asked at /prompt.
+    #[tokio::test]
+    async fn the_prompt_hook_is_answered_at_once_with_what_is_told_with_the_message() {
+        let on: OnReceived = Arc::new(|r| match r {
+            Received::Prompt(p) if p["session_id"] == "s1" => Some(Hold::answered(json!({ "told": true }))),
+            _ => None,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        start_hook_socket(&socket, None, on).await.unwrap();
+        for (path, id, answer) in [
+            ("/prompt", "s1", r#"{"told":true}"#),
+            ("/prompt", "s2", ""),
+            ("/hooks", "s1", ""),
+        ] {
+            let hook = json!({ "hook_event_name": "UserPromptSubmit", "session_id": id });
+            let c = post_on(UnixStream::connect(&socket).await.unwrap(), path, &hook).await;
+            assert_eq!(body_of(c).await, answer, "{path} {id}");
+        }
     }
 
     // hooks.test.ts:105

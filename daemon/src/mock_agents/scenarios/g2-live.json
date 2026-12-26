@@ -1,0 +1,19 @@
+{
+  "id": "g2-live",
+  "name": "動くカード：今の値",
+  "description": "PR の CI の今の値を読む（live）、G2RUSL の動くカードを置く",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 46,
+  "steps": [
+    {
+      "card": "g2-live.g2"
+    },
+    {
+      "text": "PR の CI は、下のカードに今の値で出ます。\n\n{card}\n\nカードは、開いているあいだ、読み直します。"
+    }
+  ]
+}

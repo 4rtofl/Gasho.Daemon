@@ -1404,3 +1404,87 @@ async fn a_follow_that_comes_while_the_transcript_is_first_read_does_not_read_it
     following.await.unwrap();
     assert_eq!(d.transcript_opened_for_tests("s1").await, 1);
 }
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+/// The records Claude Code writes of a call of g2_check with `source`, its answer, and a reply that places it.
+fn card_records(n: usize, source: &str) -> [String; 3] {
+    let (id, said) = (format!("toolu_{n}"), crate::g2::check::answer(source).0);
+    [
+        json!({"type": "assistant", "uuid": format!("c{n}"), "message": {"model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": id, "name": "mcp__gasho__g2_check", "input": {"source": source}}]}}),
+        json!({"type": "user", "uuid": format!("d{n}"), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": said}]}]}}),
+        json!({"type": "assistant", "uuid": format!("e{n}"), "message": {"model": "claude-opus-5-5", "content": [
+            {"type": "text", "text": crate::g2::tests::reply(source)}]}}),
+    ]
+    .map(|r| r.to_string())
+}
+
+/// The cards of the entry `uuid` among `entries`, as they are sent: (their texts, whether each has its words).
+fn cards_sent(entries: &Value, uuid: &str) -> Vec<(String, bool)> {
+    let e = entries.as_array().unwrap().iter().find(|e| e["uuid"] == uuid).unwrap();
+    let block = &e["blocks"][0];
+    block["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            assert!(
+                block["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("[g2:{}]", c["ticket"].as_str().unwrap()))
+            );
+            (
+                c["source"].as_str().unwrap().to_string(),
+                !c["words"].as_str().unwrap().is_empty(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_with_a_ticket_its_session_passed_is_sent_with_the_whole_text_also_opened_again_and_in_a_fork() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("claude/projects/p/s1.jsonl");
+    let (d, mut sent, _) = following_s1(tmp.path()).await;
+    // Appended as it is written: a text longer than what is shown of a tool's input is whole.
+    assert!(BIKE.chars().count() > 2000);
+    for line in card_records(1, BIKE) {
+        append_line(&file, &line);
+    }
+    // A ticket of another session's text, and one of none.
+    let other = json!({"type": "assistant", "uuid": "o1", "message": {"model": "claude-opus-5-5", "content": [
+        {"type": "text", "text": format!("{}\n\n[g2:zzzzzz]", crate::g2::tests::reply(CHOOSE))}]}});
+    append_line(&file, &other.to_string());
+    d.on_hook(&json!({"hook_event_name": "Stop", "session_id": "s1", "cwd": "/w"}));
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    let told: Vec<Value> = sent_of(&mut sent, &["transcript.append"])
+        .into_iter()
+        .flat_map(|m| m["entries"].as_array().unwrap().clone())
+        .collect();
+    let told = json!(told);
+    let whole = vec![(BIKE.to_string(), true)];
+    assert_eq!(cards_sent(&told, "e1"), whole);
+    assert_eq!(cards_sent(&told, "o1"), []);
+    let placed = told.as_array().unwrap().iter().find(|e| e["uuid"] == "o1").unwrap()["blocks"][0].clone();
+    assert!(placed.get("cards").is_none());
+    assert!(placed["text"].as_str().unwrap().contains("[g2:zzzzzz]"));
+
+    let page = page_of(&d, &mut sent, None).await["entries"].clone();
+    assert_eq!(cards_sent(&page, "e1"), whole);
+    assert_eq!(cards_sent(&page, "o1"), []);
+
+    // gasho-daemon started again reads them from the record; so does a fork, whose transcript has the records copied.
+    let again = tempfile::tempdir().unwrap();
+    let copied = again.path().join("claude/projects/p");
+    std::fs::create_dir_all(&copied).unwrap();
+    std::fs::copy(&file, copied.join("s1.jsonl")).unwrap();
+    let (d, mut sent) = daemon(again.path());
+    follow_s1(&d, &again.path().to_string_lossy()).await;
+    let page = page_of(&d, &mut sent, None).await["entries"].clone();
+    assert_eq!(cards_sent(&page, "e1"), whole);
+    assert_eq!(cards_sent(&page, "o1"), []);
+}

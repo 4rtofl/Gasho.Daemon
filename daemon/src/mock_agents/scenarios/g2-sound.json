@@ -1,0 +1,19 @@
+{
+  "id": "g2-sound",
+  "name": "動くカード：音",
+  "description": "音の鳴る G2RUSL の動くカードを置く",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 45,
+  "steps": [
+    {
+      "card": "g2-sound.g2"
+    },
+    {
+      "text": "高さの近い 2 つの音を重ねると、差の回数だけ、音の大きさが揺れます。これが「うなり」です。\n\n{card}\n\n差を 0 にすると、揺れが止まります。"
+    }
+  ]
+}

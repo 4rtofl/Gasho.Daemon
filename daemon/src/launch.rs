@@ -38,6 +38,7 @@ use crate::managed::{
     ManagedSession, ManagedSessions, QueuedInput, is_alive, is_rename, random_uuid, read_saved, refused_command,
     rename_command, safe_file_name, session_name, shell_input_problem, signal, terminal_name,
 };
+use crate::mcp::ReplyParts;
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
     home_trust_question, idle_resume_question, mcp_question_open, model_picker_options, notice_key,
@@ -46,7 +47,7 @@ use crate::screen::{
     screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
-    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
+    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, prompt_hooks, question_hooks, session_commands,
     status_line_launch, user_status_line,
 };
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
@@ -116,6 +117,8 @@ fn resume_waiting_for(terminal: &str) -> String {
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
 pub(crate) const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
+/// 「回答を簡略化」 asked of a session whose Claude Code an older gasho-daemon started (ManagedSession::prompt_hook).
+const NOT_TOLD: &str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。";
 /// Said when Claude Code asked about a folder's new MCP servers while starting, and was answered "not now".
 pub(crate) const MCP_DECLINED: &str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。";
 const CODEX_NO_CHROME: &str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。";
@@ -369,8 +372,9 @@ pub struct ClaudeStart {
     pub account: Option<String>,
     /// Never with the screen tools (`--no-screen`; ManagedSession::no_screen).
     pub no_screen: bool,
-    /// With the tables of a reply (session.launch's `tables`; ManagedSession::tables).
-    pub tables: bool,
+    /// With the tables and the interactive cards of a reply (session.launch's `tables` and `g2rusl`; kept in
+    /// ManagedSession).
+    pub parts: ReplyParts,
 }
 
 async fn sleep(d: Duration) {
@@ -625,6 +629,7 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                g2rusl,
             } => {
                 let d = self.clone();
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -648,7 +653,10 @@ impl Daemon {
                             profile,
                             account.as_deref(),
                             false,
-                            tables == Some(true),
+                            ReplyParts {
+                                tables: tables == Some(true),
+                                g2rusl: g2rusl == Some(true),
+                            },
                             None,
                         )
                         .await
@@ -666,6 +674,7 @@ impl Daemon {
                 agent_model,
                 agent_effort,
                 files,
+                simplify,
                 ..
             } => {
                 let d = self.clone();
@@ -677,6 +686,7 @@ impl Daemon {
                     fast,
                     agent_model,
                     agent_effort,
+                    simplify,
                 };
                 (
                     request_id,
@@ -817,7 +827,7 @@ impl Daemon {
             None,
             None,
             false,
-            false,
+            ReplyParts::default(),
             None,
         )
         .await
@@ -851,13 +861,13 @@ impl Daemon {
         profile: Option<SessionProfile>,
         account: Option<&str>,
         no_screen: bool,
-        tables: bool,
+        parts: ReplyParts,
     ) -> CommandResult {
         if profile == Some(SessionProfile::Unrecognized) {
             return error(UNKNOWN_PROFILE);
         }
         let _starting = self.l().starting.begin(cwd);
-        let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
+        let parts = parts.or(launched_by.map(|id| self.parts_of(id)).unwrap_or_default());
         let account = match self.account_to_start(Some(kind), account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -874,7 +884,7 @@ impl Daemon {
                     launched_by,
                     chat,
                     no_screen,
-                    tables,
+                    parts,
                     Some(account),
                 )
                 .await;
@@ -890,7 +900,7 @@ impl Daemon {
             launched_by,
             chat,
             no_screen,
-            tables,
+            parts,
             account,
         )
         .await
@@ -900,8 +910,9 @@ impl Daemon {
     /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
-    /// `tables`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`); one
-    /// launched from a session that has them (`launched_by`) has them too. Kept with the session.
+    /// `parts`: give it the tables and the interactive cards of a reply (session.launch's `tables` and `g2rusl`,
+    /// `gasho-daemon session launch --tables --g2rusl`); one launched from a session that has them (`launched_by`) has
+    /// them too. Kept with the session.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -917,7 +928,7 @@ impl Daemon {
         profile: Option<SessionProfile>,
         account: Option<&str>,
         no_screen: bool,
-        tables: bool,
+        parts: ReplyParts,
         reaction: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
@@ -946,13 +957,13 @@ impl Daemon {
                     profile,
                     account,
                     no_screen,
-                    tables,
+                    parts,
                 )
                 .await
             };
         }
         let _starting = self.l().starting.begin(cwd);
-        let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
+        let parts = parts.or(launched_by.map(|id| self.parts_of(id)).unwrap_or_default());
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -1002,7 +1013,7 @@ impl Daemon {
                     chat,
                     account: Some(account.clone()),
                     no_screen,
-                    tables,
+                    parts,
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1025,7 +1036,8 @@ impl Daemon {
         m.launched_by = parent;
         m.account = Some(account);
         m.no_screen = no_screen;
-        m.tables = tables;
+        m.tables = parts.tables;
+        m.g2rusl = parts.g2rusl;
         m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
@@ -1055,18 +1067,19 @@ impl Daemon {
         }
     }
 
-    /// Whether the session `id` (one Gasho started, of any agent) was started with the tables of a reply: a session
+    /// What the replies of the session `id` (one Gasho started, of any agent) may hold, as its start asked: a session
     /// launched from it has them too.
-    fn has_tables(&self, id: &str) -> bool {
-        self.managed().find(id).is_some_and(|m| m.tables)
-            || self.codex.has_tables(id)
-            || self.antigravity.has_tables(id)
-            || self.qwen.has_tables(id)
+    fn parts_of(&self, id: &str) -> ReplyParts {
+        let claude = self.managed().find(id).map(|m| m.parts()).unwrap_or_default();
+        claude
+            .or(self.codex.parts_of(id))
+            .or(self.antigravity.parts_of(id))
+            .or(self.qwen.parts_of(id))
     }
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply: only a start that asks for them gives
-    /// them (Tools::table).
+    /// tools while there is a Senju (screen_ready). Never the tables nor the interactive cards of a reply: only a start
+    /// that asks for them gives them (Tools::table, Tools::g2rusl).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1180,6 +1193,7 @@ impl Daemon {
         };
         let hook_socket = self.hook_socket();
         hooks.extend(question_hooks(&commands.question, &hook_socket));
+        hooks.extend(prompt_hooks(&commands.prompt, &hook_socket));
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
@@ -1203,8 +1217,7 @@ impl Daemon {
         // now (unless it was started without them), and not to a chat nor a Reaction's conversation; their key is made
         // for this start, and bound to the session once its id is known.
         let reaction = if o.chat { None } else { self.reaction_rule(dir) };
-        let mut tools = self.mcp_tools();
-        tools.table = o.tables;
+        let mut tools = self.mcp_tools().with_parts(o.parts);
         if o.no_screen || o.chat || reaction.is_some() {
             tools = tools.without_screen();
         }
@@ -1651,13 +1664,14 @@ impl Daemon {
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
-        let Some((id, terminal, hibernated, chat, reads)) = self.managed().find(session_id).map(|m| {
+        let Some((id, terminal, hibernated, chat, reads, hooked)) = self.managed().find(session_id).map(|m| {
             (
                 m.session_id.clone(),
                 m.terminal.clone(),
                 m.hibernated.is_some(),
                 m.is_chat(),
                 m.reads_attachments,
+                m.prompt_hook,
             )
         }) else {
             return error(
@@ -1726,6 +1740,7 @@ impl Daemon {
                 effort: switches.effort.as_ref().and_then(word),
                 ultracode: switches.ultracode,
                 fast: switches.fast,
+                simplify: switches.simplify,
                 while_busy: plain,
                 as_message: automation,
                 ..QueuedInput::default()
@@ -1734,6 +1749,8 @@ impl Daemon {
         // Saved before it is typed, which can wait long: gasho-daemon may be restarted meanwhile.
         self.save_managed().await;
         let expired = self.expired_warning(&id);
+        // One that comes back is started with the hook.
+        let untold = (switches.simplify == Some(true) && !hibernated && !hooked).then(|| NOT_TOLD.to_string());
         if hibernated {
             // Typed once it is back; the screen shows that it is coming back.
             drop(self.wake(&id));
@@ -1772,6 +1789,7 @@ impl Daemon {
         let (mut warnings, switched) = outcome.map(|o| (o.warnings, o.unapplied)).unwrap_or_default();
         warnings.extend(failed);
         warnings.extend(expired);
+        warnings.extend(untold);
         // Each once, in the order first met.
         let mut unapplied: Vec<SwitchField> = Vec::new();
         for f in switched {
@@ -1785,6 +1803,21 @@ impl Daemon {
             unapplied: (!unapplied.is_empty()).then_some(unapplied),
             ..result(true)
         }
+    }
+
+    /// What Claude is told with a message that reaches it (Received::Prompt): the hook's answer, while the session's
+    /// person wants simpler replies.
+    pub(crate) fn told_with_prompt(&self, payload: &Value) -> Option<Value> {
+        let id = payload.get("session_id").and_then(Value::as_str)?;
+        let on = self.managed().find(id).is_some_and(|m| m.simplify);
+        on.then(|| {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": crate::g2::simplify::TOLD,
+                }
+            })
+        })
     }
 
     /// What the screen is told, once, of the inputs dropped as too old when gasho-daemon started (see
@@ -2173,6 +2206,11 @@ impl Daemon {
         let typed: Result<TypeResult, SwitchError> = async {
             if !item.entered {
                 let needed = self.switches_needed(id, &item);
+                if let Some(on) = item.simplify
+                    && let Some(m) = self.managed().get_mut(id)
+                {
+                    m.simplify = on;
+                }
                 if needed.model.is_some() || needed.effort.is_some() {
                     self.switch_model(terminal, id, needed.model.clone(), needed.effort, &mut out)
                         .await?;
@@ -3247,6 +3285,7 @@ impl Daemon {
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
+                i.simplify = m.simplify.then_some(true);
                 i.account.clone_from(&m.account);
                 i.cvp = self.session_cvp(m.account.as_deref());
                 // A Reaction's conversation (reactions.rs): known by its folder.
@@ -3517,7 +3556,10 @@ impl Daemon {
                         None,
                         s("account").as_deref(),
                         flag("noScreen"),
-                        flag("tables"),
+                        ReplyParts {
+                            tables: flag("tables"),
+                            g2rusl: flag("g2rusl"),
+                        },
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
                         // the requests of `gasho-daemon session launch`.
                         s("reactionId").as_deref(),
@@ -3970,6 +4012,9 @@ pub struct Switches {
     pub fast: Option<bool>,
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
+    /// 「回答を簡略化」 (session.input's `simplify`), for any agent: nothing to switch, only what it is told from this
+    /// message on.
+    pub simplify: Option<bool>,
 }
 
 /// An input waiting as the screen lists it (session-paging), if it is one of the person's that can be cancelled: one

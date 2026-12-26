@@ -565,19 +565,20 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
+///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
 ///    "fast",
+///    "simplify",
 ///    "files",
 ///    "fork",
 ///    "background",
@@ -598,6 +599,8 @@ pub enum AgentOperation {
     Ultracode,
     #[serde(rename = "fast")]
     Fast,
+    #[serde(rename = "simplify")]
+    Simplify,
     #[serde(rename = "files")]
     Files,
     #[serde(rename = "fork")]
@@ -626,6 +629,7 @@ impl ::std::fmt::Display for AgentOperation {
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
+            Self::Simplify => f.write_str("simplify"),
             Self::Files => f.write_str("files"),
             Self::Fork => f.write_str("fork"),
             Self::Background => f.write_str("background"),
@@ -644,6 +648,7 @@ impl ::std::str::FromStr for AgentOperation {
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
+            "simplify" => Ok(Self::Simplify),
             "files" => Ok(Self::Files),
             "fork" => Ok(Self::Fork),
             "background" => Ok(Self::Background),
@@ -3323,6 +3328,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
+///        "canLaunchG2rusl": {
+///          "description": "Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.",
+///          "type": "boolean"
+///        },
 ///        "canLaunchTables": {
 ///          "description": "Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
 ///          "type": "boolean"
@@ -4282,6 +4291,13 @@ pub enum DaemonToHub {
         can_follow_hub: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
+        ///Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.
+        #[serde(
+            rename = "canLaunchG2rusl",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_g2rusl: ::std::option::Option<bool>,
         ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchTables",
@@ -6274,6 +6290,32 @@ impl ::std::convert::From<&GitHubRefAuthor> for GitHubRefAuthor {
 ///    "changedFiles": {
 ///      "$ref": "#/definitions/Int"
 ///    },
+///    "checks": {
+///      "description": "A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.",
+///      "type": "object",
+///      "required": [
+///        "done",
+///        "state",
+///        "total"
+///      ],
+///      "properties": {
+///        "done": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "state": {
+///          "type": "string",
+///          "enum": [
+///            "pending",
+///            "success",
+///            "failure"
+///          ]
+///        },
+///        "total": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
 ///    "closedAt": {
 ///      "type": "string"
 ///    },
@@ -6379,6 +6421,8 @@ pub struct GitHubRefItem {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub changed_files: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub checks: ::std::option::Option<GitHubRefItemChecks>,
     #[serde(rename = "closedAt", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub closed_at: ::std::option::Option<::std::string::String>,
     ///How many comments it has.
@@ -6422,6 +6466,122 @@ pub struct GitHubRefItem {
 impl ::std::convert::From<&GitHubRefItem> for GitHubRefItem {
     fn from(value: &GitHubRefItem) -> Self {
         value.clone()
+    }
+}
+///A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.",
+///  "type": "object",
+///  "required": [
+///    "done",
+///    "state",
+///    "total"
+///  ],
+///  "properties": {
+///    "done": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "state": {
+///      "type": "string",
+///      "enum": [
+///        "pending",
+///        "success",
+///        "failure"
+///      ]
+///    },
+///    "total": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefItemChecks {
+    pub done: crate::int::Int,
+    pub state: GitHubRefItemChecksState,
+    pub total: crate::int::Int,
+}
+impl ::std::convert::From<&GitHubRefItemChecks> for GitHubRefItemChecks {
+    fn from(value: &GitHubRefItemChecks) -> Self {
+        value.clone()
+    }
+}
+///`GitHubRefItemChecksState`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "pending",
+///    "success",
+///    "failure"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GitHubRefItemChecksState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "success")]
+    Success,
+    #[serde(rename = "failure")]
+    Failure,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for GitHubRefItemChecksState {
+    fn from(value: &GitHubRefItemChecksState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for GitHubRefItemChecksState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Pending => f.write_str("pending"),
+            Self::Success => f.write_str("success"),
+            Self::Failure => f.write_str("failure"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for GitHubRefItemChecksState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "success" => Ok(Self::Success),
+            "failure" => Ok(Self::Failure),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GitHubRefItemChecksState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for GitHubRefItemChecksState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GitHubRefItemChecksState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`GitHubRefItemKind`
@@ -7849,6 +8009,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "effort": {
 ///          "$ref": "#/definitions/EffortLevel"
 ///        },
+///        "g2rusl": {
+///          "type": "boolean"
+///        },
 ///        "model": {
 ///          "$ref": "#/definitions/SessionModel"
 ///        },
@@ -8045,6 +8208,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        },
 ///        "sessionId": {
 ///          "type": "string"
+///        },
+///        "simplify": {
+///          "type": "boolean"
 ///        },
 ///        "text": {
 ///          "type": "string"
@@ -9531,6 +9697,8 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        g2rusl: ::std::option::Option<bool>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
@@ -9608,6 +9776,8 @@ pub enum HubToDaemon {
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        simplify: ::std::option::Option<bool>,
         text: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         ultracode: ::std::option::Option<bool>,
@@ -10727,20 +10897,21 @@ impl ::std::convert::From<&Self> for HubToSenju {
         value.clone()
     }
 }
-///What gasho-daemon can do with an input besides typing it: switch these, and carry files.
+///What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What gasho-daemon can do with an input besides typing it: switch these, and carry files.",
+///  "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
 ///    "fast",
-///    "files"
+///    "files",
+///    "simplify"
 ///  ]
 ///}
 /// ```
@@ -10757,6 +10928,8 @@ pub enum InputFeature {
     Fast,
     #[serde(rename = "files")]
     Files,
+    #[serde(rename = "simplify")]
+    Simplify,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -10774,6 +10947,7 @@ impl ::std::fmt::Display for InputFeature {
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
             Self::Files => f.write_str("files"),
+            Self::Simplify => f.write_str("simplify"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -10787,6 +10961,7 @@ impl ::std::str::FromStr for InputFeature {
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
             "files" => Ok(Self::Files),
+            "simplify" => Ok(Self::Simplify),
             _ => Err("invalid value".into()),
         }
     }
@@ -21700,6 +21875,52 @@ impl ::std::convert::From<&RegisteredRepo> for RegisteredRepo {
         value.clone()
     }
 }
+///A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).",
+///  "type": "object",
+///  "required": [
+///    "source",
+///    "ticket",
+///    "words"
+///  ],
+///  "properties": {
+///    "source": {
+///      "description": "The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check.",
+///      "type": "string"
+///    },
+///    "ticket": {
+///      "description": "The 6 letters and digits of the ticket (\"6tqf2d\"), without its brackets.",
+///      "type": "string"
+///    },
+///    "words": {
+///      "description": "What the card shows with its first values, in words: 4000 characters at most, a longer one cut with \"… (+N chars)\".",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyCard {
+    ///The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check.
+    pub source: ::std::string::String,
+    ///The 6 letters and digits of the ticket ("6tqf2d"), without its brackets.
+    pub ticket: ::std::string::String,
+    ///What the card shows with its first values, in words: 4000 characters at most, a longer one cut with "… (+N chars)".
+    pub words: ::std::string::String,
+}
+impl ::std::convert::From<&ReplyCard> for ReplyCard {
+    fn from(value: &ReplyCard) -> Self {
+        value.clone()
+    }
+}
 ///`RepoWorktree`
 ///
 /// <details><summary>JSON schema</summary>
@@ -23727,6 +23948,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///      "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
 ///      "type": "string"
 ///    },
+///    "simplify": {
+///      "description": "Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`). Absent while it is not, and from an older gasho-daemon.",
+///      "type": "boolean"
+///    },
 ///    "startedAt": {
 ///      "$ref": "#/definitions/Int"
 ///    },
@@ -23943,6 +24168,9 @@ pub struct SessionInfo {
     ///Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
+    ///Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`). Absent while it is not, and from an older gasho-daemon.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub simplify: ::std::option::Option<bool>,
     #[serde(
         rename = "startedAt",
         default,
@@ -25223,6 +25451,12 @@ impl ::std::convert::From<&TokenUsage> for TokenUsage {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "cards": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/ReplyCard"
+///          }
+///        },
 ///        "text": {
 ///          "type": "string"
 ///        },
@@ -25308,7 +25542,11 @@ impl ::std::convert::From<&TokenUsage> for TokenUsage {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum TranscriptBlock {
     #[serde(rename = "text")]
-    Text { text: ::std::string::String },
+    Text {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        cards: ::std::option::Option<::std::vec::Vec<ReplyCard>>,
+        text: ::std::string::String,
+    },
     #[serde(rename = "tool_use")]
     ToolUse {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]

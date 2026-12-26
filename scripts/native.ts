@@ -42,6 +42,10 @@ export const SOURCES = [
   // It embeds the mock agents' scenarios and samples.
   "daemon/build.rs",
   "daemon/src",
+  "g2rusl/Cargo.toml",
+  "g2rusl/src",
+  // Of its fixtures, the good ones: g2_guide's examples are among them (daemon/src/g2/guide.rs).
+  "g2rusl/fixtures/good",
   "terminal-host/Cargo.toml",
   "terminal-host/src",
   "protocol/Cargo.toml",

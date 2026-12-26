@@ -4,7 +4,8 @@
 
 // `gasho-daemon mcp`: Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are given
 // it (session_args.rs), with the tools it serves named (`--tools`, Tools): visual_guide and visual_check for the figures of a reply (visuals.rs), set_steps for the steps
-// of a piece of work (steps.rs), and the screen tools of the Senjus (senju/tools.rs). It reads nothing but
+// of a piece of work (steps.rs), the screen tools of the Senjus (senju/tools.rs), and g2_guide and g2_check for the
+// interactive cards of a reply (g2.rs). It reads nothing but
 // its input and keeps nothing: an agent starts it, and it ends with its input. The screen tools alone reach out: each
 // call goes to gasho-daemon over its control socket (senju::tools::call_daemon), which decides whether it may go.
 use std::io::{BufRead, Write};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::daemon::DAEMON_VERSION;
 use crate::senju::tools as screen;
-use crate::{steps, visuals};
+use crate::{g2, steps, visuals};
 
 /// The server's name: the agents call its tools mcp__gasho__visual_guide and so on (Claude Code).
 pub const SERVER_NAME: &str = "gasho";
@@ -46,10 +47,33 @@ pub struct Tools {
     /// (session.launch's `tables`; 4rtofl/Gasho.Daemon#343), and kept with the session when it starts again.
     #[serde(default, rename = "tables", skip_serializing_if = "std::ops::Not::not")]
     pub table: bool,
+    /// The interactive cards of a reply (4rtofl/Gasho.Epic#1460): g2_guide and g2_check, and the rule's paragraph on
+    /// them. As the tables: given only when the session's start asked for them (session.launch's `g2rusl`), and kept
+    /// with the session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub g2rusl: bool,
     /// Started without the screen tools (`gasho-daemon session launch --no-screen`): it is never given them, also
     /// when it starts again.
     #[serde(default, rename = "noScreen", skip_serializing_if = "std::ops::Not::not")]
     pub no_screen: bool,
+}
+
+/// What a session's start may ask for, of what its replies may hold: only an app that shows it asks (session.launch's
+/// `tables` and `g2rusl`). A session launched by another has what that one has too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplyParts {
+    pub tables: bool,
+    pub g2rusl: bool,
+}
+
+impl ReplyParts {
+    /// What either has.
+    pub fn or(self, other: ReplyParts) -> ReplyParts {
+        ReplyParts {
+            tables: self.tables || other.tables,
+            g2rusl: self.g2rusl || other.g2rusl,
+        }
+    }
 }
 
 impl Tools {
@@ -59,12 +83,13 @@ impl Tools {
         steps: true,
         screen: false,
         table: false,
+        g2rusl: false,
         no_screen: false,
     };
 
     /// Whether there is any: a session given none is not given the server.
     pub fn any(self) -> bool {
-        self.visuals || self.steps || self.screen
+        self.visuals || self.steps || self.screen || self.g2rusl
     }
 
     /// The same, never with the screen tools (`--no-screen`).
@@ -76,8 +101,25 @@ impl Tools {
         }
     }
 
+    /// The same, with what the session's start asked for its replies (nothing for one without the server).
+    pub fn with_parts(self, parts: ReplyParts) -> Tools {
+        Tools {
+            table: parts.tables && self.visuals,
+            g2rusl: parts.g2rusl && self.any(),
+            ..self
+        }
+    }
+
+    /// What its replies may hold, of what a start asks for.
+    pub fn parts(self) -> ReplyParts {
+        ReplyParts {
+            tables: self.table,
+            g2rusl: self.g2rusl,
+        }
+    }
+
     /// The tools of a session that starts again (opened again, woken, forked) with these, when a session started now
-    /// would be given `now`: those of `now`, with its own tables, without the screen tools if it was started without
+    /// would be given `now`: those of `now`, with its own tables and cards, without the screen tools if it was started without
     /// them.
     /// A session kept by a gasho-daemon that gave it fewer (one started before the figures' or the steps' tools were
     /// there for every session) is given them too.
@@ -86,6 +128,7 @@ impl Tools {
             screen: now.screen && !self.no_screen,
             no_screen: self.no_screen,
             table: self.table,
+            g2rusl: self.g2rusl,
             ..now
         }
     }
@@ -104,6 +147,9 @@ impl Tools {
         }
         if self.visuals && self.table {
             w.push("table");
+        }
+        if self.g2rusl {
+            w.push("g2rusl");
         }
         w.join(",")
     }
@@ -132,6 +178,7 @@ impl Tools {
             steps: has("steps"),
             screen: has("screen"),
             table: has("table"),
+            g2rusl: has("g2rusl"),
             no_screen: false,
         }
     }
@@ -148,6 +195,9 @@ impl Tools {
         if self.screen {
             n.extend(screen::NAMES);
         }
+        if self.g2rusl {
+            n.extend([g2::GUIDE, g2::CHECK]);
+        }
         n
     }
 
@@ -160,7 +210,7 @@ impl Tools {
     }
 
     /// The paragraphs of the rule on its tools: the figures' (visuals::RULE_TEXT, and visuals::TABLE_RULE_TEXT with the
-    /// tables), then the steps' (steps::RULE_TEXT).
+    /// tables), then the steps' (steps::RULE_TEXT), the screen tools' and the cards' (g2::RULE_TEXT).
     pub fn rule(self) -> String {
         let mut r = String::new();
         if self.visuals {
@@ -174,6 +224,9 @@ impl Tools {
         }
         if self.screen {
             r.push_str(screen::RULE_TEXT);
+        }
+        if self.g2rusl {
+            r.push_str(g2::RULE_TEXT);
         }
         r
     }
@@ -194,6 +247,9 @@ fn tools(on: Tools) -> Value {
     }
     if on.screen {
         list.extend(screen::list());
+    }
+    if on.g2rusl {
+        list.extend(g2_tools());
     }
     Value::Array(list)
 }
@@ -228,6 +284,34 @@ fn visual_tools() -> [Value; 2] {
                     }
                 },
                 "required": ["block"]
+            },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }),
+    ]
+}
+
+fn g2_tools() -> [Value; 2] {
+    [
+        json!({
+            "name": g2::GUIDE,
+            "title": "動くカードの書き方を読む",
+            "description": "返答に置く G2RUSL の動くカード（利用者が値を動かす・選ぶ・印を付ける部品、絵・立体・音）の書き方の全文を返す。宣言と式、部品と属性の一覧、関数、上限、決まり、例。1 つの会話で 1 度読めばよい。",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }),
+        json!({
+            "name": g2::CHECK,
+            "title": "動くカードの文を検査する",
+            "description": "G2RUSL の文を検査し、誤り（置けない）と警告（置けるが勧めない）を、行と桁・直し方つきで返す。誤りが無ければ、返答に置く札の行（[g2:…]）と、カードを出せない画面に出る文を返す。返答には、札の行だけをそのまま置く。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "G2RUSL の文の全体。宣言（data・state・let・live）のあとに、部品を 1 つ"
+                    }
+                },
+                "required": ["source"]
             },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         }),
@@ -307,6 +391,19 @@ fn call(on: Tools, params: &Value) -> Result<Value, (i64, String)> {
                 true,
             )),
         },
+        g2::GUIDE => Ok(text_result(g2::guide::guide(), false)),
+        g2::CHECK => match args.get("source").and_then(Value::as_str) {
+            Some(source) => {
+                let (text, told) = g2::check::answer(source);
+                let mut answer = text_result(text, false);
+                answer["structuredContent"] = told;
+                Ok(answer)
+            }
+            None => Ok(text_result(
+                "source に、G2RUSL の文の全体を文字列で渡します。".into(),
+                true,
+            )),
+        },
         _ if screen::NAMES.contains(&name) => Ok(screen::call_daemon(name, &args, |k| std::env::var(k).ok())),
         _ => Err((-32602, format!("Unknown tool: {name}"))),
     }
@@ -379,7 +476,7 @@ pub fn serve(on: Tools, input: impl BufRead, mut output: impl Write) -> std::io:
     Ok(())
 }
 
-/// `gasho-daemon mcp [--tools visuals,steps,screen,table]`.
+/// `gasho-daemon mcp [--tools visuals,steps,screen,table,g2rusl]`.
 pub fn main(args: &[String]) -> i32 {
     match serve(Tools::of_args(args), std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,

@@ -230,7 +230,7 @@ fn entry(uuid: String, ts: Option<String>, role: TranscriptEntryRole, blocks: Ve
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { text }
+    TranscriptBlock::Text { cards: None, text }
 }
 
 fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) -> TranscriptEntry {
@@ -735,14 +735,16 @@ pub fn whole_text(item: &Value) -> Option<String> {
     }
 }
 
-/// The texts of a userMessage's content.
+/// The texts of a userMessage's content, as the person wrote them: one of a thread that ran over codex-acp has what was
+/// told with the message in it.
 fn texts_of(content: &[Value]) -> String {
-    content
+    let texts = content
         .iter()
         .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|c| c.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    crate::g2::simplify::without_note(&texts).into_owned()
 }
 
 /// The last thing the agent said in a turn.

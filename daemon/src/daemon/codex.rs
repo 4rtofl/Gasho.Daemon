@@ -25,6 +25,7 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
+use crate::mcp::ReplyParts;
 use crate::session_args::codex_instructions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
@@ -316,7 +317,7 @@ impl Daemon {
         launched_by: Option<&str>,
         chat: bool,
         no_screen: bool,
-        tables: bool,
+        parts: ReplyParts,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -362,7 +363,7 @@ impl Daemon {
                             parent,
                             chat,
                             no_screen,
-                            tables,
+                            parts,
                             account,
                         )
                         .await;
@@ -383,7 +384,7 @@ impl Daemon {
                 parent,
                 chat,
                 no_screen,
-                tables,
+                parts,
                 account,
             )
             .await
@@ -422,7 +423,7 @@ impl Daemon {
         parent: Option<gasho_protocol::SessionParent>,
         chat: bool,
         no_screen: bool,
-        tables: bool,
+        parts: ReplyParts,
         account: Option<String>,
     ) -> CommandResult {
         let account = account.unwrap_or_else(|| self.accounts.default_id(crate::accounts::Agent::Codex));
@@ -436,7 +437,7 @@ impl Daemon {
                 parent,
                 chat,
                 no_screen,
-                tables,
+                parts,
                 Some(account),
             )
             .await
@@ -709,6 +710,7 @@ impl Daemon {
             model: switches.agent_model.clone(),
             effort: switches.agent_effort.clone(),
             shell,
+            simplify: switches.simplify,
             ..CodexInput::default()
         };
         if !files.is_empty() {

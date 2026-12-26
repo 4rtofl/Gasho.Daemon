@@ -596,8 +596,9 @@ impl Daemon {
             let hub = &self.hub;
             let named = c.meta.custom_title.clone();
             let turns_before = tail.turns().len();
-            tail.read(&mut c.meta, |entries| {
+            tail.read(&mut c.meta, |meta, mut entries| {
                 self.note_prompts(&id, &entries);
+                meta.cards.attach(&mut entries);
                 for batch in append_batches(entries, None) {
                     hub.send(DaemonToHub::TranscriptAppend {
                         session_id: id.clone(),
@@ -710,36 +711,40 @@ impl Daemon {
             return;
         };
         // Waits for the first read of the transcript.
-        let c = self.read_conversation(&session_id, &shared).await;
+        let mut guard = self.read_conversation(&session_id, &shared).await;
+        let c = &mut *guard;
         let Some(tail) = c.tail.as_ref() else {
             // A new session has no transcript until its first message; that is an empty conversation, not an error.
             self.hub.send(empty());
             return;
         };
         let m = match tail.page(before.map(|b| b.0), limit.0).await {
-            Ok(p) => match reply(p.entries, p.start, p.total, None) {
-                DaemonToHub::TranscriptPage {
-                    request_id,
-                    session_id,
-                    entries,
-                    start,
-                    total,
-                    error,
-                    ..
-                } if turns => DaemonToHub::TranscriptPage {
-                    turns: Some(self.titled(&session_id, tail.turns())),
-                    request_id,
-                    session_id,
-                    entries,
-                    start,
-                    total,
-                    error,
-                },
-                m => m,
-            },
+            Ok(mut p) => {
+                c.meta.cards.attach(&mut p.entries);
+                match reply(p.entries, p.start, p.total, None) {
+                    DaemonToHub::TranscriptPage {
+                        request_id,
+                        session_id,
+                        entries,
+                        start,
+                        total,
+                        error,
+                        ..
+                    } if turns => DaemonToHub::TranscriptPage {
+                        turns: Some(self.titled(&session_id, tail.turns())),
+                        request_id,
+                        session_id,
+                        entries,
+                        start,
+                        total,
+                        error,
+                    },
+                    m => m,
+                }
+            }
             Err(e) => reply(Vec::new(), 0, 0, Some(format!("Error: {e}"))),
         };
-        drop(c);
+        drop(guard);
         self.hub.send(m);
     }
 

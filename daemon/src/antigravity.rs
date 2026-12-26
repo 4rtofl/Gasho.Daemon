@@ -22,6 +22,7 @@
 // again, and what agy said meanwhile as it comes. What the session needs of what agy said before (its configOptions,
 // its commands, …) is kept with it. A relay whose session is gone, or that this gasho-daemon does not speak to, is
 // stopped.
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -44,9 +45,12 @@ use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
 use crate::codex_map::stringify_pretty;
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
+use crate::g2::cards::{Cards, Order, is_check};
+use crate::g2::simplify::{note, without_note};
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_uuid;
+use crate::mcp::ReplyParts;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -205,6 +209,9 @@ pub struct AgyInput {
     /// Typed in Gasho's screen: a text after "!" is a command for gasho-daemon to run, for a flavor with `shell`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shell: bool,
+    /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simplify: Option<bool>,
 }
 
 /// What an input switches the session to first: one of agy's models (its id), and a thinking level, either one of agy's
@@ -456,8 +463,14 @@ struct Saved {
     /// The profile it was started with (chat.rs), as saved: agy is started as a chat each time it starts again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<String>,
+    /// 「回答を簡略化」 is on (g2/simplify.rs): told with each message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    simplify: bool,
     #[serde(default)]
     entries: Vec<TranscriptEntry>,
+    /// The G2RUSL texts it passed through g2_check (g2.rs): what `entries` keeps of a call is cut.
+    #[serde(default, skip_serializing_if = "Cards::is_empty")]
+    cards: Cards,
     /// Inputs not sent yet.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     queue: VecDeque<AgyInput>,
@@ -542,6 +555,8 @@ struct Session {
     chunk_id: Option<String>,
     /// The entries Gasho let go of (Saved::dropped), as the agent gave them again (read_page): until then, None.
     older: Option<Vec<TranscriptEntry>>,
+    /// The order in which what is appended is sent (`appended`).
+    order: Order,
     /// A session/load gave the end of the session (its end cursor): it is where the conversation ends once merged.
     end_replayed: bool,
     /// Only a conversation being read (entries_of), not a session: what it says is told to no one.
@@ -630,6 +645,7 @@ impl Session {
             chunk: None,
             chunk_id: None,
             older: None,
+            order: Order::default(),
             end_replayed: false,
             reading: false,
             replay: None,
@@ -658,6 +674,7 @@ impl Session {
         s.info.account = s.saved.account.clone();
         s.info.profile = crate::chat::profile_of(s.saved.profile.as_deref());
         // Until agy says its configOptions (when the session starts again), the model and level kept stand for them.
+        s.info.simplify = s.saved.simplify.then_some(true);
         s.info.model = s.saved.model.clone();
         s.info.agent_effort = s.saved.level.clone();
         s.info.effort = s.saved.level.as_deref().and_then(|l| l.parse::<EffortLevel>().ok());
@@ -783,11 +800,20 @@ impl Session {
     /// Records the text being written.
     fn flush(&mut self) -> Option<TranscriptEntry> {
         self.chunk_id = None;
-        let (role, text) = self.chunk.take()?;
+        let (role, mut text) = self.chunk.take()?;
+        if role == TranscriptEntryRole::User
+            && let Cow::Owned(said) = without_note(&text)
+        {
+            // What was told with a message may be a message of its own in the agent's record.
+            if said.is_empty() {
+                return None;
+            }
+            text = said;
+        }
         if role == TranscriptEntryRole::Assistant {
             self.last_said = Some(text.clone());
         }
-        self.record(role, vec![TranscriptBlock::Text { text }], false)
+        self.record(role, vec![TranscriptBlock::Text { cards: None, text }], false)
     }
 
     /// Takes configOptions: the model (its id), and the thinking level, also as Gasho's effort level. `remember`: the
@@ -818,6 +844,7 @@ impl Session {
         if let Some(mut e) = self.record(
             TranscriptEntryRole::System,
             vec![TranscriptBlock::Text {
+                cards: None,
                 text: "Conversation compacted".into(),
             }],
             false,
@@ -1108,7 +1135,7 @@ pub(crate) fn said_by_person(e: &TranscriptEntry) -> bool {
     if e.role != TranscriptEntryRole::User || e.compaction.is_some() {
         return false;
     }
-    let Some(TranscriptBlock::Text { text }) = e.blocks.first() else {
+    let Some(TranscriptBlock::Text { text, .. }) = e.blocks.first() else {
         return false;
     };
     if e.blocks.iter().any(|b| matches!(b, TranscriptBlock::ToolResult { .. })) {
@@ -1256,6 +1283,25 @@ fn meta_tool(update: &Value) -> Option<&str> {
 /// "preparing"), then gives its input in a tool_call_update.
 fn preparing(update: &Value) -> bool {
     update.get("_meta").and_then(|m| str_at(m, "phase")) == Some("preparing")
+}
+
+/// What a call of Gasho's g2_check is given, as far as the update tells: agy names an MCP server's tool within what
+/// its own tool is given, Qwen Code in _meta, and codex-acp as codex_acp::tool_call reads it. None for another tool,
+/// and for an update that does not say which it is of.
+fn checked_card(codex: bool, update: &Value) -> Option<Value> {
+    if codex {
+        return crate::codex_acp::tool_call(update)
+            .filter(|(name, _, _)| is_check(name))
+            .map(|(_, input, _)| input);
+    }
+    let input = update.get("rawInput").or_else(|| update.get("args"));
+    if meta_tool(update).is_some_and(is_check) {
+        return Some(input.cloned().unwrap_or(Value::Null));
+    }
+    let input = input?;
+    let ours = str_at(input, "ServerName") == Some(crate::mcp::SERVER_NAME)
+        && str_at(input, "ToolName") == Some(crate::g2::CHECK);
+    ours.then(|| input.get("Arguments").cloned().unwrap_or(Value::Null))
 }
 
 /// A tool's call as the conversation shows it.
@@ -1931,7 +1977,10 @@ impl AgySessions {
                     let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
-                        vec![TranscriptBlock::Text { text: RELAY_GAP.into() }],
+                        vec![TranscriptBlock::Text {
+                            cards: None,
+                            text: RELAY_GAP.into(),
+                        }],
                         false,
                     ));
                     gaps.push((id.clone(), appended));
@@ -1986,6 +2035,7 @@ impl AgySessions {
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
+                            cards: None,
                             text: RELAY_READ_AGAIN.into(),
                         }],
                         false,
@@ -2007,7 +2057,10 @@ impl AgySessions {
                     );
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
-                        vec![TranscriptBlock::Text { text: RELAY_GAP.into() }],
+                        vec![TranscriptBlock::Text {
+                            cards: None,
+                            text: RELAY_GAP.into(),
+                        }],
                         false,
                     ));
                 }
@@ -2058,9 +2111,14 @@ impl AgySessions {
         self.lock().sessions.get(id).map(|s| s.info.cwd.clone())
     }
 
-    /// Whether the session `id` was started with the tables of a reply (Tools::table).
-    pub fn has_tables(&self, id: &str) -> bool {
-        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
+    /// What the replies of the session `id` may hold, as its start asked.
+    pub fn parts_of(&self, id: &str) -> ReplyParts {
+        let inner = self.lock();
+        inner
+            .sessions
+            .get(id)
+            .map(|s| s.saved.tools.parts())
+            .unwrap_or_default()
     }
 
     /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
@@ -2170,9 +2228,19 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent, false, false, false, None)
-            .await
-            .map(|(id, _)| id)
+        self.start(
+            cwd,
+            name,
+            effort,
+            None,
+            parent,
+            false,
+            false,
+            ReplyParts::default(),
+            None,
+        )
+        .await
+        .map(|(id, _)| id)
     }
 
     /// Starts a session in `cwd`: a process of agy, and a new conversation of it, with the rule of the sessions Gasho
@@ -2191,7 +2259,7 @@ impl AgySessions {
         parent: Option<SessionParent>,
         chat: bool,
         no_screen: bool,
-        tables: bool,
+        parts: ReplyParts,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
         // An effort level of Claude Code's, or a level of the agent's by its name ("none", Codex's "minimal").
@@ -2209,11 +2277,8 @@ impl AgySessions {
             Some(_) if !chat && no_screen => (self.o.mcp_tools)().without_screen(),
             Some(_) if !chat => (self.o.mcp_tools)(),
             _ => Tools::default(),
-        };
-        let tools = Tools {
-            table: tables && tools.visuals,
-            ..tools
-        };
+        }
+        .with_parts(parts);
         // The key of the screen tools of this start: bound to the session once agy names it.
         let mcp = self.server(tools, None);
         let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
@@ -2966,6 +3031,7 @@ impl AgySessions {
             appended.extend(s.record(
                 TranscriptEntryRole::User,
                 vec![TranscriptBlock::Text {
+                    cards: None,
                     text: format!("<bash-input>{command}</bash-input>"),
                 }],
                 false,
@@ -3002,7 +3068,10 @@ impl AgySessions {
                 let appended: Vec<TranscriptEntry> = s
                     .record(
                         TranscriptEntryRole::User,
-                        vec![TranscriptBlock::Text { text: said.clone() }],
+                        vec![TranscriptBlock::Text {
+                            cards: None,
+                            text: said.clone(),
+                        }],
                         stopped,
                     )
                     .into_iter()
@@ -3068,7 +3137,10 @@ impl AgySessions {
             let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
             appended.extend(s.record(
                 TranscriptEntryRole::System,
-                vec![TranscriptBlock::Text { text: why.into() }],
+                vec![TranscriptBlock::Text {
+                    cards: None,
+                    text: why.into(),
+                }],
                 false,
             ));
             appended
@@ -3108,8 +3180,8 @@ impl AgySessions {
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        shown.insert(0, TranscriptBlock::Text { text });
-        let (appended, cwd, named, ran) = {
+        shown.insert(0, TranscriptBlock::Text { cards: None, text });
+        let (appended, cwd, named, ran, simplify) = {
             let mut inner = self.lock();
             let Some(s) = inner.session(id, serial) else {
                 return false;
@@ -3133,6 +3205,10 @@ impl AgySessions {
                 }
             }
             appended.extend(said);
+            if let Some(on) = input.simplify {
+                s.saved.simplify = on;
+                s.info.simplify = on.then_some(true);
+            }
             s.turn = Some(prompt);
             s.last_said = None;
             s.touch();
@@ -3147,7 +3223,7 @@ impl AgySessions {
                         s.saved.auto_name = false;
                     })
                     .is_some();
-            (appended, s.info.cwd.clone(), named, ran)
+            (appended, s.info.cwd.clone(), named, ran, s.saved.simplify)
         };
         let sent = [ran.join("\n\n"), input.text.clone()]
             .into_iter()
@@ -3156,6 +3232,11 @@ impl AgySessions {
             .join("\n\n");
         if !sent.is_empty() {
             blocks.push(json!({ "type": "text", "text": sent }));
+        }
+        // Not shown (it is not in what was recorded above). The agent's own commands after "/" are read from the whole
+        // of what is sent: nothing is told with one.
+        if simplify && !input.text.starts_with('/') {
+            blocks.push(json!({ "type": "text", "text": note() }));
         }
         if !appended.is_empty() {
             self.appended(id, appended);
@@ -3193,6 +3274,7 @@ impl AgySessions {
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
+                            cards: None,
                             text: "割り込まれました".into(),
                         }],
                         true,
@@ -3207,7 +3289,10 @@ impl AgySessions {
                     let m = message_of(self.o.flavor, e);
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
-                        vec![TranscriptBlock::Text { text: m.clone() }],
+                        vec![TranscriptBlock::Text {
+                            cards: None,
+                            text: m.clone(),
+                        }],
                         false,
                     ));
                     events.push(("StopFailure", Some(clip(&m, MAX_SUMMARY))));
@@ -3246,9 +3331,19 @@ impl AgySessions {
 
     /// Tells the browsers of the entries appended to a session's conversation, and of the turns they began (after
     /// them).
-    fn appended(&self, id: &str, entries: Vec<TranscriptEntry>) {
+    fn appended(&self, id: &str, mut entries: Vec<TranscriptEntry>) {
         if entries.is_empty() {
             return;
+        }
+        // Checked without the lock (Cards::placed), and sent in the order they came here: what the agent says, the
+        // answers to its prompts and the commands for the shell are on tasks of their own.
+        let (placed, in_order) = match self.lock().sessions.get_mut(id) {
+            Some(s) => (s.saved.cards.placed(&entries), Some(s.order.place())),
+            None => Default::default(),
+        };
+        placed.attach(&mut entries);
+        if let Some(o) = &in_order {
+            o.wait();
         }
         let began = if entries.iter().any(|e| e.role == TranscriptEntryRole::User) {
             self.lock()
@@ -3263,6 +3358,7 @@ impl AgySessions {
         for turn in began {
             (self.o.turn)(id.into(), turn);
         }
+        drop(in_order);
     }
 
     // ---- what agy says ----
@@ -3416,6 +3512,12 @@ impl AgySessions {
                         }
                         searched = s.searching.remove(&tool).unwrap_or_default();
                         update = &searched;
+                    }
+                    if let Some(input) = checked_card(codex, update) {
+                        s.saved.cards.called(&tool, Some(&input));
+                    }
+                    if ended {
+                        s.saved.cards.answered(&tool, status == Some("failed"));
                     }
                     let block = if codex {
                         crate::codex_acp::tool_use(update)
@@ -3759,6 +3861,7 @@ impl AgySessions {
                         appended.extend(s.record(
                             TranscriptEntryRole::System,
                             vec![TranscriptBlock::Text {
+                                cards: None,
                                 text: self.o.flavor.disconnected(),
                             }],
                             false,
@@ -4012,7 +4115,12 @@ impl AgySessions {
         let total = entries.len() as i64;
         let end = before.unwrap_or(total).clamp(0, total);
         let start = (end - limit.max(0)).max(0);
-        (entries[start as usize..end as usize].to_vec(), start, total, None)
+        let mut page = entries[start as usize..end as usize].to_vec();
+        let placed = s.saved.cards.placed(&page);
+        drop(entries);
+        drop(inner);
+        placed.attach(&mut page);
+        (page, start, total, None)
     }
 
     /// A page of a session's conversation as `page` gives it, once what Gasho let go of has been read from the agent
@@ -4143,10 +4251,14 @@ impl AgySessions {
         for u in updates {
             self.on_update(id, serial, u);
         }
-        let Some(mut s) = self.lock().reads.remove(&serial) else {
+        let mut inner = self.lock();
+        let Some(mut s) = inner.reads.remove(&serial) else {
             return Vec::new();
         };
         s.flush();
+        if let Some(own) = inner.sessions.get_mut(id) {
+            own.saved.cards.add_older(std::mem::take(&mut s.saved.cards));
+        }
         s.replay.take().unwrap_or_default()
     }
 
@@ -4425,7 +4537,7 @@ impl AgySessions {
     /// kept of the conversation up to there, and goes on in the process of `account` (else the session's), in its
     /// folder, with its rule, its tools and its model; the session itself goes on as it was.
     pub async fn fork(self: &Arc<Self>, id: &str, name: &str, account: Option<String>) -> Result<String, String> {
-        let (cwd, chat, tools, own, cursor, entries, dropped, dropped_said, model, level, profile) = {
+        let (cwd, chat, tools, own, cursor, entries, cards, dropped, dropped_said, model, level, profile) = {
             let inner = self.lock();
             let s = inner.sessions.get(id).ok_or(NO_SESSION)?;
             // While a turn runs, up to the end of the last one that ended; else all of it.
@@ -4442,6 +4554,7 @@ impl AgySessions {
                 s.saved.account.clone(),
                 s.saved.end_cursor.clone(),
                 s.saved.entries[..upto].to_vec(),
+                s.saved.cards.clone(),
                 s.saved.dropped,
                 s.saved.dropped_said,
                 s.saved.model.clone(),
@@ -4494,6 +4607,7 @@ impl AgySessions {
             model,
             profile,
             entries,
+            cards,
             tools,
             account,
             dropped,

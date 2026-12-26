@@ -20,6 +20,7 @@ use super::Daemon;
 use crate::accounts::Agent;
 use crate::launch::{launch_model, word};
 use crate::managed::is_alive;
+use crate::mcp::ReplyParts;
 use crate::sessions::{RegistryInfo, read_running};
 use crate::util::{is_inside, now_ms};
 
@@ -160,6 +161,11 @@ impl Daemon {
             .profile
             .as_ref()
             .map(|p| serde_json::from_value(json!(p)).unwrap_or(SessionProfile::Unrecognized));
+        // A plugin asks for the tables alone: it does not say whether what shows the session shows the cards.
+        let parts = ReplyParts {
+            tables: o.tables,
+            ..ReplyParts::default()
+        };
         match agent {
             Some(kind @ (AgentKind::Codex | AgentKind::Antigravity | AgentKind::Qwen)) => {
                 let mut defaults = self.agent_default(kind);
@@ -182,7 +188,7 @@ impl Daemon {
                         profile,
                         None,
                         false,
-                        o.tables,
+                        parts,
                     )
                     .await;
                 // The agents say "既定の" of what they were given to start with: these are the plugin's.
@@ -241,7 +247,7 @@ impl Daemon {
                         profile,
                         None,
                         false,
-                        o.tables,
+                        parts,
                         None,
                     )
                     .await;
