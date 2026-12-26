@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_line};
+use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, TURN_CUT, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::session_args::Tools;
 use crate::util::now_ms;
@@ -1730,6 +1730,114 @@ async fn a_turn_goes_on_in_the_app_server_while_gasho_daemon_starts_again_and_th
     assert_eq!(t.named("Stop")[0].summary.as_deref(), Some("終わりました"));
     assert_eq!(t.appended(), ["m1"]);
     until("idle", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    assert!(t.named("StopFailure").is_empty());
+}
+
+/// The thread's only turn, as the app-server tells it once it is loaded again.
+fn the_turn_is(t: &Setup, status: &'static str) {
+    t.server.handle("thread/turns/list", move |_, _| {
+        Ok(json!({ "data": [{ "id": "turn-1", "status": status }], "nextCursor": null }))
+    });
+}
+
+/// gasho-daemon ends, and the next one loads what it kept.
+async fn started_again(t: &Setup, before: &Arc<CodexSessions>) -> Arc<CodexSessions> {
+    before.detach_all();
+    until("left", 5000, || t.server.clients() == 0).await;
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    again
+}
+
+// 4rtofl/Gasho.Daemon#530: a turn that stopped with gasho-daemon and the app-server left no word to the person. Codex
+// marks it as interrupted in the conversation by itself.
+#[tokio::test]
+async fn a_turn_cut_with_gasho_daemon_and_the_app_server_is_told_once_however_often_gasho_daemon_starts_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    the_turn_is(&t, "interrupted");
+    let mut sessions = t.sessions.clone();
+    for _ in 0..3 {
+        sessions = started_again(&t, &sessions).await;
+        until("the failure", 5000, || !t.named("StopFailure").is_empty()).await;
+        let (entries, ..) = sessions.page(THREAD, None, 80).await;
+        assert_eq!(entries.iter().filter(|e| e.interrupted == Some(true)).count(), 1);
+    }
+    pause(30).await;
+    // A conversation open in a browser is told of Codex's mark too: it does not read the conversation again.
+    assert_eq!(t.appended(), ["turn-1:interrupted"]);
+    assert_eq!(t.named("StopFailure").len(), 1);
+    assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some(TURN_CUT));
+    assert!(t.named("Stop").is_empty());
+    assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_completed_while_gasho_daemon_was_away_is_told_as_ended_and_not_as_cut() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    the_turn_is(&t, "completed");
+    let again = started_again(&t, &t.sessions).await;
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    started_again(&t, &again).await;
+    pause(30).await;
+    assert_eq!(t.named("Stop").len(), 1);
+    assert!(t.named("StopFailure").is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_that_ended_before_gasho_daemon_did_is_not_told_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
+    // Written as the turn ends, not as gasho-daemon does: it may be killed.
+    until("kept as over", 5000, || {
+        std::fs::read_to_string(&t.file).is_ok_and(|kept| !kept.contains("\"turn\""))
+    })
+    .await;
+    the_turn_is(&t, "completed");
+    started_again(&t, &t.sessions).await;
+    pause(30).await;
+    assert_eq!(t.named("Stop").len(), 1);
+    assert!(t.named("StopFailure").is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_cut_with_the_app_server_while_gasho_daemon_goes_on_is_told_as_cut_and_not_as_ended() {
+    let t = Setup::new();
+    t.launch().await;
+    // Read before: what it lacks of the conversation is told as the thread is loaded again.
+    t.sessions.page(THREAD, None, 80).await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    the_turn_is(&t, "interrupted");
+    t.server.drop_clients();
+    until("the failure", 8000, || t.named("StopFailure").len() == 1).await;
+    assert_eq!(t.appended(), ["turn-1:interrupted"]);
+    assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some(TURN_CUT));
+    assert!(t.named("Stop").is_empty());
+}
+
+#[tokio::test]
+async fn a_thread_with_no_message_yet_whose_command_ended_while_gasho_daemon_was_away_is_loaded_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, typed("!sleep 1")).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    t.server.handle("thread/turns/list", |_, _| {
+        Err("thread thread-1 is not materialized yet".into())
+    });
+    started_again(&t, &t.sessions).await;
+    until("the end", 5000, || t.named("Stop").len() == 1).await;
     assert!(t.named("StopFailure").is_empty());
 }
 

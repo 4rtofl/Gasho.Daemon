@@ -177,6 +177,14 @@ impl Flavor {
         format!("{} との接続が切れました。", self.name)
     }
 
+    /// What a session whose turn stopped with gasho-daemon is told once gasho-daemon starts again.
+    pub(crate) fn turn_cut(&self) -> String {
+        format!(
+            "gasho-daemon と {} が止まったため、作業中のターンが中断しました。続けるには、もう一度送ってください。",
+            self.name
+        )
+    }
+
     fn no_always(&self) -> String {
         format!(
             "{} には「今後も許可」がありません。「許可」か「拒否」で答えてください。",
@@ -471,6 +479,10 @@ struct Saved {
     /// The relay its agent runs in (acp_relay.rs), while it runs there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelayKept>,
+    /// A turn was under way (Session::turn): a gasho-daemon that starts again tells it was cut, unless a relay goes on
+    /// with it (tell_cut).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    turn: bool,
     /// The commands run after "!" since the last message, with what they printed: sent before the next one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shell_said: Vec<String>,
@@ -696,6 +708,7 @@ impl Session {
     /// (`exiting`), what is being written.
     fn saved_now(&self, exiting: bool) -> Saved {
         let mut saved = self.saved.clone();
+        saved.turn |= self.turn.is_some();
         if let Some(r) = saved.relay.as_mut() {
             r.config.clone_from(&self.config);
             r.commands.clone_from(&self.commands);
@@ -1828,6 +1841,7 @@ impl AgySessions {
                 .collect()
         };
         self.attach_relays(&ids).await;
+        self.tell_cut(&ids).await;
         for (id, serial) in &ids {
             self.describe(id, *serial).await;
         }
@@ -1840,6 +1854,40 @@ impl AgySessions {
             if self.lock().sessions.get(&id).is_some_and(|s| !s.saved.queue.is_empty()) {
                 self.wake(&id);
             }
+        }
+    }
+
+    /// Says that their turn was cut, in the sessions loaded whose turn was under way as gasho-daemon ended and that no
+    /// relay goes on with. It is kept before it is told, so that it is told once.
+    async fn tell_cut(&self, ids: &[(String, u64)]) {
+        let why = self.o.flavor.turn_cut();
+        let cut: Vec<_> = {
+            let mut inner = self.lock();
+            ids.iter()
+                .filter_map(|(id, serial)| {
+                    let s = inner.session(id, *serial)?;
+                    if !std::mem::take(&mut s.saved.turn) || s.rpc.is_some() {
+                        return None;
+                    }
+                    // Marked as interrupted: Gasho shows no other word of a turn's end in its conversation.
+                    let said = s.record(
+                        TranscriptEntryRole::System,
+                        vec![TranscriptBlock::Text { text: why.clone() }],
+                        true,
+                    );
+                    let event = hook_event(id, &s.info.cwd, "StopFailure", Some(why.clone()), None);
+                    Some((id, said, event))
+                })
+                .collect()
+        };
+        if cut.is_empty() {
+            return;
+        }
+        self.save().await;
+        for (id, said, event) in cut {
+            log!("the turn of {}'s session {id} was cut", self.o.flavor.name);
+            self.appended(id, said.into_iter().collect());
+            (self.o.event)(event);
         }
     }
 
@@ -1856,11 +1904,8 @@ impl AgySessions {
             }
         }
         let Some(relay) = &self.o.relay else {
-            let mut inner = self.lock();
-            for (id, serial) in by_relay.values().flatten() {
-                if let Some(s) = inner.session(id, *serial) {
-                    s.saved.relay = None;
-                }
+            for sessions in by_relay.values() {
+                self.relay_gone(sessions);
             }
             return;
         };
@@ -1893,14 +1938,28 @@ impl AgySessions {
                             relay.relays.stop(&name).await;
                         }
                     }
-                    let mut inner = self.lock();
-                    for (id, serial) in &sessions {
-                        if let Some(s) = inner.session(id, *serial) {
-                            s.saved.relay = None;
-                        }
-                    }
+                    self.relay_gone(&sessions);
                 }
             }
+        }
+    }
+
+    /// No relay goes on with these sessions: what one was writing as the gasho-daemon before ended stays the entry it
+    /// was kept as, and is told now.
+    fn relay_gone(&self, sessions: &[(String, u64)]) {
+        let written: Vec<(&String, TranscriptEntry)> = {
+            let mut inner = self.lock();
+            sessions
+                .iter()
+                .filter_map(|(id, serial)| {
+                    let saved = &mut inner.session(id, *serial)?.saved;
+                    saved.relay.take().filter(|r| r.writing)?;
+                    Some((id, saved.entries.last()?.clone()))
+                })
+                .collect()
+        };
+        for (id, entry) in written {
+            self.appended(id, vec![entry]);
         }
     }
 
