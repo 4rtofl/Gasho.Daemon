@@ -4,7 +4,8 @@
 
 // G2RUSL in a session (4rtofl/Gasho.Daemon#410), with the crate's own fixtures (g2rusl/fixtures).
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use g2rusl::catalog::{Function, GITHUB, Holds, PARTS, SESSION, Within};
 use g2rusl::tree::Part;
@@ -12,7 +13,7 @@ use g2rusl::{Level, Now, limits};
 use gasho_protocol::{TranscriptBlock, TranscriptEntry, TranscriptEntryRole};
 use serde_json::{Value, json};
 
-use super::cards::{assistant_for_tests, is_check, tickets};
+use super::cards::{Order, assistant_for_tests, is_check, tickets};
 use super::check::{MAX_WORDS, answer, check, remembered};
 use super::guide::{EXAMPLES, figure_of, guide};
 use super::simplify::{TOLD, note, without_note};
@@ -599,6 +600,36 @@ fn a_text_is_checked_after_it_is_looked_for_and_once_for_every_session() {
     fork.add(source.clone());
     assert_eq!(attached(&mut fork, &reply(&source)).len(), 1);
     assert!(Arc::ptr_eq(&words, &remembered(&source).flatten().unwrap()));
+}
+
+/// A text takes a while to check the first time: what was appended after it waits for it, in the order of the places.
+#[test]
+fn what_was_appended_later_is_not_sent_before_one_whose_cards_are_still_checked() {
+    let mut order = Order::default();
+    let sent: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let (first, second, given_up, last) = (order.place(), order.place(), order.place(), order.place());
+    let later: Vec<_> = [(4, last), (2, second)]
+        .into_iter()
+        .map(|(n, place)| {
+            let sent = sent.clone();
+            std::thread::spawn(move || {
+                place.wait();
+                sent.lock().unwrap().push(n);
+            })
+        })
+        .collect();
+    // One that sends nothing holds up nothing.
+    let given_up = std::thread::spawn(move || drop(given_up));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(sent.lock().unwrap().is_empty());
+    first.wait();
+    sent.lock().unwrap().push(1);
+    drop(first);
+    for t in later {
+        t.join().unwrap();
+    }
+    given_up.join().unwrap();
+    assert_eq!(*sent.lock().unwrap(), [1, 2, 4]);
 }
 
 #[test]

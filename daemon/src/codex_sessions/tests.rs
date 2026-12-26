@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation,
-    SessionStatus, TranscriptEntry, TranscriptTurn,
+    SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptTurn,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -3693,4 +3693,29 @@ async fn while_replies_are_to_be_simple_codex_is_told_so_before_each_message_and
     assert!(t.sessions.input(THREAD, simply("四つめ", Some(true))).await.ok);
     assert_eq!(t.server.called("turn/start").len(), 4);
     assert_eq!(t.info().simplify, None);
+}
+
+/// 4rtofl/Gasho.Daemon#410: what was said while the connection was gone is read beside what comes on the new one.
+#[tokio::test]
+async fn what_a_thread_appends_waits_for_what_it_appended_before() {
+    let t = Setup::new();
+    t.launch().await;
+    let serial = t.sessions.lock().threads[THREAD].serial;
+    // One before it, whose cards are being checked.
+    let before = t.sessions.lock().threads.get_mut(THREAD).unwrap().order.place();
+    let entry = crate::g2::cards::assistant_for_tests(vec![TranscriptBlock::Text {
+        text: "あとの文".into(),
+        cards: None,
+    }]);
+    let sent = || {
+        let all = t.appended.lock().unwrap();
+        all.iter().filter(|e| e.uuid == "a").count()
+    };
+    let sessions = t.sessions.clone();
+    let appending = std::thread::spawn(move || sessions.appended(THREAD, serial, vec![entry]));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(sent(), 0);
+    drop(before);
+    appending.join().unwrap();
+    assert_eq!(sent(), 1);
 }

@@ -2515,3 +2515,27 @@ async fn while_replies_are_to_be_simple_a_note_goes_after_each_message_and_is_no
         .collect();
     assert_eq!(by_person, ["一つめ", "二つめ", "/compact", "三つめ"]);
 }
+
+/// 4rtofl/Gasho.Daemon#410: a prompt's answer and what the agent says come on tasks of their own.
+#[tokio::test]
+async fn what_a_session_appends_waits_for_what_it_appended_before() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    // One before it, whose cards are being checked.
+    let before = s.sessions.lock().sessions.get_mut(&id).unwrap().order.place();
+    let entry = crate::g2::cards::assistant_for_tests(vec![TranscriptBlock::Text {
+        text: "あとの文".into(),
+        cards: None,
+    }]);
+    let sent = || {
+        let all = s.appended.lock().unwrap();
+        all.iter().filter(|e| e.uuid == "a").count()
+    };
+    let sessions = s.sessions.clone();
+    let appending = std::thread::spawn(move || sessions.appended(&id, vec![entry]));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(sent(), 0);
+    drop(before);
+    appending.join().unwrap();
+    assert_eq!(sent(), 1);
+}
