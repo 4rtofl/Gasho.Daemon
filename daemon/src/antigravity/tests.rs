@@ -1455,8 +1455,8 @@ async fn a_model_without_thinking_levels_takes_none_and_the_level_is_not_set_aga
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     let before = set(&s).len();
     s.sessions.input(&id, said("起きて"), &AgySwitch::default()).await;
+    until(|| s.texts(&id).last().unwrap().1 == "応答：起きて（text）").await;
     s.idle(&id).await;
-    until(|| s.info(&id).hibernation.is_none()).await;
     assert_eq!(set(&s)[before..], [pair("model", "gemini-pro-orchestrator")]);
     assert_eq!(s.info(&id).agent_effort, None);
 
