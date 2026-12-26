@@ -17,7 +17,7 @@ use crate::parse::parse;
 use crate::state::{Slot, State};
 use crate::syntax::*;
 use crate::tree::{Part, Tree};
-use crate::types::{self, Facts, SHELL, SHELL_HINT};
+use crate::types::{self, Facts};
 use crate::value::Value;
 
 /// Why a tree is not made: the values make the text go over a limit (D09). The app keeps the last tree and says it.
@@ -437,9 +437,10 @@ impl Program {
                             ));
                         }
                     }
-                    for span in drawn.commands {
+                    for (span, runs) in drawn.commands {
                         if commands.insert(span) {
-                            problems.push(Problem::error("D21", span, format!("{SHELL}（{when}）"), SHELL_HINT));
+                            let (message, hint) = runs.problem();
+                            problems.push(Problem::error("D21", span, format!("{message}（{when}）"), hint));
                         }
                     }
                     look(&drawn.tree, when, &mut seen, problems);

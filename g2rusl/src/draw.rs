@@ -10,7 +10,7 @@ use crate::catalog::Group;
 use crate::eval::{Evaluator, Halt, Run, long_unit};
 use crate::format::{self, Format, Piece, format_number};
 use crate::limits;
-use crate::send::refused_send;
+use crate::send::{self, Runs};
 use crate::state::State;
 use crate::syntax::{Body as LambdaBody, Child, Element, Expr, ExprKind, Span};
 use crate::tree::*;
@@ -36,8 +36,8 @@ pub(crate) struct Drawn {
     pub tree: Tree,
     pub settles: Vec<Settle>,
     pub omissions: Vec<Omission>,
-    /// The texts of the Sends that would run as a command.
-    pub commands: Vec<Span>,
+    /// The texts of the Sends that something would run.
+    pub commands: Vec<(Span, Runs)>,
 }
 
 /// Draws `root`. `art`: the card has a drawing, a scene, a plot or a sound, so it has a theme.
@@ -90,7 +90,7 @@ struct Builder<'e, 'a> {
     sends: usize,
     settles: Vec<Settle>,
     omissions: Vec<Omission>,
-    commands: Vec<Span>,
+    commands: Vec<(Span, Runs)>,
     offers: Vec<Offer>,
 }
 
@@ -598,9 +598,9 @@ impl<'a> Builder<'_, 'a> {
                 } else {
                     format!("#send-{}", self.sends).into()
                 });
-                let text: Arc<str> = self.needed_text(el, "text")?.trim().into();
-                if refused_send(&text).is_some() {
-                    self.commands.push(el.value("text").map_or(el.span, |e| e.span));
+                let text: Arc<str> = send::trimmed(&self.needed_text(el, "text")?).into();
+                if let Some(runs) = send::runs(&text) {
+                    self.commands.push((el.value("text").map_or(el.span, |e| e.span), runs));
                 }
                 let when = el.value("when").is_none() || self.flag(el, "when")?;
                 Part::Send(Send {

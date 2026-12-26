@@ -17,7 +17,7 @@ use crate::value::Value;
 mod rules;
 mod uses;
 
-pub(crate) use rules::{SHELL, SHELL_HINT, is_path};
+pub(crate) use rules::is_path;
 
 /// What the checks learned of a text without errors.
 #[derive(Debug, Default)]
