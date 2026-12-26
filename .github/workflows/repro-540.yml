@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# TEMPORARY (4rtofl/Gasho.Daemon#540): runs a test that timed out now and then many times. Removed before the pull
+# request is ready.
+name: Repro 540
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repro-540-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repeat:
+    name: repeat (${{ matrix.order }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { order: load, times: 20000, at_once: 64 }
+          - { order: forced, times: 50, at_once: 4 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: repro-540
+          save-if: ${{ matrix.order == 'load' }}
+      - run: python3 .github/repro-540/instrument.py marks
+      - if: matrix.order == 'forced'
+        run: python3 .github/repro-540/instrument.py order
+      - run: git diff
+      - name: build
+        run: |
+          set -euo pipefail
+          cargo test -p gasho-daemon --bin gasho-daemon --locked --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' | tee bins
+          test "$(wc -l < bins)" -eq 1
+          echo "BIN=$(cat bins)" >> "$GITHUB_ENV"
+      - run: .github/repro-540/repeat.sh "${{ matrix.order }}" "$BIN" ${{ matrix.times }} ${{ matrix.at_once }}
