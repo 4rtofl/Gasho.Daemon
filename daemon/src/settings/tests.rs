@@ -9,16 +9,31 @@ fn words(w: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn every_setting_is_off_on_a_working_server_where_nothing_was_set() {
+fn where_nothing_was_set_the_relay_is_on_and_codex_acp_is_off() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(read(dir.path()), Settings::default());
     assert_eq!(read(dir.path()).get(CODEX_ACP), Some(false));
-    assert_eq!(read(dir.path()).get(ACP_RELAY), Some(false));
+    assert_eq!(read(dir.path()).get(ACP_RELAY), Some(true));
     let listed = command(dir.path(), &words(&["list"])).unwrap();
     assert!(listed.contains("codex-acp\toff"), "{listed}");
-    assert!(listed.contains("acp-relay\toff"), "{listed}");
+    assert!(listed.contains("acp-relay\ton"), "{listed}");
     // Nothing is written by reading.
     assert!(!dir.path().join(FILE).exists());
+}
+
+#[test]
+fn a_relay_turned_off_stays_off_and_one_turned_on_where_nothing_was_set_was_on_already() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = command(dir.path(), &words(&["on", ACP_RELAY])).unwrap();
+    assert!(said.contains("すでに On"), "{said}");
+    let said = command(dir.path(), &words(&["off", ACP_RELAY])).unwrap();
+    assert!(said.contains("Off にしました"), "{said}");
+    assert_eq!(read(dir.path()).get(ACP_RELAY), Some(false));
+    let listed = command(dir.path(), &words(&["list"])).unwrap();
+    assert!(listed.contains("acp-relay\toff"), "{listed}");
+    // Another setting changed leaves it off.
+    set(dir.path(), CODEX_ACP, true).unwrap();
+    assert_eq!(read(dir.path()).get(ACP_RELAY), Some(false));
 }
 
 #[test]
@@ -76,7 +91,7 @@ fn a_setting_it_does_not_know_is_refused_and_what_else_the_file_has_is_kept() {
     let kept: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE)).unwrap()).unwrap();
     assert_eq!(kept, serde_json::json!({ "later": 3, "codex-acp": true }));
-    // A file that is not JSON leaves the settings off, and is not written over.
+    // A file that is not JSON leaves each setting as where nothing was set, and is not written over.
     std::fs::write(dir.path().join(FILE), "not json").unwrap();
     assert_eq!(read(dir.path()), Settings::default());
     assert!(set(dir.path(), ACP_RELAY, true).is_err());
