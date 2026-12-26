@@ -4,245 +4,143 @@ SPDX-FileCopyrightText: 2026 4rtofl
 SPDX-License-Identifier: MPL-2.0
 -->
 
-# Gasho.Daemon
+<p align="center">
+  <a href="https://gasho.app">
+    <img src="./assets/readme/logo.svg" width="76" height="76" alt="Gasho ロゴ" />
+  </a>
+</p>
 
-Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サーバーにつなぐマシンごとのプロセス）を、Rust で書くリポジトリです。
-全部の機能がそろうまでは、4rtofl/Gasho.Legacy（旧モノレポ）の `apps/daemon` の TypeScript の gasho-daemon が動いています（切り替えの計画は #11）。
+<h1 align="center">Gasho Daemon</h1>
 
-入れ方と、TS 版からの切り替えは [docs/install.md](docs/install.md) にあります（`curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh`）。
+<p align="center">
+  <strong>各マシンで AI コーディングエージェントのセッションを動かす、Gasho の常駐プロセス</strong>
+</p>
 
-## 中身
+<p align="center">
+  <a href="https://github.com/4rtofl/Gasho.Daemon/releases"><img src="https://img.shields.io/github/v/release/4rtofl/Gasho.Daemon?label=release&color=08C" alt="最新リリース" /></a>
+  <img src="https://img.shields.io/badge/license-MPL--2.0-08C" alt="License: MPL-2.0" />
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Linux-4493F8" alt="対応 OS: macOS, Linux" />
+  <a href="https://github.com/4rtofl/Gasho.Daemon"><img src="https://img.shields.io/github/stars/4rtofl/Gasho.Daemon?style=flat&label=%E2%98%85&color=08C" alt="GitHub stars" /></a>
+</p>
 
-| フォルダー | 中身 |
-|---|---|
-| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100）、GitHub の出来事で起動する自動処理と `automation`（#157）、AI を呼ばずに会話の画面を確かめる、エージェントのモック（`GASHO_MOCK_AGENTS=1`、`mock-agent`、#197）、返答の中の図のための MCP のサーバー（`mcp`、#201）、API 接続のアカウントと `account`（#213）、Antigravity のアカウントと画面からの API 接続の登録（#231）、セッションのタブの固定（`pinned-sessions.json`、#238）、時刻を決めて送るメッセージの予約と `session send --at`・`session scheduled`・`session unschedule`（`scheduled-messages.json`、#303）、セッションが質問で止まったとき・ターンを終えたときに起動する自動処理と、CLI から質問に答える `session answer`（#371） |
-| `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`）、チャットの Read を添付だけに絞る hook（`chat-read-hook`） |
-| `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
-| `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
-| `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho.Legacy の `apps/daemon/claude-plugin`（8720bef）の写しに、自動処理を作るスキル（`manage-gasho-automations`）を足したもの |
-| `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`、Mac の gasho-daemon と gasho-terminal-host の署名と公証 `sign.ts`）と確かめる処理（`check-release.ts`・`check-install.sh`・`check-session.sh`・`install.test.ts`・`sign.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
-| `docs/` | 入れ方（`install.md`）、アカウントの認証情報の守り方（`accounts.md`）、エージェントのモックの有効にし方と見本の会話（`mock-agents.md`）、Codex のセッションを codex-acp で動かす設定（`codex-acp.md`） |
+<p align="center">
+  <sub><strong>日本語</strong> · <a href="./README.en.md">English</a></sub>
+</p>
 
-`terminal-host/` は、4rtofl/Gasho.Legacy の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho.Legacy の側をビルドして使います。Gasho.Legacy の側を直したときは、ここにも同じ直しを入れます。
+<p align="center">
+  <a href="https://gasho.app/download/"><strong>ダウンロード</strong></a> ·
+  <a href="https://gasho.app/docs/">ドキュメント</a> ·
+  <a href="https://gasho.app">公式サイト</a> ·
+  <a href="https://github.com/4rtofl/Gasho.Epic/issues">Issues</a>
+</p>
 
-## 確かめ方
-
-Rust の版は `rust-toolchain.toml` で決めています。CI は、次の 3 つを Linux（x64）と Mac（arm64）で流します（fmt は Linux だけ）。
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+```mermaid
+flowchart LR
+  app["Gasho アプリ"] <--> hub["Gasho サーバー<br/>gasho-hub"]
+  hub <--> d1
+  hub <--> d2
+  subgraph m1["マシン A"]
+    d1["gasho-daemon"] <--> a1["Claude Code / Codex<br/>Antigravity / Qwen Code"]
+  end
+  subgraph m2["マシン B"]
+    d2["gasho-daemon"] <--> a2["Claude Code / Codex<br/>Antigravity / Qwen Code"]
+  end
 ```
 
-CI の test は `-- --test-threads=16` を付けて、ランナーのコアの数より多くを同時に流します。試験の多くは計算ではなく待つ（偽の Claude Code の返事や時間切れ）ので、コアの数のままだと待つ時間が積み重なります。
+**`gasho-daemon`** は、Claude Code・Codex・Antigravity・Qwen Code のセッションを起動し、管理する常駐プロセスです。エージェントを動かすマシンごとに 1 つ入れ、自分の Gasho サーバー（`gasho-hub`）につなぎます。画面での操作には [Gasho アプリ](https://github.com/4rtofl/Gasho.GPUI)を使います。
 
-protocol の型（`protocol/src/generated.rs`）は、CI の `protocol` の job が、`protocol/generate.sh` で作り直したものと同じかを確かめます（Node.js が要ります）。
+## 主な特徴
 
-スクリプトのテスト（install.sh と、リリースが install.sh に版と SHA-256 を書き込む処理、更新を確かめる道具）は Node.js 24 で流します。
+- **4 つのエージェントを同じ画面から使える。** セッションの起動・休止・再開・フォークを受け持ち、会話や確認の依頼を Gasho アプリに届けます。
+- **hooks で Claude Code の状態を受け取る。** 権限の確認や質問を Gasho の画面に出します。hook の報告は、持ち主だけが使える Unix socket で受けます。
+- **きっかけに合わせてセッションを始める。** PR のレビュー、CI の終了、コメント、決まった時刻などをきっかけに、セッションを起動して文を送れます。
+- **エージェントに Gasho の道具を渡す。** 内蔵の MCP サーバーを通じて、エージェントが返答に図を入れたり、作業の工程を画面に出したりできます。
+- **ログインは各 CLI に任せる。** Claude Code・Codex・Antigravity のアカウントを複数保存して使い分けられます。ログインの認証情報は各 CLI が管理し、`gasho-daemon` は読みません。
+- **更新に失敗したら前の版に戻る。** 更新は画面かコマンドから始めます。新しい版が試しの期間に止まると、次の起動で前の版に戻ります。
 
-```sh
-node --test scripts/*.test.ts
-```
+## 対応環境
 
-## リリース（GitHub Releases）
+| OS | 常駐の仕組み |
+| --- | --- |
+| **macOS**（Apple シリコン） | launchd のエージェント |
+| **Linux**（x86_64） | systemd のユーザーサービス |
 
-Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Releases に、マシンごとの tarball として置きます（#11 の 2026-12-02 のコメント）。npm には公開しません（TS 版は今までどおり npm の `@4rtofl/gasho-daemon` の 0.y.z）。1 つのリリース（tag は `daemon-v<版>`）に置くものは次のとおりです。
+動かしたいエージェントの CLI は、同じマシンに入れてログインしておきます。Qwen Code では、使うモデルも[設定ファイル](./docs/qwen-code.md)に書きます。エージェントごとの機能差は [エージェント対応表](https://gasho.app/agents/) を参照してください。
 
-| ファイル | 中身 |
-|---|---|
-| `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。darwin-arm64 の gasho-daemon と gasho-terminal-host は、Apple の Developer ID で署名し、公証に通す（下の「署名と公証」）。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
-| `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）が、取った tarball をこれで確かめる |
-| `install.sh` | `scripts/install.sh` に、その版と各 tarball の SHA-256 を書き込んだもの（`pack.ts` の `installScript`）。このマシンの tarball を取って確かめ、展開した `gasho-daemon install` を流す（[docs/install.md](docs/install.md)） |
+<p>
+  <a href="https://code.claude.com/docs/ja/overview"><kbd>Claude Code</kbd></a> &nbsp;
+  <a href="https://github.com/openai/codex"><kbd>Codex</kbd></a> &nbsp;
+  <a href="https://antigravity.google/"><kbd>Antigravity</kbd></a> &nbsp;
+  <a href="https://github.com/QwenLM/qwen-code"><kbd>Qwen Code</kbd></a>
+</p>
 
-install.sh と gasho-daemon は、これらのファイルを `https://gasho.4rtofl.org/daemon/` から取ります。返すのは Cloudflare Worker です（[infra/install/README.md](infra/install/README.md)）。
+## インストール
 
-各 tarball の出どころは artifact attestations で確かめられます（GitHub CLI が要る）。
+アプリや Gasho サーバーとまとめて入れる場合は、**[Gasho Installer](https://gasho.app/download/)** を使います。`gasho-daemon` だけを入れる場合は、次の手順で進めます。
 
-```sh
-gh attestation verify gasho-daemon-linux-x64.tar.gz -R 4rtofl/Gasho.Daemon
-```
+1. Gasho サーバーのマシンで `gasho-hub pair` を実行し、登録コードを発行します。サーバーがまだ無ければ、先に [Gasho.Hub](https://github.com/4rtofl/Gasho.Hub) を入れます。
 
-手元で作るとき（cargo と Node.js 24 が要る）：
+2. エージェントを動かすマシンで、`<URL>` と `<登録コード>` を置き換えて実行します。同じマシンのサーバーにつなぐなら、URL は `http://127.0.0.1:7742` です。
 
-```sh
-node scripts/native.ts               # このマシンの分を native/ に作る（リリースは native.ts <platform>-<arch> を各マシンで）
-node scripts/pack.ts                 # dist/release に tarball・manifest.json・install.sh を作る。版は daemon/src/daemon.rs の DAEMON_VERSION
-node scripts/check-release.ts        # manifest.json・install.sh の SHA-256・大きさと tarball の中身を確かめ、このマシンの分を展開して流す
-```
+   ```sh
+   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server <URL> --code <登録コード>
+   ```
 
-PR の CI では、Linux の分を `native (linux-x64)` の job が、Mac の分を `darwin-arm64` の job が作り、`package` の job が両方を tarball・`manifest.json`・`install.sh` にして、`tarball (linux-x64)` の job が `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く）。`install.sh (linux-x64)` の job は、`scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる）。
+3. 新しいシェルを開き、Claude Code の hooks を設定して、足りないものが無いか確かめます。
 
-Mac の分は、macOS のランナーの空きを何度も待たないように、`darwin-arm64` の 1 つの job の中で続けて確かめます。リリースが `release.yml` でするのと同じに、Mac の分だけを `pack.ts` で包んで `check-release.ts` を流し（gasho-daemon と gasho-terminal-host が hardened runtime と識別子と証明書で署名されている）、`scripts/*.test.ts` と `scripts/check-install.sh` を流します（つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届き、その daemon が下の「署名と公証」の写しから動いているまで。そのあと、エージェントのモックのセッションをその daemon に起動させ、gasho-daemon の下で gasho-terminal-host が、その下でモックの Claude Code が動くことを `scripts/check-session.sh` で確かめる）。続けて `scripts/ci-darwin-reset.sh` で入れたものを消し、`scripts/check-update.sh` で更新を確かめます。CI は、その場で作った証明書で署名します（下の「署名と公証」の `trial`）。PR の CI のこの Mac のビルドは、`Cargo.toml` の `ci` の profile（release の profile から、最適化（`opt-level`）と `lto` を外し、`codegen-units` を増やしたもの。`GASHO_CARGO_PROFILE=ci`）で作ります。署名・hardened runtime・識別子は release と同じで、リリースのビルドは release の profile のままです。main への push の CI では、`darwin-arm64` は clippy と test（キャッシュの保存）だけを流し、Mac の分を作りません。そのとき `package` は Linux の分だけを包みます。
+   ```sh
+   gasho-daemon hooks install
+   gasho-daemon doctor
+   ```
 
-### 署名と公証
+`hooks install` は、`~/.claude/settings.json` に Gasho の hooks を書き足します。
 
-macOS は、gasho-daemon に許したフォルダーへのアクセス（書類・ダウンロードなど。TCC）を、launchd が最初に起動したプログラムの場所（責任プロセスの場所。あとで exec し直しても変わらない）と、その署名の条件（designated requirement）で覚えます。リンカーが付ける ad-hoc 署名の条件は中身のハッシュなので、更新のたびに確認が出直します（4rtofl/Gasho.Epic#349）。また、ブラウザーで落とした tarball の中身は、Apple の公証（notarization）に通っていないと Gatekeeper に止められます（`install.sh` は curl で落とすので止められません）。そこで次をそろえます（4rtofl/Gasho.Epic#1046）。
+> [!IMPORTANT]
+> `http://` の URL では通信が暗号化されません。別のマシンのサーバーにつなぐときは、Tailscale のアドレスか `https://` の URL を使ってください。くわしくは [Gasho サーバーの URL](./docs/install.md#gasho-サーバーの-url) にあります。
 
-- 署名: リリースの darwin-arm64 の gasho-daemon と gasho-terminal-host を、Apple の Developer ID Application の証明書で、hardened runtime（`--options runtime`）と Apple のタイムスタンプ（`--timestamp`）を付けて署名する（`scripts/sign.ts`。`native.ts` が呼ぶ）。識別子は、gasho-daemon が `org.4rtofl.gasho-daemon`、gasho-terminal-host が `org.4rtofl.gasho-terminal-host`。`codesign -d -r- gasho-daemon` の条件は `identifier "org.4rtofl.gasho-daemon" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = <Team ID>` になり、識別子と Team ID だけで決まる。版をまたいでも、証明書を作り直しても変わらない。署名のあと `sign.ts` が、この条件と、`codesign -dv --verbose=4` の `flags=0x10000(runtime)`・`Authority=Developer ID Application: …`・`Timestamp=` を確かめ、違えば止まる。TCC は今までどおり gasho-daemon に聞く。gasho-terminal-host は、公証に通すために署名する
-- 公証: 2 つを 1 つの zip にまとめて `xcrun notarytool submit --wait`（App Store Connect API のチームのキー）に出し、Accepted でなければ `notarytool log` を出して止まる。単体のプログラムには公証の ticket を staple できないので、Gatekeeper はネットで公証を確かめる。tarball の形は変えない
-- hardened runtime: gasho-daemon には、プラグインの component を wasmtime で動かすための entitlement（`com.apple.security.cs.allow-jit` と `com.apple.security.cs.allow-unsigned-executable-memory`。`scripts/gasho-daemon.entitlements`）を付ける。wasmtime はコードを置くメモリを `MAP_JIT` なしで確保するので、`allow-jit` だけだと、SIP（System Integrity Protection）が有効な Mac では、component を動かしたときに macOS が gasho-daemon を強制終了する（4rtofl/Gasho.Epic#1319）。gasho-terminal-host には付けない。どちらも、`DYLD_*` の環境変数・Apple と自分のチームのほかが署名したライブラリ・ほかのプロセスへのデバッガーは使わない。子のプロセス（gasho-terminal-host、エージェント、git、シェル）は、それぞれのプログラムの署名で動く。CI は、hardened runtime で署名した版で、launchd が下の写しを起動すること、写しが `current` の版になること、gasho-terminal-host とその下のエージェントの起動を確かめる（上の「確かめ方」）
-- 場所: launchd のエージェントは、版によらない写し `~/.local/share/gasho/daemon/gasho-daemon`（`GASHO_DAEMON_HOME` の下）を直接起動する（`install.rs` の `copy_argv`。Mac だけ）。写しは `run` の最初、試しの期間の扱いより前に、`current` の版と比べ、違えば `current` の gasho-daemon を同じ場所に置いて（別のファイルに写してから名前を変える）、そこから起動し直す（`copy_start`）。`current` が TS 版なら、PATH の最初の `node` で TS 版の `lib/cli.js` を起動する。そのため、更新でも、試しの期間に前の版へ戻ったときも、TS 版や前の 1.x が `current` を切り替えたときも、`current` の版が同じ場所から動く。写しから動いている gasho-daemon は、gasho-terminal-host と `claude-plugin/` を、自分の版の `versions/<版>/` に探す。写せなかったときは、`current` の版のフォルダーから動く（launchd が起動したのは写しなので、macOS は写しの場所で許可を覚えたまま）。`gasho-daemon install` と `service install` は、写しを置いてから設定ファイルを書く。署名はプログラムのファイルの中にあるので、写しも同じ署名と公証のまま動く
+## 主なコマンド
 
-1.110.0 までは、launchd が `/bin/sh` で `current/gasho-daemon` を起動し、それが写しを起動し直していました。macOS は最初に起動した `versions/<版>/gasho-daemon` の場所で許可を覚えるので、版ごとに確認が出直しました（4rtofl/Gasho.Epic#1192）。launchd は設定ファイルを読み込み直すまで前の形で起動するので、すでに入っている Mac では、新しい版が試しの期間を終えたあと（試しでない起動でも）、`service install` が書いたままの前の形のファイルを写しを起動する形に書き直し、前のファイルを `.bak` に残します（`self_update.rs` の `settle_service`）。daemon は止めず、launchd は次のログインから新しい形で起動します。すぐ切り替えるときは `gasho-daemon service install` を流します。それまでは、前の形のまま `current` の版が写しを起動し直します。書き直したあとに 1.110.0 までの版へ戻すと、その版は新しい形のファイルを知らないので、画面からは更新できず、install.sh を流すよう出ます（TS 版に戻したときと同じ）。試しの期間に前の版へ戻ったときは、まだ書き直していないので、そのまま画面から更新できます。写しへ移る 1 回目と、ad-hoc 署名の版から Developer ID の版へ移る 1 回目は、確認が出ます。
+| コマンド | すること |
+| --- | --- |
+| `gasho-daemon doctor` | 必要なものがそろっているかを確かめる |
+| `gasho-daemon session list` | Gasho が起動したセッションを一覧する |
+| `gasho-daemon session launch --cwd <フォルダー> --prompt <指示>` | セッションを起動して指示を送る |
+| `gasho-daemon session send <名前> --text <文>` | 起動済みのセッションに文を送る |
+| `gasho-daemon attach <名前>` | セッションの端末を開く |
+| `gasho-daemon worktree remove <フォルダー>` | worktree を、中のセッションごと片付ける |
+| `gasho-daemon automation list` | 自動処理を一覧する |
+| `gasho-daemon update` | 最新の版に更新する |
 
-どう署名するかは、環境変数 `GASHO_SIGNING` と secret で決まります（`sign.ts` の `signingOf`）。
+`session launch` は、`--agent codex` のように指定すると Claude Code のほかのエージェントを起動します。すべてのコマンドと引数は `gasho-daemon help` で見られます。
 
-- 無い（リリース）: 6 つの secret（下の「公開に要る設定」）がすべてあれば、Developer ID で署名し、公証に通す。署名か公証に失敗したら、リリースが止まる。1 つでも無ければ、ad-hoc 署名のまま公開し、足りない secret の名前を warning（`gasho-daemon is not signed with Developer ID`）に出す
-- `trial`（CI の `darwin-arm64`）: その run だけの証明書を、使い捨てのキーチェーンと一緒に作って消す。hardened runtime と識別子はリリースと同じで、タイムスタンプは付けず、公証に出さない。secret は読まない
-- `ad-hoc`（CI の次の版のビルド）: 署名せず、warning も出さない
+## ドキュメント
 
-secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step にだけ渡します。PR の CI と、cargo（依存の crate の build script）には渡しません。リリースの `check-release.ts` は Linux で流れ、Linux の tarball しか動かさないので、darwin-arm64 の job が、その分だけを包んで `check-release.ts` を流します。6 つがそろうときは `GASHO_SIGNING_REQUIRED=developer-id` で、2 つのプログラムが Developer ID と `APPLE_TEAM_ID` の Team ID の条件、hardened runtime、タイムスタンプで署名されていることを求めます。CI の `darwin-arm64` の tarball の step は `GASHO_SIGNING_REQUIRED=trial` で、証明書と識別子の条件と hardened runtime を求めます。
+公式サイト：
 
-### service と更新
+- [クイックスタート](https://gasho.app/docs/)：導入から最初の指示送信まで
+- [自動処理](https://gasho.app/automations/)：レビュー・CI・時刻をきっかけにした起動
+- [仕組み・プライバシー](https://gasho.app/how-it-works/)：データの流れとセルフホスト構成
+- [トラブルシューティング](https://gasho.app/docs/troubleshooting/)
 
-`gasho-daemon install`（install.sh が流す。[docs/install.md](docs/install.md)）は、リリースを `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME`）に tarball と同じ平らな形で置き、`current` と `~/.local/bin/gasho-daemon` をそこに向けて、常駐の設定ファイルを書きます。Linux では、`/bin/sh` が、`current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します（`install.rs` の `SERVICE_SCRIPT`）。Mac では、launchd が `~/.local/share/gasho/daemon/gasho-daemon` の写しを起動し、写しが同じように `current` の版を起動します（上の「署名と公証」）。`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` は TS 版と同じ形で読み書きします。
+このリポジトリ：
 
-- 別の版（TS 版の 0.x、前の 1.x）が入っているときは、更新と同じ形で引き継ぎ（`trial.json` を書いて `current` を切り替え、起動し直す）、試しの期間の結果を待って出す。戻ったときは 1、待つあいだに結果が出なければ 2 で終わる
-- 切り替えの前に TS 版が起動したセッションのスキルのため、`versions/<版>/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` に `gasho-daemon` へのリンクを置く。TS 版に戻したとき、TS 版が Rust 版を入っている版と見るように、`versions/<版>/node_modules/@4rtofl/gasho-daemon/native/<マシン>/gasho-daemon` にも置く（全部のマシンが切り替わってしばらくしたら外す）
-- `service install` は、入っている版（`current`）の常駐の設定ファイルを書き直して起動し直すだけ。何も入れない
-- `register` は、常駐の設定ファイルがあれば常駐を始める（登録コードを付けずに install.sh を流したとき）
+- [入れ方と更新](./docs/install.md)
+- [アカウントの認証情報の守り方](./docs/accounts.md)
+- [Qwen Code のセッション](./docs/qwen-code.md)
+- [Codex のセッションを codex-acp で動かす](./docs/codex-acp.md)
+- [ACP のエージェントの中継](./docs/acp-relay.md)
 
-更新（Gasho の画面の「更新」（`daemon.update`）と `gasho-daemon update`）は、`versions/<版>` に無ければ `GASHO_DAEMON_RELEASES`（既定は `https://gasho.4rtofl.org/daemon`）から 1.x のリリースを取ります（`release.rs`：`manifest.json` を読み、このマシンの tarball を取って大きさと SHA-256 を確かめ、`versions/` の隠したところに展開してから `versions/<版>` に rename する）。npm は使いません。そのバイナリ（TS 版の 0.x なら `node lib/cli.js`）で `version` を流して確かめ、送るのを待っている入力が無くなってから `trial.json` を書いて `current` を切り替え、75 で終わります。service の仕組みが新しい版を起動します。`gasho-daemon update` は control socket（`daemon.status`・`daemon.update`）で頼み、試しの期間が済むまで待ちます（[docs/install.md](docs/install.md) の「更新」）。
+## 開発・コントリビュート
 
-### 試しの期間（TS 版と Rust 版が互いに戻れる前提）
+Gasho はポリレポ構成です。Issue の管理と全リポジトリ共通の決まりは [4rtofl/Gasho.Epic](https://github.com/4rtofl/Gasho.Epic) にあります。
 
-更新で起動した版は、試しの期間（60 秒、`GASHO_DAEMON_PROBATION_MS`）を終えて hooks の待ち受け（state のフォルダーの socket `hooks-7741.sock`）が答えるまで確定しません。確定する前に止まった版は、次の起動で前の版に戻ります。この戻しは、新しい版が自分で行います（TS 版の `startOnTrial`）。そのため、TS 版から Rust 版へ、Rust 版から TS 版へ自動で戻れるのは、両方が次のことを守るときだけです（#8）。
+- 貢献のルール・CI チェック：[CONTRIBUTING.md](./CONTRIBUTING.md)
+- リポジトリの中身・試験・技術メモ：[docs/development.md](./docs/development.md)
+- リリース・署名・公証・更新の仕組み：[docs/release.md](./docs/release.md)
+- wasm のプラグイン：[docs/wasm-plugins.md](./docs/wasm-plugins.md)
+- プラグインの hub の部分を動かす `gasho-plugin-host`：[docs/plugin-host.md](./docs/plugin-host.md)
+- AI を呼ばずに画面を確かめるモック：[docs/mock-agents.md](./docs/mock-agents.md)
 
-- `gasho-daemon run` は、service として動いているとき、**設定やネットワークより先に** `trial.json` を扱う（`main.rs` の `run_daemon`、`self_update.rs` の `start_on_trial`）。`starts` を数え、すでに 1 回起動していて確定していなければ、`current` を前の版に戻して `rollback.json` に理由を書き、75 で終わる。そこまでは落ちない（読めないファイルは試しが無いものとし、書けないものはログに書く）
-- SIGTERM・Ctrl+C で止まったときは、失敗ではないので `starts` を 0 に戻す（次の起動でもう一度試す）。シグナルは、`starts` を数える前から受ける
-- 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、同じ state のフォルダーの gasho-daemon がすでに動いている、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
+## ライセンス
 
-`current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。そのあと、この置き換えを持つ版（下の「hook の受け口」）に更新すると、起動したときに relay の hook に戻ります。
-
-### hook の受け口（4rtofl/Gasho.Epic#1425）
-
-Claude Code の hook と status line の報告は、state のフォルダーの Unix socket `hooks-<番号>.sock`（番号は `GASHO_HOOK_PORT`、既定は 7741）で受けます。フォルダーは 0700、socket は 0600 で、持ち主だけが使えます。中を流れるのは、これまでと同じ HTTP です（`hooks.rs`）。
-
-- `hooks relay <url>`（`~/.claude/settings.json` の hook）は、URL の番号から socket を決めてつなぐ。Gasho が始めたセッションでは、環境変数 `GASHO_HOOK_SOCKET` の socket につなぐ。設定の書き方は変わらないので、`hooks install` のやり直しは要らない
-- 前の形の HTTP の hook（`"type": "http"`）は `127.0.0.1` の番号に送るので、質問のほかは届かない。gasho-daemon は、起動して socket を開いたあと、`~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）に自分の番号の HTTP の hook があれば、`hooks install` と同じ形に置き換え、置き換える前の写し（`settings.json.gasho-backup-<時刻>`）のパスをログに出す（`hooks.rs` の `replace_http_hooks`、4rtofl/Gasho.Epic#1555）。無ければ何も書かない。読めない・書けないときも起動は続け、わけをログに出す。`hooks install --settings` で入れた別のファイルは置き換えないので、`hooks install --settings <ファイル>` をやり直す
-- `question-hook`・`statusline-relay` も同じ socket につなぐ。`question-hook` は、送った質問への答えだけを Claude Code に渡す
-- socket につながらないときは、何も出力せずに終わる。`127.0.0.1` の番号には送らない
-- `127.0.0.1` の番号では、前の版の gasho-daemon で始めたセッションの質問と status line だけを受ける。ほかのプログラムがその番号を使っていても gasho-daemon は起動し、ログと `doctor` に出す
-- socket のパスは 103 バイトまで。それより長いところには作れず、ログと `doctor` に出す
-
-### Antigravity の hook（#129）
-
-`agy` は、作業のフォルダーの外へのファイルの書き込みに確認を出しますが、`/tmp` だけは確認なしで通します（`agy` 1.5.25・1.5.26）。そこで Gasho は、`agy` の全体の hook のファイル `~/.gemini/config/hooks.json`（`GASHO_AGY_HOOKS_FILE`）に `gasho` の項目を入れ、`write_file`・`edit_file` の PreToolUse で `gasho-daemon antigravity-hook` を動かします（`agy_hooks.rs`）。
-
-- 判定：書き込むファイル（`toolCall.args.Path`。相対なら `cwd` から、リンクは実体）が `workspacePaths`（空なら `cwd`）のどれの下にもなければ `force_ask` を返し、Gasho の画面に確認を出す。中なら `allow`（`agy` の決まりに任せる）
-- Gasho の外の `agy`：Gasho が起動する `agy acp` にだけ `GASHO_AGY_SESSION=1` を付ける（hook はこれを受け継ぐ）。付いていなければ、いつも `allow` を返すので、動きは変わらない
-- `agy` は、hook が失敗すると（終了コードが 0 でない、JSON でない、時間切れ、コマンドが無い）書き込みを通す。そのため hook は daemon につながず、何を読んでも Gasho のセッションなら答えを出して 0 で終わる。gasho-daemon を消したり、`antigravity-hook` の無い版に戻したりすると、コマンドが失敗して前の動き（`/tmp` は確認なし）に戻るだけ
-- 入れ方：daemon が Antigravity のセッションを起動するとき、項目が無ければ入れ（元のファイルは `hooks.json.bak`）、その起動の `warning` で一度知らせる。ほかの名前の項目は変えない
-- 外し方：`gasho-daemon antigravity-hooks uninstall`。state のフォルダーに `antigravity-hooks-off` を置き、daemon は入れ直さない（起動のたびに `warning` で知らせる）。`agy` の `/hooks` で切った項目（`"enabled": false`）も上書きしない。`antigravity-hooks install` で、どちらも入れ直す。`antigravity-hooks print` で中身を見られ、`doctor` が状態を示す
-
-### GitHub の出来事で起動する自動処理（#157）
-
-1 分おきに `gh api graphql` で見張るリポジトリを読み、条件に合うレビュー・CI の終了・コメントと、過ぎた時刻ごとに、セッションを起動して文を送ります（`automations.rs`・`daemon/automations.rs`）。protocol と動きの決まりは 4rtofl/Gasho.Hub の `docs/automations.md` にあります。
-
-- 置き場：state のフォルダーの `automations.json`（定義）・`automation-runs.json`（記録。新しい 500 件）・`automation-events.json`（処理した出来事と、リポジトリごとに読んだ時刻）。出来事は、起動する前に処理済みとして書くので、途中で daemon が止まっても 2 度は起動しない
-- 起動：`session.launch` と同じ（Gasho サーバーの既定の effort とモデル）で、フォルダーの信頼の確認には答えない。PR のブランチが、知らない `.claude` の設定や hook を持ち込むことがあるため。`chrome` の付いた自動処理（`--chrome`）は、Claude in Chrome つきで起動する
-- 送る文（4rtofl/Gasho.Epic#1424）：いつもエージェントへの文として送る。「!」で始まる文も、シェルのコマンドとしては動かさない（`InputFrom::Automation`）。`{title}`・`{branch}` などの値が文の頭に来るときは、値の頭の記号と空白を除く（前の値が空で、続きが頭に来るときも同じ。Gasho.Plugins の `github-review` のテンプレートと同じ決まり）。`/スキル名 {number}` のように固定の文で始まる文は、そのまま送る
-- 作り方：`gasho-daemon automation add|edit|list|pause|resume|remove|runs`（control の `automation.*`）。会話からは `claude-plugin` のスキル `manage-gasho-automations` が使う
-- レビューの依頼（`reviewRequest`、4rtofl/Gasho.Epic#730）：PR の timeline の `ReviewRequestedEvent` を読み、人への依頼ごとに 1 度起動する（頼み直しは別の出来事）。`--reviewer @me` は、見回りのたびに `gh` のログイン（`viewer`）と比べる。依頼は、`reviewRequest` の自動処理があるときだけ読む
-
-`version` は通るのに `run` で試しのファイルを読む前に落ちる版は、service に起動され続けて（systemd は StartLimit で止まる）、前の版に戻りません。`run` の最初の部分を変えるときは、この前提を崩さないでください。
-
-### 返答の中の図の MCP のサーバー（#201）
-
-Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の MCP のサーバー `gasho-daemon mcp`（stdio）をつなぎ、決まりの文に段落（`visuals.rs` の `RULE_TEXT`）を足します。エージェントは、返答の文中に `gasho-ui` のコードブロック（中身は JSON）を置き、Gasho の画面がそれを図にします。
-
-- 道具：`visual_guide`（部品の一覧と、見せるもの・使う場面・使わない場面・形、共通の形、上限、決まり。引数 `about` に部品の名前か見せたいもの）と `visual_check`（引数 `block` のブロックの誤りと警告を場所つきで返し、誤りが無ければ整えたブロックを返す。` ```gasho-ui ` のフェンスごと渡してもよい）
-- `visual_check` の判定と場所は、試作の `check.ts` の見本（`daemon/tests/fixtures/visuals/check.json`）と揃える。Gasho.Web の形の検査も同じ見本に揃える
-- つなぎ方：Claude Code は `--mcp-config=`（`gasho` のサーバー）と `--allowedTools=`（2 つの道具）。Just Chat は `--strict-mcp-config` のまま `gasho` だけを足す。Codex は thread の `config` の `mcp_servers.gasho`（点を含む鍵なので、利用者のサーバーは残る）。Antigravity は `session/new` の `mcpServers`
-- サーバーは、更新で消えない gasho-daemon（install.sh で入れた版なら `current/gasho-daemon`、clone から作ったものはそれ自身）で動かす
-- 渡す道具は、セッションを起動するときに決まる。動いているセッションは、起動したときのまま。Codex の thread と Antigravity の会話は、渡した道具を記録に持ち（`visuals`・`steps`）、読み直すとき（休止からの再開、daemon の再起動、Codex の複製）にも同じサーバーを渡す
-- 渡す道具は `--tools` で絞る（`gasho-daemon mcp --tools visuals,steps`）。`visuals` は `visual_guide`・`visual_check`、`steps` は下の `set_steps`。`--tools` の無い `gasho-daemon mcp`（この前に起動したセッション）は、`visuals` だけを出す
-- 返答の中の表（4rtofl/Gasho.Epic#851）：起動を頼んだ側が求めたセッションだけに渡す（4rtofl/Gasho.Daemon#343）。画面からの `session.launch` の `tables: true`（表を出せる Gasho Canary と Gasho.Web が送る）、`gasho-daemon session launch --tables`、表を持つセッションの中からの `gasho-daemon session launch` のどれか。capabilities に `canLaunchTables: true` を言い、画面はそれを言う gasho-daemon にだけ `tables` を送る（前の gasho-daemon は、知らない欄の付いた `session.launch` を断るため）。渡したセッションには `--tools` に `table` を足し、`visual_guide` に `data-table` の項目と表の上限（列 8 つ・行 500・セル 2000）を出し、`visual_check` が `data-table` を通し、決まりの文に「表は Markdown の表でなく data-table で書く」段落（`visuals.rs` の `TABLE_RULE_TEXT`）を足す。渡さないセッションには、どれも出さず、`visual_check` は `data-table` を無い部品として返す。渡したかどうかはセッションの記録に持ち（Claude Code は `managed.json` の `tables`、Codex と Antigravity は会話の記録の `tables`）、休止からの再開・開き直し・フォークでも同じにする。自動処理（Reaction）が起動するセッションには渡さない
-
-### 作業の工程の道具 set_steps（#211）
-
-Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP のサーバーを道具 `set_steps` つきでつなぎ、決まりの文に段落（`steps.rs` の `RULE_TEXT`）を足します。図の道具と段落も一緒です。サーバーを渡すのは、それを動かす gasho-daemon のプログラムが分かるとき。Claude Code（Just Chat を含む）・Codex（チャットを含む）・Antigravity（チャットを除く）の渡し方は、上の図と同じです。
-
-- 入力：`{ "steps": [{ "title": 文字列, "status": "pending" | "in_progress" | "completed" }] }`。毎回、工程の一覧をまるごと受ける
-- 断るもの（道具の誤り、`isError`）：`steps` が配列でない・空、`title` が空か無い、知らない `status`、`in_progress` が 2 つ以上。理由を、項目の場所（`steps[1].status` など）つきで返す
-- 状態は持たない。画面（Gasho.Web）は、会話の記録にある `set_steps` の呼び出しの入力から工程を組み立てる。記録での名前は、Claude Code と Codex が `mcp__gasho__set_steps`（Codex は `mcpToolCall` を gasho-daemon がこの名前にする）、Antigravity は agy が付ける名前のまま（本物では確かめていない。モックは `mcp_gasho_set_steps`）
-- Claude Code に `CLAUDE_CODE_ENABLE_TODO_TOOLS` は付けない（Claude Code の TaskCreate と 2 重にしない）
-
-### Claude Code の会話の記録での Stop の hook の止め（4rtofl/Gasho.Epic#469）
-
-Stop の hook が Claude のターンの終わりを止め、Claude が続けた所（止められた所）を、gasho-daemon は、Claude Code の会話の記録（`projects/<フォルダー>/<セッションの id>.jsonl`）の 1 行の本文の頭の文で見分けます（`daemon/src/transcript.rs` の `parse_record`）。Claude Code が決まりとして示した形ではなく、Claude Code 2.1.341 の記録から読み取った前提です（4rtofl/Gasho.Daemon#180）。
-
-- 見分ける行：`type` が `user`、`isMeta` が true、`isSidechain` が true でない行のうち、本文（`message.content`。文字列か、text のブロックをつないだもの）が `Stop hook feedback:` で始まるもの。hook の言ったことを Claude に渡す行で、Claude Code は止めるたびに 1 行書く
-- この行で見分ける理由：hook が `decision: "block"` で止めても、exit 2 で止めても書かれるため。`hook_blocking_error` の attachment の行は、`decision: "block"` のときしか書かれず、PreToolUse など、ほかの hook が止めたときにも書かれる
-- 送るもの：その行を、`role: "system"`・`blocks: []`・`stopBlocked: true` の記録にして送る（hook の文は送らない）。画面のめくる形のページ（Gasho.Hub の `docs/session-paging.md`）は、これより前の Claude の最後の文を、止められる前の回答として全文で出す。ほかの isMeta の行と、サブエージェントの会話の中の止めは、記録にしない
-
-Claude Code の版が上がってこの文が変わると、次のようになります。気づけるよう、何を見ればよいかを書いておきます。
-
-- 症状：gasho-daemon は止められた所を見分けず、`stopBlocked` の記録を送らない。誤りもログも出ない。画面では、止められたやりとりで、止められる前の回答が全文で出ず、「途中の発言を見る」の中に入り、止められたあとの最後の回答だけが出る（Gasho.Web の `apps/web/src/lib/turns.ts` の `pageParts`）
-- 試験：`daemon/src/transcript.rs` の `where_a_stop_hook_kept_claude_going_is_an_entry_with_no_blocks_and_other_hooks_blocks_are_not`。2 通りの止め方の並びを読ませ、止められた所ごとに記録が 1 つ出ることと、PreToolUse の止めと sidechain の行からは出ないことを確かめる。記録の行は試験の中に手で書いた 2.1.341 の形なので、Claude Code の文が変わっても、この試験は落ちない。文が変わったら、この試験の行と `parse_record` の判定を一緒に直す
-- 確かめ方：Stop の hook で止めたセッションの記録で、次の数が止めた回数と同じかを見る。0 なら、文が変わっている。そのときは、同じ記録の isMeta の user の行を読み、hook の文を渡している行の頭を確かめる
-
-```sh
-grep -h '"isMeta":true' ~/.claude/projects/<フォルダー>/<セッションの id>.jsonl | grep -c '"Stop hook feedback:'
-```
-
-### 公開
-
-`.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho.Epic の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
-
-- 公開は、main の先頭ではなく、4rtofl/Gasho.Epic の main の submodule `Gasho.Daemon` が指すコミット（gitlink）から出す（4rtofl/Gasho.Epic#232）。sub PR が main に入っても、gitlink を進める Gasho.Epic の PR がマージされるまでは出ない。gitlink は Gasho.Epic の contents API（`https://api.github.com/repos/4rtofl/Gasho.Epic/contents/Gasho.Daemon` の `.sha`）から読む（環境変数 `GASHO_GITLINK_URL` で、ほかの http(s) の URL か、40 桁の sha か `{"sha": "..."}` を書いた `file:` の URL を読ませられる）。読めなければ何も公開せずに止まる
-- 変わったか、リリースに入れる PR は、前の tag から gitlink のコミットまでで見る。前の tag が gitlink のコミットの祖先でないとき（今の決まりに移るときなど）は、何も公開せずに成功で終わり、gitlink が進むのを待つ。gitlink のコミットの `scripts/release.ts` が `GASHO_GITLINK_URL` を読まない（この決まりより前の）ときも同じ（plan のあとの job はそのコミットの `release.ts` を動かすので、古いものだと版の commit を main に push してしまう）
-
-- 版は `x.y.z`。x.y は Gasho のアプリで揃える系列で、4rtofl/Gasho.Epic の [`versions.json`](https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/versions.json)（`{"series": "x.y", "issue": <系列にした Gasho.Epic の Issue>}`）から読む（環境変数 `GASHO_VERSIONS_URL` で、ほかの http(s) か `file:` の URL を読ませられる）。前の tag（`daemon-v<版>`）の x.y と比べて
-  - 系列のほうが新しければ、`<系列>.0` を公開する。gasho-daemon に入るものが変わっていなくても出す（x が上がるときも同じ）
-  - 同じなら、前の tag から gasho-daemon に入るもの（`release.ts` の `SOURCES`）が変わっていれば z を上げて公開する。PR のラベルで y は上がらない
-  - 系列のほうが古いとき、系列が読めないときは、何も公開せずに止まる
-- tag が無いとき（最初）は `DAEMON_VERSION` の版（1.0.0）のまま
-- main には何も push しない。gitlink のコミットにそのまま tag（`daemon-v<版>`）を付けて、tag だけを push する。版はビルドのときに `release.ts apply` がソース（`DAEMON_VERSION`）に書き込むだけで、commit しない。そのため main のソースの版は古いままでよい（tag が優先）
-- 公開済みかは Releases で見る（下書きでないリリースがあれば公開済み）。tag を push してから、リリースを下書きで作り、tarball と `manifest.json` を全部置いてから下書きを外す。tag を push したのに公開できなかった版は、次の実行がそれだけを公開する（tag の版を書き込んでビルドし直す。残った下書きは消して作り直す）
-- リリースの説明は、版の上げ方（系列が上がったときは、上げた 4rtofl/Gasho.Epic の Issue）と、gitlink を進めた 4rtofl/Gasho.Epic の PR とそれが閉じる Issue（わかるときだけ）、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる。Gasho.Epic の PR は出ない）
-- tarball の出どころを `actions/attest-build-provenance` で残す
-- Actions の変数 `DAEMON_PRERELEASE` が `true` のあいだは pre-release にする（Rust 版への切り替え、#9 で外す）
-
-公開に要る設定：
-
-- Actions の変数 `DAEMON_PRERELEASE` を `true` にする（release-trigger に足す前に）
-- Apple の 6 つの secret を、組織 4rtofl の Actions の secret に入れ、Gasho.Daemon・Gasho.Hub・Gasho.Senju に渡す（上の「署名と公証」。名前は Gasho.Senju と Gasho.Hub と同じ）。入れるのは人で、鍵の値はリポジトリにも成果物にも残さない。1 つでも無いあいだは、darwin-arm64 は ad-hoc 署名のまま出る
-
-  | secret | 中身 |
-  |---|---|
-  | `APPLE_DEVELOPER_ID_P12` | Developer ID Application の証明書と秘密鍵の .p12 を base64 にしたもの |
-  | `APPLE_DEVELOPER_ID_PASSWORD` | その .p12 のパスワード |
-  | `APPLE_TEAM_ID` | Apple Developer のチームの Team ID（10 文字） |
-  | `APPLE_NOTARY_KEY` | App Store Connect API のキーの .p8 の中身（`-----BEGIN PRIVATE KEY-----` から） |
-  | `APPLE_NOTARY_KEY_ID` | そのキーの Key ID |
-  | `APPLE_NOTARY_ISSUER_ID` | App Store Connect API の Issuer ID |
-
-  1. Developer ID Application の証明書を作る（作れるのは Apple Developer Program の Account Holder だけ）。Mac のキーチェーンアクセスで「証明書アシスタント」→「認証局に証明書を要求」を選び、「ディスクに保存」で証明書の要求（.certSigningRequest）を作る。[Certificates](https://developer.apple.com/account/resources/certificates/add) で「Developer ID Application」（G2 Sub-CA）を選んで要求を上げ、落とした .cer を開いてキーチェーンに入れる
-  2. .p12 に書き出す。キーチェーンアクセスの「自分の証明書」で「Developer ID Application: <名前> (<Team ID>)」を選び（秘密鍵が下に付いているもの）、「書き出す」で .p12 にし、パスワードを付ける
-  3. Team ID は、[Membership details](https://developer.apple.com/account#MembershipDetailsCard) の Team ID（証明書の名前の括弧の中と同じ）
-  4. App Store Connect API のキーを作る。[App Store Connect の「ユーザとアクセス」→「統合」→「App Store Connect API」](https://appstoreconnect.apple.com/access/integrations/api) の「チームキー」で、アクセスを「Developer」にしてキーを作り、.p8（`AuthKey_<Key ID>.p8`）を落とす（1 度しか落とせない）。Key ID と、同じページの Issuer ID を控える
-  5. 組織の secret に入れる（組織の Owner の `gh` で。`--repos` を付けると、そのリポジトリにだけ渡る）
-
-  ```sh
-  repos=Gasho.Daemon,Gasho.Hub,Gasho.Senju
-  base64 -i DeveloperID.p12 | gh secret set APPLE_DEVELOPER_ID_P12 --org 4rtofl --repos "$repos"
-  gh secret set APPLE_DEVELOPER_ID_PASSWORD --org 4rtofl --repos "$repos"   # パスワードを聞かれる
-  gh secret set APPLE_TEAM_ID --org 4rtofl --repos "$repos" --body <Team ID>
-  gh secret set APPLE_NOTARY_KEY --org 4rtofl --repos "$repos" < AuthKey_<Key ID>.p8
-  gh secret set APPLE_NOTARY_KEY_ID --org 4rtofl --repos "$repos" --body <Key ID>
-  gh secret set APPLE_NOTARY_ISSUER_ID --org 4rtofl --repos "$repos" --body <Issuer ID>
-  ```
-
-  入れたら、.p12・.p8・要求のファイルは、安全な場所に移すか消す。秘密鍵を持つ人は、利用者の許可を受け継ぐプログラムに署名できる。証明書が切れる（5 年）か作り直しても、条件は Team ID で決まるので、利用者の Mac で確認は出直さない。作り直したら `APPLE_DEVELOPER_ID_P12` と `APPLE_DEVELOPER_ID_PASSWORD` を入れ直す
-
-  入れたあとの最初のリリースで、darwin-arm64 の job の log に `signed …`・`notarized …` が出ることと、落とした tarball で次を確かめる
-
-  ```sh
-  codesign -dv --verbose=4 gasho-daemon   # Authority=Developer ID Application: …、flags=0x10000(runtime)、Timestamp=
-  codesign -d -r- gasho-daemon            # identifier "org.4rtofl.gasho-daemon" and anchor apple generic and … certificate leaf[subject.OU] = <Team ID>
-  xcrun notarytool history --key AuthKey_<Key ID>.p8 --key-id <Key ID> --issuer <Issuer ID>   # Accepted
-  spctl -a -vvv -t install gasho-daemon   # ブラウザーで落として展開したもの
-  ```
-- 4rtofl/Gasho.Epic の `infra/release-trigger` の `DISPATCHES` に、このリポジトリの `release.yml` を足し、トークンに Gasho.Daemon の Actions の Read and write を足す
+[Mozilla Public License 2.0 (MPL-2.0)](./LICENSE) で公開しています。ロゴは [Twemoji](https://github.com/twitter/twemoji) の絵文字を改変したもので、CC BY 4.0 です。同梱した第三者のファイルのライセンス本文は [`LICENSES/`](./LICENSES/) にあります。

@@ -51,8 +51,8 @@ export const ENTITLEMENTS: Record<string, string> = {
   "gasho-daemon": path.join(import.meta.dirname, "gasho-daemon.entitlements"),
   [PLUGIN_HOST]: path.join(import.meta.dirname, "gasho-daemon.entitlements"),
 };
-/** The Actions secrets of Developer ID's signature and the notarization (README.md「公開に要る設定」), the names
- * Gasho.Senju and Gasho.Hub read too. */
+/** The Actions secrets of Developer ID's signature and the notarization (docs/release.md「公開に要る設定」), the
+ * names Gasho.Senju and Gasho.Hub read too. */
 export const APPLE_SECRETS = [
   "APPLE_DEVELOPER_ID_P12",
   "APPLE_DEVELOPER_ID_PASSWORD",

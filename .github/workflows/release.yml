@@ -20,7 +20,8 @@
 # versions and for Gatekeeper to let them run. Only that job is given them. Without one of them they are released all
 # the same, as the linker signed them (ad hoc), with a warning; with all of them, a signature or a notarization that
 # fails stops the release.
-# While the Actions variable DAEMON_PRERELEASE is true, it is a pre-release. What it needs (the Worker) is in README.md.
+# While the Actions variable DAEMON_PRERELEASE is true, it is a pre-release. What it needs (the Worker) is in
+# docs/release.md.
 #
 # The plan job reads the gitlink and decides what to release, the native job builds both programs on a runner of each
 # machine (they carry the version, so after it is written: the source of the tagged commit keeps an older one, and
@@ -88,8 +89,8 @@ jobs:
       # The static build for Linux links with musl.
       - if: matrix.platform == 'linux-x64'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      # For darwin-arm64, scripts/native.ts signs and notarizes with the secrets (scripts/sign.ts, README.md「署名」),
-      # or warns of those missing. cargo is not given them.
+      # For darwin-arm64, scripts/native.ts signs and notarizes with the secrets (scripts/sign.ts,
+      # docs/release.md「署名と公証」), or warns of those missing. cargo is not given them.
       - run: node scripts/native.ts ${{ matrix.platform }}
         env:
           APPLE_DEVELOPER_ID_P12: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_DEVELOPER_ID_P12 || '' }}
