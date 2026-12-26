@@ -51,7 +51,24 @@ fn message_of(e: &TranscriptEntry) -> Option<Message> {
     })
 }
 
+/// Whether a conversation ends with a turn that was cut: marked as interrupted, with nothing said since.
+fn ends_cut(entries: &[TranscriptEntry]) -> bool {
+    let is_mark = |e: &TranscriptEntry| e.interrupted == Some(true);
+    let last = entries.iter().rfind(|e| is_mark(e) || message_of(e).is_some());
+    last.is_some_and(is_mark)
+}
+
 impl Daemon {
+    /// Whether the last turn of the session `id` was cut: the person stopped it, or its agent stopped with gasho-daemon.
+    /// Not told of Claude Code's sessions.
+    pub(super) async fn was_turn_cut(self: &Arc<Self>, id: &str) -> bool {
+        let (entries, ..) = match self.acp_of(id) {
+            Some(acp) => acp.read_page(id, None, PAGE).await,
+            None => self.codex.page(id, None, PAGE).await,
+        };
+        ends_cut(&entries)
+    }
+
     /// The end of what was said in a session, the oldest first: `max` messages, or more, or all there are.
     pub(crate) async fn said_in(self: &Arc<Self>, id: &str, max: usize) -> Result<Vec<Message>, String> {
         if self.codex.has(id) || self.acp_has(id) {

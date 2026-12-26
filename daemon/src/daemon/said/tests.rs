@@ -104,3 +104,33 @@ fn of_codexs_conversation_what_the_person_and_the_agent_said_is_kept() {
     assert_eq!(said[0].at, Some(1_796_117_400_123));
     assert_eq!(said[1].id.as_deref(), Some("m2"));
 }
+
+#[test]
+fn a_conversation_ends_cut_until_something_is_said_after_the_mark_of_it() {
+    let turns = [
+        json!({"id": "t1", "status": "interrupted"}),
+        json!({"id": "t2", "status": "completed"}),
+    ];
+    let mut items = vec![
+        (
+            "t1".to_string(),
+            json!({"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "調べて"}]}),
+        ),
+        (
+            "t1".to_string(),
+            json!({"type": "agentMessage", "id": "m1", "text": "調べはじめました。"}),
+        ),
+    ];
+    assert!(ends_cut(&transcript_of(&turns[..1], &items)));
+    // A command the person ran is not said to the agent.
+    items.push((
+        "t2".to_string(),
+        json!({"type": "commandExecution", "id": "c1", "source": "userShell", "command": "pwd", "status": "completed", "aggregatedOutput": "/w"}),
+    ));
+    assert!(ends_cut(&transcript_of(&turns, &items)));
+    items.push((
+        "t2".to_string(),
+        json!({"type": "userMessage", "id": "u2", "content": [{"type": "text", "text": "続けて"}]}),
+    ));
+    assert!(!ends_cut(&transcript_of(&turns, &items)));
+}
