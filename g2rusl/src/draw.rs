@@ -52,6 +52,8 @@ pub(crate) struct Drawn<'a> {
     /// The drawings and the scenes that are held to TALL.
     pub talls: Vec<&'a Element>,
     pub astrays: Vec<Astray<'a>>,
+    /// The nodes that are figures.
+    pub figures: Vec<(NodeId, Span)>,
     /// The Choices, and how many options each has.
     pub choices: Vec<(&'a Element, usize)>,
 }
@@ -526,6 +528,9 @@ impl<'a> Builder<'_, 'a> {
             self.shown(el, &mut key)?
         };
         let id = self.put(made, key, el.span)?;
+        if part.group == Group::Figure {
+            self.drawn.figures.push((id, el.span));
+        }
         out.push(id);
         Ok(())
     }

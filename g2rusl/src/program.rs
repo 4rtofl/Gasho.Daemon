@@ -17,7 +17,7 @@ use crate::parse::parse;
 use crate::reach::{Unread, Used, reached};
 use crate::state::{Slot, State};
 use crate::syntax::*;
-use crate::tree::{Part, Tree};
+use crate::tree::{Form, Part, Press, Shape, Tree};
 use crate::types::{self, Bounds, Facts, options_hint, too_tall, valueless};
 use crate::value::Value;
 
@@ -441,11 +441,7 @@ impl Program {
                 continue;
             }
             let slot = &slots[*slot];
-            let value = match &slot.first {
-                Value::Text(t) => clipped(t, SHOWN).into_owned(),
-                Value::Number(n) => n.to_string(),
-                _ => continue,
-            };
+            let value = written(&slot.first);
             let message = format!("「{}」の初めの値「{value}」が、選択肢にありません。", slot.name);
             let hint = "初めの値を選択肢のどれかにします。選んでいない状態で始めるなら \"\" にします";
             problems.push(Problem::error("D03", slot.at, message, hint));
@@ -490,58 +486,10 @@ impl Program {
         let mut talls = HashSet::new();
         let mut choices = HashSet::new();
         let unread = Unread::new(&self.inner.document);
-        let mut steps = 0;
-        let mut one = |state: &mut State, now: &Now, when: &str, problems: &mut Vec<Problem>| -> Option<Drawn<'_>> {
-            if steps > limits::TRY_STEPS {
-                return None;
-            }
-            match self.settle(state, now) {
-                Ok((drawn, took)) => {
-                    steps += took;
-                    for o in &drawn.omissions {
-                        if omitted.insert(o.span) {
-                            let message = format!(
-                                "くり返しが {} を超えるので、{} 件を省いて出します（{when}）。",
-                                limits::ITEMS,
-                                o.count
-                            );
-                            problems.push(Problem::warning(
-                                "D18",
-                                o.span,
-                                message,
-                                "並びを filter で絞るか、DataTable か Plot にまとめます",
-                            ));
-                        }
-                    }
-                    for (span, runs) in &drawn.commands {
-                        if commands.insert(*span) {
-                            let (message, hint) = runs.problem();
-                            problems.push(Problem::error("D21", *span, format!("{message}（{when}）"), hint));
-                        }
-                    }
-                    for el in &drawn.talls {
-                        if talls.insert(el.span) {
-                            let message = format!(
-                                "<{}> の height が width の {} 倍を超えるので、そこまでの高さで出します（{when}）。",
-                                el.name,
-                                limits::TALL
-                            );
-                            problems.push(Problem::warning("D02", el.span, message, too_tall()));
-                        }
-                    }
-                    for (el, count) in &drawn.choices {
-                        let mut used = Used::default();
-                        if !(2..=5).contains(count) && choices.insert(el.span) {
-                            used.element(el);
-                            if !unread.is_in(&used) {
-                                let message = format!("Choice の選択肢は 2〜5 個です（{when}、{count} 個あります）。");
-                                problems.push(Problem::error("D03", el.span, message, options_hint(*count)));
-                            }
-                        }
-                    }
-                    look(&drawn.tree, when, &mut seen, problems);
-                    Some(drawn)
-                }
+        let mut begun = false;
+        self.each_try(&Now::default(), &mut |run, when| {
+            let drawn = match run {
+                Ok(drawn) => drawn,
                 Err(halt) => {
                     let Halt {
                         code,
@@ -550,74 +498,275 @@ impl Program {
                         hint,
                     } = *halt;
                     problems.push(Problem::error(code, span, format!("{message}（{when}）"), hint));
-                    None
+                    return false;
+                }
+            };
+            for o in &drawn.omissions {
+                if omitted.insert(o.span) {
+                    let message = format!(
+                        "くり返しが {} を超えるので、{} 件を省いて出します（{when}）。",
+                        limits::ITEMS,
+                        o.count
+                    );
+                    problems.push(Problem::warning(
+                        "D18",
+                        o.span,
+                        message,
+                        "並びを filter で絞るか、DataTable か Plot にまとめます",
+                    ));
                 }
             }
-        };
-        let now = Now::default();
-        let Some(first) = one(&mut self.start(), &now, "初めの値のとき", problems) else {
-            return;
-        };
-        self.first_values(&first, &unread, problems);
-        for (name, label, value) in values_to_try(&first.tree).into_iter().take(limits::TRIES) {
-            let mut state = self.start();
-            if state.set(&name, value.clone()).is_err() {
-                continue;
+            for (span, runs) in &drawn.commands {
+                if commands.insert(*span) {
+                    let (message, hint) = runs.problem();
+                    problems.push(Problem::error("D21", *span, format!("{message}（{when}）"), hint));
+                }
             }
-            let shown = match &value {
-                Value::Text(t) => clipped(t, SHOWN).into_owned(),
-                Value::Number(n) => n.to_string(),
-                _ => continue,
-            };
-            if one(
-                &mut state,
-                &now,
-                &format!("{}が {shown} のとき", clipped(&label, SHOWN)),
-                problems,
-            )
-            .is_none()
-            {
+            for el in &drawn.talls {
+                if talls.insert(el.span) {
+                    let message = format!(
+                        "<{}> の height が width の {} 倍を超えるので、そこまでの高さで出します（{when}）。",
+                        el.name,
+                        limits::TALL
+                    );
+                    problems.push(Problem::warning("D02", el.span, message, too_tall()));
+                }
+            }
+            for (el, count) in &drawn.choices {
+                let mut used = Used::default();
+                if !(2..=5).contains(count) && choices.insert(el.span) {
+                    used.element(el);
+                    if !unread.is_in(&used) {
+                        let message = format!("Choice の選択肢は 2〜5 個です（{when}、{count} 個あります）。");
+                        problems.push(Problem::error("D03", el.span, message, options_hint(*count)));
+                    }
+                }
+            }
+            look(&drawn.tree, when, &mut seen, problems);
+            if !std::mem::replace(&mut begun, true) {
+                self.first_values(&drawn, &unread, problems);
+            }
+            true
+        });
+    }
+
+    /// The figures it shows with `now` and the values the person may give it, those `check` tries: each once, by its
+    /// place. What is in them is checked by who draws them.
+    pub fn figures(&self, now: &Now) -> Vec<Figure> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        self.each_try(now, &mut |run, _| {
+            // What stops at one value may still be drawn with the next.
+            let Ok(mut drawn) = run else { return true };
+            for (id, span) in std::mem::take(&mut drawn.figures) {
+                let node = drawn.tree.nodes.get_mut(id as usize);
+                let Some(Part::Figure(json)) = node.map(|n| &mut n.part) else {
+                    continue;
+                };
+                if out.len() < limits::NODES && seen.insert((span.at, json.to_string())) {
+                    out.push(Figure {
+                        // The name comes right after it.
+                        at: (span.at as usize).saturating_sub(1),
+                        json: json.take(),
+                    });
+                }
+            }
+            out.len() < limits::NODES
+        });
+        out
+    }
+
+    /// Runs it with the values it starts with, then with those the person may give it, and as time goes on: `each` takes
+    /// what comes of it and when that is, and says whether to go on.
+    fn each_try<'p>(&'p self, now: &Now, each: &mut dyn FnMut(Run<Drawn<'p>>, &str) -> bool) {
+        const FIRST: &str = "初めの値のとき";
+        let mut state = self.start();
+        let (first, mut steps) = match self.settle(&mut state, now) {
+            Ok(done) => done,
+            Err(halt) => {
+                each(Err(halt), FIRST);
+                return;
+            }
+        };
+        let tries = values_to_try(&first.tree, &state);
+        let plays: Vec<(Arc<str>, Arc<str>)> = first
+            .tree
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.part {
+                Part::Play(p) if !p.on => Some((p.name.clone(), p.label.clone())),
+                _ => None,
+            })
+            .take(PLAYS)
+            .collect();
+        if !each(Ok(first), FIRST) {
+            return;
+        }
+        let mut one = |state: &mut State, now: &Now, when: &str| {
+            if steps > limits::TRY_STEPS {
+                return false;
+            }
+            let run = self.settle(state, now);
+            steps += run.as_ref().map_or(limits::STEPS, |(_, took)| *took);
+            each(run.map(|(drawn, _)| drawn), when)
+        };
+        for Try { name, value, when } in tries {
+            let mut state = self.start();
+            if state.set(&name, value).is_ok() && !one(&mut state, now, &when) {
                 return;
             }
         }
-        for seconds in [1.0, 3.0, 7.0, 20.0, 60.0] {
-            let (mut state, mut now) = (self.start(), Now::default());
-            if !matches!(self.tick(&state, &mut now, seconds), Ok(true)) {
-                return;
+        let mut starts = vec![(self.start(), String::new())];
+        for (name, label) in plays {
+            let mut state = self.start();
+            if state.set(&name, true).is_ok() {
+                starts.push((state, format!("{}を押して ", clipped(&label, SHOWN))));
             }
-            if one(&mut state, &now, &format!("{seconds} 秒たったとき"), problems).is_none() {
-                return;
+        }
+        for (start, pressed) in starts {
+            for seconds in [1.0, 3.0, 7.0, 20.0, 60.0] {
+                let mut now = now.clone();
+                if !matches!(self.tick(&start, &mut now, seconds), Ok(true)) {
+                    break;
+                }
+                if !one(&mut start.clone(), &now, &format!("{pressed}{seconds} 秒たったとき")) {
+                    return;
+                }
             }
         }
     }
 }
 
-/// The values the inputs of a tree may give: a state's name, the input's label, and the value.
-fn values_to_try(tree: &Tree) -> Vec<(Arc<str>, Arc<str>, Value)> {
+/// A figure of a text (`Program::figures`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Figure {
+    /// Where its tag starts in the text: the byte its `<` is at.
+    pub at: usize,
+    /// gasho-ui's JSON, as `Part::Figure` has it.
+    pub json: serde_json::Value,
+}
+
+/// The Plays time is tried with.
+const PLAYS: usize = 2;
+
+/// A value `check` tries a text with.
+struct Try {
+    name: Arc<str>,
+    value: Value,
+    when: String,
+}
+
+/// The values the inputs of a tree may give: one of each input in turn, so that many of one leave none of another out.
+fn values_to_try(tree: &Tree, state: &State) -> Vec<Try> {
     const STEPS: u8 = 12;
-    let mut out = Vec::new();
+    fn input(name: &Arc<str>, values: impl IntoIterator<Item = (Value, String)>) -> Vec<Try> {
+        let made = values.into_iter().map(|(value, when)| Try {
+            name: name.clone(),
+            value,
+            when,
+        });
+        made.collect()
+    }
+    let is = |label: &str, value: Value| {
+        let when = format!("{}が {} のとき", clipped(label, SHOWN), written(&value));
+        (value, when)
+    };
+    let turned = |label: &str, on: bool| {
+        let when = format!(
+            "{}を{}にしたとき",
+            clipped(label, SHOWN),
+            if on { "オフ" } else { "オン" }
+        );
+        (Value::Flag(!on), when)
+    };
+    let mut inputs = Vec::new();
     for node in &tree.nodes {
         match &node.part {
             Part::Step(p) => {
-                for i in 0..STEPS {
-                    let at = p.min + f64::from(i);
-                    if at <= p.max {
-                        out.push((p.name.clone(), p.label.clone(), Value::number(at)));
-                    }
-                }
+                let all = (0..STEPS).map(|i| p.min + f64::from(i)).filter(|at| *at <= p.max);
+                inputs.push(input(&p.name, all.map(|at| is(&p.label, Value::number(at)))));
             }
             Part::Slider(p) => {
-                for at in [p.min, p.max] {
-                    out.push((p.name.clone(), p.label.clone(), Value::number(at)));
-                }
+                inputs.push(input(&p.name, [p.min, p.max].map(|at| is(&p.label, Value::number(at)))));
             }
             Part::Select(p) | Part::Segment(p) | Part::Choice(p) => {
-                for o in &p.options {
-                    out.push((p.name.clone(), p.label.clone(), Value::from(o.value.clone())));
-                }
+                let all = p.options.iter().take(limits::TRIES);
+                inputs.push(input(&p.name, all.map(|o| is(&p.label, Value::from(o.value.clone())))));
+            }
+            Part::Checklist(p) => {
+                let all = p.options.iter().map(|o| Value::from(o.value.clone())).collect();
+                let when = format!("{}を全部選んだとき", clipped(&p.label, SHOWN));
+                inputs.push(input(&p.name, Value::list(all).map(|all| (all, when))));
+            }
+            Part::Checkbox(p) => inputs.push(input(&p.name, [turned(&p.label, p.checked)])),
+            Part::Play(p) => inputs.push(input(&p.name, [turned(&p.label, p.on)])),
+            Part::Sound(p) => inputs.push(input(&p.name, [turned(&p.label, p.on)])),
+            Part::Canvas(p) => {
+                let mut presses = Vec::new();
+                pressed(&p.shapes, &mut presses);
+                inputs.extend(presses_to_try(&presses, &p.label, state));
+            }
+            Part::Scene(p) => {
+                let presses: Vec<&Press> = p.solids.iter().filter_map(|s| s.press.as_ref()).collect();
+                inputs.extend(presses_to_try(&presses, &p.label, state));
             }
             _ => {}
         }
     }
+    let mut inputs: Vec<_> = inputs.into_iter().map(Vec::into_iter).collect();
+    let mut out = Vec::new();
+    while out.len() < limits::TRIES {
+        let before = out.len();
+        out.extend(inputs.iter_mut().filter_map(Iterator::next));
+        if out.len() == before {
+            break;
+        }
+    }
+    out.truncate(limits::TRIES);
     out
+}
+
+/// The presses of the shapes, those in groups too.
+fn pressed<'t>(shapes: &'t [Shape], out: &mut Vec<&'t Press>) {
+    for shape in shapes {
+        out.extend(&shape.press);
+        if let Form::Group { shapes, .. } = &shape.form {
+            pressed(shapes, out);
+        }
+    }
+}
+
+/// What the presses of one drawing set, by state.
+fn presses_to_try(presses: &[&Press], label: &str, state: &State) -> Vec<Vec<Try>> {
+    let mut seen = HashSet::new();
+    let mut out: BTreeMap<&str, Vec<Try>> = BTreeMap::new();
+    for press in presses {
+        let value = Value::from(press.value.clone());
+        let shown = written(&value);
+        let tries = out.entry(&*press.name).or_default();
+        if tries.len() >= limits::TRIES || !seen.insert((&*press.name, shown.clone())) {
+            continue;
+        }
+        let mut after = state.clone();
+        if after.press(&press.name, value).is_ok()
+            && let Some(value) = after.get(&press.name)
+        {
+            tries.push(Try {
+                name: press.name.clone(),
+                value: value.clone(),
+                when: format!("{}の {shown} を押したとき", clipped(label, SHOWN)),
+            });
+        }
+    }
+    out.into_values().collect()
+}
+
+/// A value as a message has it.
+fn written(value: &Value) -> String {
+    match value {
+        Value::Text(t) => clipped(t, SHOWN).into_owned(),
+        Value::Number(n) => n.to_string(),
+        Value::Flag(b) => b.to_string(),
+        _ => "—".to_owned(),
+    }
 }

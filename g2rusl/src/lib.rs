@@ -46,7 +46,7 @@ mod words;
 
 pub use diagnostic::{Checked, Diagnostic, Level};
 pub use format::{Format, Piece, Style, format_number};
-pub use program::{Github, Kind, Live, Now, Program, Session, Stopped, check};
+pub use program::{Figure, Github, Kind, Live, Now, Program, Session, Stopped, check};
 pub use send::refused_send;
 pub use state::{Refused, State};
 pub use ticket::ticket;
