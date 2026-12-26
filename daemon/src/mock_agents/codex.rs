@@ -472,10 +472,22 @@ impl Server {
         }
     }
 
+    /// The conversation `id`. As Codex reads one, a turn that has no end and that no app-server works in was
+    /// interrupted: its app-server ended before it did.
     fn load(&self, id: &str) -> Result<Conversation, (i64, String)> {
-        self.store
+        // Held while the store is read: a turn is in it before it leaves `running`.
+        let running = self.running.lock().unwrap();
+        let mut c = self
+            .store
             .load(id)
-            .ok_or_else(|| failed(format!("no rollout found for thread id {id}")))
+            .ok_or_else(|| failed(format!("no rollout found for thread id {id}")))?;
+        let going_on = running.get(id).map(|r| r.turn.as_str());
+        for t in &mut c.turns {
+            if t.outcome == Outcome::InProgress && going_on != Some(t.id.as_str()) {
+                t.outcome = Outcome::Interrupted;
+            }
+        }
+        Ok(c)
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut Conversation)) -> Option<Conversation> {
