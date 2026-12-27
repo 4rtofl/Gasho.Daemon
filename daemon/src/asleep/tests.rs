@@ -1276,6 +1276,36 @@ fn the_work_of_a_claude_code_at_its_limit_goes_on_in_a_new_one_in_the_mode_it_wa
     });
 }
 
+// 4rtofl/Gasho.Daemon#543
+#[test]
+fn what_the_person_pasted_is_handed_on_without_the_tags_claude_code_puts_around_it_and_a_reply_as_it_is() {
+    const TAGGED: &str = "<pasted_content id=\"7f3a\">\n1. 調べる\n2. 直す\n</pasted_content id=\"7f3a\">";
+    rt().block_on(async {
+        let s = setup().await;
+        let quoted = format!("記録には {TAGGED} とあります。");
+        let said =
+            json!({ "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": quoted }] });
+        let first = json!({ "role": "user", "content": format!("入口を直して。\n{TAGGED}") });
+        let lines = [
+            json!({ "type": "user", "uuid": "u0", "cwd": s.folder, "message": first }),
+            json!({ "type": "assistant", "uuid": "a0", "cwd": s.folder, "message": said }),
+        ];
+        write_transcript(&s, SID, &lines);
+        let h = asked_at_opus(&s).await;
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+        assert!(r.ok, "{r:?}");
+        let entered = s.term.entered();
+        let (goal, last) = entered[0].split_once("## 直近のやりとり").unwrap();
+        for part in [goal, last] {
+            assert!(part.contains("\n\n入口を直して。\n1. 調べる\n2. 直す\n\n"), "{part}");
+        }
+        assert!(!goal.contains("pasted_content"), "{goal}");
+        assert!(last.contains(&quoted), "{last}");
+        assert_eq!(last.matches("<pasted_content").count(), 1, "{last}");
+    });
+}
+
 #[test]
 fn the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_instead() {
     rt().block_on(async {
