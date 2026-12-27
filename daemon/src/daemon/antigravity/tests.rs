@@ -1622,6 +1622,85 @@ async fn a_subtask_cut_with_gasho_daemon_is_told_as_failed_with_what_it_had_writ
     assert!(done["reply"].as_str().unwrap().starts_with("応答：続けて"), "{done}");
 }
 
+/// Refuses, on the screen, what the subtask `id` asks the person for.
+async fn refuse(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, id: &str) {
+    let asks = || {
+        let all = d.plugin_sessions();
+        let asks = all.into_iter().find(|s| s.session_id == id)?.permission_requests?;
+        Some(asks[0].id.clone())
+    };
+    until(|| asks().is_some()).await;
+    let answer = json!({ "type": "permission.answer", "requestId": "refuse", "sessionId": id, "permissionId": asks(), "decision": "deny" });
+    let r = ask(d, sent, &mut Vec::new(), serde_json::from_value(answer).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+fn assert_refused(t: &Value, until_then: &Value) {
+    assert_eq!((&t["status"], &t["reply"]), (&json!("failed"), until_then), "{t}");
+    assert!(t["error"].as_str().unwrap().contains("断り"), "{t}");
+}
+
+// 4rtofl/Gasho.Daemon#542: it was told only that it had stopped without an answer.
+#[tokio::test]
+async fn a_subtask_that_ends_without_an_answer_as_the_person_refused_what_it_asked_for_is_told_with_that() {
+    let f = Fixture::with_qwen();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.refresh_qwen().await;
+    let key = claude_giver(&f, &d);
+    for agent in ["antigravity", "qwen"] {
+        let task = json!([{ "prompt": "権限が要ること", "isolation": "read", "agent": agent, "model": CARBON }]);
+        let started = delegated(&d, &key, task).await;
+        assert_eq!(started[0]["status"], "started", "{}", started[0]);
+        let id = started[0]["session"].as_str().unwrap();
+        refuse(&d, &mut sent, id).await;
+        let r = collected(&d, &key, json!({ "sessions": [id] })).await.unwrap();
+        assert_refused(&r["subtasks"][0], &Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn what_a_subtask_wrote_before_it_was_refused_is_not_its_answer_also_after_gasho_daemon_starts_again() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "区切り：権限が要ること", "isolation": "read", "role": "コード調査" }]);
+    let started = delegated(&d, &key, task).await;
+    let id = started[0]["session"].as_str().unwrap();
+    writing(&d, id).await;
+    f.agy.release();
+    refuse(&d, &mut sent, id).await;
+    let until_then = json!("書きはじめ。書きおわり。");
+    assert_refused(&told(&d, &key).await, &until_then);
+
+    drop(d);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.antigravity.load().await;
+    assert_refused(&told(&d, &key).await, &until_then);
+
+    said_to_mock(&d, &mut sent, id, "続けて").await;
+    let done = told(&d, &key).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done["reply"].as_str().unwrap().starts_with("応答：続けて"), "{done}");
+}
+
+#[tokio::test]
+async fn a_subtask_that_answers_after_the_person_refused_what_it_asked_for_is_done_with_its_answer() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "権限が要ること。断られたら答える", "isolation": "read", "role": "コード調査" }]);
+    let started = delegated(&d, &key, task).await;
+    refuse(&d, &mut sent, started[0]["session"].as_str().unwrap()).await;
+    let done = told(&d, &key).await;
+    assert_eq!(
+        (&done["status"], &done["reply"]),
+        (&json!("done"), &json!("やめておきます。")),
+        "{done}"
+    );
+}
+
 // ---- the usage limits (4rtofl/Gasho.Daemon#511) ----
 
 /// How agy 1.6.4 ends a turn at a usage limit.
