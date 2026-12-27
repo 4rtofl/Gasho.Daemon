@@ -28,11 +28,13 @@
 // - "wait-file": waits until params.path is there, then does params.then (its method and params), if any;
 //   "waiting-calls": how many wait so.
 // - "log": host.log, and a line on stdout and stderr.
+// - "panic": a panic (the part traps), also as the action of a view's event.
 //
-// Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any.
+// Its init fails with a user error of as many megabytes as its setting "initErrorMb" says, if any, and panics when
+// it has the setting "initPanic".
 //
 // And what plugin API 2.1 added (not with the feature api-2-0, which builds the same part against plugin API 2.0's WIT,
-// wit-2.0/, as the plugins released for it are):
+// wit-2.0/, as the plugins released for it are; the feature api-2-1 builds it against 2.1's, wit-2.1/):
 //
 // - "attachment": github.read-attachment of params.url: its media type and its bytes, or null when anyone may read it.
 // - "stat", "read-folder", "read-text", "real-path": files, of params.path.
@@ -41,19 +43,43 @@
 // - "ask": sessions.ask-copy of params.id with params.prompt (params.model, params.effort, params.timeoutMs), and its
 //   answer; "ask-drop": the same, dropped without waiting for the answer.
 //
+// And what plugin API 2.2 added (with none of the features):
+//
+// - "session": sessions.get of params.id, with what 2.2 added to a session; "call-session": the session of the call.
+// - "start" / "launch": sessions.start / sessions.launch in params.cwd (params.agent, params.model, params.effort,
+//   params.tables).
+// - "remove-unused": worktrees.remove-unused of params.path (params.branch, params.force, params.pushed,
+//   params.unusedForMs).
+// - "gh-write-noted": github.write-noted with params.summary, else as "gh-write".
+// - "change-all": every import that changes a session or a worktree, once each (change_all); "change-in-run": the same,
+//   from lifecycle.run.
+// - "attachment-src": the src of github.read-attachment of params.url, or null when anyone may read it.
+//
+// "wrote" says what became of each github.write called outside a method, in order: {"from", "said"}. lifecycle.run and
+// session-stopped ask for one, and so do the views (action "write", and what ui_2.rs says).
+//
 // Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
 // after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
 // handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error, and "wait" with
 // screen.toast once "go" was called. session-stopped answers with "probe: <session id>". `run` goes on until `stop`,
 // which leaves the file "stopped" in the data-dir.
-use std::cell::RefCell;
+//
+// Those are the views with the features api-2-0 and api-2-1 (ui_1.rs). Without them, they are of plugin API 2.2
+// (ui_2.rs), and the method "seen" says what was called of them; "screen-of": ui-host.screen-of(params.instance), and
+// params.times toasts there. They draw "ok" with a head, "ahead", "twice", "many" and "spin" as above, "header-twice" a
+// node that the head holds too, "wrong-menu" a card whose menu is a text, "large" 5 MiB, "large-ok" 3 MiB, "none" no
+// node. Their handle answers "echo" with the value of the event, "asks" with all that 2.2 added to `screen`, and
+// "later" asks the view's screen after it returned, once "go" was called. GitHub is written to by the render of "writes"
+// and the contributions of "writes", by the actions "write", "write-noted" and "write-fails", and
+// by "write-later" after it returned, once "go" was called. "change-all" and "change-later" are the method "change-all"
+// from there.
 use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
-#[cfg(not(feature = "api-2-0"))]
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
 wit_bindgen::generate!({
     path: "../wit",
     world: "gasho:plugin/daemon-plugin",
@@ -65,12 +91,23 @@ wit_bindgen::generate!({
     world: "gasho:plugin/daemon-plugin",
     generate_all,
 });
+#[cfg(feature = "api-2-1")]
+wit_bindgen::generate!({
+    path: "wit-2.1",
+    world: "gasho:plugin/daemon-plugin",
+    generate_all,
+});
+
+#[cfg(any(feature = "api-2-0", feature = "api-2-1"))]
+mod ui_1;
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+mod ui_2;
 
 use exports::gasho::plugin::hooks::Notification;
-use exports::gasho::plugin::{hooks, lifecycle, methods, ui};
-use gasho::plugin::parts::{Align, Direction, Gap, Node, Part, Stack, Text, TextStyle, Tone, Tree, UiEvent};
-use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session, Worktree};
-use gasho::plugin::ui_types::{Screen, ViewContext};
+use exports::gasho::plugin::{hooks, lifecycle, methods};
+use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session};
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+use gasho::plugin::worktrees;
 #[cfg(not(feature = "api-2-0"))]
 use gasho::plugin::{files, sessions};
 use gasho::plugin::{github, host, hub, process, shared, ui_host};
@@ -89,6 +126,57 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// What came of the writes of "write-on-go", in order: gh's stdout, or why not.
 static LATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether lifecycle.run is to change the sessions and the worktrees (method "change-in-run").
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+static CHANGE_IN_RUN: AtomicBool = AtomicBool::new(false);
+
+/// What became of the github.write called outside a method.
+static WROTE: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// Changes GitHub from what `from` names, which is the title: `gh issue edit`.
+async fn gh_write(from: &str) {
+    let args = ["issue", "edit", "1", "--repo", "o/r", "--title", from]
+        .map(String::from)
+        .to_vec();
+    let r = github::write(args, write_options("o/r".into())).await;
+    wrote(from, r);
+}
+
+/// The same from an export that is not async, which cannot wait: what is refused is answered at once.
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+fn gh_write_now(from: &str) {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    if std::pin::pin!(gh_write(from)).poll(&mut cx).is_pending() {
+        WROTE.lock().unwrap().push(json!({"from": from, "said": "not refused"}));
+    }
+}
+
+/// The same with github.write-noted; `gh issue close` when `from` is "fail".
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+async fn gh_write_noted(summary: &str, from: &str) {
+    let args = if from == "fail" {
+        vec!["issue", "close", "1", "--repo", "o/r"]
+    } else {
+        vec!["issue", "edit", "1", "--repo", "o/r", "--title", from]
+    };
+    let args = args.into_iter().map(String::from).collect();
+    let r = github::write_noted(summary.into(), args, write_options("o/r".into())).await;
+    wrote(from, r);
+}
+
+fn wrote(from: &str, r: Result<github::Output, gasho::plugin::types::ExecError>) {
+    let said = r.map_or_else(|e| e.message, |o| o.stdout);
+    WROTE.lock().unwrap().push(json!({"from": from, "said": said}));
+}
+
+fn write_options(repo: String) -> github::WriteOptions {
+    github::WriteOptions {
+        repo,
+        timeout_ms: None,
+        max_output: None,
+    }
+}
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -135,6 +223,9 @@ impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
         host::log(LogLevel::Info, "probe: init");
         let settings: Value = serde_json::from_str(&host::settings()).unwrap_or(Value::Null);
+        if settings.get("initPanic").is_some() {
+            panic!("probe: init panics");
+        }
         match settings.get("initErrorMb").and_then(Value::as_u64) {
             Some(mb) => Err(user("x".repeat((mb as usize) << 20))),
             None => Ok(()),
@@ -142,7 +233,12 @@ impl lifecycle::Guest for Probe {
     }
 
     async fn run() -> Result<(), PluginError> {
+        gh_write("run").await;
         while !STOPPED.load(Ordering::SeqCst) {
+            #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+            if CHANGE_IN_RUN.swap(false, Ordering::SeqCst) {
+                change_all().await;
+            }
             wasi::clocks::monotonic_clock::wait_for(10_000_000).await;
         }
         Ok(())
@@ -169,12 +265,7 @@ async fn go() {
 
 async fn write_on_go(args: Vec<String>, repo: String) {
     go().await;
-    let options = github::WriteOptions {
-        repo,
-        timeout_ms: None,
-        max_output: None,
-    };
-    let came = match github::write(args, options).await {
+    let came = match github::write(args, write_options(repo)).await {
         Ok(o) => o.stdout,
         Err(e) => e.message,
     };
@@ -189,6 +280,8 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             "kind": context.kind(),
             "session": context.session().map(|s| s.id()),
         }),
+        #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+        "call-session" => context.session().map_or(Value::Null, |s| ui_2::session_json(&s)),
         "info" => {
             let m = host::machine();
             json!({
@@ -210,17 +303,24 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 Err(e) => exec_error(e),
             }
         }
-        "gh-write" => {
-            let options = github::WriteOptions {
-                repo: s(&p, "repo"),
-                timeout_ms: None,
-                max_output: None,
-            };
-            match github::write(strings(&p, "args"), options).await {
+        "gh-write" => match github::write(strings(&p, "args"), write_options(s(&p, "repo"))).await {
+            Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
+            Err(e) => exec_error(e),
+        },
+        #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+        "gh-write-noted" => {
+            let options = write_options(s(&p, "repo"));
+            match github::write_noted(s(&p, "summary"), strings(&p, "args"), options).await {
                 Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
                 Err(e) => exec_error(e),
             }
         }
+        #[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+        "attachment-src" => match github::read_attachment(s(&p, "url")).await {
+            Ok(a) => json!(a.map(|a| a.src())),
+            Err(e) => exec_error(e),
+        },
+        "wrote" => Value::Array(WROTE.lock().unwrap().clone()),
         "write-on-go" => {
             let write = write_on_go(strings(&p, "args"), s(&p, "repo"));
             if p.get("answer") == Some(&json!(true)) {
@@ -377,6 +477,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             json!({})
         }
         "fail" => return Err(user("probe: failed")),
+        "panic" => panic!("probe: panic"),
         _ => return call_2_1(method, p).await,
     })
 }
@@ -464,7 +565,100 @@ async fn call_2_1(method: &str, p: Value) -> Result<Value, PluginError> {
             }
             Err(e) => plugin_error(e),
         },
-        _ => return Err(user(format!("no method {method}"))),
+        _ => return call_2_2(method, p).await,
+    })
+}
+
+#[cfg(feature = "api-2-1")]
+async fn call_2_2(method: &str, _p: Value) -> Result<Value, PluginError> {
+    Err(user(format!("no method {method}")))
+}
+
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+fn launch_options(p: &Value) -> sessions::LaunchOptions {
+    let options = sessions::LaunchOptions::new(&s(p, "cwd"));
+    if let Some(a) = p.get("agent").and_then(Value::as_str) {
+        options.set_agent(a);
+    }
+    if let Some(m) = p.get("model").and_then(Value::as_str) {
+        options.set_model(m);
+    }
+    if let Some(e) = p.get("effort").and_then(Value::as_str) {
+        options.set_effort(e);
+    }
+    if let Some(on) = p.get("tables").and_then(Value::as_bool) {
+        options.set_tables(on);
+    }
+    options
+}
+
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+fn launch_error(e: sessions::LaunchError) -> Value {
+    match e {
+        sessions::LaunchError::Failed(e) => json!({"error": e}),
+        sessions::LaunchError::NeedsTrust(w) => json!({"needsTrust": w}),
+    }
+}
+
+/// Calls every import that changes a session or a worktree, one after the other: of the session "s1" and the worktree
+/// "/w".
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+async fn change_all() {
+    let named = json!({"cwd": "/src/app"});
+    let options = launch_options(&named);
+    options.set_name("#7 をレビュー");
+    let _ = sessions::launch(options).await;
+    let _ = sessions::start(launch_options(&named)).await;
+    let _ = sessions::resume("s1".into()).await;
+    let _ = sessions::wake("s1".into()).await;
+    let _ = sessions::send_input("s1".into(), "秘密の文".into(), sessions::InputOptions::new()).await;
+    let _ = sessions::remove("s1".into()).await;
+    let how = || worktrees::RemoveOptions {
+        branch: None,
+        force: false,
+        pushed: Vec::new(),
+    };
+    let _ = worktrees::remove("/w".into(), how()).await;
+    let _ = worktrees::remove_unused("/w".into(), how(), 0).await;
+}
+
+#[cfg(not(any(feature = "api-2-0", feature = "api-2-1")))]
+async fn call_2_2(method: &str, p: Value) -> Result<Value, PluginError> {
+    Ok(match method {
+        "session" => sessions::get(&s(&p, "id")).map_or(Value::Null, |s| ui_2::session_json(&s)),
+        "start" => match sessions::start(launch_options(&p)).await {
+            Ok(r) => json!({"id": r.id, "warning": r.warning}),
+            Err(e) => launch_error(e),
+        },
+        "launch" => match sessions::launch(launch_options(&p)).await {
+            Ok(id) => json!({"id": id}),
+            Err(e) => launch_error(e),
+        },
+        "change-all" => {
+            change_all().await;
+            Value::Null
+        }
+        "change-in-run" => {
+            CHANGE_IN_RUN.store(true, Ordering::SeqCst);
+            Value::Null
+        }
+        "remove-unused" => {
+            let options = worktrees::RemoveOptions {
+                branch: p.get("branch").and_then(Value::as_str).map(str::to_string),
+                force: p.get("force") == Some(&json!(true)),
+                pushed: strings(&p, "pushed"),
+            };
+            let unused_for = p.get("unusedForMs").and_then(Value::as_u64).unwrap_or(0);
+            match worktrees::remove_unused(s(&p, "path"), options, unused_for).await {
+                Ok(r) => json!({"sessions": r.sessions, "warning": r.warning}),
+                Err(worktrees::RemoveUnusedError::Failed(e)) => json!({"error": e}),
+                Err(worktrees::RemoveUnusedError::HasChanges(c)) => {
+                    json!({"uncommitted": c.uncommitted, "unpushed": c.unpushed})
+                }
+                Err(worktrees::RemoveUnusedError::InUse(why)) => json!({"inUse": why}),
+            }
+        }
+        _ => return ui_2::call(method, &p).ok_or_else(|| user(format!("no method {method}"))),
     })
 }
 
@@ -488,113 +682,11 @@ impl methods::Guest for Probe {
 
 impl hooks::Guest for Probe {
     async fn session_stopped(session: Session) -> Option<Notification> {
+        gh_write("session-stopped").await;
         Some(Notification {
             title: format!("probe: {}", session.id()),
             body: Some(session.cwd()),
         })
-    }
-}
-
-fn text(t: &str) -> Node {
-    Node {
-        part: Part::Text(Text {
-            text: t.into(),
-            style: TextStyle::Normal,
-            tone: Tone::Neutral,
-            max_lines: None,
-            selectable: false,
-        }),
-        key: None,
-    }
-}
-
-fn column(children: Vec<u32>) -> Node {
-    Node {
-        part: Part::Stack(Stack {
-            direction: Direction::Column,
-            gap: Gap::Small,
-            align: Align::Stretch,
-            spread: false,
-            children,
-        }),
-        key: None,
-    }
-}
-
-struct View {
-    instance: String,
-    id: String,
-    session: Option<String>,
-    clicks: RefCell<u32>,
-}
-
-impl Drop for View {
-    fn drop(&mut self) {
-        DROPPED.lock().unwrap().push(self.instance.clone());
-    }
-}
-
-impl ui::GuestView for View {
-    fn new(instance: String, context: ViewContext) -> Self {
-        View {
-            instance,
-            id: context.id(),
-            session: context.session().map(|s| s.id()),
-            clicks: RefCell::new(0),
-        }
-    }
-
-    fn render(&self) -> Tree {
-        let nodes = match self.id.as_str() {
-            "ahead" => vec![column(vec![1]), text("a")],
-            "twice" => vec![text("a"), column(vec![0]), column(vec![0, 1])],
-            "many" => (0..10_001).map(|_| text("a")).collect(),
-            "spin" => {
-                spin();
-                Vec::new()
-            }
-            _ => vec![
-                text(&format!("instance {}", self.instance)),
-                text(&format!("session {}", self.session.clone().unwrap_or_default())),
-                text(&format!("clicks {}", self.clicks.borrow())),
-                column(vec![0, 1, 2]),
-            ],
-        };
-        Tree { nodes }
-    }
-
-    async fn handle(&self, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
-        *self.clicks.borrow_mut() += 1;
-        match event.action.as_str() {
-            "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
-            "open" => screen.open_url("https://example.com/probe"),
-            "fail" => return Err(user("probe: handle failed")),
-            "wait" => {
-                go().await;
-                // The view is still there, even when it was closed meanwhile.
-                screen.toast(&format!("waited: {}", self.instance));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-impl ui::Guest for Probe {
-    type View = View;
-
-    fn contributions(place: String, session: Option<Session>, _worktree: Option<Worktree>) -> Tree {
-        match place.as_str() {
-            "session-header" => Tree {
-                nodes: vec![text(&format!("header {}", session.map(|s| s.id()).unwrap_or_default()))],
-            },
-            _ => Tree { nodes: Vec::new() },
-        }
-    }
-
-    async fn contribution_event(_place: String, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
-        screen.toast(&event.action);
-        Ok(())
     }
 }
 

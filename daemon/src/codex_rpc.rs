@@ -74,7 +74,7 @@ const SOCKET_PATH_MAX: usize = 107;
 /// The path to connect to the socket `socket` on. Under a long CODEX_HOME (a Gasho account's), Codex's app-server puts
 /// its socket in /tmp and leaves a link to it where it says its socket is: that path is too long to connect to, so
 /// the link's target is.
-fn reachable(socket: &str) -> std::path::PathBuf {
+pub(crate) fn reachable(socket: &str) -> std::path::PathBuf {
     let path = std::path::PathBuf::from(socket);
     if socket.len() <= SOCKET_PATH_MAX {
         return path;

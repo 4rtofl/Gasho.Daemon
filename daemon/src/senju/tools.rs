@@ -13,8 +13,8 @@ use std::time::Duration;
 use gasho_protocol::{ScreenCommand, ScreenResult};
 use serde_json::{Map, Value, json};
 
-/// The variables `gasho-daemon mcp` is started with for the screen tools: the key that names its session (made anew
-/// at each start of the agent), and gasho-daemon's control socket.
+/// The variables `gasho-daemon mcp` is started with for the tools gasho-daemon answers (Tools::needs_key): the key that
+/// names its session (made anew at each start of the agent), and gasho-daemon's control socket.
 pub const KEY_ENV: &str = "GASHO_SCREEN_KEY";
 pub const SOCKET_ENV: &str = "GASHO_SCREEN_SOCKET";
 
@@ -263,19 +263,19 @@ pub fn answer_of(command: &ScreenCommand, device_name: &str, r: &ScreenResult) -
     json!({ "content": content, "isError": false })
 }
 
-/// Passes a call of a screen tool to gasho-daemon (op screen.call) and gives its answer, as `gasho-daemon mcp`'s
-/// answer to tools/call. `var`: the environment.
-pub fn call_daemon(name: &str, args: &Value, var: impl Fn(&str) -> Option<String>) -> Value {
+/// Passes a call of a tool that gasho-daemon answers to it, with the control socket's `op` for it (CALL_OP, or
+/// orchestration::CALL_OP), and gives its answer, as `gasho-daemon mcp`'s answer to tools/call. `var`: the environment.
+pub fn call_daemon(op: &str, name: &str, args: &Value, var: impl Fn(&str) -> Option<String>) -> Value {
     let (Some(key), Some(socket)) = (
         var(KEY_ENV).filter(|k| !k.is_empty()),
         var(SOCKET_ENV).filter(|s| !s.is_empty()),
     ) else {
         return text_answer(
-            "画面の道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
+            "この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
             true,
         );
     };
-    let req = json!({ "op": CALL_OP, "key": key, "tool": name, "arguments": args });
+    let req = json!({ "op": op, "key": key, "tool": name, "arguments": args });
     match request(&socket, &req) {
         Ok(r) if r.get("ok") == Some(&Value::Bool(true)) => r
             .get("result")

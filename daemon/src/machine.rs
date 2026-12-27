@@ -323,9 +323,14 @@ pub async fn detect_codex_acp(bin: &str) -> Option<String> {
     }
 }
 
-/// Whether codex-acp is there to be run: `bin` as a path, or found on PATH. Asked before each process of it that reads
-/// an account, which would else fall back on Codex's app-server only once it failed.
+/// Whether codex-acp is there to be run. Asked before each process of it that reads an account, which would else fall
+/// back on Codex's app-server only once it failed.
 pub fn codex_acp_found(bin: &str) -> bool {
+    found(bin)
+}
+
+/// Whether a program is there to be run: `bin` as a path, or found on PATH.
+pub fn found(bin: &str) -> bool {
     if bin.contains('/') {
         let p = std::path::Path::new(bin);
         return p.is_file() && crate::install::executable(p);

@@ -28,8 +28,8 @@ use crate::util::{home_dir, now_ms};
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
 
-/// The usage limits usage.get read: Claude Code's, Codex's or Antigravity's.
-enum Limits {
+/// The usage limits of a plan: Claude Code's, Codex's or Antigravity's.
+pub(super) enum Limits {
     Claude(PlanUsage),
     Codex(CodexLimits),
     Antigravity(AntigravityUsage),
@@ -224,9 +224,8 @@ impl Daemon {
     }
 
     /// The usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's
-    /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
-    /// running, else on one of its own; Antigravity's with `agy usage`.
-    async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
+    /// default account, as before.
+    pub(super) async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
         const NOT_READ: &str = "この種類のエージェントの使用量は読めません。";
         let agent = match agent {
             None | Some(UsageAgent::Claude) => Agent::Claude,
@@ -235,7 +234,14 @@ impl Daemon {
             Some(UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
         };
         let default = self.accounts.default_id(agent);
-        let id = account.unwrap_or(&default);
+        let read = self.read_usage(agent, account.unwrap_or(&default)).await?;
+        self.limits_read(agent, account.unwrap_or(&default), &read);
+        Ok(read)
+    }
+
+    /// Codex's are read on the app-server of the account `id` when the sessions have one running, else on one of its
+    /// own; Antigravity's with `agy usage`.
+    async fn read_usage(&self, agent: Agent, id: &str) -> Result<Limits, String> {
         if !self.accounts.has(agent, id) {
             return Err("このアカウントは保存されていません。".into());
         }
