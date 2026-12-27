@@ -175,7 +175,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 ### 会話（`sessions.messages`）
 
 - 利用者とエージェントの発言だけを、切らずに、古い順で返す。新しいほうから 50 件まで。同じ側が続けて書いた文は、空行を挟んで 1 つにする
-- 返さないもの：ツールの呼び出しと結果、思考、Subagent、`!` で動かしたコマンドとその出力、割り込みの印、gasho-daemon が会話に書く知らせ、Claude Code が発言に足すもの（`<system-reminder>` など）
+- 返さないもの：ツールの呼び出しと結果、思考、Subagent、`!` で動かしたコマンドとその出力、割り込みの印、gasho-daemon が会話に書く知らせ、Claude Code が発言に足すもの（`<system-reminder>`、貼り付けた文を囲む `<pasted_content>` のタグなど。タグの中の文は返す）
 - Claude Code は、記録（`~/.claude/projects/…/<id>.jsonl`）の終わりの 2 MB を読む。Codex と Antigravity は、gasho-daemon が持っている会話を終わりから読む。Codex の長い発言（40,000 文字を超えるもの）は、画面には切って見せているので、全文を Codex から読み直す
 
 ### セッションの情報と起動（2.2）

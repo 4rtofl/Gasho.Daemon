@@ -674,8 +674,9 @@ fn usage(total: i64) -> Value {
     json!({ "inputTokens": total - 20, "outputTokens": 20, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 5, "totalTokens": total })
 }
 
-/// Answers a prompt. What it does depends on its text: "権限" asks to run a command, "質問" asks a question, "長く"
-/// writes until it is cancelled or another prompt comes. "工程を書いて" writes its steps with Gasho's set_steps first.
+/// Answers a prompt. What it does depends on its text: "権限" asks to run a command (refused, it ends the turn with
+/// nothing said, but for "断られたら答える"), "質問" asks a question, "長く" writes until it is cancelled or another
+/// prompt comes. "工程を書いて" writes its steps with Gasho's set_steps first.
 async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params: Value) {
     let first = {
         let mut w = conn.world.lock().unwrap();
@@ -773,7 +774,11 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                 *conn.active.lock().unwrap() = None;
                 return finish(String::new(), "cancelled");
             }
-            String::new()
+            if text.contains("断られたら答える") {
+                "やめておきます。".to_string()
+            } else {
+                String::new()
+            }
         }
     } else if text.contains("質問") {
         let asked = json!({ "questions": [{ "is_multi_select": false, "options": ["A", "B"], "question": "A と B のどちらで進めますか？" }] });
