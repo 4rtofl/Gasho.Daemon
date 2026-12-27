@@ -214,6 +214,36 @@ async fn the_new_session_is_told_that_a_subtask_was_cut_until_it_goes_on() {
     assert!(first.contains(&done), "{done} is not in {first}");
 }
 
+// 4rtofl/Gasho.Daemon#546: it was told as one that had answered.
+#[tokio::test]
+async fn the_new_session_is_told_that_a_subtask_stopped_as_the_person_refused_what_it_asked_for_unless_it_answered() {
+    let mut f = Fixture::new();
+    let (d, mut sent, old, key) = commander(&mut f).await;
+    let task =
+        |prompt: &str, name: &str| json!({ "prompt": prompt, "isolation": "read", "name": name, "role": "実装" });
+    let tasks = json!([
+        task("権限が要ること", "止まる"),
+        task("権限が要ること。断られたら答える", "答える"),
+    ]);
+    let given = delegated(&d, &key, tasks).await;
+    for t in &given {
+        refuse(&d, &mut sent, t["session"].as_str().unwrap()).await;
+    }
+    collected(&d, &key, json!({})).await.unwrap();
+    agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+    let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+    let (_, first) = handed_on(&f, &d, &mut sent, &old, &h).await;
+    let refused = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まっている（作業は終わっていない）。やり直す前に、利用者に確かめてください";
+    for (t, name, state) in [
+        (&given[0], "止まる", refused),
+        (&given[1], "答える", "返答を終えている"),
+    ] {
+        let id = t["session"].as_str().unwrap();
+        let line = format!("「{name}」（Antigravity の {CARBON}）：{state}。ID {id}");
+        assert!(first.contains(&line), "{line} is not in {first}");
+    }
+}
+
 #[tokio::test]
 async fn the_work_goes_on_in_a_new_session_which_is_told_of_it_and_has_its_subtasks() {
     let mut f = Fixture::new();
