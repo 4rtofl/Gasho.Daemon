@@ -50,6 +50,10 @@ struct Host {
 
 impl Host {
     fn start(name: &str, script: &str) -> Host {
+        Host::start_logging_to(name, script, Stdio::null())
+    }
+
+    fn start_logging_to(name: &str, script: &str, stdout: Stdio) -> Host {
         // In /tmp, not TMPDIR: a Unix socket's path is at most 103 bytes on macOS, and a runner's TMPDIR
         // (/var/folders/…/T/, 49 bytes) leaves too little for the rest once the PID has five digits.
         let dir = PathBuf::from("/tmp").join(format!("gasho-viewer-{}-{name}", std::process::id()));
@@ -70,7 +74,7 @@ impl Host {
         let child = Command::new(env!("CARGO_BIN_EXE_gasho-terminal-host"))
             .arg(&config)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .spawn()
             .unwrap();
         let host = Host { socket, child, dir };
@@ -280,4 +284,25 @@ fn a_viewer_that_asks_to_redraw_gets_the_screen_again_marked_reset_and_keeps_its
     until("the size of the one before", || {
         (lines_of(&host.screen()) == 20).then_some(())
     });
+}
+
+// 4rtofl/Gasho.Epic#1626: a line of its log that the host could not write (a full disk) ended it, and the program in its
+// terminal with it.
+#[test]
+fn the_program_goes_on_to_its_end_when_the_log_of_its_host_cannot_be_written() {
+    let (read, write) = std::io::pipe().unwrap();
+    drop(read);
+    let host = Host::start_logging_to("gasho-view-unread", "echo ready; exec cat", write.into());
+    until("the program", || host.screen().contains("ready").then_some(()));
+    let mut v = Viewer::attach(&host.socket, COLS, ROWS);
+    v.send(&json!({ "in": "typed\r" }));
+    until("what was typed", || v.out().contains("typed\r\ntyped").then_some(()));
+    // Ctrl+D ends cat; the host logs its end before it tells the viewers, and goes on to keep the last screen.
+    v.send(&json!({ "in": "\u{4}" }));
+    let mut m = v.next().unwrap();
+    while m.get("exit").is_none() {
+        m = v.next().unwrap();
+    }
+    assert_eq!(m, json!({ "exit": { "code": 0 } }));
+    assert_eq!(host.hello()["exited"], json!({ "code": 0 }));
 }

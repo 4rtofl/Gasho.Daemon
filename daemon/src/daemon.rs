@@ -14,18 +14,24 @@
 mod accounts;
 mod answering;
 pub(crate) mod antigravity;
+pub(crate) mod ask_copy;
 pub(crate) mod automations;
 pub(crate) mod awaiting;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
+mod orchestration;
 pub(crate) mod pins;
+pub(crate) mod plugin_work;
 mod reactions;
 mod reads;
+mod said;
 pub(crate) mod scheduled;
 pub(crate) mod screen;
 mod session_run;
 mod sessions_sent;
+pub(crate) mod starting;
+mod stopped;
 mod stopping;
 mod trial;
 pub(crate) mod wasm_parts;
@@ -50,12 +56,15 @@ use crate::config::DaemonConfig;
 use crate::git::{github_repo_of, nested_repos, worktree_of};
 use crate::github::GitHubProxy;
 use crate::hook_relay::HookRelay;
-use crate::hooks::{Received, start_hook_server, summarize_hook};
+use crate::hooks::{
+    OnReceived, Received, SocketError, hook_socket_of, start_hook_port, start_hook_socket, summarize_hook,
+};
 use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
 use crate::managed::is_alive;
+use crate::orchestration::profiles::Guide;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
@@ -65,6 +74,7 @@ use crate::sessions::{
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
+use crate::wasm_plugins::VIEW_WAIT;
 use conversation::{Reading, claude_state, registry_state};
 
 /// The sessions one read of the states or of the screens is for: None for all of them.
@@ -182,7 +192,7 @@ pub struct State {
     repos: Cache<Option<Vec<SessionRepo>>>,
     worktrees: Cache<Option<SessionWorktree>>,
     pub can_launch: bool,
-    claude: Option<ClaudeInfo>,
+    pub(crate) claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     antigravity: Option<AgentInfo>,
     qwen: Option<AgentInfo>,
@@ -220,6 +230,9 @@ pub struct State {
     pub(crate) unlisted: HashMap<String, (u32, Instant)>,
     /// How many rows `claude agents` printed last.
     listed: usize,
+    /// Whether the last refresh to end had read them, or there is no Claude Code here to have any: else what is tracked
+    /// is older, or nothing yet.
+    pub(crate) listed_last: bool,
     /// The callers waiting for the first refresh to end (see first_refresh).
     first_refresh_waiters: Vec<oneshot::Sender<()>>,
 }
@@ -251,6 +264,8 @@ pub struct Daemon {
     plugins: Arc<PluginRunner>,
     /// Passes the hooks on to the Gasho server, a Stop with what the plugins say of it.
     hook_relay: Arc<HookRelay>,
+    /// The copies of sessions that are asked once (ask_copy.rs, 4rtofl/Gasho.Daemon#461).
+    ask_copies: Arc<ask_copy::AskCopies>,
     /// The conversations, the tokens and the plan's usage (#3).
     reading: Reading,
     /// The hooks held, and what typing while Claude works, switching and answering need (#15).
@@ -267,6 +282,8 @@ pub struct Daemon {
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
+    /// Where gasho-daemon could not listen for the hooks, once `start_hooks` has tried.
+    hooks_failed: std::sync::OnceLock<HooksFailed>,
     /// gasho-daemon has begun to end (`quit`).
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
@@ -281,6 +298,25 @@ pub struct Daemon {
     pub(crate) automations: automations::Automations,
     /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs).
     pub(crate) screen: screen::ScreenTools,
+    /// The subtasks being started for the sessions that give them (orchestration/delegate.rs).
+    subtasks: orchestration::delegate::Subtasks,
+    /// What the subtasks' sessions were given, and what is done about those that stopped at a usage limit
+    /// (orchestration/reroute.rs).
+    reroutes: orchestration::reroute::Reroutes,
+    /// What the person is asked about the sessions that give subtasks and are under a usage limit
+    /// (orchestration/handoff.rs).
+    handoffs: orchestration::handoff::Handoffs,
+    /// What is known of the usage limits of the agents' plans (orchestration/limits.rs).
+    limits: orchestration::limits::KnownLimits,
+    /// What the orchestration tools go by (orchestration/profiles.rs).
+    guide: Mutex<Arc<Guide>>,
+}
+
+/// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
+#[derive(Default)]
+struct HooksFailed {
+    socket: Option<String>,
+    port: Option<String>,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -340,6 +376,8 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
+        rerouted: None,
+        handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         started_at: None,
@@ -397,6 +435,7 @@ impl Daemon {
         let registered = RegisteredRepos::new(cfg.state_dir.join("repos.json"));
         let reading = Reading::new(&cfg);
         let cfg_state_dir = cfg.state_dir.clone();
+        let ask_copies = Arc::new(ask_copy::AskCopies::new(&cfg.plugin_data_dir));
         reading.token_days.lock().unwrap().load();
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
@@ -487,6 +526,7 @@ impl Daemon {
             hook_relay,
             hub,
             cfg,
+            ask_copies,
             state: Mutex::new(State::default()),
             launched,
             reading,
@@ -504,6 +544,7 @@ impl Daemon {
             repos_read: AtomicU64::new(0),
             repos_periodic: AtomicBool::new(false),
             updater: std::sync::OnceLock::new(),
+            hooks_failed: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
             shells,
             accounts,
@@ -511,6 +552,11 @@ impl Daemon {
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
+            subtasks: orchestration::delegate::Subtasks::default(),
+            reroutes: orchestration::reroute::Reroutes::new(&cfg_state_dir),
+            handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
+            limits: orchestration::limits::KnownLimits::default(),
+            guide: Mutex::default(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -602,26 +648,16 @@ impl Daemon {
         every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
             d.look_at_automations().await
         });
+        every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
+            d.look_at_stops().await
+        });
 
-        let on = {
-            let d = d.clone();
-            Arc::new(move |r: Received| match r {
-                Received::Hook(p) => {
-                    // Held first, then passed on, as hooks.ts does.
-                    let hold = d.hold_hook(&p);
-                    d.on_hook(&p);
-                    hold
-                }
-                Received::StatusLine(p) => {
-                    d.apply_status_line(&p);
-                    None
-                }
-            })
-        };
-        if let Err(e) = start_hook_server(d.cfg.hook_port, d.cfg.hook_secret.clone(), on).await {
-            log!("cannot listen on 127.0.0.1:{}: {e}", d.cfg.hook_port);
-            return d.failed_to_start(&format!("listen 127.0.0.1:{}: {e}", d.cfg.hook_port));
+        if let Err(e) = d.start_hooks().await {
+            log!("cannot start: {e}");
+            return d.failed_to_start(&e);
         }
+        // After the hooks: no other gasho-daemon runs with this state folder.
+        spawn(&d, |d| async move { d.sweep_copies().await });
         d.start_control().await;
         d.start_refreshing();
         let watcher = d.watch_sessions();
@@ -669,6 +705,76 @@ impl Daemon {
         code
     }
 
+    /// The socket the hooks arrive on (hooks.rs).
+    pub(crate) fn hook_socket(&self) -> PathBuf {
+        hook_socket_of(&self.cfg.state_dir, self.cfg.hook_port)
+    }
+
+    /// Listens for the hooks and the status lines: on the hook socket, and on the port for the sessions a version before
+    /// the socket started. Without either, gasho-daemon goes on: it says so in the log and in daemon.status, which
+    /// doctor reads, and a version on trial is not confirmed without its socket (trial.rs). Err: another gasho-daemon
+    /// runs with this state folder.
+    pub(crate) async fn start_hooks(self: &Arc<Self>) -> Result<(), String> {
+        let on: OnReceived = {
+            let d = self.clone();
+            Arc::new(move |r| match r {
+                Received::Hook(p) => {
+                    // Held first, then passed on, as hooks.ts does.
+                    let hold = d.hold_hook(&p);
+                    d.on_hook(&p);
+                    hold
+                }
+                Received::StatusLine(p) => {
+                    d.apply_status_line(&p);
+                    None
+                }
+            })
+        };
+        let another = |file: &Path| format!("another gasho-daemon answers on {}", file.display());
+        let (socket, port) = (self.hook_socket(), self.cfg.hook_port);
+        let mut failed = HooksFailed::default();
+        match start_hook_socket(&socket, self.cfg.hook_secret.clone(), on.clone()).await {
+            Ok(()) => {}
+            Err(SocketError::Taken) => return Err(another(&socket)),
+            Err(SocketError::Other(e)) => {
+                log!("no hook will arrive: cannot listen on {}: {e}", socket.display());
+                failed.socket = Some(e);
+            }
+        }
+        if let Err(e) = start_hook_port(port, self.cfg.hook_secret.clone(), on).await {
+            // One from before the hook socket has the port, and this state folder's control socket.
+            let control = crate::control::control_socket_of(&self.cfg.state_dir);
+            if tokio::net::UnixStream::connect(&control).await.is_ok() {
+                return Err(another(&control));
+            }
+            log!(
+                "cannot listen on 127.0.0.1:{port}: {e}; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do"
+            );
+            failed.port = Some(e.to_string());
+        }
+        // The relays go to the socket. Not before it is sure that no other gasho-daemon runs with this state folder: one
+        // from before the socket takes only the HTTP hooks.
+        if failed.socket.is_none() {
+            self.replace_http_hooks().await;
+        }
+        let _ = self.hooks_failed.set(failed);
+        Ok(())
+    }
+
+    /// Makes the HTTP hooks an older "hooks install" wrote into Claude Code's settings the ones that reach the hook
+    /// socket. A version on trial does too: when it goes back to one without `hooks relay`, they are HTTP ones again
+    /// (hooks::fit_hooks_to_current).
+    async fn replace_http_hooks(&self) {
+        let file = self.cfg.claude_dir.join("settings.json");
+        // The gasho-daemon that stays across updates, as "hooks install" writes it (lasting_program).
+        let program = self.launched.mcp_program.clone().unwrap_or_default();
+        let port = self.cfg.hook_port;
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::hooks::replace_http_hooks(&file, &program, port, &|s| log!("{s}"));
+        })
+        .await;
+    }
+
     /// Ends gasho-daemon with `code` once it has done what `exit` does. Only the first call counts: an update may end it
     /// while a signal does (exit in daemon.ts).
     pub async fn quit(&self, code: i32) {
@@ -681,24 +787,24 @@ impl Daemon {
         if code == crate::self_update::UPDATE_EXIT_CODE
             && let Some(u) = self.updater.get()
         {
-            let layout = u.layout().clone();
-            let _ = tokio::task::spawn_blocking(move || crate::hooks::fit_hooks_to_current(&layout, &|s| log!("{s}")))
-                .await;
+            // On this thread, which stops the rest for as long (5 s at most): it starts the new version to ask it, and
+            // nothing else may start meanwhile (runtime() in main.rs).
+            crate::hooks::fit_hooks_to_current(u.layout(), &|s| log!("{s}"));
         }
         std::process::exit(code);
     }
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
-    /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too. The agents that run in relays (acp_relay.rs) do not.
+    /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
+    /// asked (ask_copy.rs) stop too. The app-servers of Codex and the agents that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
-        self.plugins.stop_all().await;
-        self.codex.stop_all().await;
-        // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
+        tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
+        // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
         tokio::join!(
+            self.codex.detach_all(),
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
             self.codex_acp.detach_all()
@@ -806,15 +912,19 @@ impl Daemon {
         // Said again by this connection's Gasho server, if it relays them (hub.features).
         if let Some(w) = self.plugins.component_host() {
             w.relays_hub_calls(false);
+            let hub = self.hub.clone();
+            w.connected(move || hub.connected_for().is_some_and(|t| t >= VIEW_WAIT));
         }
     }
 
     /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder
     /// (in the plugins' data folder): no session of Gasho's, neither listed nor heard. One that Gasho started there
     /// (session.launch, or opened again; managed.json keeps it across a restart) is one of Gasho's: a plugin's page
-    /// talks with it about the files of its folder (4rtofl/Gasho.Epic#351).
+    /// talks with it about the files of its folder (4rtofl/Gasho.Epic#351). A copy of a session that is asked
+    /// (ask_copy.rs) never is, whatever its id.
     pub(crate) fn runs_for_plugin(&self, cwd: &str, session_id: &str) -> bool {
-        is_inside(Path::new(cwd), &self.cfg.plugin_data_dir) && !self.managed().has(session_id)
+        self.ask_copies.holds(Path::new(cwd))
+            || is_inside(Path::new(cwd), &self.cfg.plugin_data_dir) && !self.managed().has(session_id)
     }
 
     /// Whether a hook comes from a Claude Code that a plugin's daemon part runs in its own folder (runs_for_plugin).
@@ -823,22 +933,30 @@ impl Daemon {
         text("cwd").is_some_and(|cwd| self.runs_for_plugin(cwd, text("session_id").unwrap_or_default()))
     }
 
-    fn on_hook(self: &Arc<Self>, payload: &Value) {
+    pub(crate) fn on_hook(self: &Arc<Self>, payload: &Value) {
         if self.is_from_plugin(payload) {
             return;
         }
         self.hook_seen(payload);
         self.note_transcript_path(payload);
+        self.note_permission_mode(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
         self.read_after_hook(&ev.event, &ev.session_id);
         if ev.event == "UserPromptSubmit" {
             self.turn_started(&ev.session_id);
+            self.forget_stopped_turn(&ev.session_id);
+        }
+        if ev.event == "StopFailure" {
+            self.subtask_stopped(&ev.session_id);
+            self.commander_ended(&ev.session_id, true);
         }
         if ev.event == "Stop" {
+            self.commander_ended(&ev.session_id, false);
             self.title_turn(&ev.session_id, payload);
             self.automation_turn_ended(&ev.session_id, payload);
+            self.note_ended_turn(&ev.session_id, payload);
         }
         let session_id = ev.session_id.clone();
         self.hook_relay.pass(ev);
@@ -1152,8 +1270,12 @@ impl Daemon {
                 self.count_tokens(None).await;
                 self.emit_sessions();
                 self.refreshed();
+                self.state.lock().unwrap().listed_last = true;
             }
-            Err(e) => log!("refresh failed {e}"),
+            Err(e) => {
+                self.state.lock().unwrap().listed_last = !machine::found(&self.cfg.claude_bin);
+                log!("refresh failed {e}");
+            }
         }
         if self.launched.following_new_ids.swap(false, Ordering::SeqCst) {
             self.emit_sessions();
@@ -1337,6 +1459,8 @@ impl Daemon {
         sessions.extend(self.codex_view());
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
+        self.with_rerouted(&mut sessions);
+        self.with_handoff(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
         sessions
@@ -1371,6 +1495,13 @@ impl Daemon {
             return;
         }
         let mut sessions = self.sessions_view(tracked);
+        if let Some(w) = self.plugins.components() {
+            w.sessions_now(|| {
+                let json = sessions.iter().filter_map(|i| serde_json::to_value(i).ok());
+                json.map(|v| crate::wasm_plugins::session_of(&self.cfg.machine_id, &v))
+                    .collect()
+            });
+        }
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         if !self.hub.connected() {
@@ -1571,16 +1702,21 @@ impl Daemon {
         self.emit_capabilities();
     }
 
+    /// The models Codex offers. While its sessions start over codex-acp, they are codex-acp's, named as the app-server
+    /// names them.
+    fn codex_models(&self) -> Option<Vec<AgentModel>> {
+        if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
+        } else {
+            self.codex.models()
+        }
+    }
+
     pub(crate) fn emit_capabilities(&self) {
         if !self.hub.connected() {
             return;
         }
-        // While Codex's sessions start over codex-acp, its models are codex-acp's, named as the app-server names them.
-        let codex_models = if crate::settings::read(&self.cfg.state_dir).codex_acp {
-            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
-        } else {
-            self.codex.models()
-        };
+        let codex_models = self.codex_models();
         let agy_models = self.antigravity.models();
         let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
@@ -1650,6 +1786,9 @@ impl Daemon {
             can_senju: Some(true),
             can_switch_account: Some(true),
             can_launch_tables: Some(true),
+            can_launch_agent_model: Some(true),
+            can_launch_orchestration: Some(true),
+            orchestration_defaults: Some(crate::orchestration::profiles::defaults()),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
@@ -1709,6 +1848,8 @@ impl Daemon {
                 session_id,
                 terminal,
             } => {
+                // Before anything is waited for: a terminal.close may come next.
+                let opening = self.shells.begin(terminal);
                 let d = self.clone();
                 tokio::spawn(async move {
                     // plugin_session itself does not wait: a plugin's call and the notification of a Stop hook use it.
@@ -1718,7 +1859,7 @@ impl Daemon {
                         session = d.plugin_session(&session_id).await;
                     }
                     let cwd = session.map(|s| s.cwd);
-                    d.shells.open(terminal, cwd, cols.0, rows.0).await;
+                    d.shells.open_begun(opening, cwd, cols.0, rows.0).await;
                 });
                 return;
             }
@@ -1792,6 +1933,7 @@ impl Daemon {
                 result: self.start_update(&version),
             },
             H::SessionLaunch { request_id, .. }
+            | H::SessionHandoff { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
@@ -1851,12 +1993,15 @@ impl Daemon {
             | H::PluginViewContributions { .. }
             | H::PluginViewEvent { .. }
             | H::PluginViewClose { .. }
+            | H::PluginAssetGet { .. }
+            | H::MachineName { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
-            // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
+            // launch.defaults, agent.defaults, orchestration.settings and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
             | H::AgentDefaults { .. }
+            | H::OrchestrationSettings { .. }
             | H::WorktreeNameResult { .. }
             | H::Unrecognized => return,
         };
@@ -1897,6 +2042,9 @@ fn plugin_parts(
             machine: cfg.machine_id.clone(),
         }),
         github: github.clone(),
+        attachments: crate::wasm_plugins::Attachments::new(github.clone()),
+        // Not a plugin's id either.
+        assets: crate::wasm_plugins::Assets::new(cfg.plugin_cache_dir.join("_images")),
         changed: {
             let runner = runner.clone();
             Arc::new(move || {

@@ -413,7 +413,7 @@ fn questions_that_are_not_as_claude_code_sends_them_are_a_plain_request_which_ca
     assert!(
         s.p.answer("s1", &id, PermissionDecision::Allow, answers(&[&[0]]))
             .unwrap_err()
-            .contains("端末か公式アプリ")
+            .contains("ターミナルか公式アプリ")
     );
     // Denying still works: Claude stops.
     assert_eq!(

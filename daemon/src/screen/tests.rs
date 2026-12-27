@@ -692,6 +692,20 @@ fn a_text_starting_with_an_exclamation_mark_puts_the_box_in_shell_mode_and_the_b
 }
 
 #[test]
+fn the_box_is_in_shell_mode_when_its_first_line_starts_with_an_exclamation_mark_in_place_of_the_cursor() {
+    for shell in ["! ", "! git status", "↯ ! ls"] {
+        assert!(prompt_in_shell_mode(&screen_with(&[shell])), "{shell}");
+    }
+    assert!(prompt_in_shell_mode(&screen_with(&["! git status", "  --short"])));
+    for text in ["❯ ", "❯  !ls", "❯ !ls", "↯ ❯ 見て"] {
+        assert!(!prompt_in_shell_mode(&screen_with(&[text])), "{text}");
+    }
+    assert!(!prompt_in_shell_mode(&screen_with(&["❯ 見て", "  !ls"])));
+    // No prompt box on the screen.
+    assert!(!prompt_in_shell_mode("! ls"));
+}
+
+#[test]
 fn the_survey_counts_only_right_above_the_prompt_box_and_only_with_its_choices() {
     let survey = screen_with(&["❯ "]).replace(
         "● はい",
@@ -1031,6 +1045,43 @@ pub(crate) fn trust_screen_in(on_yes: bool, warnings: &[&str], repository: &[&st
     lines.join("\n")
 }
 
+/// The choice of the trust question that trusts more than the folder asked about, in Claude Code 2.1.358.
+pub(crate) const YES_AND_HOME: &str = "Yes, I trust this repository and my home folder";
+
+/// The trust question of a git worktree as Claude Code 2.1.358 draws it in a 50-column pane, with `yes` as its lower
+/// choice (more lines when it is wrapped). From its box down it is what gasho-daemon logged of a launch that did not
+/// start; the heading above the box, the empty lines and the words for `YES_AND_HOME` are from the program's strings.
+pub(crate) fn trust_screen_2_1_358(on_yes: bool, yes: &str) -> String {
+    let heading = if yes.contains("home folder") {
+        " Trust this repository and your home folder?"
+    } else {
+        " Trust this repository?"
+    };
+    let (no, yes) = if on_yes {
+        ("   No, exit".to_string(), format!(" ❯ {yes}"))
+    } else {
+        (" ❯ No, exit".to_string(), format!("   {yes}"))
+    };
+    [
+        RULE,
+        heading,
+        "",
+        " │ /home/u/src/Foo",
+        " │ Opened from /home/u/src/Foo-worktrees",
+        " │ /79-x",
+        "",
+        " Files here can run code without asking.",
+        " Learn more",
+        "",
+        &no,
+        &yes,
+        "",
+        " enter to confirm · esc to cancel",
+        "",
+    ]
+    .join("\n")
+}
+
 const PERMISSIONS_WARNING: &str = " ⚠ This folder pre-approves 1 tool permission in
  .claude/settings.json:
    Bash(ls:*)
@@ -1166,6 +1217,60 @@ fn the_question_about_a_folder_in_a_git_repository_comes_with_the_repository_tha
         })
     );
     assert!(trust_question(&trust_screen_in(true, &[], &repository)).is_some_and(|q| q.on_yes));
+}
+
+#[test]
+fn the_trust_question_of_claude_code_2_1_358_is_found_with_the_folder_and_what_its_files_can_do() {
+    let yes = "Yes, I trust this repository";
+    let question = |on_yes| {
+        Some(TrustQuestion {
+            on_yes,
+            yes_below: true,
+            warnings: vec![
+                "/home/u/src/Foo".into(),
+                "Opened from /home/u/src/Foo-worktrees/79-x".into(),
+                "Files here can run code without asking.".into(),
+            ],
+        })
+    };
+    let screen = trust_screen_2_1_358(false, yes);
+    assert_eq!(trust_question(&screen), question(false));
+    assert_eq!(trust_question(&trust_screen_2_1_358(true, yes)), question(true));
+    assert!(dialog_open(&screen));
+    assert_eq!(typed_in_box(&plain_screen(&screen)), None);
+    // Without the empty lines, and with the heading scrolled away, as in the log of the Issue.
+    let logged: Vec<&str> = screen.lines().skip(3).filter(|l| !l.is_empty()).collect();
+    assert_eq!(trust_question(&logged.join("\n")), question(false));
+    // Quoted in a conversation above the prompt box, it is not the question.
+    let quoted: Vec<&str> = screen.lines().collect();
+    assert_eq!(trust_question(&repl_screen(&quoted)), None);
+}
+
+#[test]
+fn a_choice_that_also_trusts_the_home_folder_is_never_taken_for_the_yes_of_the_trust_question() {
+    for yes in [
+        YES_AND_HOME,
+        // Wrapped, its first line can read like the choice that trusts the repository only.
+        "Yes, I trust this repository and my home\n   folder",
+        "Yes, I trust this repository\n   and my home folder",
+    ] {
+        for on_yes in [false, true] {
+            let screen = trust_screen_2_1_358(on_yes, yes);
+            assert_eq!(trust_question(&screen), None, "{screen}");
+            assert!(dialog_open(&screen), "{screen}");
+        }
+    }
+    // Beside it, the narrower choice is the one that counts.
+    let both = trust_screen_2_1_358(
+        false,
+        "Yes, I trust this repository\n   Yes, I trust this repository and my home folder",
+    );
+    assert!(trust_question(&both).is_some_and(|q| !q.on_yes && q.yes_below));
+    let on_wider = both.replace(" ❯ No", "   No").replace(
+        "   Yes, I trust this repository and",
+        " ❯ Yes, I trust this repository and",
+    );
+    assert!(trust_question(&on_wider).is_some_and(|q| !q.on_yes));
 }
 
 #[test]

@@ -21,7 +21,7 @@ use gasho_protocol::{Automation, AutomationFolder, CommandResult, DaemonToHub, H
 use serde_json::{Value, json};
 
 use super::Daemon;
-use crate::automations::{Event, Kind, check_emoji, check_name, definition};
+use crate::automations::{Event, Kind, check_emoji, check_name, definition, of_sessions};
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_hex;
@@ -31,13 +31,15 @@ pub(super) const DRAFT_NOT_RUN: &str =
     "作りかけの Reaction は、いつ何をするかが決まるまで動かせません。会話で決めてください。";
 const WORKTREE_NOT_RUN: &str =
     "PR のブランチの worktree で動く Reaction は、動かす PR が決まらないので、今すぐ動かせません。";
+const STOPPED_NOT_RUN: &str =
+    "止まったセッションのフォルダーで動く Reaction は、止まったセッションが決まらないので、今すぐ動かせません。";
 const NO_SUCH_REACTION: &str = "その Reaction はありません。";
 
 /// The rule a Reaction's conversation is given (appended to the system prompt; session_args::reaction_args): which
 /// automation it changes, and how.
 pub(crate) fn reaction_rule(id: &str, name: &str) -> String {
     format!(
-        "この会話は、Gasho の Reaction（gasho-daemon の自動処理）の 1 つ、ID {id} の会話である（今の名前は「{name}」。名前と絵文字は画面からも変わる）。利用者はこの会話で、この Reaction がいつ（GitHub の出来事か決まった時刻）、どのフォルダーで、何を送るかを決め、直す。\n\
+        "この会話は、Gasho の Reaction（gasho-daemon の自動処理）の 1 つ、ID {id} の会話である（今の名前は「{name}」。名前と絵文字は画面からも変わる）。利用者はこの会話で、この Reaction がいつ（GitHub の出来事・決まった時刻・ほかのセッションが止まったとき）、どのフォルダーで、何を送るかを決め、直す。\n\
 - 決める・直す・止める・再開するときは、スキル gasho:manage-gasho-automations に従い、この Reaction だけを `gasho-daemon automation edit {id} …`（止めるのは `gasho-daemon automation pause {id}`、再開は `gasho-daemon automation resume {id}`）で直す。ほかの自動処理は作らず、直さず、消さない（`automation add` と `automation remove` は使わない。Reaction を消すのは画面のごみ箱から）。\n\
 - コマンドは `gasho-daemon automation …` の形のまま実行する（前に変数やパスを付けない。この形は許可を聞かずに動く）。\n\
 - 今の決めは `gasho-daemon automation list` の id が {id} のもの、動いた記録は `gasho-daemon automation runs {id}` で読める。作りかけ（\"draft\": true）のあいだは、いつ何をするかが決まっていない。`--on`・`--worktree` か `--cwd`・`--prompt` をまとめて渡すと、作りかけでなくなり有効になる。\n\
@@ -348,11 +350,15 @@ impl Daemon {
         let Some(a) = self.store().automations.iter().find(|a| a.id == id).cloned() else {
             return error(NO_SUCH_REACTION);
         };
-        let Some((_, folder, _)) = definition(&a) else {
+        let Some((trigger, folder, _)) = definition(&a) else {
             return error(DRAFT_NOT_RUN);
         };
         if matches!(folder, AutomationFolder::Worktree) {
-            return error(WORKTREE_NOT_RUN);
+            return error(if of_sessions(trigger) {
+                STOPPED_NOT_RUN
+            } else {
+                WORKTREE_NOT_RUN
+            });
         }
         let now = now_ms();
         let event = Event {

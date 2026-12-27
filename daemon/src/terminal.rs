@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,7 +26,7 @@ use tokio::net::UnixStream;
 use tokio::sync::OnceCell;
 
 use crate::log;
-use crate::managed::{NO_EXPANSION, scope_args};
+use crate::managed::{NO_EXPANSION, scope_args, signal};
 use crate::screen::{Screen, read_screen};
 use crate::util::{Run, run};
 
@@ -36,6 +37,8 @@ pub const TERMINAL_ROWS: u16 = 50;
 const KEY_GAP: Duration = Duration::from_millis(25);
 /// How long a new terminal may take to answer.
 const HOST_START: Duration = Duration::from_secs(10);
+/// How long a host that did not answer in HOST_START may take to end (it gives its program 3 s).
+const HOST_END: Duration = Duration::from_secs(5);
 /// How long a request may take (the keys of one request take KEY_GAP each on top).
 const REQUEST: Duration = Duration::from_secs(15);
 /// The pane that `zellij attach --create-background … -- <command>` creates.
@@ -119,6 +122,18 @@ pub fn native_host() -> PathBuf {
 pub struct RequestError {
     pub kind: Option<ErrorKind>,
     pub message: String,
+}
+
+impl RequestError {
+    /// The socket is not there, or nobody listens on it: its host is gone. Not so of a host that is slow to answer.
+    pub fn is_gone(&self) -> bool {
+        self.kind.is_some_and(nobody_listens)
+    }
+}
+
+/// Whether connecting to a socket failed with `kind` because no host has it.
+fn nobody_listens(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::ConnectionRefused | ErrorKind::NotFound)
 }
 
 impl From<RequestError> for String {
@@ -211,7 +226,7 @@ impl Terminals {
 
     /// Starts `file args…` in `cwd` in a new terminal named `name`, in a systemd scope of its own where the user's
     /// systemd runs. Resolves with the program's PID once the terminal answers; fails (with the end of its log) if it
-    /// does not.
+    /// does not. A terminal of that name that runs is left as it is, and the start refused.
     pub async fn start_terminal(&self, o: TerminalStart) -> Result<i64, String> {
         self.start_sized(o, TERMINAL_COLS, TERMINAL_ROWS).await
     }
@@ -231,6 +246,11 @@ impl Terminals {
                 "the path of the terminal's socket is too long: {}",
                 socket.display()
             ));
+        }
+        // Before any of the files is written: they are that terminal's.
+        match UnixStream::connect(&socket).await {
+            Err(e) if nobody_listens(e.kind()) => {}
+            _ => return Err(format!("the terminal {} runs already", o.name)),
         }
         let config = json!({
             "name": o.name,
@@ -313,7 +333,16 @@ impl Terminals {
         let text = std::fs::read_to_string(&log_file).unwrap_or_default();
         let lines: Vec<&str> = text.trim().split('\n').collect();
         let tail = lines[lines.len().saturating_sub(5)..].join("\n");
-        self.kill_terminal(&o.name).await;
+        // The host started here, by its process: what answers under its name may be another.
+        if failed.is_none()
+            && let Some(c) = child.as_mut()
+            && let Some(pid) = c.id()
+        {
+            signal(pid.into(), libc::SIGTERM);
+            if tokio::time::timeout(HOST_END, c.wait()).await.is_err() {
+                let _ = c.kill().await;
+            }
+        }
         for f in [&socket, &config_file, &log_file] {
             let _ = std::fs::remove_file(f);
         }
@@ -341,28 +370,53 @@ impl Terminals {
     /// host died) is removed; one whose host is only slow to answer is kept.
     pub async fn live(&self) -> IndexMap<String, HostHello> {
         let mut out = IndexMap::new();
+        for name in self.names() {
+            match self.hello(&name).await {
+                Ok(h) => {
+                    out.insert(name, h);
+                }
+                Err(e) if e.is_gone() => self.remove_left(&name),
+                Err(_) => {}
+            }
+        }
+        out
+    }
+
+    /// How many terminals run their program: one whose host is slow to answer is counted, one whose program has
+    /// exited is not. All are asked at once, so that several slow ones take no longer than one. The files of the hosts
+    /// that died are removed, as `live` does.
+    pub async fn running(&self) -> usize {
+        let names = self.names();
+        let said = join_all(names.iter().map(|name| self.hello(name))).await;
+        let mut running = 0;
+        for (name, said) in names.iter().zip(said) {
+            match said {
+                Ok(h) if h.exited.is_some() => {}
+                Err(e) if e.is_gone() => self.remove_left(name),
+                _ => running += 1,
+            }
+        }
+        running
+    }
+
+    /// The names of the sockets there are, in order.
+    fn names(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return out;
+            return Vec::new();
         };
         let mut names: Vec<String> = entries
             .filter_map(|e| e.ok())
             .filter_map(|e| e.file_name().to_str()?.strip_suffix(".sock").map(String::from))
             .collect();
         names.sort();
-        for name in names {
-            match self.hello(&name).await {
-                Ok(h) => {
-                    out.insert(name, h);
-                }
-                Err(e) if matches!(e.kind, Some(ErrorKind::ConnectionRefused | ErrorKind::NotFound)) => {
-                    for ext in ["sock", "json"] {
-                        let _ = std::fs::remove_file(self.dir.join(format!("{name}.{ext}")));
-                    }
-                }
-                Err(_) => {}
-            }
+        names
+    }
+
+    /// Removes what the host `name`, which died, left behind (its log tells why).
+    fn remove_left(&self, name: &str) {
+        for ext in ["sock", "json"] {
+            let _ = std::fs::remove_file(self.dir.join(format!("{name}.{ext}")));
         }
-        out
     }
 
     pub async fn screen_of(&self, name: &str) -> Result<Screen, String> {
@@ -457,6 +511,16 @@ pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
         .mode(0o600)
         .open(file)?;
     f.write_all(text.as_bytes())
+}
+
+/// Writes `text` to `file` (0600) through `<file>.tmp` renamed over it, so that a write that fails and a crash leave
+/// the file as it was. The caller makes one call at a time for a file: two at once would write the same `<file>.tmp`.
+pub fn replace_private(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    write_private(&tmp, text)?;
+    std::fs::rename(&tmp, file)
 }
 
 /// Thin wrapper over the zellij CLI, for the sessions that gasho-daemon 0.10 and before started in zellij, until they

@@ -451,23 +451,33 @@ mod tests {
 
     /// A fake `gh` that logs its arguments, folder and environment, then runs `body` (sh).
     fn fake_gh(dir: &Path, name: &str, body: &str) -> (String, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let gh = dir.join(name);
         let log = dir.join(format!("{name}.log"));
-        std::fs::write(
+        crate::util::write_program(
             &gh,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$PWD\" \"GH_PROMPT_DISABLED=$GH_PROMPT_DISABLED GIT_TERMINAL_PROMPT=$GIT_TERMINAL_PROMPT\" >> '{}'\n{body}\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (gh.to_string_lossy().into_owned(), log)
     }
 
     fn err(r: Result<String, String>) -> String {
         r.err().unwrap_or_default()
+    }
+
+    /// Checks that `said` has `part` in it, and shows it when it has not.
+    #[track_caller]
+    fn assert_says(said: &str, part: &str) {
+        assert!(said.contains(part), "no {part:?} in {said:?}");
+    }
+
+    // 4rtofl/Gasho.Epic#1590: a test that failed now and then did not tell what had happened.
+    #[test]
+    #[should_panic(expected = "gh: Text file busy")]
+    fn a_check_of_what_was_said_shows_it_when_it_fails() {
+        assert_says("clone できませんでした：gh: Text file busy", "gh auth login");
     }
 
     #[test]
@@ -489,7 +499,8 @@ mod tests {
             (long.as_str(), "長すぎ"),
             (long_ja.as_str(), "長すぎ"),
         ] {
-            assert!(folder_name_problem(bad).unwrap_or("").contains(why), "{bad:?}");
+            let said = folder_name_problem(bad).unwrap_or("");
+            assert!(said.contains(why), "{bad:?}: {said:?}");
         }
     }
 
@@ -539,12 +550,15 @@ mod tests {
             create_folder(&format!("{d}/ws/"), "inner").await,
             Ok(dir.join("ws").join("inner").to_string_lossy().into_owned())
         );
-        assert!(err(create_folder(&d, "ws").await).contains("すでにあります"));
+        assert_says(&err(create_folder(&d, "ws").await), "すでにあります");
         std::fs::write(dir.join("file"), "").unwrap();
-        assert!(err(create_folder(&d, "file").await).contains("すでにあります"));
-        assert!(err(create_folder("relative/path", "x").await).contains("絶対パス"));
-        assert!(err(create_folder(&format!("{d}/missing"), "x").await).contains("フォルダーがありません"));
-        assert!(err(create_folder(&d, "a/b").await).contains('/'));
+        assert_says(&err(create_folder(&d, "file").await), "すでにあります");
+        assert_says(&err(create_folder("relative/path", "x").await), "絶対パス");
+        assert_says(
+            &err(create_folder(&format!("{d}/missing"), "x").await),
+            "フォルダーがありません",
+        );
+        assert_says(&err(create_folder(&d, "a/b").await), "/");
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -597,12 +611,15 @@ mod tests {
         let (gh, log) = fake_gh(&dir, "gh", r#"sleep 0.5; mkdir "$4""#);
         let d = dir.to_string_lossy().into_owned();
         std::fs::create_dir(dir.join("taken")).unwrap();
-        assert!(err(clone_repo(&gh, &d, "o/taken", None, CLONE_TIMEOUT).await).contains("すでにあります"));
+        assert_says(
+            &err(clone_repo(&gh, &d, "o/taken", None, CLONE_TIMEOUT).await),
+            "すでにあります",
+        );
         let (first, second) = tokio::join!(clone_repo(&gh, &d, "o/twice", None, CLONE_TIMEOUT), async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             clone_repo(&gh, &d, "o/twice", None, CLONE_TIMEOUT).await
         });
-        assert!(err(second).contains("すでに進めています"));
+        assert_says(&err(second), "すでに進めています");
         assert_eq!(first, Ok(dir.join("twice").to_string_lossy().into_owned()));
         let clones = std::fs::read_to_string(log)
             .unwrap()
@@ -610,9 +627,13 @@ mod tests {
             .filter(|l| l.starts_with("repo clone"))
             .count();
         assert_eq!(clones, 1);
-        assert!(err(clone_repo(&gh, &d, "o/x", Some("../escape"), CLONE_TIMEOUT).await).contains('/'));
-        assert!(
-            err(clone_repo(&gh, &d, "--upload-pack=touch /tmp/x", None, CLONE_TIMEOUT).await).contains("owner/name")
+        assert_says(
+            &err(clone_repo(&gh, &d, "o/x", Some("../escape"), CLONE_TIMEOUT).await),
+            "/",
+        );
+        assert_says(
+            &err(clone_repo(&gh, &d, "--upload-pack=touch /tmp/x", None, CLONE_TIMEOUT).await),
+            "owner/name",
         );
     }
 
@@ -625,18 +646,30 @@ mod tests {
             "nf",
             "echo \"GraphQL: Could not resolve to a Repository with the name 'o/nope'. (repository)\" >&2; exit 1",
         );
-        assert!(err(clone_repo(&not_found, &d, "o/nope", None, CLONE_TIMEOUT).await).contains("見つかりません"));
+        assert_says(
+            &err(clone_repo(&not_found, &d, "o/nope", None, CLONE_TIMEOUT).await),
+            "見つかりません",
+        );
         let (logged_out, _) = fake_gh(
             &dir,
             "lo",
             "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4",
         );
-        assert!(err(clone_repo(&logged_out, &d, "o/r", None, CLONE_TIMEOUT).await).contains("gh auth login"));
+        assert_says(
+            &err(clone_repo(&logged_out, &d, "o/r", None, CLONE_TIMEOUT).await),
+            "gh auth login",
+        );
         let no_gh = dir.join("no-gh").to_string_lossy().into_owned();
-        assert!(err(clone_repo(&no_gh, &d, "o/r", None, CLONE_TIMEOUT).await).contains("GitHub CLI（gh）がありません"));
+        assert_says(
+            &err(clone_repo(&no_gh, &d, "o/r", None, CLONE_TIMEOUT).await),
+            "GitHub CLI（gh）がありません",
+        );
         let (slow, _) = fake_gh(&dir, "gh-slow", "sleep 30");
         let started = std::time::Instant::now();
-        assert!(err(clone_repo(&slow, &d, "o/slow", None, Duration::from_millis(300)).await).contains("止めました"));
+        assert_says(
+            &err(clone_repo(&slow, &d, "o/slow", None, Duration::from_millis(300)).await),
+            "止めました",
+        );
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the clone was stopped (SIGTERM to its group)"
@@ -650,13 +683,13 @@ mod tests {
                 CLONE_TIMEOUT,
             )
         };
-        assert!(
-            with("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.")
-                .contains("SSH")
+        assert_says(
+            &with("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."),
+            "SSH",
         );
-        assert!(
-            with("Cloning into 'x'...\nfatal: something odd\n")
-                .contains("clone できませんでした：fatal: something odd")
+        assert_says(
+            &with("Cloning into 'x'...\nfatal: something odd\n"),
+            "clone できませんでした：fatal: something odd",
         );
     }
     #[tokio::test]
@@ -728,37 +761,27 @@ mod tests {
         let (_t, dir) = tmp();
         let listed = async |gh: &str, timeout| cloneable_repos(gh, timeout).await.err().unwrap_or_default();
         let no_gh = dir.join("no-gh").to_string_lossy().into_owned();
-        assert!(
-            listed(&no_gh, CLONEABLE_TIMEOUT)
-                .await
-                .contains("GitHub CLI（gh）がありません")
-        );
+        assert_says(&listed(&no_gh, CLONEABLE_TIMEOUT).await, "GitHub CLI（gh）がありません");
         let (logged_out, _) = fake_gh(
             &dir,
             "lo",
             "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4",
         );
-        assert!(
-            listed(&logged_out, CLONEABLE_TIMEOUT)
-                .await
-                .contains("ログインしていません")
-        );
+        assert_says(&listed(&logged_out, CLONEABLE_TIMEOUT).await, "ログインしていません");
         let (offline, _) = fake_gh(
             &dir,
             "off",
             "echo 'error connecting to api.github.com' >&2; echo 'dial tcp: lookup api.github.com: Could not resolve host' >&2; exit 1",
         );
-        assert!(
-            listed(&offline, CLONEABLE_TIMEOUT)
-                .await
-                .contains("GitHub につなげませんでした")
+        assert_says(
+            &listed(&offline, CLONEABLE_TIMEOUT).await,
+            "GitHub につなげませんでした",
         );
         let (slow, _) = fake_gh(&dir, "gh-slow", "sleep 30");
         let started = std::time::Instant::now();
-        assert!(
-            listed(&slow, Duration::from_millis(300))
-                .await
-                .contains("時間内に読めませんでした")
+        assert_says(
+            &listed(&slow, Duration::from_millis(300)).await,
+            "時間内に読めませんでした",
         );
         assert!(started.elapsed() < Duration::from_secs(5), "gh was stopped");
         let (odd, _) = fake_gh(&dir, "odd", "echo 'gh: Something went wrong (HTTP 502)' >&2; exit 1");
@@ -767,12 +790,8 @@ mod tests {
             "GitHub のリポジトリの一覧を読めませんでした：gh: Something went wrong (HTTP 502)"
         );
         let (not_json, _) = fake_gh(&dir, "nj", "echo 'not json'");
-        assert!(
-            listed(&not_json, CLONEABLE_TIMEOUT)
-                .await
-                .contains("JSON ではありません")
-        );
+        assert_says(&listed(&not_json, CLONEABLE_TIMEOUT).await, "JSON ではありません");
         let (no_list, _) = fake_gh(&dir, "nl", r#"echo '{"data":null,"errors":[{"message":"x"}]}'"#);
-        assert!(listed(&no_list, CLONEABLE_TIMEOUT).await.contains("一覧がありません"));
+        assert_says(&listed(&no_list, CLONEABLE_TIMEOUT).await, "一覧がありません");
     }
 }

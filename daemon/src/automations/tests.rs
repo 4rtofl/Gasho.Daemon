@@ -275,7 +275,49 @@ fn a_prompt_is_filled_in_with_the_events_values() {
         title: Some("{branch}\x1b[2J\r直す".into()),
         ..review_event()
     };
-    assert_eq!(fill("{title} {{number}}", &e), "{branch}[2J直す {12}");
+    assert_eq!(fill("PR {title} {{number}}", &e), "PR {branch}[2J直す {12}");
+}
+
+// 4rtofl/Gasho.Epic#1424: the same rule as the templates of Gasho.Plugins' github-review.
+#[test]
+fn a_value_that_starts_the_text_loses_its_leading_symbols_and_spaces() {
+    let of = |branch: Option<&str>, title: &str| Event {
+        branch: branch.map(String::from),
+        title: Some(title.into()),
+        ..review_event()
+    };
+    for title in ["!直す", "  ! 直す", "/直す", " \u{200b}\t!/ 直す", "\x1b!直す"] {
+        let e = of(Some("!/feat"), title);
+        assert_eq!(fill("{title} を見て", &e), "直す を見て", "{title:?}");
+        assert_eq!(fill(" \n{title}", &e), " \n直す", "{title:?}");
+        // The value before it came to nothing: none, or symbols only.
+        assert_eq!(fill("{branch}{title}", &of(None, title)), "直す", "{title:?}");
+        assert_eq!(fill("{branch} {title}", &of(Some("!/"), title)), "直す", "{title:?}");
+    }
+    assert_eq!(fill("{branch}: {title}", &of(Some("!/feat"), "!直す")), "feat: !直す");
+    // The text's own words that a value which came to nothing leaves at the start lose them too.
+    assert_eq!(fill("{branch}!{title}", &of(None, "/直す")), "直す");
+    assert_eq!(fill("{branch} / {other} {number}", &of(None, "")), "other} 12");
+    assert_eq!(fill("{title}", &of(None, "!!!")), "");
+}
+
+#[test]
+fn a_text_that_starts_with_its_own_words_is_filled_in_as_it_is() {
+    let e = Event {
+        title: Some("!/ 直す".into()),
+        branch: Some("!feat".into()),
+        ..review_event()
+    };
+    for (prompt, filled) in [
+        ("/auto-review-triage {number}", "/auto-review-triage 12"),
+        ("/triage {branch} {title}", "/triage !feat !/ 直す"),
+        ("次の PR を見て：{title}", "次の PR を見て：!/ 直す"),
+        ("!{title}", "!!/ 直す"),
+        ("- {title}", "- !/ 直す"),
+        ("/毎朝のまとめ", "/毎朝のまとめ"),
+    ] {
+        assert_eq!(fill(prompt, &e), filled);
+    }
 }
 
 #[test]
@@ -583,4 +625,101 @@ fn a_run_is_finished_once_by_its_session() {
     assert!(s.finish_run("s9", None, 6).is_none());
     assert_eq!(s.runs[0].summary.as_deref(), Some("直しました。"));
     assert_eq!(s.runs[1].finished_at, None);
+}
+
+// ---- the sessions that stopped (4rtofl/Gasho.Epic#1251) ----
+
+fn stop_event(state: &str, cwd: &str, body: &str) -> Event {
+    Event {
+        key: format!("session:s1:{state}:1"),
+        kind: Kind::Session,
+        at: 1,
+        title: Some("#241 直す".into()),
+        state: Some(state.into()),
+        body: Some(body.into()),
+        session_id: Some("s1".into()),
+        cwd: Some(cwd.into()),
+        ..Event::default()
+    }
+}
+
+#[test]
+fn a_session_that_stopped_matches_by_its_folder_how_it_stopped_and_the_text() {
+    let t = |more: serde_json::Value| {
+        let mut o = json!({ "type": "session", "in": "/w/epic" });
+        o.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        trigger(o)
+    };
+    let ended = stop_event("ended", "/w/epic/issue-1", "❓ 確認: どちら？");
+    for yes in [
+        json!({}),
+        json!({ "state": "ended" }),
+        json!({ "state": "ended", "body": "❓" }),
+        json!({ "in": "/w/epic/issue-1" }),
+        json!({ "in": "/" }),
+    ] {
+        assert!(matches(&t(yes.clone()), &ended), "{yes}");
+    }
+    for no in [
+        json!({ "state": "question" }),
+        json!({ "body": "✅" }),
+        json!({ "in": "/w/epic/issue" }),
+        json!({ "in": "/w/epic/issue-1/daemon" }),
+    ] {
+        assert!(!matches(&t(no.clone()), &ended), "{no}");
+    }
+    assert!(matches(
+        &t(json!({ "state": "question", "body": "どちら" })),
+        &stop_event("question", "/w/epic", "どちらにしますか？")
+    ));
+    // Neither GitHub's events are a session's, nor a session's one of theirs.
+    assert!(!matches(&t(json!({})), &review_event()));
+    assert!(!matches(&trigger(json!({ "type": "review", "repo": "o/r" })), &ended));
+
+    // The folder as its symbolic links lead: a session may have been started through one.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("real/issue-1")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+    let through = stop_event("ended", &dir.path().join("link/issue-1").to_string_lossy(), "");
+    assert!(matches(
+        &trigger(json!({ "type": "session", "in": dir.path().join("real").to_string_lossy() })),
+        &through
+    ));
+}
+
+#[test]
+fn an_automation_of_a_session_that_stopped_starts_in_its_folder_with_its_values_only() {
+    let t = trigger(json!({ "type": "session", "in": "/w", "state": "ended", "body": "❓" }));
+    let worktree = AutomationFolder::Worktree;
+    let prompt = "{session}（{title}）が {cwd} で止まった";
+    assert_eq!(check("answer", &t, &worktree, prompt), None);
+    assert_eq!(
+        fill(prompt, &stop_event("ended", "/w/1", "")),
+        "s1（#241 直す）が /w/1 で止まった"
+    );
+    let review = trigger(json!({ "type": "review", "repo": "o/r" }));
+    let at = trigger(json!({ "type": "schedule", "at": "09:00" }));
+    let folder = AutomationFolder::Path("/w".into());
+    for (t, f, prompt) in [
+        // No pull request's values for a session, nor a session's for the rest.
+        (&t, &worktree, "{number}"),
+        (&t, &worktree, "{branch}"),
+        (&t, &worktree, "{url}"),
+        (&review, &worktree, "{session}"),
+        (&review, &worktree, "{cwd}"),
+        (&at, &folder, "{title}"),
+        (&trigger(json!({ "type": "session", "in": "w" })), &worktree, "p"),
+        (
+            &trigger(json!({ "type": "session", "in": "/w", "body": "" })),
+            &worktree,
+            "p",
+        ),
+        (
+            &trigger(json!({ "type": "session", "in": "/w", "state": "asleep" })),
+            &worktree,
+            "p",
+        ),
+    ] {
+        assert!(check("answer", t, f, prompt).is_some(), "{t:?} {prompt}");
+    }
 }

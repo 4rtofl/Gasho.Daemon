@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # エージェントのモック
 
-gasho-daemon は、Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックを動かせます（4rtofl/Gasho.Daemon#197）。AI を呼ばず、ログインも API キーも要らず、外のネットワークに出ません。検証ステージ（4rtofl/Gasho.Epic#614）で、会話の画面（送信、返事、ツールの呼び出し、許可の確認、エラー、使用量）と、アカウントの一覧と登録（下の「アカウントとログイン」）を触って確かめるためのものです。
+gasho-daemon は、Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックを動かせます（4rtofl/Gasho.Daemon#197）。AI を呼ばず、ログインも API キーも要らず、外のネットワークに出ません。会話の画面（送信、返事、ツールの呼び出し、許可の確認、エラー、使用量）と、アカウントの一覧と登録（下の「アカウントとログイン」）を触って確かめるためのものです。
 
 Gasho の画面と Gasho サーバーからは、本物と同じ `claude`・`codex`・`antigravity` のエージェントに見えます。
 
@@ -51,12 +51,15 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | 夜の片付け | 🌙 | 有効 | 毎日 23:00、見本のフォルダー、`/prume` |
 | コメントに返す | （なし） | 止めている | 4rtofl/Gasho.Epic の PR への `@claude` のコメント、worktree |
 | weekly report | （なし） | 有効。まだ動いていない | 金曜の 17:00、見本のフォルダー |
+| 質問に答える | 💬 | 有効 | 見本のフォルダーのセッションが質問で止まったとき、そのセッションのフォルダー |
+| 確認に答える | ❓ | 止めている | 見本のフォルダーのセッションが、最後の返答に「❓」を含むターンを終えたとき、そのセッションのフォルダー |
 | nightly-e2e | 🧪 | 作りかけ | （まだ決めていない） |
 
-- 6 つあるので、絵文字の並び（AvatarStack）に「+1」が出ます。絵文字の無いものは、名前の頭文字が出ます
-- 記録は 6 つです。セッションの返答（`summary`）のあるもの、その Markdown の表、見送り（`noWorktree`）、▷ で動かしたもの（出来事が `manual`）があります。記録のセッションは残していないので、開けません
-- 有効なものは、時刻の出来事だけです。GitHub は読みません。時刻になると、見本のフォルダーでモックのセッションを起動します
-- 時刻になったときと、画面の ▷ で動かしたとき（`automation.run`）に起動したモックのセッションには、本物と同じに、その Reaction の印（`SessionInfo.reactionId`）が付きます。Gasho.Web の worktree のタブでは、そのセッションのタブが「＋」の右の区切り線のさらに右に、短い形で並びます（4rtofl/Gasho.Epic#955）。記録の 6 つのセッションは残していないので、タブには出ません
+- 8 つあるので、絵文字の並び（AvatarStack）に「+3」が出ます。絵文字の無いものは、名前の頭文字が出ます
+- 記録は 8 つです。セッションの返答（`summary`）のあるもの、その Markdown の表、見送り（`noWorktree`）、▷ で動かしたもの（出来事が `manual`）、セッションが止まったことで動いたもの（出来事が `session`。質問とターンの終わりの 2 つ）があります。記録のセッションは残していないので、開けません
+- 有効なものは、時刻の出来事と、セッションが質問で止まった出来事だけです。GitHub は読みません。時刻になると、見本のフォルダーでモックのセッションを起動します
+- セッションが止まったきっかけ（4rtofl/Gasho.Epic#1251）は、見本のフォルダーのセッションで確かめます。`/mock:question` を送って質問が出たままにすると、2 分以内に「質問に答える」がモックのセッションを起動し、記録に載ります。先に答えると起動しません。「確認に答える」は、画面で再開してから `/mock:turn-ask` を送ると起動します
+- 時刻になったときと、画面の ▷ で動かしたとき（`automation.run`）に起動したモックのセッションには、本物と同じに、その Reaction の印（`SessionInfo.reactionId`）が付きます。Gasho.Web の worktree のタブでは、そのセッションのタブが「＋」の右の区切り線のさらに右に、短い形で並びます（4rtofl/Gasho.Epic#955）。記録の 8 つのセッションは残していないので、タブには出ません
 - 見本の Reaction には、会話のセッションがありません。画面で会話を開くと（`automation.chat`）、そのときに起動します
 - 作りかけの Reaction を会話で決める流れは、下の `/mock:reaction` で確かめます。「新しい Reaction」で作り、開いた会話で `/mock:reaction` を送ると、モックの Claude が `gasho-daemon automation edit <ID> …` を実行し、その Reaction が有効になります
 
@@ -91,8 +94,10 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | 「/」の名前 | 名前 | 文に入れる言葉 | 返し方 |
 |---|---|---|---|
 | `/mock:plain` | ふつう | （どれも無い） | 受け取った文を引いて返事を書き、コマンド（`ls`）を実行し、「/」と言葉の一覧を返す |
+| `/mock:handoff` | 引き継ぎを受ける | `引き継ぎ` | 前のセッションの作業を引き継いだセッションの、はじめの返事。任せてあったサブタスクの結果を `orchestration_collect` で受け取って答える。画面で引き継ぎ先を選ぶと、引き継ぎ先に届く文がこれを選ぶ（下の「司令塔の引き継ぎ」） |
 | `/mock:ask` | 許可 | `許可`・`permission`・`approve` | コマンド（`touch gasho-mock.txt`）の実行の許可を求める。許可すると「作りました」と返し、拒否すると実行せずに止める |
 | `/mock:error` | エラー | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
+| `/mock:limit` | 利用枠の上限 | `上限` | 少し返事を書いたあと、本物と同じ形で、利用枠の上限で止まる。ほかのモデルが上限で止まったあとなら、止まらずに最後まで進む（下の「利用枠の上限」） |
 | `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
 | `/mock:images` | 本文の画像 | `画像`・`image` | 本文の画像を、画面がその場に出すかを確かめる。返事を書く前に、小さな PNG（4 色の帯を市松の枠が囲む、192 × 120）をセッションのフォルダーの `gasho-mock/mock-image.png` に書く。そのあと、短い説明の文と交えて、Markdown の画像を 3 つ書く：書いた PNG（相対パス）、Web の画像（Gasho.Web のアイコンを、コミットを指した raw.githubusercontent.com の URL で）、無いファイル（`gasho-mock/missing-image.png`）。`SendUserFile` では送らない（送るのは「ファイル・画像を送る」） |
 | `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。ローソク足だけは、銘柄の名前と取引所（`name`・`exchange`）のあるものと無いものの 2 つを書く。表（`data-table`、Beta 機能 `reply-data-table`）は、4 種類の列（text・number・sparkline・delta）と 24 行で、並べ替え・検索・「さらに表示」を試せる。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
@@ -109,9 +114,16 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:screen` | 画面を見る | （「/」からだけ） | 画面の道具で、端末の一覧を見て（`screen_devices`）、仮の Senju「モックの Senju（つながっている）」の画面を撮り（`screen_screenshot`）、一部を拡大する（`screen_zoom`）。このセッションで初めて見るときは、確認のカード（見る）が出る |
 | `/mock:screen-operate` | 画面を操作する | （「/」からだけ） | 「モックの Senju（つながっている）」の画面を撮り、入力欄を押し（`screen_click`）、「こんにちは、Gasho」を打ち（`screen_type_text`）、「送る」のボタンを押す。初めて操作するときは、確認のカード（操作する）が出る。ほかのセッションがその端末の操作の許可を持っていると、カードは「このセッションに移す」になる |
 | `/mock:screen-refused` | 画面が使えないとき | （「/」からだけ） | 「モックの Senju（止まっている）」と「モックの Senju（人の操作が要る）」の画面を撮ろうとし、断られた理由を返す |
+| `/mock:orchestrate-read` | 並列で調べる | （「/」からだけ） | オーケストレーションの道具で、使えるエージェントとモデルを見て（`orchestration_roster`）、ファイルを変えない調べもの 3 つを並列で任せ（`orchestration_delegate`）、終わるのを待って（`orchestration_collect`）、返答をまとめて答える（下の「オーケストレーション」） |
+| `/mock:orchestrate-worktree` | 並列で変える | （「/」からだけ） | ファイルを変える作業 2 つを、それぞれの worktree とブランチで並列に任せ、返答と変更（ブランチ、コミットしていない変更の数）をまとめて答える |
+| `/mock:orchestrate-ask` | 任せた先が確認待ち | （「/」からだけ） | 許可の要る作業と調べものを 1 つずつ任せ、1 つ目が許可を求めて止まったところで、確認待ちと答える |
+| `/mock:orchestrate-limit` | 任せた先が利用枠の上限 | （「/」からだけ） | 役割「実装」で作業を 1 つ任せる。任せた先は利用枠の上限で止まり、次の候補のセッションが続きをして、替えた理由と一緒に答える（下の「利用枠の上限」） |
+| `/mock:orchestrate-near` | 司令塔の利用枠が残りわずか | （「/」からだけ） | いま動いているモデルの利用枠を 96% まで使ったことにしてから、工程を書き、作業を 1 つ任せてターンを終える。引き継ぎの確認が出る（下の「司令塔の引き継ぎ」） |
+| `/mock:orchestrate-stop` | 司令塔が利用枠の上限 | （「/」からだけ） | 工程を書き、作業を 1 つ任せたあと、自分が利用枠の上限で止まる。引き継ぎの確認が出る（下の「司令塔の引き継ぎ」） |
+| `/mock:limit-near` | 利用枠が残りわずか | （「/」からだけ） | いま動いているモデルの利用枠を、5 分のあいだ、96% まで使ったことにする（下の「利用枠の上限」） |
 | `/mock:older-page-error` | 古いページの失敗 | （「/」からだけ。Claude Code だけ） | コマンド（`cat notes/01.md` など）を 40 回実行して、最新のページ（80 件）に入りきらない長さの記録を書き、このセッションの次の古いページの読み込みを、一度だけ失敗させる（下の「古いページの失敗」） |
 
-待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・古いページの失敗は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・オーケストレーションの 6 つ・利用枠が残りわずか・古いページの失敗は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -165,6 +177,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `command` | `output`・`ask` | コマンドを実行したことにして、`output` を出力として返す。`ask` が `true` なら、先に実行の許可を求め、拒否されたら止める |
 | `tool` | `input` | Gasho の MCP の道具（今は `set_steps`）を、`input` で呼んだことにする。答えは、Gasho の MCP のサーバーと同じ |
 | `screen` | `input`・`may_refuse` | 画面の道具（`screen_screenshot` など、`daemon/src/senju/tools.rs` の 10 個）を、`input` で本当に呼ぶ（下の「画面の道具と仮の Senju」）。答えを道具の答えとして見せる。セッションに画面の道具が無ければ、そう書いて止める。答えが誤り（断られた）なら、止める。`may_refuse` が `true` なら、断られても続ける |
+| `orchestration` | `input` | オーケストレーションの道具（`orchestration_roster`・`orchestration_delegate`・`orchestration_collect`、`daemon/src/orchestration.rs`）を、`input` で本当に呼ぶ（下の「オーケストレーション」）。後の `text` の `{subtasks}` が、最後に呼んだ道具が答えたサブタスクの一覧（1 つ 1 行）になる。セッションにオーケストレーションの道具が無いとき、答えが誤りのときは、そう書いて止める |
 | `wait` | `then` | `gasho-daemon session wait --for <wait> --then <then>` を実行して、待つ状態になる（下の「待つ・質問・計画の承認」）。どちらも空でない文 |
 | `automation` | | セッションのフォルダー（`mock-agents/reactions/<ID>`）の Reaction に、`gasho-daemon automation edit <ID>` をこの引数の並びで実行する（下の「Reaction を決める」）。引数の `{folder}` は見本のフォルダーになる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `question` | `header`・`options` | 質問（`question`）を、見出し（`header`）と選択肢（`options`。`label` と `description` のオブジェクトを 2〜4 個）で出し、答えを待つ。後の `text` の `{answer}` が、答え（選んだ `label` と書いた文）になる。答えがないと、そこで止める |
@@ -174,13 +187,14 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `older_page_error` | | このセッションの次の古いページの読み込みを、この文の失敗にする印を、モックのフォルダーに置く（下の「古いページの失敗」）。画面には何も出さない。空でない文。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `limit` | | `near` なら、いま動いているモデルの利用枠を残りわずかにする。`reached` なら、使い切ったことにして、そのエージェントの本物と同じ形でターンを止める。ほかのモデルの利用枠を使い切った印があれば、止めずに続ける（下の「利用枠の上限」） |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`older_page_error` は、`sample` のあるシナリオには置けません。
+`{answer}` は `question` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error`・`limit` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
-今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、画面の道具でない `screen` やその命令に読めない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent`・`automation`・`older_page_error` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
+今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、画面の道具でない `screen` やその命令に読めない `input`、オーケストレーションの道具でない `orchestration` やその道具が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent`・`automation`・`older_page_error` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
 
 ### 見せ方
 
@@ -229,11 +243,11 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 Claude Code のモックは、同じ出来事に当たる hook を、本物と同じく同時に走らせます。PermissionRequest では、決めた答えが 1 つ届いた時点で進めます。`AskUserQuestion` には、設定のファイルの `gasho-daemon hooks relay` と、`--settings` の `gasho-terminal-host question-hook` の 2 つが当たり、gasho-daemon は、同時に届いた 2 つを 1 枚のカードにまとめ、答えを両方に返します（`permissions.rs` の `PermissionRequests::add`）。
 
-モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG と、`older_page_error` の歩みの印のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update`、3 つのエージェントの `screen` の歩みが送る `screen.call` だけです。
+モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG と、`older_page_error` の歩みの印のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update`、3 つのエージェントの `screen` の歩みが送る `screen.call` と、`orchestration` の歩みが送る `orchestration.call` だけです。
 
 ### 古いページの失敗
 
-`/mock:older-page-error` は、Gasho.Web のめくる形の画面で、古いページの読み込みに失敗したときの出し方（「会話を読み込めませんでした：<理由>」と「もう一度」。4rtofl/Gasho.Epic#1004）を、検証ステージで触って確かめるためのものです。
+`/mock:older-page-error` は、Gasho.Web のめくる形の画面で、古いページの読み込みに失敗したときの出し方（「会話を読み込めませんでした：<理由>」と「もう一度」。4rtofl/Gasho.Epic#1004）を、触って確かめるためのものです。
 
 #### 確かめる手順
 
@@ -278,9 +292,22 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 見出しは、Claude Code のセッションと同じく、返事の最初の行の印（✅ 完了・⏳ 途中・❓ 確認）から取り、印が無ければ Claude Code の Haiku が作ります（`daemon/src/turn_titles.rs`）。Codex と Antigravity のセッションでも、Haiku は Claude Code の既定のアカウントで動きます。Claude Code の無い working server では、印のある返事にだけ見出しが付きます。
 
+### 中断の表示
+
+ターンの途中で gasho-daemon と Codex の app-server が両方止まると、次に起動した gasho-daemon が、そのターンを中断として会話に出します。モックの app-server は、本物と同じく、自分が動かしていない途中のターンを「中断」として返します。
+
+#### 確かめる手順
+
+1. Codex のセッションで `/mock:figures` を送る。12 秒ほど書き続けるので、そのあいだに次の 2 つを行う
+2. gasho-daemon を止める
+3. state のフォルダーで `mock-agents/bin/codex app-server daemon stop` を実行し、モックの app-server を止める
+4. gasho-daemon を起動し直す。会話のそのやりとりに「中断」が付き、セッションの一覧に「エラー」が出る。もう一度起動し直しても、中断は増えない
+
+3 を飛ばすと、app-server がターンを続け、起動し直したあとの会話に返事が最後まで出て「完了」になります。`/mock:ask` は使えません。モックの app-server は、許可を待つあいだに gasho-daemon が離れると、断られたものとしてターンを終えます。
+
 ### 画面の道具と仮の Senju
 
-画面のシナリオ（`/mock:screen`・`/mock:screen-operate`・`/mock:screen-refused`）は、Beta 機能 `senju`（4rtofl/Gasho.Epic#782）の画面、つまり問いのカード、セッションのカードの画面の許可、端末の画面の Senju の節を、検証ステージで触って確かめるためのものです（4rtofl/Gasho.Daemon#246）。
+画面のシナリオ（`/mock:screen`・`/mock:screen-operate`・`/mock:screen-refused`）は、Beta 機能 `senju`（4rtofl/Gasho.Epic#782）の画面、つまり問いのカード、セッションのカードの画面の許可、端末の画面の Senju の節を、触って確かめるためのものです（4rtofl/Gasho.Daemon#246）。
 
 #### 確かめる手順
 
@@ -327,14 +354,68 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 本物の Senju は、人が Gasho で出した登録のコードで登録しますが、仮の Senju は、Gasho サーバーの CLI の `gasho-hub pair` でコードを出し、`POST /api/pair`（`kind: "senju"`）で登録します。登録した端末の id と token は、モックのフォルダーの `senju.json` に置き、次の起動からはそれでつなぎます。
 
-- `gasho-hub` は、`GASHO_MOCK_SENJU_HUB` があればそれ、無ければ gasho-daemon の実行ファイルのフォルダーの隣の `hub/gasho-hub` です。検証ステージ（Gasho.Epic の `infra/staging/container/entrypoint.sh`）が、gasho-daemon を `/opt/gasho/daemon/gasho-daemon`、gasho-hub を `/opt/gasho/hub/gasho-hub` に置くことに寄りかかっています
-- `gasho-hub pair` は、Gasho サーバーと同じ hub.db（`GASHO_DB`）を読みます。検証ステージでは、entrypoint が `GASHO_DB` を export しているので、gasho-daemon にも同じ値が渡ります
+- `gasho-hub` は、`GASHO_MOCK_SENJU_HUB` があればそれ、無ければ gasho-daemon の実行ファイルのフォルダーの隣の `hub/gasho-hub` です
+- `gasho-hub pair` は、Gasho サーバーと同じ hub.db（`GASHO_DB`）を読みます。Gasho サーバーに `GASHO_DB` を渡しているときは、gasho-daemon にも同じ値を渡します
 - コードは、`gasho-hub pair` の出力の `registration code: <コード>` の行から読みます（Gasho.Hub の `go/internal/app/pair.go`）。この出力の形にも寄りかかっています
 - `gasho-hub` が見つからないとき、`pair` や登録が失敗したときは、ログに 1 行書き（`mock senju: …`）、仮の Senju なしで続けます。理由はモックのフォルダーの `senju-missing.txt` に書き、モックのエージェントが画面のシナリオで言います
 
+### オーケストレーション
+
+オーケストレーションのシナリオ（`/mock:orchestrate-read`・`/mock:orchestrate-worktree`・`/mock:orchestrate-ask`・`/mock:orchestrate-limit`・`/mock:orchestrate-near`・`/mock:orchestrate-stop`）は、1 つのセッション（司令塔）が、ほかのエージェントとモデルに作業を並列で任せる動き（4rtofl/Gasho.Epic#1735）を、触って確かめるためのものです（4rtofl/Gasho.Daemon#501）。道具は本当に呼ぶので、gasho-daemon は、任せた数だけモックのセッションを起動します。セッションの一覧、司令塔とのつながり（`launchedBy`）、確認のカード、worktree は、本物のときと同じに出ます。
+
+#### 確かめる手順
+
+1. 新しいセッション（Claude Code・Codex・Antigravity のどれか）を、オーケストレーションを On にして起動する
+2. 入力欄の「/」から、次のどれかを選んで送る
+
+| 送る文 | 見えるもの |
+|---|---|
+| `/mock:orchestrate-read` | 同じフォルダーで動くセッションが 3 つ増える（「構成を調べる」「README を読む」「試験を調べる」）。3 つが終わると、司令塔が、それぞれのエージェント・モデル・返答を 1 行ずつ並べて答える。worktree は増えない |
+| `/mock:orchestrate-worktree` | worktree が 2 つ増え（ブランチは `add-icon-<6 文字>` と `add-banner-<6 文字>`）、その中で動くセッションが 1 つずつ増える。どちらも画像を 1 つ書くので、司令塔の答えに、ブランチと「コミットしていない変更 1 件」が付く |
+| `/mock:orchestrate-ask` | セッションが 2 つ増える。「許可の要る作業」が確認のカードを出して止まり、司令塔は「確認待ち」と答えてターンを終える。「許可の要る作業」を開いて許可すると、続きを書いて終わる |
+| `/mock:orchestrate-limit` | 「上限で止まる作業」のセッションが 1 つ増え、利用枠の上限で止まる。続けて、次の候補のセッションが同じ名前で増え、最後まで進む。司令塔の答えに、どのモデルから、どの利用枠のために替えたかが付く。止まったセッションも一覧に残る |
+
+- gasho-daemon を起動したばかりで、どのエージェントのセッションもまだ動かしていなくても、そのまま送れます。使えるモデルの一覧は、道具が呼ばれたときに gasho-daemon が読みます
+- `/mock:orchestrate-worktree` は、コミットのある git のリポジトリのフォルダーで起動したセッションで送ります。リポジトリでないと、2 つとも起動せず、司令塔がその理由を答えます
+- オーケストレーションを On にせずに起動したセッションに同じ文を送ると、「このセッションには、オーケストレーションの道具がありません。…」と書いて止まり、セッションは増えません
+- 増えたセッションと worktree は残ります。要らなくなったら、本物のときと同じに、画面から消します
+
+#### 利用枠の上限
+
+利用枠のために候補を替える動き（4rtofl/Gasho.Epic#1737）を確かめるシナリオです（4rtofl/Gasho.Daemon#511）。`limit` の歩みは、モックのフォルダーの `limit.json` に、どの利用枠を何 % 使ったかの印を置きます。
+
+- 印は 5 分で消えます（リセットの時刻も 5 分後と言います）。印は 1 つだけで、新しいものが前のものに替わります
+- 印のある利用枠は、使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`、agy の `usage --json`）にも、その % とリセットの時刻で出ます。Claude Code は、Opus の週・Sonnet の週・5 時間（ほかのモデル）のうち、いま動いているモデルのもの、Codex と Antigravity は 5 時間のものです
+- 使い切った印があるあいだ、ほかの利用枠のモデルは `limit` の歩みで止まらず、最後まで進みます。引き継いだセッションが、同じ文を受け取っても終われるようにするためです
+
+確かめる手順は、次のとおりです。
+
+1. 途中で上限に達する：オーケストレーションを On にして起動したセッションで、`/mock:orchestrate-limit` を送る。役割「実装」のはじめの候補が止まり、次の候補が続きをする
+2. 前もって飛ばす：1 の 5 分以内に、もう一度 `/mock:orchestrate-limit` を送る。はじめの候補は飛ばされ、次の候補だけが起動する
+3. 残りわずか：役割「実装」のはじめの候補のモデルでセッションを起動し、`/mock:limit-near` を送る。gasho-daemon が残枠を読み直したあと（長くて 5 分。画面で使用量を開いて読み直しても同じ）に、別のセッションで `/mock:orchestrate-limit` を送ると、そのモデルが飛ばされる
+
+#### 司令塔の引き継ぎ
+
+司令塔の利用枠が残りわずかになるか上限に達したときに、確認してから、作業を新しい司令塔に引き継ぐ動き（4rtofl/Gasho.Epic#1737）を確かめるシナリオです（4rtofl/Gasho.Daemon#512）。
+
+1. 上限で止まる：オーケストレーションを On にして起動したセッションで、`/mock:orchestrate-stop` を送る。「README を読む」のセッションが 1 つ増え、司令塔が上限で止まり、引き継ぎの確認（どの枠か、リセットの時刻、引き継ぎ先の候補）が出る
+2. 引き継ぐ：候補を選ぶ。同じフォルダーに、「<前の名前> の引き継ぎ」のセッションが、選んだモデルで起動する。そのはじめの文に、当初の目的・工程・サブタスク・直近のやりとりが入り、「README を読む」のセッションはその下に移る。返事に、その結果が付く。前のセッションは、止まったまま残る
+3. 残りわずか：別のセッションで、`/mock:orchestrate-near` を送る。ターンが終わると、「残りわずか」の確認が出る。「切り替えない」を選ぶと、確認が消え、同じセッションで何を送っても、その枠がリセットされるまで出ない
+
+- 確認は、印の消える 5 分後に消えます。1 と 3 は、前の印が消えてから試します（1 は、ほかのモデルが使い切った印があるあいだは止まりません）
+- 3 は、その機械で使用量を 5 分以内に読んでいると、ターンの終わりには出ません（gasho-daemon が覚えている値を使うため）。5 分おいて、もう一度文を送ると出ます
+- 引き継ぎ先の候補は、使えるエージェントとモデルのうち、印の付いていない利用枠のものです
+
+#### 任せ方
+
+- `orchestration` の歩みは、`screen` の歩みと同じ道（上の「呼び方」）で、control socket の `orchestration.call` に送ります。道具があるかどうかも、同じ所（`gasho-daemon mcp --tools …,orchestration`）から読みます。見せ方も同じです
+- シナリオのファイルには、その機械で使えるエージェントも、起動したセッションの ID も書けません。モックが、前の道具の答えから入れます（`daemon/src/mock_agents/orchestration.rs`）。`role` も `agent` も無いサブタスクは、一覧にあるエージェントに順に割り当て、それぞれの最初のモデルで動かします。3 種のエージェントが使えれば、1 つずつになります。`sessions` の無い `orchestration_collect` は、そのターンで任せたものだけを待ちます
+- 任されたセッションの返し方は、渡した指示文の言葉で決まります（上の「選び方」）。「許可」なら許可を求め、「画像」なら画像を書き、ほかは「ふつう」です
+- 任されたセッションの権限は、本物のときと同じ決め方で、司令塔より広くなりません（README の「ほかのエージェントとモデルに任せる道具」）。モックはどのモードでも同じ筋書きで動くので、読み取り専用のサンドボックスや確認のしかたの違いは、モックでは確かめられません
+
 ## アカウントとログイン
 
-モックは、本物と同じ口でアカウントのログインに答えます（4rtofl/Gasho.Daemon#232、`daemon/src/mock_agents/login.rs`）。gasho-daemon のアカウントの処理（`daemon/src/accounts.rs`、`docs/accounts.md`）は、本物のときと同じに動くので、検証ステージで、アカウントの「＋」から Claude Code・Codex・Antigravity・API 接続を足し、「…」から既定にする・ログアウトするまでを触れます。Antigravity のアカウントと API 接続を画面から足せるのは、Beta 機能 `unified-accounts` が有効なときです（gasho-daemon の側で分けています。モックは分けません）。
+モックは、本物と同じ口でアカウントのログインに答えます（4rtofl/Gasho.Daemon#232、`daemon/src/mock_agents/login.rs`）。gasho-daemon のアカウントの処理（`daemon/src/accounts.rs`、`docs/accounts.md`）は、本物のときと同じに動くので、アカウントの「＋」から Claude Code・Codex・Antigravity・API 接続を足し、「…」から既定にする・ログアウトするまでを触れます。Antigravity のアカウントと API 接続を画面から足せるのは、Beta 機能 `unified-accounts` が有効なときです（gasho-daemon の側で分けています。モックは分けません）。
 
 | エージェント | ログイン | 状態・ログアウト |
 |---|---|---|
@@ -345,17 +426,18 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 - ログインで開くページは `https://example.com/gasho-mock-login?agent=<claude|codex|agy>` です。本物のログインのページではありません。コードは、ページに関わらず、6 文字以上の文なら何でも通ります
 - 足したアカウントは、エージェントごとに足した順の番号で、`claude-1@example.com`・`codex-1@example.com`・`agy-1@example.com` のメールアドレスになります。プランは、Claude Code が `pro`・`team`・`max`、Codex が `pro`・`team`・`plus` の順に回ります。Antigravity は、本物と同じくプランを言いません
 - `home` は、いつも `mock@example.com`（Claude Code は `max`、Codex は `plus`）でログインしています。`home` をログアウトすると、gasho-daemon を起動し直すまで、ログインしていない状態になります
+- モックの Claude Code は、モデルの一覧（`claude -p` の `initialize`）に、本物の `/model` と同じ 5 つ（`default`・`opus`・`fable`・`sonnet`・`haiku`）を答えます。どのアカウントでも同じです
 - 使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`、agy の `usage --json`）は、アカウントの番号から作った、アカウントごとの値です（`home` は今までと同じ 12%・40%）
   - agy の `usage --json` は、本物と同じ形で、2 つのグループ（`Gemini Models`・`Claude and GPT models`）の 5 時間と週の枠を答えます。モックのモデル（`Gemini 4 (mock)`）は `Gemini Models` にあり、その枠がアカウントの値です。`Claude and GPT models` の枠は、使っていない（0%）・リセット時刻なしです。ログインしていないアカウントには、本物と同じく、エラーを出して 1 で終えます
-  - gasho-daemon が agy の使用量を読むのは、Beta 機能 `antigravity-usage` が有効なときです
+  - 画面が agy の使用量を見せるのは、Beta 機能 `antigravity-usage` が有効なときです。オーケストレーションの道具で任せるときは、それに関わらず読みます
 - アカウントは、gasho-daemon が渡すフォルダー（Claude Code の `CLAUDE_CONFIG_DIR`、Codex の `CODEX_HOME`、agy の `HOME`）で分けます。ログインは、本物の CLI と同じ所のファイル（`.credentials.json`・`auth.json`・`.gemini/antigravity-cli/antigravity-oauth-token`）に、作り物のメールアドレスとプランを書きます。トークンは書きません
 - そのフォルダーがモックのフォルダー（`mock-agents/`）の外なら、`home` とみなし、読みも書きもしません。本物の `~/.claude`・`~/.codex`・`~/.gemini` に触れないためです
 - モックを有効にすると、gasho-daemon は、アカウントの一覧（`accounts.json`・`accounts/`）を、本物のものと分けて `mock-agents/` に置きます。Codex と Antigravity の `home` も、`mock-agents/codex/` と `mock-agents/agy-home/` にします。アカウントのフォルダーは `home` の中へのリンクを持つので、どれもモックのフォルダーの中を指します。モックを有効にしていないときは、どれも変わりません
-- アカウントの切り替え（Beta 機能 `session-account-switch`。`docs/accounts.md` の「セッションのアカウントの切り替え」）も、本物と同じに動きます。切り替えは、休止の前と同じ許可のモードで起こすために、そのモードを画面から読みます。モックの Claude Code は、本物（2.1.327）と同じ形で、起動したときの `--permission-mode` のモードを入力欄の下に出します。`--permission-mode` が無いとき（Gasho から起動したとき）は `⏸ manual mode on · ? for shortcuts`、`auto` なら `⏵⏵ auto mode on (shift+tab to cycle)` です。検証ステージでは、次のように確かめます
+- アカウントの切り替え（Beta 機能 `session-account-switch`。`docs/accounts.md` の「セッションのアカウントの切り替え」）も、本物と同じに動きます。切り替えは、休止の前と同じ許可のモードで起こすために、そのモードを画面から読みます。モックの Claude Code は、本物（2.1.327）と同じ形で、起動したときの `--permission-mode` のモードを入力欄の下に出します。`--permission-mode` が無いとき（Gasho から起動したとき）は `⏸ manual mode on · ? for shortcuts`、`auto` なら `⏵⏵ auto mode on (shift+tab to cycle)` です。次のように確かめます
   1. Beta 機能の画面で「セッションのアカウントの切り替え」を On にし、アカウントの「＋」から Claude Code のアカウントを 1 つ足す
   2. Claude Code のモックのセッションを起動し、何か 1 つ送る（`/mock:plain` など）。まだ会話が無いセッションは断られる
   3. 待ち状態になったら、入力欄の「＋」→「アカウントを切り替え」で、足したアカウントを選んで切り替える。同じ会話が、同じセッションとして続き、セッションのアカウントが新しいものになる
-  4. ターンの最中に断られることは、`/mock:ask`（許可）を送り、権限の確認を待っているあいだに「＋」を開いて確かめる。「アカウントを切り替え」が薄くなり、「ターンの最中は、アカウントを切り替えられません。…」が出る。`/mock:long` は、検証ステージでは 2 秒ほどで書き終わるので、その最中に「＋」を開くのは難しい
+  4. ターンの最中に断られることは、`/mock:ask`（許可）を送り、権限の確認を待っているあいだに「＋」を開いて確かめる。「アカウントを切り替え」が薄くなり、「ターンの最中は、アカウントを切り替えられません。…」が出る。`/mock:long` は、`GASHO_MOCK_AGENTS_DELAY_MS` が短いとすぐ書き終わるので、その最中に「＋」を開くのは難しい
 - 会話は、どのアカウントでも、モックの同じ所（`claude/`・`codex/mock-threads/`・`agy/sessions/`）に書きます。本物でも、アカウントのフォルダーは `home` の会話へのリンクを持つので、同じに見えます。Codex の app-server は、アカウントごとに、そのアカウントのフォルダーの socket で動きます
 
 ## 作り
@@ -367,7 +449,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 | エージェント | モックが答える口 |
 |---|---|
 | Claude Code | セッションの端末に、本物と同じ形の画面（バナー、入力の箱、その下の許可のモード、許可のダイアログ）を描く。`sessions/<pid>.json` と会話の記録（`projects/<フォルダー>/<id>.jsonl`）を書く。設定のフック（`hooks relay`）と `--settings` のステータス行を、本物と同じに走らせる。`--version`・`auth status`・`auth login`・`auth logout`・`agents --json`・`-p` にも答える |
-| Codex | `--version`・`login status`・`logout`、stdio の `app-server`（アカウントの読み取りとログイン）、`app-server daemon start`・`stop`。daemon start は、Unix socket の上の WebSocket で JSON-RPC を話す app-server を、切り離して起動する |
+| Codex | `--version`・`login status`・`logout`、stdio の `app-server`（アカウントの読み取りとログイン）、`app-server daemon start`・`stop`。daemon start は、Unix socket の上の WebSocket で JSON-RPC を話す app-server を、切り離して起動する。本物と同じく、gasho-daemon が終わっても動き続ける |
 | Antigravity | `--version`・`models`・`login --no-browser`・`login --status`・`logout`、`acp`（ACP を標準入出力で話す）。`session/load` で、過去の会話を流し直す |
 
 ### 書く場所

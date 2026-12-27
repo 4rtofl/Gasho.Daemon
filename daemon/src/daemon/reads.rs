@@ -28,8 +28,8 @@ use crate::util::{home_dir, now_ms};
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
 
-/// The usage limits usage.get read: Claude Code's, Codex's or Antigravity's.
-enum Limits {
+/// The usage limits of a plan: Claude Code's, Codex's or Antigravity's.
+pub(super) enum Limits {
     Claude(PlanUsage),
     Codex(CodexLimits),
     Antigravity(AntigravityUsage),
@@ -227,9 +227,8 @@ impl Daemon {
     }
 
     /// The usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's
-    /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
-    /// running, else on one of its own; Antigravity's with `agy usage`.
-    async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
+    /// default account, as before.
+    pub(super) async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
         const NOT_READ: &str = "この種類のエージェントの使用量は読めません。";
         let agent = match agent {
             None | Some(UsageAgent::Claude) => Agent::Claude,
@@ -238,7 +237,14 @@ impl Daemon {
             Some(UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
         };
         let default = self.accounts.default_id(agent);
-        let id = account.unwrap_or(&default);
+        let read = self.read_usage(agent, account.unwrap_or(&default)).await?;
+        self.limits_read(agent, account.unwrap_or(&default), &read);
+        Ok(read)
+    }
+
+    /// Codex's are read on the app-server of the account `id` when the sessions have one running, else on one of its
+    /// own; Antigravity's with `agy usage`.
+    async fn read_usage(&self, agent: Agent, id: &str) -> Result<Limits, String> {
         if !self.accounts.has(agent, id) {
             return Err("このアカウントは保存されていません。".into());
         }
@@ -409,7 +415,6 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
     use gasho_protocol::{HubToDaemon, UsageAgent};
@@ -424,8 +429,7 @@ mod tests {
     const AGY_ID: &str = "00000000-0000-4000-8000-00000000000e";
 
     fn script(path: &std::path::Path, text: &str) -> String {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(path, text);
         path.to_string_lossy().into_owned()
     }
 
@@ -572,14 +576,12 @@ echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","desc
     async fn github_s_issues_and_pull_requests_are_read_and_said() {
         let dir = tempfile::tempdir().unwrap();
         let gh = dir.path().join("gh");
-        std::fs::write(
+        crate::util::write_program(
             &gh,
             r#"#!/bin/sh
 echo '{"data":{"r0":{"n7":{"__typename":"Issue","title":"t","url":"https://github.com/o/r/issues/7","issueState":"OPEN","createdAt":"2026-12-20T00:00:00Z","author":null,"labels":{"nodes":[]},"comments":{"totalCount":0},"subIssuesSummary":{"total":0,"completed":0}}}}}'
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let (d, mut sent) = make(dir.path());
         let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
         d.cfg.gh_bin = gh.to_string_lossy().into_owned();

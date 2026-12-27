@@ -35,12 +35,16 @@ use crate::codex_map::{
     CodexModel, CodexRequest, InputKind, ToolCall, agents_of, entries_of_item, entries_of_turn_end, error_message,
     event_summary, input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input,
     skill_path, skills_of, slash_name, stringify_pretty, text_of, tool_failed, tool_of, transcript_of, user_input,
+    whole_text,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
+use crate::mcp::StartOptions;
+use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::limits::codex_spent;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
@@ -85,6 +89,9 @@ const MAY_HAVE_RUN: &str =
 pub const STOPPED_BY_SWITCH: &str =
     "Codex のアカウントを切り替えたため、作業中のターンが止まりました。続けるには、もう一度送ってください。";
 
+/// What a thread whose turn the app-server did not go on with is told, once it is loaded again.
+const TURN_CUT: &str = "Codex が止まったため、作業中のターンが中断しました。続けるには、もう一度送ってください。";
+
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
 pub struct Folder {
@@ -126,8 +133,11 @@ pub struct CodexOptions {
     /// Starts the app-server of an account (accounts.rs's id) if it does not run; gives its socket, and whether it was
     /// started then.
     pub start_server: StartServer,
-    /// Stops the app-server that start_server started for an account.
+    /// Stops the app-server that start_server started for an account, in this gasho-daemon or an earlier one; not one
+    /// started apart from it since.
     pub stop_server: StopServer,
+    /// The accounts whose app-server an earlier gasho-daemon started: it may run still.
+    pub started_before: Vec<String>,
     /// The default account of Codex now: a thread started without an account runs with it, and a folder's past threads
     /// are listed by its app-server.
     pub default_account: Arc<dyn Fn() -> String + Send + Sync>,
@@ -223,6 +233,10 @@ struct Thread {
     /// The tools of Gasho's MCP server it was started with (CodexOptions::mcp_tools): it is given the server again when
     /// it is loaded again.
     tools: Tools,
+    /// It is a subtask that another session gave: what it is kept to, given again as its tools are.
+    subtask: Option<Subtask>,
+    /// How far it goes without asking the person, as Codex last told: Access::Read until it has.
+    access: Access,
     /// Codex keeps a conversation for it (it has had a message): only such a thread can be loaded again once the
     /// app-server has unloaded it.
     materialized: bool,
@@ -237,6 +251,8 @@ struct Thread {
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
+    /// The last turn stopped at a usage limit.
+    spent: bool,
     /// How many turns have started: a command for the shell and a compaction start one that their answer does not name.
     turns_started: u64,
     /// The input that started the turn going on.
@@ -252,8 +268,11 @@ struct Thread {
     /// What runs in the background: commands still running when their turn ended (by their item's id), and subagents
     /// while they work (by their thread's id).
     background: IndexMap<String, BackgroundTask>,
-    /// It was working when the connection ended.
+    /// It was working when the connection ended, or when the gasho-daemon before did: until it is loaded again.
     was_active: bool,
+    /// The entries of this turn that the browsers were told, by uuid: what they lack once the thread is loaded again is
+    /// told then (see catch_up).
+    told: HashSet<String>,
     /// Loading it failed: when it is tried again, and how long the next wait is.
     resume_timer: Option<AbortHandle>,
     resume_retry_ms: u64,
@@ -324,10 +343,9 @@ impl Thread {
         if self.loading.is_some() {
             self.buffered.extend(entries.iter().cloned());
         }
-        let added: Vec<TranscriptEntry> = match &self.transcript {
-            Some(k) => entries.into_iter().filter(|e| !k.ids.contains(&e.uuid)).collect(),
-            None => entries,
-        };
+        let known = self.transcript.as_ref().map_or(&self.told, |k| &k.ids);
+        let added: Vec<TranscriptEntry> = entries.into_iter().filter(|e| !known.contains(&e.uuid)).collect();
+        self.told.extend(added.iter().map(|e| e.uuid.clone()));
         if let Some(k) = &mut self.transcript {
             for e in &added {
                 k.ids.insert(e.uuid.clone());
@@ -369,6 +387,7 @@ impl Thread {
         if let Some(e) = str_at(r, "reasoningEffort").filter(|e| !e.is_empty()) {
             self.info.agent_effort = Some(e.into());
         }
+        self.access = Access::of_codex(r);
         self.info.status = session_status_of(thread.get("status"));
     }
 }
@@ -509,7 +528,8 @@ struct Server {
     opening: Option<Opening>,
     retry_timer: Option<AbortHandle>,
     retry_ms: u64,
-    /// The app-server was started by gasho-daemon (not running already when it was asked for).
+    /// The app-server was started by gasho-daemon (not running already when it was asked for): this one, or an earlier
+    /// one (CodexOptions::started_before).
     started_here: bool,
     /// Stopping the app-server: it is started again only after that.
     stopping: Option<Shared<BoxFuture<'static, ()>>>,
@@ -614,9 +634,13 @@ fn is_rpc_failure(e: &RpcError, text: &str) -> bool {
 
 impl CodexSessions {
     pub fn new(o: CodexOptions) -> Arc<CodexSessions> {
+        let mut inner = Inner::default();
+        for account in &o.started_before {
+            inner.server(account).started_here = true;
+        }
         Arc::new(CodexSessions {
             o,
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(inner),
             saving: tokio::sync::Mutex::new(()),
         })
     }
@@ -712,13 +736,20 @@ impl CodexSessions {
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
                             table: s.get("tables").and_then(Value::as_bool) == Some(true),
+                            orchestration: s.get("orchestration").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
                         };
+                        t.subtask = s.get("subtask").and_then(|s| serde_json::from_value(s.clone()).ok());
                         t.hibernated = s
                             .get("hibernated")
                             .and_then(|h| h.get("at"))
                             .and_then(Int::from_json)
                             .map(|i| i.0);
+                        t.was_active = s.get("turn").and_then(Value::as_bool) == Some(true);
+                        t.told = s
+                            .get("told")
+                            .and_then(|told| serde_json::from_value(told.clone()).ok())
+                            .unwrap_or_default();
                         // Only a thread with a conversation is hibernated.
                         t.materialized = t.hibernated.is_some();
                         t.queue = s
@@ -787,9 +818,37 @@ impl CodexSessions {
         self.lock().threads.get(session_id).map(|t| t.info.cwd.clone())
     }
 
+    /// Whether the thread `session_id` was started with the orchestration tools (Tools::orchestration).
+    pub fn orchestrates(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).orchestration
+    }
+
     /// Whether the thread `session_id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, session_id: &str) -> bool {
         self.tools_of(session_id).table
+    }
+
+    /// Whether the thread `session_id` was started without the screen tools (Tools::no_screen).
+    pub fn has_no_screen(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).no_screen
+    }
+
+    /// Makes `parent` the session that started the threads among `ids`, for good.
+    pub async fn set_parent(&self, ids: &[String], parent: &SessionParent) {
+        let any = {
+            let mut inner = self.lock();
+            let mut any = false;
+            for id in ids {
+                if let Some(t) = inner.threads.get_mut(id) {
+                    t.info.launched_by = Some(parent.clone());
+                    any = true;
+                }
+            }
+            any
+        };
+        if any {
+            self.save().await;
+        }
     }
 
     pub fn sessions(&self) -> Vec<SessionInfo> {
@@ -832,31 +891,35 @@ impl CodexSessions {
         Hold(self.clone())
     }
 
-    /// Starts a thread in `cwd`: at `effort` if given (refused when the thread's model does not offer it), and with the
-    /// defaults of agent.defaults that Codex offers there. The others are left out, and the warning says why.
-    /// `launched_by` is the session that started it, as its parent is remembered. A `chat` (chat.rs) has neither Gasho's
-    /// rule (it has no tool to start a session with) nor the person's sandbox and approvals. It runs with `account`, else
-    /// with the default.
+    /// Starts a thread in `cwd`: at `effort` and on `model` if given (refused when the thread's model does not offer the
+    /// one, or Codex the other), and with the defaults of agent.defaults that Codex offers there. The others are left
+    /// out, and the warning says why. `launched_by` is the session that started it, as its parent is remembered. A
+    /// `chat` (chat.rs) has neither Gasho's rule (it has no tool to start a session with) nor the person's sandbox and
+    /// approvals. It runs with `account`, else with the default. A subtask (StartOptions::subtask) has none of the
+    /// person's defaults: without `effort`, it is at the level of its model's own.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<SessionParent>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> Result<ThreadStarted, String> {
         let _hold = self.hold();
         let account = account.unwrap_or_else(|| (self.o.default_account)());
         let rpc = self.ensure(&account).await?;
-        let mut model = defaults.and_then(|d| d.model.as_deref());
-        // An effort level asked for goes before the default one.
+        let defaults = defaults.filter(|_| options.subtask.is_none());
+        // A model and an effort level asked for go before the default ones.
+        let asked = model;
+        let mut model = asked.or_else(|| defaults.and_then(|d| d.model.as_deref()));
         let mut default_effort = defaults.and_then(|d| d.effort.as_deref()).filter(|_| effort.is_none());
         let mut warning = None;
+        let mut own_effort = None;
         // config/read is read once here; what else the thread starts with from the person's config takes this too.
         let config = read_config(&rpc, cwd).await;
         if effort.is_some() || model.is_some() || default_effort.is_some() {
@@ -870,13 +933,28 @@ impl CodexSessions {
             };
             match offer {
                 Ok((config, models)) => {
+                    if let Some(problem) =
+                        asked.and_then(|m| model_problem("Codex", m, models.iter().map(|x| x.id.as_str())))
+                    {
+                        return Err(problem);
+                    }
                     let configured = config.pointer("/config/model").and_then(Value::as_str);
                     (model, default_effort, warning) = usable(&models, configured, model, default_effort);
                     if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
                         return Err(problem);
                     }
+                    // Without a level, Codex would take the one of the person's config.
+                    if options.subtask.is_some() {
+                        let on = models.into_iter().find(|m| Some(m.id.as_str()) == model);
+                        own_effort = on.and_then(|m| m.default_effort);
+                    }
                 }
-                Err(e) if effort.is_some() => return Err(e),
+                Err(e) if effort.is_some() || asked.is_some() => {
+                    return Err(match asked {
+                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{e}"),
+                        None => e,
+                    });
+                }
                 // The defaults go as they are, rather than a launch failing on them.
                 Err(e) => log!("could not check the defaults of Codex {e}"),
             }
@@ -887,14 +965,13 @@ impl CodexSessions {
         if let Some(m) = model {
             params["model"] = json!(m);
         }
-        if let Some(e) = effort.or(default_effort) {
+        if let Some(e) = effort.or(default_effort).or(own_effort.as_deref()) {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
         // A chat has the web only: no screen tools either.
-        let mut tools = (self.o.mcp_tools)();
-        tools.table = tables;
-        if no_screen || chat {
+        let mut tools = (self.o.mcp_tools)().asked(options);
+        if chat {
             tools = tools.without_screen();
         }
         let mcp = self.server(tools, None);
@@ -905,6 +982,9 @@ impl CodexSessions {
         } else {
             Some((self.o.instructions)(tools))
         };
+        if let Some(sub) = &options.subtask {
+            sub.codex_params(config.as_ref().map_err(String::clone)?, &mut params);
+        }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
         }
@@ -925,6 +1005,7 @@ impl CodexSessions {
                 launched_by,
                 chat,
                 tools,
+                options.subtask.clone(),
                 &account,
             )
             .await?;
@@ -957,6 +1038,7 @@ impl CodexSessions {
         if chat {
             crate::chat::codex_chat_params(&mut params);
         }
+        let subtask = self.keep_subtask(source, &rpc, &mut params).await?;
         let mcp = self.add_mcp(tools, None, &mut params);
         let r = match rpc.request("thread/fork", params).await {
             Ok(r) => r,
@@ -976,6 +1058,7 @@ impl CodexSessions {
             None,
             chat,
             tools,
+            subtask,
             &account,
         )
         .await
@@ -1047,6 +1130,7 @@ impl CodexSessions {
             None,
             chat,
             Tools::default(),
+            None,
             &account,
         )
         .await
@@ -1177,7 +1261,8 @@ impl CodexSessions {
             for account in accounts {
                 let used = inner.uses(&account) || inner.holds > 0;
                 let s = inner.server(&account);
-                if used || s.opening.is_some() || s.rpc.is_none() {
+                // One that an earlier gasho-daemon started has no connection until a thread needs it.
+                if used || s.opening.is_some() || (s.rpc.is_none() && !s.started_here) {
                     s.unused_since = None;
                     continue;
                 }
@@ -1217,22 +1302,38 @@ impl CodexSessions {
         active
     }
 
-    /// The sessions that ran with the account `from` run with `to` from now on: they are loaded into its app-server.
+    /// The sessions that ran with the account `from` run with `to` from now on: they are loaded into its app-server, as
+    /// its connection opens or, when it is open already, here.
     pub async fn move_account(self: &Arc<Self>, from: &str, to: &str) {
-        let moved = {
+        let (moved, connected) = {
             let mut inner = self.lock();
+            // `from` may be `to` (a logout that failed): a connection open by now has loaded them as it opened.
+            let rpc = inner.rpc_of(to).filter(|r| from != to && r.open());
             let mut moved = false;
+            let mut threads = Vec::new();
             for t in inner.threads.values_mut().filter(|t| t.account == from) {
                 t.account = to.into();
                 moved = true;
+                if rpc.is_some() && t.needs_connection() {
+                    if t.hibernated.is_some() {
+                        t.waking = true;
+                    }
+                    threads.push((t.info.session_id.clone(), t.serial));
+                }
             }
-            moved
+            (moved, rpc.map(|rpc| (rpc, threads)))
         };
         if !moved {
             return;
         }
         self.save().await;
         self.changed();
+        if let Some((rpc, threads)) = connected {
+            for (id, serial) in threads {
+                tokio::spawn(self.resume(rpc.clone(), id, serial));
+            }
+            return;
+        }
         let needed = self
             .lock()
             .threads
@@ -1243,23 +1344,20 @@ impl CodexSessions {
         }
     }
 
-    /// Stops every app-server gasho-daemon started, as gasho-daemon ends.
-    pub async fn stop_all(self: &Arc<Self>) {
-        let left: Vec<_> = {
+    /// Leaves the app-servers as gasho-daemon ends: they run on, with their turns, for the gasho-daemon that starts next.
+    pub async fn detach_all(&self) {
+        let (left, working) = {
             let mut inner = self.lock();
-            let accounts: Vec<String> = inner.servers.keys().cloned().collect();
-            accounts
-                .into_iter()
-                .map(|account| {
-                    let (rpc, stopping, _) = self.leave(&mut inner, &account);
-                    (account, rpc, stopping)
-                })
-                .collect()
+            let left: Vec<_> = inner.servers.values_mut().filter_map(|s| s.rpc.take()).collect();
+            (left, inner.threads.values().any(|t| t.active() || t.was_active))
         };
-        join_all(left.into_iter().map(|(account, rpc, stopping)| async move {
-            self.left(&account, rpc, stopping, "as gasho-daemon ends").await;
-        }))
-        .await;
+        for rpc in left {
+            rpc.close();
+        }
+        // What the browsers were told of the turns under way.
+        if working {
+            self.save().await;
+        }
     }
 
     /// Leaves the app-server of `account` (see left, which finishes it): the threads that run with it are as on a
@@ -1278,7 +1376,7 @@ impl CodexSessions {
                 active += 1;
                 switched.insert(t.info.session_id.clone());
             }
-            t.was_active = t.active();
+            t.was_active |= t.active();
             t.info.status = SessionStatus::Unknown;
             t.pending.clear();
             t.turn_id = None;
@@ -1362,6 +1460,7 @@ impl CodexSessions {
         launched_by: Option<SessionParent>,
         chat: bool,
         tools: Tools,
+        subtask: Option<Subtask>,
         account: &str,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
@@ -1386,6 +1485,7 @@ impl CodexSessions {
                 t.info.launched_by = launched_by;
                 t.info.profile = chat.then_some(SessionProfile::Chat);
                 t.tools = tools;
+                t.subtask = subtask;
                 t.usage = Some(usage);
             }
             serial
@@ -1423,6 +1523,36 @@ impl CodexSessions {
         }
     }
 
+    /// What the thread is kept to, as a subtask that another session gave.
+    pub fn subtask(&self, session_id: &str) -> Option<Subtask> {
+        self.lock().threads.get(session_id)?.subtask.clone()
+    }
+
+    /// Whether the thread's last turn stopped at a usage limit.
+    pub fn stopped_at_limit(&self, session_id: &str) -> bool {
+        self.lock().threads.get(session_id).is_some_and(|t| t.spent)
+    }
+
+    /// How far the thread goes without asking the person, as Codex last told.
+    pub fn access(&self, session_id: &str) -> Access {
+        self.lock().threads.get(session_id).map_or(Access::Read, |t| t.access)
+    }
+
+    /// Gives the params of thread/resume or thread/fork what the thread `id` is kept to, if it is a subtask, which it
+    /// would lose; that.
+    async fn keep_subtask(&self, id: &str, rpc: &CodexRpc, params: &mut Value) -> Result<Option<Subtask>, String> {
+        let Some((sub, cwd)) = self
+            .lock()
+            .threads
+            .get(id)
+            .and_then(|t| Some((t.subtask.clone()?, t.info.cwd.clone())))
+        else {
+            return Ok(None);
+        };
+        sub.codex_params(&read_config(rpc, &cwd).await?, params);
+        Ok(Some(sub))
+    }
+
     /// Gasho's MCP server for a start of a thread with `tools` (`session`: its id, when it is known).
     fn server(&self, tools: Tools, session: Option<&str>) -> Option<GashoMcp> {
         self.o
@@ -1453,6 +1583,7 @@ impl CodexSessions {
         launched_by: Option<SessionParent>,
         chat: bool,
         tools: Tools,
+        subtask: Option<Subtask>,
         account: &str,
     ) -> Result<String, String> {
         let id = self
@@ -1467,6 +1598,7 @@ impl CodexSessions {
                 launched_by,
                 chat,
                 tools,
+                subtask,
                 account,
             )
             .await?;
@@ -2138,6 +2270,19 @@ impl CodexSessions {
         }
     }
 
+    /// Reads the models Codex offers before any session of it has run, over the default account's app-server, which is
+    /// left again (see leave_if_unused).
+    pub async fn read_models_now(self: &Arc<Self>) -> Result<(), String> {
+        let hold = self.hold();
+        let connected = self.ensure(&(self.o.default_account)()).await;
+        if let Ok(rpc) = &connected {
+            self.read_models(rpc).await;
+        }
+        drop(hold);
+        self.leave_if_unused().await;
+        connected.map(|_| ())
+    }
+
     fn connect_in_background(self: &Arc<Self>, account: &str) {
         let me = self.clone();
         let account = account.to_string();
@@ -2189,7 +2334,8 @@ impl CodexSessions {
                     t.waking = false;
                     continue;
                 }
-                t.was_active = t.active();
+                // Kept when the connection ends before the thread is loaded again.
+                t.was_active |= t.active();
                 t.info.status = SessionStatus::Unknown;
                 t.pending.clear();
                 t.turn_id = None;
@@ -2235,14 +2381,15 @@ impl CodexSessions {
         if self.is_chat(id) {
             crate::chat::codex_chat_params(&mut params);
         }
+        self.keep_subtask(id, rpc, &mut params).await.map_err(RpcError::Other)?;
         self.add_mcp(self.tools_again(id), Some(id), &mut params);
         let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
-        let (active, named) = {
+        let (active, stopped, named) = {
             let mut inner = self.lock();
             // What ran in the background is no longer known: the app-server may have started again without it.
             inner.agents.retain(|_, a| a.parent != id);
-            inner.thread(id, serial).map_or((false, None), |t| {
+            inner.thread(id, serial).map_or((false, false, None), |t| {
                 t.calls.clear();
                 t.background.clear();
                 t.apply_thread(&thread, &r);
@@ -2250,26 +2397,25 @@ impl CodexSessions {
                 let named = str_at(&thread, "preview")
                     .filter(|p| !p.is_empty())
                     .and_then(|p| t.name_after(p));
-                (t.active(), named)
+                (t.active(), t.was_active && t.info.status == SessionStatus::Idle, named)
             })
         };
         if let Some(name) = named {
             self.tell_name(rpc, id, &name);
         }
-        if active {
-            let turn = active_turn(rpc, id).await?;
-            if let Some(t) = self.lock().thread(id, serial) {
-                t.turn_id = turn;
-            }
+        // The turn it works in, or the one it was working in, with how that ended.
+        let turn = if active || stopped {
+            last_turn(rpc, id).await?
+        } else {
+            None
+        };
+        if active && let Some(t) = self.lock().thread(id, serial) {
+            t.turn_id = turn.as_ref().and_then(going_on);
         }
         self.describe(id, serial).await;
-        let read = self.lock().thread(id, serial).is_some_and(|t| t.transcript.is_some());
-        if read {
-            self.catch_up(rpc, id, serial).await?;
-        }
+        self.catch_up(rpc, id, serial, turn.as_ref()).await?;
         self.recheck_sent(rpc, id, serial).await?;
-        let (stopped, woke) = self.lock().thread(id, serial).map_or((None, false), |t| {
-            let stopped = t.was_active && t.info.status == SessionStatus::Idle;
+        let (said, woke) = self.lock().thread(id, serial).map_or((None, false), |t| {
             t.was_active = false;
             t.resume_retry_ms = RETRY_MIN;
             let woke = t.hibernated.take().is_some();
@@ -2280,17 +2426,25 @@ impl CodexSessions {
             }
             t.waking = false;
             t.resume_error = None;
-            (stopped.then(|| event_summary(t.said.as_deref())), woke)
+            (event_summary(t.said.as_deref()), woke)
         });
         if woke {
             log!("Codex's thread {id} is loaded again");
+        }
+        // The end of the turn is kept before it is told, so that it is told once.
+        if woke || stopped {
             self.save().await;
         }
         let switched = self.lock().switched.remove(id);
-        match stopped {
-            Some(_) if switched => self.event(id, serial, "StopFailure", event_summary(Some(STOPPED_BY_SWITCH)), None),
-            Some(summary) => self.event(id, serial, "Stop", summary, None),
-            None => {}
+        if stopped {
+            let status = turn.as_ref().and_then(|t| str_at(t, "status"));
+            let (event, summary) = match status {
+                _ if switched => ("StopFailure", event_summary(Some(STOPPED_BY_SWITCH))),
+                Some("interrupted") => ("StopFailure", event_summary(Some(TURN_CUT))),
+                Some("failed") => ("StopFailure", event_summary(turn.as_ref().and_then(error_message))),
+                _ => ("Stop", said),
+            };
+            self.event(id, serial, event, summary, None);
         }
         self.flush_in_background(id.into(), serial);
         Ok(())
@@ -2427,8 +2581,10 @@ impl CodexSessions {
             let mut agents = Vec::new();
             match method {
                 "thread/status/changed" => {
+                    let active = t.active();
                     t.info.status = session_status_of(params.get("status"));
                     flush = true;
+                    save = t.active() != active;
                 }
                 "thread/name/updated" => {
                     let name = params.get("threadName").and_then(Value::as_str).map(String::from);
@@ -2437,6 +2593,9 @@ impl CodexSessions {
                     }
                     t.set_name(name);
                     save = true;
+                }
+                "thread/settings/updated" => {
+                    t.access = Access::of_codex(params.get("threadSettings").unwrap_or(&Value::Null));
                 }
                 "thread/tokenUsage/updated" => {
                     let usage = params.get("tokenUsage").unwrap_or(&Value::Null);
@@ -2458,7 +2617,9 @@ impl CodexSessions {
                     None => return,
                 },
                 "turn/started" => {
+                    t.told.clear();
                     t.turns_started += 1;
+                    t.spent = false;
                     t.turn_id = params
                         .get("turn")
                         .and_then(|turn| turn.get("id"))
@@ -2976,6 +3137,11 @@ impl CodexSessions {
         if turns.is_empty() {
             return Ok(Vec::new());
         }
+        Ok(transcript_of(&turns, &self.items(rpc, id).await?))
+    }
+
+    /// The items of a thread, each with its turn, page by page.
+    async fn items(&self, rpc: &Arc<CodexRpc>, id: &str) -> Result<Vec<(String, Value)>, RpcError> {
         let mut items: Vec<(String, Value)> = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -2992,14 +3158,40 @@ impl CodexSessions {
                 break;
             }
         }
-        Ok(transcript_of(&turns, &items))
+        Ok(items)
     }
 
-    /// After a reconnection: what the conversation gained while the connection was gone reaches the browsers.
-    async fn catch_up(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
+    /// The whole texts of the messages `ids` (their entries' uuids) of a thread, read again: its conversation has those
+    /// longer than a screen shows cut (codex_map::was_cut).
+    pub async fn whole_texts(
+        self: &Arc<Self>,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<HashMap<String, String>, String> {
+        let account = self.lock().threads.get(session_id).map(|t| t.account.clone());
+        let rpc = self.ensure(&account.ok_or("session not found")?).await?;
+        let items = self.items(&rpc, session_id).await.map_err(|e| e.to_string())?;
+        Ok(items
+            .iter()
+            .filter_map(|(_, item)| {
+                let id = item.get("id")?.as_str().filter(|id| ids.iter().any(|i| i == id))?;
+                Some((id.to_string(), whole_text(item)?))
+            })
+            .collect())
+    }
+
+    /// After a reconnection: what the conversation gained while the connection was gone reaches the browsers. One that
+    /// this gasho-daemon has not read may be open in a browser since before it started: it is looked for in `turn`, the
+    /// one the thread works in or was working in.
+    async fn catch_up(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64, turn: Option<&Value>) -> Result<(), RpcError> {
+        let read = self.lock().thread(id, serial).is_some_and(|t| t.transcript.is_some());
         // On the connection being opened: asking for a connection here would wait for the opening, which waits for
         // this.
-        let entries = self.read(rpc, id).await?;
+        let entries = match turn {
+            _ if read => self.read(rpc, id).await?,
+            Some(turn) => transcript_of(std::slice::from_ref(turn), &self.items(rpc, id).await?),
+            None => return Ok(()),
+        };
         let added = {
             let mut inner = self.lock();
             if !inner.rpc_is(rpc) {
@@ -3008,10 +3200,7 @@ impl CodexSessions {
             let Some(t) = inner.thread(id, serial) else {
                 return Ok(());
             };
-            let added: Vec<TranscriptEntry> = match &t.transcript {
-                Some(k) => entries.iter().filter(|e| !k.ids.contains(&e.uuid)).cloned().collect(),
-                None => entries.clone(),
-            };
+            let added = t.add_entries(entries.clone());
             let said = entries.iter().rev().find(|e| {
                 e.role == TranscriptEntryRole::Assistant
                     && matches!(e.blocks.first(), Some(TranscriptBlock::Text { .. }))
@@ -3019,7 +3208,9 @@ impl CodexSessions {
             if let Some(TranscriptBlock::Text { text }) = said.and_then(|e| e.blocks.first()) {
                 t.said = Some(text.clone());
             }
-            t.transcript = Some(Known::new(entries));
+            if read {
+                t.transcript = Some(Known::new(entries));
+            }
             added
         };
         self.appended(id, serial, added);
@@ -3104,11 +3295,23 @@ impl CodexSessions {
                 if t.tools.table {
                     o.insert("tables".into(), json!(true));
                 }
+                if t.tools.orchestration {
+                    o.insert("orchestration".into(), json!(true));
+                }
+                if let Some(s) = &t.subtask {
+                    o.insert("subtask".into(), json!(s));
+                }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));
                 }
                 if let Some(at) = t.hibernated {
                     o.insert("hibernated".into(), json!({ "at": at }));
+                }
+                if t.active() || t.was_active {
+                    o.insert("turn".into(), json!(true));
+                    if !t.told.is_empty() {
+                        o.insert("told".into(), json!(t.told));
+                    }
                 }
                 if !t.queue.is_empty() {
                     o.insert("inputs".into(), json!(t.queue));
@@ -3167,17 +3370,25 @@ async fn message_input(rpc: &CodexRpc, cwd: &str, input: &CodexInput) -> Value {
 
 /// The turn going on in a thread, if one is.
 async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcError> {
-    let r = rpc
-        .request(
-            "thread/turns/list",
-            json!({ "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded" }),
-        )
-        .await?;
-    let turn = r.get("data").and_then(Value::as_array).and_then(|d| d.first());
-    Ok(turn
-        .filter(|t| str_at(t, "status") == Some("inProgress"))
-        .and_then(|t| str_at(t, "id"))
-        .map(String::from))
+    Ok(last_turn(rpc, id).await?.as_ref().and_then(going_on))
+}
+
+/// The id of a turn that has not ended.
+fn going_on(turn: &Value) -> Option<String> {
+    str_at(turn, "id")
+        .filter(|_| str_at(turn, "status") == Some("inProgress"))
+        .map(String::from)
+}
+
+/// The thread's last turn, without its items.
+async fn last_turn(rpc: &CodexRpc, id: &str) -> Result<Option<Value>, RpcError> {
+    let params = json!({ "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded" });
+    match rpc.request("thread/turns/list", params).await {
+        Ok(r) => Ok(r.get("data").and_then(Value::as_array).and_then(|d| d.first()).cloned()),
+        // A thread has no turns to list until its first message: a command for the shell may have run in it.
+        Err(e) if is_rpc_failure(&e, "not materialized") => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Why an input cannot switch the thread to `model` and `effort`. Codex takes any, and fails the turn on a model it
@@ -3254,6 +3465,22 @@ fn efforts_on<'a>(models: &'a [CodexModel], model: Option<&'a str>) -> (&'a str,
         .or_else(|| chosen.map(|m| m.id.as_str()))
         .unwrap_or("既定のモデル");
     (shown, offered)
+}
+
+/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`.
+pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator<Item = &'a str>) -> Option<String> {
+    let offered: Vec<&str> = offered.collect();
+    if offered.contains(&model) {
+        return None;
+    }
+    Some(if offered.is_empty() {
+        format!("{agent} がモデルの一覧を返さなかったので、モデル「{model}」があるか分かりません。")
+    } else {
+        format!(
+            "モデル「{model}」は、この working server の {agent} にありません。あるのは {} です。",
+            offered.join("・")
+        )
+    })
 }
 
 /// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers.
@@ -3361,6 +3588,8 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         sending: false,
         auto_name: false,
         tools: Tools::default(),
+        subtask: None,
+        access: Access::Read,
         materialized: false,
         hibernated: None,
         leaving: false,
@@ -3368,6 +3597,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         resume_error: None,
         turn_id: None,
         last_turn_ended: None,
+        spent: false,
         turns_started: 0,
         sent_text: None,
         said: None,
@@ -3377,6 +3607,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         calls: IndexMap::new(),
         background: IndexMap::new(),
         was_active: false,
+        told: HashSet::new(),
         resume_timer: None,
         resume_retry_ms: RETRY_MIN,
         transcript: None,
@@ -3416,6 +3647,7 @@ fn on_turn_end(t: &mut Thread, turn: &Value) -> Said {
         }
     }
     t.info.last_activity_at = Some(Int(now_ms()));
+    t.spent = codex_spent(turn);
     let appended = t.add_entries(entries_of_turn_end(turn));
     let mut events = Vec::new();
     let mut ended = None;

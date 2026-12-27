@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::log;
+use crate::mcp::StartOptions;
+use crate::orchestration::access::Subtask;
 use crate::util::{js_len, now_ms};
 
 /// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
@@ -66,6 +68,9 @@ pub struct QueuedInput {
     /// does not count as an input waiting.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto: bool,
+    /// An automation's text (InputFrom::Automation): sent only while the prompt box takes it as a message.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub as_message: bool,
     /// Sent to a hibernated session, which has come back since (when, in ms): if its Claude Code ends before this is
     /// typed, the session is hibernated again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +158,13 @@ pub struct ManagedSession {
     /// (mcp::Tools::table).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tables: bool,
+    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500): kept as
+    /// `tables` is (mcp::Tools::orchestration).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orchestration: bool,
+    /// Started by orchestration_delegate: what it is kept to, also when it is woken or forked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtask: Option<Subtask>,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -261,9 +273,35 @@ impl ManagedSession {
             woken_from: None,
             no_screen: false,
             tables: false,
+            orchestration: false,
+            subtask: None,
             reaction_id: None,
             rest: Map::new(),
         }
+    }
+
+    /// What its start asked for: it is started again with the same.
+    pub fn start_options(&self) -> StartOptions {
+        StartOptions {
+            no_screen: self.no_screen,
+            tables: self.tables,
+            orchestration: self.orchestration,
+            subtask: self.subtask.clone(),
+        }
+    }
+
+    /// Keeps what its start asked for.
+    pub fn set_start_options(&mut self, o: StartOptions) {
+        let StartOptions {
+            no_screen,
+            tables,
+            orchestration,
+            subtask,
+        } = o;
+        self.no_screen = no_screen;
+        self.tables = tables;
+        self.orchestration = orchestration;
+        self.subtask = subtask;
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
@@ -751,12 +789,6 @@ pub const BARE_PANEL_COMMANDS: [&str; 8] = [
     "add-dir",
 ];
 
-/// The same words as the Gasho server's (4rtofl/Gasho.Hub's check.go).
-pub const FAST_REFUSED: &str = "Fast は、入力欄のツールのボタンで切り替えてください。ツールのボタンなら、このセッションだけに効き、切り替えられなかったときも知らせます。";
-
-const PANEL_REFUSED: &str = "このコマンドは、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。working server で gasho-daemon attach を使い、端末で送ってください。";
-const BARE_PANEL_REFUSED: &str = "引数の無いこのコマンドは、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。引数を付けて送るか、working server で gasho-daemon attach を使い、端末で送ってください。";
-
 /// Why Gasho does not type a command, or None when the text can be sent:
 /// - `/model …` and `/effort …` (except `/effort ultracode on|off`, for this session only) would change Claude Code's
 ///   defaults for every new session, not only this one;
@@ -766,33 +798,35 @@ const BARE_PANEL_REFUSED: &str = "引数の無いこのコマンドは、Claude 
 ///   (PANEL_COMMANDS, /resume and /usage, and BARE_PANEL_COMMANDS with nothing after them). Gasho cannot show the
 ///   panel, and closing it would do nothing either: the reason says what to do instead.
 ///
+/// The reason is shown over the prompt box: what happened and what to do next, in two sentences at most, and nothing
+/// of how Claude Code works (4rtofl/Gasho.Epic#1749).
+///
 /// Other commands are typed. When one opens a panel all the same (a plugin's, a newer Claude Code's, `/add-dir <path>`
 /// asking whether to trust the folder), the panel is closed with Esc once typed (see close_command_panel): such a
 /// command does what it does without its panel, or nothing.
-pub fn refused_command(text: &str) -> Option<&'static str> {
+pub fn refused_command(text: &str) -> Option<String> {
     let rest = text.trim_start().strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let name = name.to_lowercase();
     let args: Vec<String> = args.split_whitespace().map(str::to_lowercase).collect();
-    match name.as_str() {
-        "model" => Some(
-            "モデルは、入力欄のモデルの選択で切り替えてください。/model で切り替えると、これから始めるすべてのセッションの既定のモデルも変わります。",
-        ),
-        "effort" if !matches!(args.as_slice(), [u, on] if u == "ultracode" && (on == "on" || on == "off")) => Some(
-            "Effort は、入力欄の Effort のボタンで切り替えてください。/effort で切り替えると、これから始めるすべてのセッションの既定の Effort も変わります（/effort ultracode on と off は、このセッションだけなので送れます）。",
-        ),
-        "fast" => Some(FAST_REFUSED),
+    let instead = match name.as_str() {
+        "model" => "入力欄のモデルの選択で切り替えてください。",
+        "effort" if !matches!(args.as_slice(), [u, on] if u == "ultracode" && (on == "on" || on == "off")) => {
+            "入力欄の Effort のボタンで切り替えてください。"
+        }
+        "fast" => "入力欄のツールのボタンで切り替えてください。",
         // With an id, too: Gasho has not been checked to follow the session through a conversation opened in it.
-        "resume" | "continue" => Some(
-            "会話を開き直すときは、Gasho の過去の会話から開いてください。/resume は、Claude Code の端末に会話を選ぶ画面を開いて操作を待つので、Gasho からは送れません。",
-        ),
-        "usage" | "cost" | "stats" => Some(
-            "使用量は、セッションの画面のいちばん下の行に出ます（押すと詳細が開きます）。/usage は、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。",
-        ),
-        n if PANEL_COMMANDS.contains(&n) => Some(PANEL_REFUSED),
-        n if args.is_empty() && BARE_PANEL_COMMANDS.contains(&n) => Some(BARE_PANEL_REFUSED),
-        _ => None,
-    }
+        "resume" | "continue" => "Gasho の過去の会話から開いてください。",
+        "usage" | "cost" | "stats" => "使用量は、セッションの画面のいちばん下の行で見てください。",
+        n if PANEL_COMMANDS.contains(&n) => "ターミナルで送ってください。",
+        n if args.is_empty() && BARE_PANEL_COMMANDS.contains(&n) => {
+            return Some(format!(
+                "引数の無い /{name} は Gasho から送れません。引数を付けるか、ターミナルで送ってください。"
+            ));
+        }
+        _ => return None,
+    };
+    Some(format!("/{name} は Gasho から送れません。{instead}"))
 }
 
 /// Why an input in Claude Code's shell mode ("!" and a command, `body` trimmed) cannot be typed, or None: one with
@@ -848,8 +882,17 @@ pub fn session_name(name: &str) -> Result<String, String> {
 
 /// The name of a fork, when none is given: the session's name and "のフォーク", within the length allowed.
 pub fn fork_name(of: &str) -> String {
-    const SUFFIX: &str = " のフォーク";
-    let room = MAX_SESSION_NAME - js_len(SUFFIX);
+    name_with(of, " のフォーク")
+}
+
+/// The name of the session that goes on with the work of `of`: once, however often it is handed on.
+pub fn handoff_name(of: &str) -> String {
+    const SUFFIX: &str = " の引き継ぎ";
+    name_with(of.strip_suffix(SUFFIX).unwrap_or(of), SUFFIX)
+}
+
+fn name_with(of: &str, suffix: &str) -> String {
+    let room = MAX_SESSION_NAME - js_len(suffix);
     let mut head = String::new();
     let mut units = 0;
     for c in of.chars() {
@@ -859,7 +902,7 @@ pub fn fork_name(of: &str) -> String {
         units += c.len_utf16();
         head.push(c);
     }
-    format!("{}{SUFFIX}", head.trim_end())
+    format!("{}{suffix}", head.trim_end())
 }
 
 /// What renames a session in Claude Code (and its Remote Control session, so in the official apps too).

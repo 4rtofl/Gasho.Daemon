@@ -19,6 +19,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+use super::limits;
 use super::login::{self, Account, Cli, Identity};
 use super::scenario::{self, Agent, Conversation, Event, Outcome, Step, Store, Turn, Usage};
 use crate::managed::random_uuid;
@@ -109,9 +110,11 @@ fn rate_limits() -> Value {
 fn rate_limits_of(me: Option<Identity>) -> Value {
     let (five_hour, week) = me.as_ref().map_or((0, 0), Identity::used);
     let now = now_s();
+    let marked = super::mock_home().and_then(|h| limits::used(&h, limits::CODEX, now_ms()));
+    let (five_hour, resets) = marked.map_or((five_hour, now + 3 * 3600), |(percent, ms)| (percent, ms / 1000));
     json!({
         "limitId": "codex", "limitName": null,
-        "primary": { "usedPercent": five_hour, "windowDurationMins": 300, "resetsAt": now + 3 * 3600 },
+        "primary": { "usedPercent": five_hour, "windowDurationMins": 300, "resetsAt": resets },
         "secondary": { "usedPercent": week, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400 },
         "credits": null, "planType": me.and_then(|m| m.plan),
     })
@@ -472,10 +475,22 @@ impl Server {
         }
     }
 
+    /// The conversation `id`. As Codex reads one, a turn that has no end and that no app-server works in was
+    /// interrupted: its app-server ended before it did.
     fn load(&self, id: &str) -> Result<Conversation, (i64, String)> {
-        self.store
+        // Held while the store is read: a turn is in it before it leaves `running`.
+        let running = self.running.lock().unwrap();
+        let mut c = self
+            .store
             .load(id)
-            .ok_or_else(|| failed(format!("no rollout found for thread id {id}")))
+            .ok_or_else(|| failed(format!("no rollout found for thread id {id}")))?;
+        let going_on = running.get(id).map(|r| r.turn.as_str());
+        for t in &mut c.turns {
+            if t.outcome == Outcome::InProgress && going_on != Some(t.id.as_str()) {
+                t.outcome = Outcome::Interrupted;
+            }
+        }
+        Ok(c)
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut Conversation)) -> Option<Conversation> {
@@ -510,6 +525,9 @@ impl Server {
             "thread": self.thread(c),
             "model": c.model.clone().unwrap_or_else(|| MODEL.into()),
             "reasoningEffort": c.effort.clone().unwrap_or_else(|| "medium".into()),
+            // Codex's own in a folder it trusts: how far a session's subtasks may go (orchestration/access.rs).
+            "approvalPolicy": "on-request",
+            "sandbox": { "type": "workspaceWrite" },
             "cwd": c.cwd,
         })
     }
@@ -725,6 +743,7 @@ impl Server {
         let item = |turn: &Turn| format!("{}-{}", turn.id, turn.events.len());
         let mut outcome = Outcome::Completed;
         let mut answer: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         // The commands left running in the background, by their item's id.
         let mut left: Vec<(String, scenario::Background)> = Vec::new();
         for step in steps {
@@ -735,7 +754,7 @@ impl Server {
             }
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref()));
                     let id = item(&turn);
                     let started = json!({ "type": "agentMessage", "id": id, "text": "" });
                     self.notify(
@@ -926,11 +945,13 @@ impl Server {
                         json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                     );
                 }
-                Step::Screen {
+                Step::Call {
                     tool,
                     input,
                     may_refuse,
                 } => {
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let env = self.screens.lock().unwrap().get(&thread).cloned();
                     let ended = |turn: &mut Turn, text: &str| {
                         let id = item(turn);
@@ -941,9 +962,12 @@ impl Server {
                             json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                         );
                     };
-                    if env.is_none() {
+                    if !env.as_ref().is_some_and(|e| e.has(&tool)) {
                         // Codex has no such tool: the thread was not given it.
-                        ended(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        ended(
+                            &mut turn,
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
+                        );
                         break;
                     }
                     let id = item(&turn);
@@ -959,6 +983,7 @@ impl Server {
                         .ok()
                         .flatten();
                     let Some(called) = called else { break };
+                    giving.heard(&tool, &called);
                     let done = screen_item(&id, &tool, &input, &called);
                     turn.events.push(Event::Tool {
                         id,
@@ -972,7 +997,15 @@ impl Server {
                         json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                     );
                     if called.error() && !may_refuse {
-                        ended(&mut turn, super::screen::REFUSED_TEXT);
+                        ended(&mut turn, refused);
+                        break;
+                    }
+                }
+                Step::Limit(l) => {
+                    let home = super::mock_home();
+                    if home.is_some_and(|h| limits::step(&h, limits::CODEX, l, now_ms()).is_some()) {
+                        turn.error = Some(limits::CODEX_TEXT.into());
+                        outcome = Outcome::Failed;
                         break;
                     }
                 }
@@ -1074,7 +1107,10 @@ fn outcome_word(o: &Outcome) -> &'static str {
 fn turn_json(t: &Turn, cwd: &str, with_items: bool) -> Value {
     json!({
         "id": t.id, "status": outcome_word(&t.outcome),
-        "error": t.error.as_ref().map(|m| json!({ "message": m })),
+        "error": t.error.as_ref().map(|m| {
+            let info = (m == limits::CODEX_TEXT).then_some("usageLimitExceeded");
+            json!({ "message": m, "codexErrorInfo": info })
+        }),
         "startedAt": t.started_ms / 1000, "completedAt": t.completed_ms.map(|m| m / 1000),
         "items": if with_items { items_of(t, cwd) } else { Vec::new() },
     })
@@ -1526,6 +1562,50 @@ mod tests {
         assert!(missing.unwrap_err().to_string().contains("no rollout found"));
     }
 
+    // 4rtofl/Gasho.Daemon#537: a turn stopped with its app-server was read as one still going on, which no thread did.
+    #[tokio::test]
+    async fn a_turn_left_by_an_app_server_that_ended_is_read_as_interrupted_and_the_others_as_they_ended() {
+        let (dir, rpc, _heard) = connected(true).await;
+        let mut left = scenario::sample_conversation("left", "/w", now_ms(), Agent::Codex);
+        let last = left.turns.last_mut().unwrap();
+        (last.outcome, last.error, last.completed_ms) = (Outcome::InProgress, None, None);
+        let turn = last.id.clone();
+        store_of(dir.path()).save(&left).unwrap();
+        let resumed = rpc
+            .request("thread/resume", json!({ "threadId": "left", "excludeTurns": true }))
+            .await
+            .unwrap();
+        assert_eq!(resumed["thread"]["status"]["type"], "idle");
+        let turns = rpc
+            .request(
+                "thread/turns/list",
+                json!({ "threadId": "left", "sortDirection": "asc" }),
+            )
+            .await
+            .unwrap();
+        let statuses: Vec<&str> = turns["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            statuses,
+            ["completed", "completed", "completed", "completed", "interrupted"]
+        );
+
+        // The one an app-server works in goes on.
+        let server = Server::new(store_of(dir.path()));
+        let cancel = Arc::default();
+        server
+            .running
+            .lock()
+            .unwrap()
+            .insert("left".into(), Running { turn, cancel });
+        let read = server.load("left").unwrap();
+        assert_eq!(read.turns.last().unwrap().outcome, Outcome::InProgress);
+    }
+
     // The script of the steps: set_steps is an mcpToolCall of the server gasho, which gasho-daemon names
     // mcp__gasho__set_steps, with the list as its input.
     #[test]
@@ -1812,5 +1892,40 @@ mod tests {
                 .unwrap()
                 .contains("Gasho の画面の道具がありません")
         );
+    }
+
+    // 4rtofl/Gasho.Daemon#501
+    #[tokio::test]
+    async fn the_orchestration_tools_go_to_the_control_socket_and_a_thread_without_them_gives_nothing() {
+        use super::super::orchestration::{NO_TOOLS_TEXT, testing};
+        use crate::orchestration::access::Access;
+        let d = testing::daemon();
+        let mcp = crate::session_args::GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: crate::mcp::Tools {
+                orchestration: true,
+                ..crate::mcp::Tools::ALL
+            },
+            screen: None,
+        }
+        .with_screen(d.env.key.clone(), d.env.socket.clone().into());
+        let (_dir, rpc, heard) = connected(true).await;
+        let mut start = json!({ "cwd": "/w" });
+        mcp.add_to_codex(&mut start);
+        let t = rpc.request("thread/start", start).await.unwrap();
+        // It may give work that changes files.
+        assert_eq!(Access::of_codex(&t), Access::Edit);
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": t["thread"]["id"], "input": [{ "type": "text", "text": "/mock:orchestrate-ask" }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(&heard, 1).await;
+        testing::check_turn(&d, texts(&heard).last().unwrap());
+
+        let (_dir, rpc, heard) = connected(true).await;
+        turn_of(&rpc, &heard, "/mock:orchestrate-ask").await;
+        assert_eq!(texts(&heard).last().unwrap(), NO_TOOLS_TEXT);
     }
 }

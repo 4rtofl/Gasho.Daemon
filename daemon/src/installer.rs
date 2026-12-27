@@ -224,6 +224,21 @@ pub fn on_path(dir: &Path, path: &str) -> bool {
         .any(|d| !d.is_empty() && Path::new(d.trim_end_matches('/')) == dir)
 }
 
+/// The files a login bash looks for, in its order. It reads the first one there, and none of the others.
+const BASH_LOGIN_FILES: [&str; 3] = [".bash_profile", ".bash_login", ".profile"];
+
+/// The one of BASH_LOGIN_FILES for the line: the one that has it already, else the one bash reads. ~/.bash_profile is
+/// made only when none is there: beside the others, it would keep bash from reading them.
+fn bash_login_file(home: &Path) -> PathBuf {
+    let files = BASH_LOGIN_FILES.map(|name| home.join(name));
+    files
+        .iter()
+        .find(|f| std::fs::read_to_string(f).is_ok_and(|text| text.contains(RC_MARK)))
+        .or_else(|| files.iter().find(|f| f.exists()))
+        .unwrap_or(&files[0])
+        .clone()
+}
+
 /// The shell's file that puts ~/.local/bin on PATH, and the line for it: by the name of the login shell ($SHELL).
 pub fn rc_for(home: &Path, shell: &str, zdotdir: Option<&str>, macos: bool) -> (PathBuf, String) {
     let name = Path::new(shell)
@@ -239,8 +254,8 @@ pub fn rc_for(home: &Path, shell: &str, zdotdir: Option<&str>, macos: bool) -> (
                 .join(".zshrc"),
             export,
         ),
-        // Terminal on macOS starts a login shell, which reads .bash_profile but not .bashrc.
-        "bash" if macos => (home.join(".bash_profile"), export),
+        // Terminal on macOS starts a login shell, which does not read .bashrc.
+        "bash" if macos => (bash_login_file(home), export),
         "bash" => (home.join(".bashrc"), export),
         "fish" => (
             home.join(".config/fish/conf.d/gasho-daemon.fish"),
@@ -275,6 +290,13 @@ pub fn add_line(file: &Path, line: &str) -> std::io::Result<bool> {
 
 // ---- the service ----
 
+/// Writes `text` over the service's file, which stays as it was when it cannot be written: emptied, the service would
+/// not start at the next login. Through a link (a unit kept with dotfiles), the file it links to is replaced.
+fn replace_service_file(file: &Path, text: &str) -> std::io::Result<()> {
+    let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    self_update::write_whole(&real, text.as_bytes())
+}
+
 /// Writes the service's file, keeping a different one before it as <file>.bak. Returns whether it changed.
 pub fn write_service_file(file: &Path, text: &str) -> Result<bool, String> {
     let shown = file.display();
@@ -289,7 +311,7 @@ pub fn write_service_file(file: &Path, text: &str) -> Result<bool, String> {
         std::fs::write(format!("{shown}.bak"), old).map_err(|e| format!("{shown}.bak: {e}"))?;
         println!("kept the old file as {shown}.bak");
     }
-    std::fs::write(file, text).map_err(|e| format!("{shown}: {e}"))?;
+    replace_service_file(file, text).map_err(|e| format!("{shown}: {e}"))?;
     println!("wrote {shown}");
     Ok(true)
 }
@@ -338,11 +360,11 @@ pub fn run_steps(steps: &[setup::ServiceStep], path: Option<&std::ffi::OsStr>) -
     Ok(())
 }
 
-/// Takes over from `before` as an update does: writes the service's file `text` for this version, the trial and the
-/// update (from `before` to `version`, at `since`), switches `current` and has the service manager start it
-/// (`activate`). When the service manager cannot, all goes back as it was (the version before, its service's file) and
-/// the service manager is given that again, so that gasho-daemon is not left stopped, nor run against a file of
-/// another version.
+/// Takes over from `before` as an update does: writes the service's file `text` for this version, the update and its
+/// trial (from `before` to `version`, at `since`), switches `current` and has the service manager start it
+/// (`activate`). When one of them fails, all goes back as it was (the version before, its records, its service's file);
+/// the service manager, when it could not start this version, is given that again, so that gasho-daemon is not left
+/// stopped, nor run against a file of another version.
 pub fn take_over(
     layout: &Layout,
     file: &Path,
@@ -353,18 +375,21 @@ pub fn take_over(
     activate: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let old = std::fs::read_to_string(file).ok();
+    let put_file_back = || {
+        if let Some(old) = &old {
+            let _ = replace_service_file(file, old);
+        }
+    };
     write_service_file(file, text)?;
-    self_update::begin_trial(layout, before, version, since).map_err(|e| e.to_string())?;
-    self_update::record_update(layout, before, version).map_err(|e| e.to_string())?;
+    let records = self_update::switch_on_trial(layout, before, version, since).map_err(|e| {
+        put_file_back();
+        format!("could not switch to {version}, so gasho-daemon {before} stays: {e}")
+    })?;
     println!("switching from gasho-daemon {before} to {version}");
     if let Err(e) = activate(file) {
-        // Back as it was: the version before, and its service's file.
         let _ = self_update::switch_to(layout, before);
-        let _ = std::fs::remove_file(&layout.trial_file);
-        let _ = std::fs::remove_file(&layout.update_file);
-        if let Some(old) = old {
-            let _ = std::fs::write(file, old);
-        }
+        records.put_back();
+        put_file_back();
         let _ = activate(file);
         return Err(format!(
             "could not restart the service, so gasho-daemon {before} stays: {e}"

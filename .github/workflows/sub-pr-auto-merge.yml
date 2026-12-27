@@ -14,7 +14,8 @@ name: Sub PR auto-merge
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, edited]
+    # labeled・unlabeled：`hold` を付けると自動マージを外し、外すと有効にし直す（4rtofl/Gasho.Epic#1186）
+    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled]
   workflow_dispatch:
     inputs:
       pr:

@@ -1,0 +1,25 @@
+{
+  "id": "handoff",
+  "name": "引き継ぎを受ける",
+  "description": "前のセッションの作業を引き継ぎ、任せてあったサブタスクの結果を受け取る（引き継ぎ先のセッションに、はじめの文で届く）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 5,
+  "words": [
+    "引き継ぎ"
+  ],
+  "steps": [
+    {
+      "text": "引き継ぎを受け取りました。前のセッションが任せたサブタスクの結果を受け取ります。"
+    },
+    {
+      "orchestration": "orchestration_collect"
+    },
+    {
+      "text": "引き継いだサブタスクの結果です。\n\n{subtasks}\n\nここから、残りの作業を続けます（モック）。"
+    }
+  ]
+}

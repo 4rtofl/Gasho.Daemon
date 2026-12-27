@@ -31,6 +31,11 @@ pub struct StdioRpc {
 impl StdioRpc {
     /// Starts `bin app-server` with `env` alone, and introduces this client.
     pub async fn spawn(bin: &str, env: &[(String, String)]) -> Result<StdioRpc, String> {
+        StdioRpc::spawn_with(bin, env, Value::Null).await
+    }
+
+    /// `spawn`, telling the app-server the `capabilities` of this client.
+    pub async fn spawn_with(bin: &str, env: &[(String, String)], capabilities: Value) -> Result<StdioRpc, String> {
         let mut c = Command::new(bin);
         c.arg("app-server")
             .env_clear()
@@ -91,7 +96,7 @@ impl StdioRpc {
         };
         let hello = json!({
             "clientInfo": { "name": "gasho_daemon", "title": "Gasho", "version": crate::daemon::DAEMON_VERSION },
-            "capabilities": null,
+            "capabilities": capabilities,
         });
         if let Err(e) = rpc.request("initialize", hello, START_TIMEOUT).await {
             rpc.close().await;

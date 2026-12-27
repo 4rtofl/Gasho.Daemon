@@ -1,0 +1,122 @@
+package gasho:plugin@2.0.0;
+
+/// This plugin's daemon part, on this working server.
+interface host {
+  use types.{json, log-level, machine-info};
+
+  /// The plugin's id (gasho-plugin.json `id`).
+  id: func() -> string;
+  /// The version that runs (gasho-plugin.json `version`).
+  version: func() -> string;
+  /// The plugin API this gasho-daemon serves ("2.3"). What is @since a newer one is not there.
+  api: func() -> string;
+  /// The working server.
+  machine: func() -> machine-info;
+  /// The values of the settings with scope "server" (gasho-plugin.json `settings`), defaults included: a JSON object.
+  settings: func() -> json;
+  /// The folders Gasho offers to start sessions in on this working server (MachineInfo.folders).
+  folders: func() -> list<string>;
+  /// The plugin's own folder on this working server (an absolute path), kept across its versions. wasi:filesystem
+  /// opens it, and nothing else, at this same path: the paths the plugin gives commands are those it reads.
+  data-dir: func() -> string;
+  /// Writes to gasho-daemon's log, with the plugin's id. What the plugin writes to stdout and stderr goes there too.
+  log: func(level: log-level, message: string);
+}
+
+/// gh of the working server, run by gasho-daemon for every plugin. It keeps what gh said for the same arguments, and
+/// drops that when a write changes the repository. There is no folder of the plugin's own: name the repository with
+/// --repo.
+interface github {
+  use types.{exec-error};
+
+  record output {
+    stdout: string,
+    stderr: string,
+  }
+
+  record read-options {
+    /// How old a kept answer may be, in seconds: 30 when absent, at most 600. 0 runs gh again.
+    max-age-seconds: option<u32>,
+    /// owner/name, when the arguments do not name it (--repo, -R, or the path of `gh api repos/<owner>/<name>/…`).
+    repo: option<string>,
+    /// 30 s when absent, at most 120 s.
+    timeout-ms: option<u32>,
+    /// What is kept of each stream, in bytes: 8 MB when absent, at most 32 MB. More fails the command.
+    max-output: option<u32>,
+  }
+
+  record write-options {
+    /// The repository it changes (owner/name): what gasho-daemon kept of it is dropped.
+    repo: string,
+    timeout-ms: option<u32>,
+    max-output: option<u32>,
+  }
+
+  /// Reads GitHub: answered from what gh said for the same arguments when that is new enough.
+  read: async func(args: list<string>, options: read-options) -> result<output, exec-error>;
+  /// Changes GitHub (assign, comment, …). The operations log records each one, with the plugin's id.
+  write: async func(args: list<string>, options: write-options) -> result<output, exec-error>;
+}
+
+/// Commands of the working server (needs the permission "process"; only those gasho-plugin.json `commands` names), run
+/// without a shell and without a terminal, with GH_PROMPT_DISABLED=1 and GIT_TERMINAL_PROMPT=0.
+interface process {
+  use types.{exec-error};
+
+  record output {
+    stdout: string,
+    stderr: string,
+  }
+
+  record run-options {
+    /// The folder it runs in: the plugin's data-dir, a session's folder or one of host.folders.
+    cwd: option<string>,
+    /// Added to its environment.
+    env: list<tuple<string, string>>,
+    /// Written to its stdin, which then closes.
+    stdin: option<list<u8>>,
+    /// Stopped after this long (its process group gets SIGTERM): 30 s when absent.
+    timeout-ms: option<u32>,
+    /// What is kept of each stream, in bytes: 8 MB when absent. More stops it.
+    max-output: option<u32>,
+  }
+
+  /// Runs a command and waits for it to end.
+  run: async func(command: string, args: list<string>, options: run-options) -> result<output, exec-error>;
+
+  record spawn-options {
+    cwd: option<string>,
+    env: list<tuple<string, string>>,
+  }
+
+  record exit-status {
+    /// Its exit code, when it exited by itself.
+    code: option<s32>,
+    /// The signal that ended it.
+    signal: option<s32>,
+  }
+
+  enum stream-error {
+    /// It ended before all was written.
+    closed,
+    failed,
+  }
+
+  /// A command the plugin talks with while it runs (an agent's ACP over stdio, say). It ends when the plugin drops it,
+  /// when the plugin stops, and when gasho-daemon does.
+  resource child {
+    /// Sends `data` to its stdin; the end of the stream closes stdin.
+    write-stdin: func(data: stream<u8>) -> future<result<_, stream-error>>;
+    /// Its stdout; a second call gets a stream that has ended.
+    read-stdout: func() -> stream<u8>;
+    /// Its stderr; a second call gets a stream that has ended.
+    read-stderr: func() -> stream<u8>;
+    /// Waits for it to end.
+    wait: async func() -> exit-status;
+    /// SIGTERM to its process group, then SIGKILL 5 s later.
+    kill: func();
+  }
+
+  /// Starts a command and leaves it running.
+  spawn: func(command: string, args: list<string>, options: spawn-options) -> result<child, exec-error>;
+}

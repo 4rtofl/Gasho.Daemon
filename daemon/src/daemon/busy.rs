@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    EffortLevel, HubToDaemon, SessionInfo, SessionModel, SessionStatus, SwitchField, TranscriptBlock, TranscriptEntry,
-    TranscriptEntryRole,
+    EffortLevel, HubToDaemon, PermissionDecision, SessionInfo, SessionModel, SessionStatus, SwitchField,
+    TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -1256,8 +1256,15 @@ impl Daemon {
                 (
                     request_id,
                     Box::pin(async move {
-                        d.answer_permission(&id, &session_id, &permission_id, decision, answers, mode, message)
-                            .await
+                        // Not once it is told: what it says to that may come first.
+                        let at = now_ms();
+                        let r = d
+                            .answer_permission(&id, &session_id, &permission_id, decision, answers, mode, message)
+                            .await;
+                        if r.ok && decision == PermissionDecision::Deny {
+                            d.reroutes.refused(&session_id, at);
+                        }
+                        r
                     }),
                 )
             }

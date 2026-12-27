@@ -3,17 +3,20 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Removing a worktree of a repository (worktree.remove; worktrees.ts): which folders may be removed, what would be
-// lost, and the removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs.
-use std::path::Path;
+// lost, and the removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs. Also
+// the worktrees made for subtasks (daemon/orchestration), and what was changed in them.
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gasho_protocol::{Int, WorktreeChanges};
+use serde::Serialize;
 
 use crate::git::{list_worktrees, worktree_of};
 use crate::util::{Run, RunError, run};
 
-/// `git worktree remove` deletes the folder's files, node_modules included: it may take a while.
-const REMOVE_TIMEOUT: Duration = Duration::from_secs(90);
+/// `git worktree remove` deletes the folder's files, node_modules included: it may take a while. So may
+/// `git worktree add`, which writes every file of the commit.
+const FILES_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// git as git.ts runs it (`git(cwd, args, timeoutMs)`): no optional locks, stable English output.
 async fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String, RunError> {
@@ -41,6 +44,19 @@ pub struct RemovableWorktree {
     pub branch: Option<String>,
 }
 
+/// Whether `top` is the main worktree of its repository: its git folder is the one that the repository's worktrees
+/// share, where each of the others has a folder of its own. Its place in `git worktree list` does not tell: a bare
+/// repository has no main worktree, and that of a submodule is listed by its git folder.
+async fn is_main_worktree(top: &Path) -> Option<bool> {
+    let out = git(top, &["rev-parse", "--git-dir", "--git-common-dir"], QUICK)
+        .await
+        .ok()?;
+    let mut lines = out.lines();
+    let own = tokio::fs::canonicalize(top.join(lines.next()?)).await.ok()?;
+    let shared = tokio::fs::canonicalize(top.join(lines.next()?)).await.ok()?;
+    Some(own == shared)
+}
+
 /// The worktree whose top folder is `dir`, when it may be removed: one that `git worktree list` lists, other than the
 /// repository's main worktree. Any other folder is refused.
 pub async fn removable_worktree(dir: &str) -> Result<RemovableWorktree, String> {
@@ -59,18 +75,21 @@ pub async fn removable_worktree(dir: &str) -> Result<RemovableWorktree, String> 
             "worktree の中のフォルダーは削除できません。worktree のフォルダーそのものを指定してください。".into(),
         );
     }
+    match is_main_worktree(Path::new(&real)).await {
+        Some(false) => {}
+        Some(true) => {
+            return Err("リポジトリの main の worktree（リポジトリのフォルダーそのもの）は削除できません。".into());
+        }
+        None => return Err("このフォルダーの git の情報を読めませんでした。".into()),
+    }
     let listed = list_worktrees(Path::new(&own.repo)).await.unwrap_or_default();
-    let Some(at) = listed.iter().position(|w| w.path == real) else {
+    let Some(found) = listed.into_iter().find(|w| w.path == real) else {
         return Err("このフォルダーは、リポジトリの worktree の一覧にありません。".into());
     };
-    // git lists the main worktree first: the repository's own folder, which holds .git.
-    if at == 0 || real == own.repo {
-        return Err("リポジトリの main の worktree（リポジトリのフォルダーそのもの）は削除できません。".into());
-    }
     Ok(RemovableWorktree {
         path: real,
         repo: own.repo,
-        branch: listed[at].branch.clone(),
+        branch: found.branch,
     })
 }
 
@@ -78,9 +97,32 @@ fn is_sha(s: &str) -> bool {
     (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Whether the repository of the worktree `dir` is bare and has no remote branches: `git clone --bare` takes the
+/// remote's branches as its own, and is not set up to fetch them as the remote's.
+async fn bare_without_remote_branches(dir: &Path) -> bool {
+    if !git(dir, &["for-each-ref", "--count=1", "refs/remotes"], QUICK)
+        .await
+        .is_ok_and(|refs| refs.trim().is_empty())
+    {
+        return false;
+    }
+    let Ok(shared) = git(dir, &["rev-parse", "--git-common-dir"], QUICK).await else {
+        return false;
+    };
+    // Asked there: in a worktree the answer is always "false".
+    git(
+        &dir.join(shared.trim_end_matches('\n')),
+        &["rev-parse", "--is-bare-repository"],
+        QUICK,
+    )
+    .await
+    .is_ok_and(|bare| bare.trim() == "true")
+}
+
 /// What removing the worktree would lose: uncommitted changes (untracked files included, ignored ones not), and the
-/// commits of its HEAD that no remote branch has. Commits given as `pushed` (and those before them) count as pushed,
-/// such as the head of a pull request merged by squashing, whose branch on GitHub was then deleted.
+/// commits of its HEAD that no remote branch has (in a bare repository without remote branches, that no other branch
+/// has). Commits given as `pushed` (and those before them) count as pushed, such as the head of a pull request merged
+/// by squashing, whose branch on GitHub was then deleted.
 pub async fn worktree_changes(dir: &Path, pushed: &[String]) -> Result<WorktreeChanges, String> {
     let status = git(dir, &["status", "--porcelain", "--untracked-files=all"], QUICK)
         .await
@@ -110,8 +152,21 @@ pub async fn worktree_changes(dir: &Path, pushed: &[String]) -> Result<WorktreeC
             known.push(out.trim().to_string());
         }
     }
+    let mut other_branches = Vec::new();
+    if bare_without_remote_branches(dir).await {
+        // Not by the short name git gives, which is "heads/…" when a tag has the same one: --exclude would miss it.
+        if let Ok(head) = git(dir, &["symbolic-ref", "--quiet", "HEAD"], QUICK).await
+            && let Some(own) = head.trim().strip_prefix("refs/heads/")
+        {
+            other_branches.push(format!("--exclude={own}"));
+        }
+        other_branches.push("--branches".to_string());
+    }
     let mut args = vec!["rev-list", "--count", "HEAD", "--not", "--remotes"];
+    args.extend(other_branches.iter().map(String::as_str));
     args.extend(known.iter().map(String::as_str));
+    // Without "--" git refuses "HEAD" in a folder that has something of that name.
+    args.push("--");
     let out = git(dir, &args, QUICK).await.map_err(|e| e.message)?;
     Ok(WorktreeChanges {
         uncommitted: Int(uncommitted),
@@ -147,6 +202,140 @@ fn git_message(e: &RunError) -> String {
     lines.join(" ").chars().take(400).collect()
 }
 
+/// A worktree made for a subtask (daemon/orchestration/delegate.rs).
+#[derive(Debug)]
+pub struct AddedWorktree {
+    pub worktree: RemovableWorktree,
+    /// The folder in it that stands for the one it was made from.
+    pub cwd: PathBuf,
+    /// The commit it was made at.
+    pub base: String,
+}
+
+/// Makes a worktree `name` of the repository of `cwd`, on a new branch of the same name, at the commit checked out
+/// there: in `<repository>-worktrees` beside the repository, or beside `cwd`'s own worktree when that is in such a
+/// folder. The hooks of the repository are not run.
+pub async fn add_worktree(cwd: &Path, name: &str) -> Result<AddedWorktree, String> {
+    // The superproject of a submodule: beside the submodule itself, the worktree would be a new file of it.
+    let asked = [
+        "rev-parse",
+        "--show-toplevel",
+        "--show-prefix",
+        "--show-superproject-working-tree",
+    ];
+    let Ok(out) = git(cwd, &asked, QUICK).await else {
+        return Err("このセッションのフォルダーは git のリポジトリではないため、worktree を作れません。".into());
+    };
+    let mut lines = out.lines();
+    let top = PathBuf::from(lines.next().unwrap_or_default());
+    let inside = lines.next().unwrap_or_default().to_string();
+    let outer = lines.next().map_or_else(|| top.clone(), PathBuf::from);
+    let Ok(base) = git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"], QUICK).await else {
+        return Err("このリポジトリにはまだコミットがないため、worktree を作れません。".into());
+    };
+    let base = base.trim().to_string();
+    let beside = top.parent().filter(|p| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with("-worktrees"))
+    });
+    let folder = match (beside, outer.parent(), top.file_name()) {
+        (Some(p), _, _) => p.to_path_buf(),
+        (None, Some(p), Some(own)) => p.join(format!("{}-worktrees", own.to_string_lossy())),
+        _ => return Err(format!("worktree を置く場所がありません：{}", top.display())),
+    };
+    let path = folder.join(name);
+    let shown = path.to_string_lossy().into_owned();
+    let args: [&str; 9] = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        name,
+        &shown,
+        &base,
+    ];
+    git(cwd, &args, FILES_TIMEOUT)
+        .await
+        .map_err(|e| format!("worktree を作れませんでした：{}", git_message(&e)))?;
+    let same = path.join(inside);
+    Ok(AddedWorktree {
+        cwd: if same.is_dir() { same } else { path },
+        worktree: RemovableWorktree {
+            path: shown,
+            repo: top.to_string_lossy().into_owned(),
+            branch: Some(name.into()),
+        },
+        base,
+    })
+}
+
+/// What was done in a subtask's worktree, in short: the first of each, and how many there are.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    /// None when no branch is checked out.
+    pub branch: Option<String>,
+    /// `git log --oneline`, the latest first.
+    pub commits: Vec<String>,
+    /// `git diff --stat` from the start to the files as they are now.
+    pub diff_stat: Vec<String>,
+    /// `git status --porcelain`: what is not committed.
+    pub uncommitted: Vec<String>,
+}
+
+/// How many lines of each of Changes are given.
+const CHANGES_SHOWN: usize = 30;
+const CHANGES_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// What was changed in the worktree `top` since its commit `base`. No program that the repository's settings name to
+/// watch the files or to compare them is run.
+pub async fn changes_since(top: &Path, base: &str) -> Result<Changes, String> {
+    let lines = async |args: &[&str]| -> Result<Vec<String>, String> {
+        let all: Vec<&str> = ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let out = git(top, &all, CHANGES_TIMEOUT)
+            .await
+            .map_err(|e| format!("変更を読めませんでした：{}", git_message(&e)))?;
+        let mut lines: Vec<String> = out.lines().map(String::from).collect();
+        // The last line of a diffstat is its total.
+        let total = lines.pop();
+        let over = lines.len().saturating_sub(CHANGES_SHOWN);
+        if over > 0 {
+            lines.truncate(CHANGES_SHOWN);
+            lines.push(format!("… ほか {over} 行"));
+        }
+        lines.extend(total);
+        Ok(lines)
+    };
+    let since = format!("{base}..HEAD");
+    let log = ["log", "--oneline", "--no-decorate", &since];
+    let diff = [
+        "diff",
+        "--stat=100",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+        base,
+    ];
+    let (branch, commits, diff_stat, uncommitted) = tokio::join!(
+        git(top, &["symbolic-ref", "--quiet", "--short", "HEAD"], CHANGES_TIMEOUT),
+        lines(&log),
+        lines(&diff),
+        lines(&["status", "--porcelain", "--ignore-submodules=all"]),
+    );
+    Ok(Changes {
+        branch: branch.ok().map(|b| b.trim().to_string()),
+        commits: commits?,
+        diff_stat: diff_stat?,
+        uncommitted: uncommitted?,
+    })
+}
+
 /// Removes the worktree (`git worktree remove`; with `force`, also with changes, and when locked), then, with
 /// `delete_branch`, its branch (`git branch -D`: a branch merged by squashing is not merged as git sees it). A branch
 /// that cannot be deleted leaves a warning: the worktree is gone by then.
@@ -160,7 +349,7 @@ pub async fn remove_worktree(
         args.extend(["--force", "--force"]);
     }
     args.push(&w.path);
-    git(Path::new(&w.repo), &args, REMOVE_TIMEOUT)
+    git(Path::new(&w.repo), &args, FILES_TIMEOUT)
         .await
         .map_err(|e| format!("git worktree remove が失敗しました：{}", git_message(&e)))?;
     let (true, Some(branch)) = (delete_branch, w.branch.as_deref()) else {
@@ -272,6 +461,79 @@ pub(crate) mod tests {
         p.to_string_lossy().into_owned()
     }
 
+    // 4rtofl/Gasho.Daemon#500
+    #[test]
+    fn a_worktree_is_added_beside_the_repository_on_a_branch_of_its_own_without_running_the_repositorys_hooks() {
+        let t = setup();
+        rt().block_on(async {
+            let head = t.run(&t.repo, &["rev-parse", "HEAD"]);
+            crate::util::write_program(
+                &t.repo.join(".git/hooks/post-checkout"),
+                "#!/bin/sh\ntouch ran-the-hook\n",
+            );
+            // Not committed: it stays behind.
+            std::fs::write(t.repo.join("draft.txt"), "x").unwrap();
+            let w = add_worktree(&t.repo, "fix-1").await.unwrap();
+            let folder = t.dir.join("repo-worktrees");
+            assert_eq!(w.cwd, folder.join("fix-1"));
+            assert_eq!(
+                (w.base.as_str(), w.worktree.branch.as_deref()),
+                (head.as_str(), Some("fix-1"))
+            );
+            assert_eq!(t.run(&w.cwd, &["rev-parse", "--abbrev-ref", "HEAD"]), "fix-1");
+            assert_eq!(t.run(&w.cwd, &["status", "--porcelain"]), "");
+            assert!(!w.cwd.join("ran-the-hook").exists());
+            // Its name taken: nothing is made.
+            assert!(add_worktree(&t.repo, "fix-1").await.is_err());
+
+            // From a folder in a worktree there: beside it, in the same folder of the commit checked out there.
+            let inner = w.cwd.join("crates/a");
+            std::fs::create_dir_all(&inner).unwrap();
+            std::fs::write(inner.join("a.txt"), "a").unwrap();
+            let base = t.commit(&w.cwd, "inner");
+            let v = add_worktree(&inner, "fix-2").await.unwrap();
+            assert_eq!(
+                (v.cwd.clone(), v.base.as_str()),
+                (folder.join("fix-2/crates/a"), base.as_str())
+            );
+            assert!(v.cwd.join("a.txt").exists());
+
+            for a in [&v, &w] {
+                assert_eq!(remove_worktree(&a.worktree, true, true).await, Ok(None));
+                assert!(!Path::new(&a.worktree.path).exists());
+            }
+            assert!(!t.branches().iter().any(|b| b.starts_with("fix-")));
+            let e = add_worktree(&t.dir, "fix-3").await.unwrap_err();
+            assert!(e.contains("git のリポジトリではない"), "{e}");
+        });
+    }
+
+    #[test]
+    fn what_was_changed_in_a_worktree_since_it_was_made_is_told_in_short() {
+        let t = setup();
+        rt().block_on(async {
+            let w = add_worktree(&t.repo, "fix-1").await.unwrap();
+            let none = changes_since(&w.cwd, &w.base).await.unwrap();
+            assert_eq!(none.branch.as_deref(), Some("fix-1"));
+            assert!(none.commits.is_empty() && none.diff_stat.is_empty() && none.uncommitted.is_empty());
+
+            for i in 0..39 {
+                std::fs::write(w.cwd.join(format!("画面{i:02}.txt")), "x\n").unwrap();
+            }
+            t.commit(&w.cwd, "many");
+            std::fs::write(w.cwd.join("画面00.txt"), "y\n").unwrap();
+            std::fs::write(w.cwd.join("new.txt"), "n\n").unwrap();
+            let c = changes_since(&w.cwd, &w.base).await.unwrap();
+            assert_eq!(c.commits.len(), 1);
+            // The first of them, how many more there are, and the total.
+            assert_eq!(c.diff_stat.len(), CHANGES_SHOWN + 2);
+            assert!(c.diff_stat[1].contains("画面00.txt"), "{c:?}");
+            assert_eq!(c.diff_stat[CHANGES_SHOWN], "… ほか 10 行");
+            assert!(c.diff_stat[CHANGES_SHOWN + 1].contains("40 files changed"), "{c:?}");
+            assert_eq!(c.uncommitted, [" M 画面00.txt", "?? new.txt"]);
+        });
+    }
+
     #[test]
     fn only_a_worktree_that_git_lists_other_than_the_main_one_may_be_removed() {
         let t = setup();
@@ -321,6 +583,111 @@ pub(crate) mod tests {
                     .unwrap_err()
                     .contains("main の worktree")
             );
+        });
+    }
+
+    #[test]
+    fn the_main_worktree_of_a_submodule_may_not_be_removed_and_the_ones_beside_it_may() {
+        let t = setup();
+        let url = s(&t.remote);
+        t.run(
+            &t.repo,
+            &["-c", "protocol.file.allow=always", "submodule", "add", &url, "sub"],
+        );
+        let sub = t.repo.join("sub");
+        let linked = t.dir.join("sub-wt");
+        t.run(&sub, &["worktree", "add", "-b", "feat/sub", &s(&linked)]);
+        rt().block_on(async {
+            for main in [&sub, &t.repo] {
+                let refused = removable_worktree(&s(main)).await.unwrap_err();
+                assert!(
+                    refused.contains("main の worktree") && refused.contains("削除できません"),
+                    "{refused}"
+                );
+            }
+            assert_eq!(
+                removable_worktree(&s(&linked)).await.unwrap().branch.as_deref(),
+                Some("feat/sub")
+            );
+        });
+    }
+
+    /// `git clone --bare` of the remote, whose branches it has as its own (main and feat/done), with no worktree.
+    fn bare_clone(t: &Repo) -> PathBuf {
+        let bare = t.dir.join("bare.git");
+        t.run(&t.dir, &["clone", "-q", "--bare", &s(&t.remote), &s(&bare)]);
+        bare
+    }
+
+    #[test]
+    fn every_worktree_of_a_bare_repository_is_removed_the_last_one_too() {
+        let t = setup();
+        let bare = bare_clone(&t);
+        let (one, two) = (t.dir.join("one"), t.dir.join("two"));
+        t.run(&bare, &["worktree", "add", "-b", "one", &s(&one)]);
+        t.run(&bare, &["worktree", "add", "-b", "two", &s(&two)]);
+        rt().block_on(async {
+            for (top, branch) in [(&one, "one"), (&two, "two")] {
+                let w = removable_worktree(&s(top)).await.unwrap();
+                assert_eq!(
+                    w,
+                    RemovableWorktree {
+                        path: s(top),
+                        repo: s(&bare),
+                        branch: Some(branch.into())
+                    }
+                );
+                assert_eq!(changes_problem(&worktree_changes(top, &[]).await.unwrap()), None);
+                assert_eq!(remove_worktree(&w, false, false).await, Ok(None));
+                assert!(!top.exists());
+            }
+        });
+    }
+
+    #[test]
+    fn in_a_bare_clone_the_commits_no_other_branch_has_are_not_pushed() {
+        let t = setup();
+        let bare = bare_clone(&t);
+        let (one, detached) = (t.dir.join("one"), t.dir.join("detached"));
+        t.run(&bare, &["worktree", "add", "-b", "one", &s(&one)]);
+        t.run(&bare, &["worktree", "add", "--detach", &s(&detached), "main"]);
+        // git's short name of the branch is then "heads/one".
+        t.run(&bare, &["tag", "one"]);
+        // core.bare is then no longer in the config its worktrees read.
+        t.run(&one, &["sparse-checkout", "set", "--no-cone", "/*"]);
+        rt().block_on(async {
+            for (top, msg) in [(&one, "on one"), (&detached, "on no branch")] {
+                assert_eq!(worktree_changes(top, &[]).await.unwrap().unpushed, Int(0));
+                t.commit(top, msg);
+                assert_eq!(worktree_changes(top, &[]).await.unwrap().unpushed, Int(1));
+            }
+            // Once it has the remote's branches, those tell what is pushed, as in any other repository.
+            t.run(
+                &bare,
+                &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+            );
+            t.run(&bare, &["fetch", "-q"]);
+            t.run(&bare, &["branch", "copy", "refs/heads/one"]);
+            assert_eq!(worktree_changes(&one, &[]).await.unwrap().unpushed, Int(1));
+        });
+    }
+
+    #[test]
+    fn a_worktree_with_a_folder_named_head_is_removed() {
+        let t = setup();
+        // On macOS "head" is the same name; elsewhere only "HEAD" is what git takes for the revision.
+        std::fs::create_dir(t.done.join("HEAD")).unwrap();
+        rt().block_on(async {
+            assert_eq!(
+                worktree_changes(&t.done, &[]).await,
+                Ok(WorktreeChanges {
+                    uncommitted: Int(0),
+                    unpushed: Int(0)
+                })
+            );
+            let w = removable_worktree(&s(&t.done)).await.unwrap();
+            assert_eq!(remove_worktree(&w, false, false).await, Ok(None));
+            assert!(!t.done.exists());
         });
     }
 

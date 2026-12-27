@@ -9,7 +9,7 @@
 // line of --settings as Claude Code does, so the permission it asks for reaches Gasho through `hooks relay`. Its
 // folder is the mocks' own (claude/): it reads and writes nothing of a real Claude Code. Also `claude --version`,
 // `auth status`, `auth login` and `auth logout` for the account of CLAUDE_CONFIG_DIR (login.rs), `agents --json`, and
-// the two `-p` that gasho-daemon runs.
+// the `-p` that gasho-daemon runs.
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,10 +20,12 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use super::limits;
 use super::login::{self, Account, Cli};
 use super::scenario::{self, Agent, Step, Usage};
 use crate::history::project_dir_name;
 use crate::managed::random_uuid;
+use crate::model_catalog::ALIASES;
 use crate::util::{iso_time, now_ms};
 
 pub const VERSION: &str = "2.1.345";
@@ -181,7 +183,56 @@ pub fn agents(dir: &Path) -> Vec<Value> {
     out
 }
 
-/// `claude -p …`: the plan's usage (stream-json control requests) or a turn's title.
+/// The answer to a control request of `claude -p` (stream-json): the plan's usage, or the models offered.
+fn control_answer(request: &Value) -> Value {
+    let response = match request.pointer("/request/subtype").and_then(Value::as_str) {
+        Some("get_usage") => match Account::current(Cli::Claude).and_then(|a| a.identity()) {
+            // Each account's usage is its own (login.rs).
+            Some(me) => {
+                let at = |h: i64| iso_time(now_ms() + h * 3_600_000);
+                let (five_hour, week) = me.used();
+                // What a step Limit marked (limits.rs), else what is made up.
+                let window = |who: &str, percent: u64, hours: i64| {
+                    let marked = super::mock_home().and_then(|h| limits::used(&h, who, now_ms()));
+                    match marked {
+                        Some((percent, resets)) => json!({ "utilization": percent, "resets_at": iso_time(resets) }),
+                        None => json!({ "utilization": percent, "resets_at": at(hours) }),
+                    }
+                };
+                let mut opus = window("claude-opus", 21, 72);
+                opus["display_name"] = json!("Opus");
+                json!({ "subscription_type": me.plan, "rate_limits": {
+                    "five_hour": window("claude", five_hour, 3),
+                    "seven_day": { "utilization": week, "resets_at": at(72) },
+                    "seven_day_sonnet": window("claude-sonnet", 8, 72),
+                    "model_scoped": [opus],
+                }})
+            }
+            None => json!({}),
+        },
+        Some("initialize") => {
+            let models: Vec<Value> = ALIASES
+                .iter()
+                .map(|&a| {
+                    let (id, name) = model_of(Some(a));
+                    let (name, description) = match a {
+                        "default" => ("Default (recommended)".into(), format!("{name} · モックのモデル")),
+                        _ => (name, "モックのモデル".into()),
+                    };
+                    json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
+                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] })
+                })
+                .collect();
+            json!({ "commands": [], "models": models })
+        }
+        _ => json!({}),
+    };
+    let id = request.get("request_id").cloned().unwrap_or(Value::Null);
+    json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": response } })
+}
+
+/// `claude -p …`: the answers to control requests (stream-json) or a turn's title.
 fn print_mode(args: &[String]) -> i32 {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -194,26 +245,10 @@ fn print_mode(args: &[String]) -> i32 {
             if v.get("type").and_then(Value::as_str) != Some("control_request") {
                 continue;
             }
-            let id = v.get("request_id").cloned().unwrap_or(Value::Null);
-            let response = match v.pointer("/request/subtype").and_then(Value::as_str) {
-                Some("get_usage") => match Account::current(Cli::Claude).and_then(|a| a.identity()) {
-                    // Each account's usage is its own (login.rs).
-                    Some(me) => {
-                        let at = |h: i64| iso_time(now_ms() + h * 3_600_000);
-                        let (five_hour, week) = me.used();
-                        json!({ "subscription_type": me.plan, "rate_limits": {
-                            "five_hour": { "utilization": five_hour, "resets_at": at(3) },
-                            "seven_day": { "utilization": week, "resets_at": at(72) },
-                            "seven_day_sonnet": { "utilization": 8, "resets_at": at(72) },
-                        }})
-                    }
-                    None => json!({}),
-                },
-                _ => json!({}),
-            };
-            let answer = json!({ "type": "control_response",
-                                 "response": { "subtype": "success", "request_id": id, "response": response } });
-            if writeln!(out, "{answer}").and_then(|_| out.flush()).is_err() {
+            if writeln!(out, "{}", control_answer(&v))
+                .and_then(|_| out.flush())
+                .is_err()
+            {
                 break;
             }
         }
@@ -380,6 +415,20 @@ impl Transcript {
     pub fn notice(&mut self, text: &str, at: i64) {
         let r = json!({ "type": "user", "origin": { "kind": "task-notification" },
                         "message": { "role": "user", "content": text } });
+        self.write(Self::obj(r), at);
+    }
+
+    /// The turn stopped at the usage limit `kind`, which is reset at `resets_at` (ms): as Claude Code 2.1.354 writes it.
+    pub fn limit_error(&mut self, text: &str, kind: &str, resets_at: i64, at: i64) {
+        let r = json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit",
+        "apiError": "usage_limit_reached",
+        "apiErrorParams": { "plan_limit_line": text,
+            "rate_limit_info": { "status": "rejected", "resetsAt": resets_at / 1000, "rateLimitType": kind } },
+        "message": {
+            "id": format!("msg_mock_{}", &random_uuid()[..8]), "type": "message", "role": "assistant",
+            "model": "<synthetic>", "content": [{ "type": "text", "text": text }],
+            "usage": usage_json(&Usage::default()),
+        }});
         self.write(Self::obj(r), at);
     }
 
@@ -683,6 +732,11 @@ pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(St
 /// Runs `command` with `input` on its standard input, and gives what it printed; None when it failed or took longer
 /// than `timeout`.
 pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<String> {
+    // One at a time: on macOS, std opens a pipe and only then marks it close-on-exec, so that a command started from
+    // another thread in between would keep this one's pipes, whose ends then never come while it runs
+    // (4rtofl/Gasho.Epic#1580).
+    static STARTING: Mutex<()> = Mutex::new(());
+    let starting = STARTING.lock().unwrap();
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", command])
         .stdin(std::process::Stdio::piped())
@@ -690,6 +744,7 @@ pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<St
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    drop(starting);
     if let Some(mut w) = child.stdin.take() {
         let _ = w.write_all(input.to_string().as_bytes());
     }
@@ -1458,6 +1513,7 @@ impl Session {
         let pace = scenario::pace();
         let mut last_text = String::new();
         let mut answer: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         let mut ended = Ended::Done;
         // The work this turn leaves running in the background.
         let mut started: Vec<Left> = Vec::new();
@@ -1480,7 +1536,7 @@ impl Session {
             let tool_id = format!("toolu_mock_{}", random_uuid()[..12].replace('-', ""));
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref()));
                     self.ui.say("⏺ ");
                     for piece in scenario::pieces(&text) {
                         self.ui.add(&piece);
@@ -1747,11 +1803,13 @@ impl Session {
                                 "tool_response": [{ "type": "text", "text": output }] }),
                     );
                 }
-                Step::Screen {
+                Step::Call {
                     tool,
                     input,
                     may_refuse,
                 } => {
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let tool_name = mcp_name(&tool);
                     self.transcript.lock().unwrap().assistant(
                         &message_id,
@@ -1772,11 +1830,12 @@ impl Session {
                             .tool_result(&tool_id, &said, true, now_ms());
                         self.ui.say(format!("  ⎿  {said}"));
                         say(
-                            &super::screen::no_tools_text(super::mock_home().as_deref()),
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
                             &mut last_text,
                         );
                         break;
                     };
+                    giving.heard(&tool, &called);
                     let content = called.claude_content();
                     self.transcript
                         .lock()
@@ -1793,7 +1852,7 @@ impl Session {
                                     "error": called.text() }),
                         );
                         if !may_refuse {
-                            say(super::screen::REFUSED_TEXT, &mut last_text);
+                            say(refused, &mut last_text);
                             break;
                         }
                     } else {
@@ -1938,6 +1997,20 @@ impl Session {
                         };
                         self.left.lock().unwrap().push(left.clone());
                         started.push(left);
+                    }
+                }
+                Step::Limit(l) => {
+                    let limit = limits::Claude::of(&self.transcript.lock().unwrap().model);
+                    let home = self.home.as_deref();
+                    if let Some(at) = home.and_then(|h| limits::step(h, limit.who, l, now_ms())) {
+                        let resets = crate::orchestration::limits::local_time(at).unwrap_or_default();
+                        let text = format!("You've hit your {} limit · resets {resets}", limit.name);
+                        let mut transcript = self.transcript.lock().unwrap();
+                        transcript.limit_error(&text, limit.kind, at, now_ms());
+                        drop(transcript);
+                        self.ui.say(format!("⎿  {text}"));
+                        ended = Ended::Failed("rate_limit".into());
+                        break;
                     }
                 }
                 Step::Fail(m) => {
@@ -2618,6 +2691,19 @@ mod tests {
     }
 
     #[test]
+    fn the_models_are_answered_as_claude_code_does_so_that_they_are_known_before_any_session_has_run() {
+        let request: Value = serde_json::from_str(&crate::model_catalog::request()).unwrap();
+        let catalog = crate::model_catalog::catalog_of(&control_answer(&request).to_string()).unwrap();
+        let values: Vec<&str> = catalog.iter().map(|m| m.value.as_str()).collect();
+        assert_eq!(values, crate::model_catalog::ALIASES);
+        for m in &catalog[1..] {
+            // A session started on it is on the model of that name.
+            assert_eq!(model_of(Some(&m.value)).1, m.display_name);
+            assert!(m.effort_levels.is_some());
+        }
+    }
+
+    #[test]
     fn auth_login_gives_the_url_asks_again_after_a_short_code_and_logs_the_account_in_as_gasho_daemon_reads_it() {
         let (_t, mocks, dir) = mocks_with_account();
         let account = Account::of(Cli::Claude, &mocks, Some(&dir));
@@ -2957,9 +3043,18 @@ mod tests {
                 "error.md",
                 "figures.md",
                 "files.md",
+                "handoff.md",
                 "images.md",
+                "limit-near.md",
+                "limit.md",
                 "long.md",
                 "older-page-error.md",
+                "orchestrate-ask.md",
+                "orchestrate-limit.md",
+                "orchestrate-near.md",
+                "orchestrate-read.md",
+                "orchestrate-stop.md",
+                "orchestrate-worktree.md",
                 "plain.md",
                 "plan.md",
                 "question.md",
@@ -3654,11 +3749,19 @@ mod tests {
     fn claudes_question_through_two_hooks_at_once_is_one_card_of_gasho_and_one_answer_goes_on() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().to_path_buf();
+        // Each waits for its answer while there is the folder, so that none runs on after the test.
         let hook = |n: u32| {
             format!(
-                "cat > '{0}/in-{n}.json'; while [ ! -f '{0}/out-{n}.json' ]; do sleep 0.02; done; cat '{0}/out-{n}.json'",
+                "cat > '{0}/in-{n}.json'; while [ ! -f '{0}/out-{n}.json' ]; do [ -d '{0}' ] || exit 1; sleep 0.02; done; \
+                 cat '{0}/out-{n}.json'",
                 d.display()
             )
+        };
+        // Under another name until all of it is written: the hook reads the file as soon as it is there.
+        let give = |n: u32, answer: &str| {
+            let part = d.join(format!("out-{n}.part"));
+            std::fs::write(&part, answer).unwrap();
+            std::fs::rename(&part, d.join(format!("out-{n}.json"))).unwrap();
         };
         let mut s = Arc::try_unwrap(session_in(&d, None)).ok().unwrap();
         s.settings = vec![
@@ -3667,9 +3770,13 @@ mod tests {
                                                         "hooks": [{ "type": "command", "command": hook(2), "timeout": 3600 }] }] } }),
         ];
         let s = Arc::new(s);
+        let (ended, end) = mpsc::channel();
         let turn = {
             let s = s.clone();
-            std::thread::spawn(move || s.run_turn("/mock:question"))
+            std::thread::spawn(move || {
+                s.run_turn("/mock:question");
+                let _ = ended.send(());
+            })
         };
         // Both run before either is answered.
         let given = |n: u32| -> Option<Value> {
@@ -3703,11 +3810,20 @@ mod tests {
             .collect();
         assert_eq!(answers[0], answers[1]);
         // The first hook's answer is enough: the turn goes on while the other has not yet printed it.
-        std::fs::write(d.join("out-1.json"), &answers[0]).unwrap();
+        give(1, &answers[0]);
+        // Far longer than a turn takes (under a second): a turn that waits on fails the test, and does not hold up CI.
+        let limit = Duration::from_secs(60);
+        if end.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            panic!(
+                "the turn did not end in {limit:?} after hook 1 was given its answer (out-1.json): it waits for what hook 1 \
+                 prints, while hook 2 waits for out-2.json; said so far: {:?}",
+                said(&d)
+            );
+        }
         turn.join().unwrap();
         let texts = said(&d);
         assert!(texts[1].starts_with("「表」でまとめます。"), "{texts:?}");
-        std::fs::write(d.join("out-2.json"), &answers[1]).unwrap();
+        give(2, &answers[1]);
     }
 
     // ---- The screens (the Beta feature senju) ----
@@ -3821,5 +3937,23 @@ mod tests {
                 .contains("Gasho の画面の道具がありません")
         );
         assert!(results(dir.path()).last().unwrap().1);
+    }
+
+    // 4rtofl/Gasho.Daemon#501
+    #[test]
+    fn the_orchestration_tools_go_to_the_control_socket_and_a_session_without_them_gives_nothing() {
+        use super::super::orchestration::{NO_TOOLS_TEXT, testing};
+        let d = testing::daemon();
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Session {
+            screen: Some(d.env.clone()),
+            ..Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap()
+        });
+        s.run_turn("/mock:orchestrate-ask");
+        testing::check_turn(&d, &said(dir.path()).pop().unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        session_in(dir.path(), None).run_turn("/mock:orchestrate-ask");
+        assert_eq!(said(dir.path()).pop().unwrap(), NO_TOOLS_TEXT);
     }
 }

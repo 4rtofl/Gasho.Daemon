@@ -2,12 +2,13 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): an event on GitHub or a time that starts a
-// session in a folder and sends it a prompt. This keeps them, what they ran (the runs) and the events done with in the
-// state folder, checks a definition and tells whether an event is one of an automation's. Reading GitHub is github.rs's,
-// the times schedule.rs's; the daemon's part (daemon/automations.rs) runs them. The screens call them Reactions
-// (4rtofl/Gasho.Epic#823): one may be a draft, without a definition until its conversation gives it one, and may have
-// an emoji.
+// The automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): an event on GitHub, a time, or a session
+// that stopped (4rtofl/Gasho.Epic#1251) that starts a session in a folder and sends it a prompt. This keeps them, what
+// they ran (the runs) and the events done with in the state folder, checks a definition and tells whether an event is
+// one of an automation's. Reading GitHub is github.rs's, the times schedule.rs's; the daemon's part
+// (daemon/automations.rs, with the sessions that stopped in daemon/stopped.rs) runs them. The screens call them
+// Reactions (4rtofl/Gasho.Epic#823): one may be a draft, without a definition until its conversation gives it one, and
+// may have an emoji.
 pub mod github;
 pub mod schedule;
 
@@ -16,11 +17,12 @@ use std::path::{Path, PathBuf};
 
 use gasho_protocol::{
     Automation, AutomationChecksConclusion, AutomationCommentOn, AutomationDay, AutomationEvent, AutomationEventKind,
-    AutomationFolder, AutomationReviewState, AutomationRun, AutomationTrigger, Int,
+    AutomationFolder, AutomationReviewState, AutomationRun, AutomationSessionState, AutomationTrigger, Int,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::log;
+use crate::util::is_inside;
 
 /// Sessions started a day (from the working server's midnight), by all the automations together.
 pub const DAILY_LIMIT: usize = 20;
@@ -33,7 +35,7 @@ pub const OVERLAP_MS: i64 = 5 * 60 * 1000;
 /// from its last one, and the next ones may have reviews and comments older than it.
 pub const KEPT_MS: i64 = 8 * 24 * 3600 * 1000;
 /// The words of a prompt filled in with the event's.
-pub const PLACEHOLDERS: [&str; 6] = ["number", "repo", "branch", "url", "author", "title"];
+pub const PLACEHOLDERS: [&str; 8] = ["number", "repo", "branch", "url", "author", "title", "session", "cwd"];
 const MAX_NAME: usize = 80;
 const MAX_FILTER: usize = 1000;
 const MAX_PROMPT: usize = 20_000;
@@ -42,18 +44,19 @@ const MAX_EMOJI_UNITS: usize = 32;
 /// The characters a run's summary keeps (AutomationRun.summary), "…" included.
 pub const MAX_SUMMARY: usize = 4000;
 
-/// An event, as read from GitHub or a schedule: what an automation's trigger is matched against, and what its prompt is
-/// filled in with.
+/// An event, as read from GitHub or a schedule, or of a session that stopped: what an automation's trigger is matched
+/// against, and what its prompt is filled in with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Event {
     /// The same event has the same key, read again or not: "review:<id>", "comment:<id>",
     /// "checks:<repo>#<number>@<commit>:<state>", "schedule:<ms>", "review-request:<id>" (a request made again is
-    /// another).
+    /// another), "session:<id>:<state>:<ms>" (its next question, or the end of its next turn, is another).
     pub key: String,
     pub kind: Kind,
     pub at: i64,
     pub repo: Option<String>,
     pub number: Option<i64>,
+    /// The pull request's or the issue's, or the name of the session that stopped.
     pub title: Option<String>,
     pub url: Option<String>,
     /// Who reviewed or commented; for a review requested, who opened the pull request.
@@ -62,11 +65,14 @@ pub struct Event {
     pub reviewer: Option<String>,
     /// Who gh is logged in as, when the event was read: what a reviewer "@me" is.
     pub viewer: Option<String>,
-    /// A review's verdict, the checks' conclusion ("success", "failure").
+    /// A review's verdict, the checks' conclusion ("success", "failure"), how a session stopped.
     pub state: Option<String>,
     pub branch: Option<String>,
-    /// A review's or comment's text, matched against `body`.
+    /// A review's or comment's text, a session's question or last reply, matched against `body`.
     pub body: Option<String>,
+    /// The session that stopped, and the folder it was started in.
+    pub session_id: Option<String>,
+    pub cwd: Option<String>,
     /// Of a pull request (a comment may be of an issue).
     pub pr: bool,
     /// A pull request from a fork: its branch is not one of the repository's.
@@ -81,6 +87,8 @@ pub enum Kind {
     Comment,
     Schedule,
     ReviewRequest,
+    /// A session of Claude Code that Gasho started stopped.
+    Session,
     /// Run from a screen (automation.run).
     Manual,
 }
@@ -94,6 +102,7 @@ impl Event {
                 Kind::Comment => AutomationEventKind::Comment,
                 Kind::Schedule => AutomationEventKind::Schedule,
                 Kind::ReviewRequest => AutomationEventKind::ReviewRequest,
+                Kind::Session => AutomationEventKind::Session,
                 Kind::Manual => AutomationEventKind::Manual,
             },
             at: Int(self.at),
@@ -105,6 +114,8 @@ impl Event {
             reviewer: self.reviewer.clone(),
             state: self.state.clone(),
             branch: self.branch.clone(),
+            session_id: self.session_id.clone(),
+            cwd: self.cwd.clone(),
         }
     }
 }
@@ -116,7 +127,9 @@ pub fn repo_of(t: &AutomationTrigger) -> Option<&str> {
         | AutomationTrigger::Checks { repo, .. }
         | AutomationTrigger::Comment { repo, .. }
         | AutomationTrigger::ReviewRequest { repo, .. } => Some(repo),
-        AutomationTrigger::Schedule { .. } | AutomationTrigger::Unrecognized => None,
+        AutomationTrigger::Schedule { .. } | AutomationTrigger::Session { .. } | AutomationTrigger::Unrecognized => {
+            None
+        }
     }
 }
 
@@ -126,6 +139,12 @@ fn same(a: &str, b: &str) -> bool {
 
 /// The login "@me" stands for: the one gh is logged in as.
 pub const ME: &str = "@me";
+
+/// Whether the folder `dir` is `root` or one below it, as they are written or as their symbolic links lead.
+fn in_folder(dir: &str, root: &str) -> bool {
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    is_inside(Path::new(dir), Path::new(root)) || is_inside(&real(dir), &real(root))
+}
 
 /// Whether the event is one the trigger starts on (its time left aside).
 pub fn matches(t: &AutomationTrigger, e: &Event) -> bool {
@@ -179,6 +198,12 @@ pub fn matches(t: &AutomationTrigger, e: &Event) -> bool {
             });
             e.kind == Kind::ReviewRequest && repo(r) && author(a) && reviewer
         }
+        AutomationTrigger::Session { in_, state, body: b } => {
+            e.kind == Kind::Session
+                && state.is_none_or(|s| e.state.as_deref() == Some(session_state_word(s)))
+                && body(b)
+                && e.cwd.as_deref().is_some_and(|c| in_folder(c, in_))
+        }
         AutomationTrigger::Schedule { .. } | AutomationTrigger::Unrecognized => false,
     }
 }
@@ -200,6 +225,14 @@ pub fn conclusion_word(c: AutomationChecksConclusion) -> &'static str {
     }
 }
 
+pub fn session_state_word(s: AutomationSessionState) -> &'static str {
+    match s {
+        AutomationSessionState::Question => "question",
+        AutomationSessionState::Ended => "ended",
+        AutomationSessionState::Unrecognized => "",
+    }
+}
+
 /// Whether the trigger's event is always of a pull request: one whose branch a worktree can have checked out.
 fn of_pull_requests(t: &AutomationTrigger) -> bool {
     match t {
@@ -207,8 +240,15 @@ fn of_pull_requests(t: &AutomationTrigger) -> bool {
         | AutomationTrigger::Checks { .. }
         | AutomationTrigger::ReviewRequest { .. } => true,
         AutomationTrigger::Comment { on, .. } => *on == Some(AutomationCommentOn::Pr),
-        AutomationTrigger::Schedule { .. } | AutomationTrigger::Unrecognized => false,
+        AutomationTrigger::Schedule { .. } | AutomationTrigger::Session { .. } | AutomationTrigger::Unrecognized => {
+            false
+        }
     }
+}
+
+/// Whether the trigger's event is a session's that stopped.
+pub fn of_sessions(t: &AutomationTrigger) -> bool {
+    matches!(t, AutomationTrigger::Session { .. })
 }
 
 /// The placeholders written in a prompt ("{number}"): a word of a-z between braces.
@@ -225,7 +265,10 @@ fn placeholders(prompt: &str) -> Vec<&str> {
     found
 }
 
-/// The prompt with the event's values in place of its placeholders.
+/// The prompt with the event's values in place of its placeholders. What a run sends is a text for the agent, and what
+/// Claude Code makes of an input goes by its start: a value that comes at the start loses its leading symbols and
+/// spaces, and so does the prompt's text after values that came to nothing (the same rule as the templates of
+/// Gasho.Plugins' github-review). What the prompt itself starts with is kept ("/a-skill {number}").
 pub fn fill(prompt: &str, e: &Event) -> String {
     let value = |p: &str| match p {
         "number" => e.number.map(|n| n.to_string()),
@@ -234,28 +277,42 @@ pub fn fill(prompt: &str, e: &Event) -> String {
         "url" => e.url.clone(),
         "author" => e.author.clone(),
         "title" => e.title.clone(),
+        "session" => e.session_id.clone(),
+        "cwd" => e.cwd.clone(),
         _ => None,
     };
     let mut out = String::new();
+    // Whether a placeholder was filled in: up to the first one, the text is the prompt's own start.
+    let mut filled = false;
+    let put = |out: &mut String, s: &str, filled: bool| {
+        let starts = filled && out.trim().is_empty();
+        out.push_str(if starts {
+            s.trim_start_matches(|c: char| !c.is_alphanumeric())
+        } else {
+            s
+        });
+    };
     let mut rest = prompt;
     while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
+        put(&mut out, &rest[..open], filled);
         let after = &rest[open + 1..];
         match after.find('}').filter(|&close| PLACEHOLDERS.contains(&&after[..close])) {
             Some(close) => {
                 // In one pass, so that a value is not filled in again; the values are typed into the session's
                 // terminal, so they bring no control characters.
                 let v = value(&after[..close]).unwrap_or_default();
-                out.extend(v.chars().filter(|c| !c.is_control()));
+                let v: String = v.chars().filter(|c| !c.is_control()).collect();
+                filled = true;
+                put(&mut out, &v, filled);
                 rest = &after[close + 1..];
             }
             None => {
-                out.push('{');
+                put(&mut out, "{", filled);
                 rest = after;
             }
         }
     }
-    out.push_str(rest);
+    put(&mut out, rest, filled);
     out
 }
 
@@ -488,12 +545,27 @@ pub fn check(name: &str, trigger: &AutomationTrigger, folder: &AutomationFolder,
                 }
             }
         }
+        AutomationTrigger::Session { in_, state, body } => {
+            if *state == Some(AutomationSessionState::Unrecognized) {
+                return Some("セッションの止まり方は question・ended のどちらかです。".into());
+            }
+            if !Path::new(in_).is_absolute() {
+                return Some(format!(
+                    "対象のセッションのフォルダーは絶対パスで指定してください：{in_}"
+                ));
+            }
+            if !filter_ok(body) {
+                return Some(format!(
+                    "質問の文か最後の返答の文字は、改行の無い 1〜{MAX_FILTER} 文字にしてください。"
+                ));
+            }
+        }
         AutomationTrigger::Unrecognized => return Some("この gasho-daemon の知らない出来事です。".into()),
     }
     match folder {
-        AutomationFolder::Worktree if !of_pull_requests(trigger) => {
+        AutomationFolder::Worktree if !of_pull_requests(trigger) && !of_sessions(trigger) => {
             return Some(
-                "PR のブランチの worktree で起動できるのは、レビュー・CI・PR のコメント・レビューの依頼の自動処理だけです。フォルダーを指定してください。"
+                "PR のブランチの worktree か、止まったセッションのフォルダーで起動できるのは、レビュー・CI・PR のコメント・レビューの依頼・セッションが止まったときの自動処理だけです。フォルダーを指定してください。"
                     .into(),
             );
         }
@@ -516,6 +588,8 @@ pub fn check(name: &str, trigger: &AutomationTrigger, folder: &AutomationFolder,
         }
         let has = match p {
             "branch" => of_pull_requests(trigger),
+            "session" | "cwd" => of_sessions(trigger),
+            "title" => of_sessions(trigger) || repo_of(trigger).is_some(),
             _ => repo_of(trigger).is_some(),
         };
         if !has {
@@ -525,8 +599,40 @@ pub fn check(name: &str, trigger: &AutomationTrigger, folder: &AutomationFolder,
     None
 }
 
+/// A turn of a session that ended, kept until its next one starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndedTurn {
+    pub at: i64,
+    /// The automations that start on it: told as it ends, as the reply is not kept.
+    pub automations: Vec<String>,
+}
+
+/// A question a session asks, as it was first seen, and what tells it from the session's next one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenQuestion {
+    pub at: i64,
+    pub text: String,
+    /// The request of its hook, while gasho-daemon holds one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// The tool call in the session's transcript, which may have it only later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+}
+
+impl OpenQuestion {
+    /// Whether `other` is this question seen again: it asks the same, and no id that both have differs. The hook's
+    /// request is gone after a restart of gasho-daemon, and the transcript's call is all there is then.
+    pub fn same(&self, other: &OpenQuestion) -> bool {
+        let differ = |a: &Option<String>, b: &Option<String>| a.is_some() && b.is_some() && a != b;
+        self.text == other.text && !differ(&self.request, &other.request) && !differ(&self.call, &other.call)
+    }
+}
+
 /// The events done with, and when each repository was read last: kept so that an event starts an automation once,
-/// also when gasho-daemon starts again.
+/// also when gasho-daemon starts again. With them, how the sessions stopped, for the automations that start on that.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Events {
@@ -534,6 +640,12 @@ pub struct Events {
     pub done: BTreeMap<String, i64>,
     /// The repository ("owner/name", lower case) → when its last read began (ms).
     pub read: BTreeMap<String, i64>,
+    /// The session → its last turn, ended.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub ended: BTreeMap<String, EndedTurn>,
+    /// The session → the question it asked last.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked: BTreeMap<String, OpenQuestion>,
 }
 
 impl Events {
@@ -547,6 +659,8 @@ impl Events {
         let oldest_read = self.read.values().min().copied().unwrap_or(now);
         let before = (oldest_read - 2 * OVERLAP_MS).min(now - KEPT_MS);
         self.done.retain(|_, at| *at >= before);
+        self.ended.retain(|_, t| t.at >= now - KEPT_MS);
+        self.asked.retain(|_, q| q.at >= now - KEPT_MS);
     }
 }
 

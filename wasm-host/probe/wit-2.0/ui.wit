@@ -1,0 +1,112 @@
+package gasho:plugin@2.0.0;
+
+/// What the host gives the plugin's views: gasho-daemon to its daemon part, gasho-plugin-host to its hub part,
+/// Gasho.GPUI to its app part.
+interface ui-types {
+  use types.{json, session, worktree};
+
+  /// The app a view shows in.
+  resource app-info {
+    /// "web", "gpui", …
+    kind: func() -> string;
+    /// The newest revision of the parts it draws (1: `parts`). A part of a newer one shows there as unknown.
+    revision: func() -> u32;
+    /// A narrow screen (a phone): a panel shows in place of the session rather than beside it.
+    narrow: func() -> bool;
+    /// The values of the settings with scope "app" (each app keeps its own), as a JSON object.
+    settings: func() -> json;
+  }
+
+  record attachment {
+    name: string,
+    url: string,
+    media-type: option<string>,
+  }
+
+  /// Where a view shows, and for what.
+  resource view-context {
+    /// The kind of place: a string, so that new places come in minor versions. The daemon part's, which belong to a
+    /// working server: "session-panel", "conversation-end", "reply-card-end", "composer-footer", "session-footer",
+    /// "worktree-view", "answer-selection", "file-viewer", "attachment-viewer". The hub part's, which belong to none:
+    /// "page", "page-panel", "home-tile", "settings". (A plugin with no hub part draws those in its daemon part, on
+    /// the working server gasho-plugin.json `contributes` picks.) The app part may draw any of them, in the app that
+    /// runs it: `contributes` names the parts that draw a view, in the order an app tries them.
+    slot: func() -> string;
+    /// The id of the page, panel, tile or view, as gasho-plugin.json `contributes` names it.
+    id: func() -> string;
+    /// The arguments it was opened with.
+    params: func() -> list<tuple<string, string>>;
+    /// The session it shows for: session panels, and the parts of a session's screen.
+    session: func() -> option<session>;
+    /// The worktree it shows for: worktree views.
+    worktree: func() -> option<worktree>;
+    /// The text the person selected in a reply (answer-selection).
+    selected-text: func() -> option<string>;
+    /// The reply it was selected in (answer-selection), or the reply a part follows (reply-card-end).
+    reply-text: func() -> option<string>;
+    /// The text of the reply before the selected text (answer-selection only): reply-text is text-before, selected-text
+    /// and text-after, one after the other. It tells which of the places a word that is there more than once was
+    /// selected at.
+    text-before: func() -> option<string>;
+    /// The text of the reply after the selected text (answer-selection only).
+    text-after: func() -> option<string>;
+    /// The file a file viewer shows: an absolute path on the working server.
+    file-path: func() -> option<string>;
+    /// The attachment an attachment viewer shows.
+    attachment: func() -> option<attachment>;
+    /// The app.
+    app: func() -> app-info;
+  }
+
+  /// The screen an event came from, and what a handler may do there.
+  resource screen {
+    open-page: func(page: string, params: list<tuple<string, string>>);
+    open-panel: func(panel: string, params: list<tuple<string, string>>);
+    /// In place of the open panel, with no new history entry: tabs.
+    replace-panel: func(panel: string, params: list<tuple<string, string>>);
+    close-panel: func();
+    open-session: func(machine: string, session-id: string);
+    open-worktree-view: func(machine: string, path: string, view: string, params: list<tuple<string, string>>);
+    /// An https link, in the browser.
+    open-url: func(url: string);
+    /// A short message at the bottom of the screen.
+    toast: func(message: string);
+    copy-text: func(text: string);
+  }
+}
+
+/// What the plugin asks of the apps that show its views.
+interface ui-host {
+  /// Draws the view `instance` again (its render is called): what it shows changed.
+  invalidate: func(instance: string);
+  /// Reads the plugin's contributions again (ui.contributions), for every app. From the daemon part or the hub part, the
+  /// app part gets lifecycle.changed("refresh") too.
+  refresh: func();
+}
+
+/// The plugin's views, and what it adds to Gasho's own lists (revision 1, with `parts`).
+interface ui {
+  use types.{plugin-error, session, worktree};
+  use ui-types.{view-context, screen};
+  use parts.{tree, ui-event};
+
+  /// A view on a screen: a page, a panel, a home tile, a part of a session's screen (gasho-plugin.json `contributes`).
+  /// The host makes one for each place an app shows it, and drops it when the app no longer does.
+  resource view {
+    /// `instance`: its id, for ui-host.invalidate.
+    constructor(instance: string, context: view-context);
+    /// What it shows now. It waits for nothing: data comes in `handle`, in `run` or in tasks of the plugin's own, which
+    /// then ask for render again (ui-host.invalidate).
+    render: func() -> tree;
+    /// Something the person did in it.
+    handle: async func(event: ui-event, screen: screen) -> result<_, plugin-error>;
+  }
+
+  /// What the plugin puts in a list of Gasho's own, as a small tree: in the daemon part "session-header" (with the
+  /// session) and "worktree-tabs" (with the worktree); in the hub part "sidebar-badges", "session-categories" and
+  /// "worktree-groupings" (groups of session-item and worktree-item); the app part may give any of them. A string, so
+  /// that new places come in minor versions. Asked again when what they are made of changes, and on ui-host.refresh.
+  contributions: func(place: string, session: option<session>, worktree: option<worktree>) -> tree;
+  /// Something the person did to one of them: a worktree dropped in another group, say.
+  contribution-event: async func(place: string, event: ui-event, screen: screen) -> result<_, plugin-error>;
+}

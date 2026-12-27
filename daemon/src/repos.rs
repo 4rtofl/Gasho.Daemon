@@ -347,8 +347,8 @@ impl RegisteredRepos {
         self.save().await;
     }
 
-    /// Writes repos.json (0600, in a 0700 folder) as repos.ts does: the list, indented by two spaces. Callers hold the
-    /// daemon's lock of the list, so one write runs at a time.
+    /// Writes repos.json (0600, in a 0700 folder) as repos.ts does: the list, indented by two spaces. A save that fails
+    /// leaves the list saved before. Callers hold the daemon's lock of the list, so one write runs at a time.
     async fn save(&self) {
         use std::os::unix::fs::DirBuilderExt;
         let text = format!(
@@ -359,7 +359,7 @@ impl RegisteredRepos {
             if let Some(dir) = self.file.parent() {
                 std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
             }
-            crate::terminal::write_private(&self.file, &text)
+            crate::terminal::replace_private(&self.file, &text)
         };
         if let Err(e) = write() {
             crate::log!("could not save {} {e}", self.file.display());
@@ -702,17 +702,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_folder_registers_the_repository_it_is_in_once_and_the_list_is_saved_as_repos_ts_saves_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        let repo = root.join("app");
-        std::fs::create_dir_all(repo.join("src")).unwrap();
+    /// A new repository in the folder `repo`, with one commit.
+    fn new_repo(repo: &Path) {
+        std::fs::create_dir_all(repo).unwrap();
         let git = |args: &[&str]| {
             assert!(
                 std::process::Command::new("git")
                     .args(args)
-                    .current_dir(&repo)
+                    .current_dir(repo)
                     .output()
                     .unwrap()
                     .status
@@ -731,6 +728,22 @@ mod tests {
             "-m",
             "x",
         ]);
+    }
+
+    /// The repositories read from `file`, as when gasho-daemon starts again.
+    async fn saved(file: &Path) -> Vec<String> {
+        let mut r = RegisteredRepos::new(file.to_path_buf());
+        r.load().await;
+        r.paths
+    }
+
+    #[tokio::test]
+    async fn a_folder_registers_the_repository_it_is_in_once_and_the_list_is_saved_as_repos_ts_saves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = root.join("app");
+        new_repo(&repo);
+        std::fs::create_dir(repo.join("src")).unwrap();
         let file = root.join("state").join("repos.json");
         let mut r = RegisteredRepos::new(file.clone());
         let app = repo.to_string_lossy().into_owned();
@@ -741,8 +754,17 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             format!("[\n  {}\n]\n", serde_json::json!(app))
         );
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // Nothing else is left beside it, and only its owner reads it.
+        let alone = || {
+            use std::os::unix::fs::PermissionsExt;
+            let names: Vec<_> = std::fs::read_dir(root.join("state"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(names, ["repos.json"]);
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        };
+        alone();
         assert!(
             r.register(&root.join("state"))
                 .await
@@ -757,5 +779,74 @@ mod tests {
         );
         r.unregister(&app).await;
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]\n");
+        alone();
+    }
+
+    // 4rtofl/Gasho.Epic#1582: the save is made in this test's own executable, started again where a file can be made
+    // but not one byte written (ulimit -f 0): with SIGXFSZ ignored the write fails, as on a full disk; else the process
+    // ends at the write.
+    #[tokio::test]
+    async fn a_save_that_fails_or_is_cut_short_leaves_the_list_as_it_was() {
+        use std::os::unix::process::ExitStatusExt;
+        const DIR: &str = "GASHO_TEST_REPOS_SAVE_DIR";
+        if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+            let mut r = RegisteredRepos::new(dir.join("repos.json"));
+            r.load().await;
+            r.register(&dir.join("b")).await.unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (a, b) = (root.join("a"), root.join("b"));
+        new_repo(&a);
+        new_repo(&b);
+        let file = root.join("repos.json");
+        RegisteredRepos::new(file.clone()).register(&a).await.unwrap();
+        assert_eq!(saved(&file).await, [s(&a)]);
+
+        for (cut_short, code, signal) in [(false, Some(0), None), (true, None, Some(libc::SIGXFSZ))] {
+            let out = crate::util::test_again_with_little_room(
+                module_path!(),
+                "a_save_that_fails_or_is_cut_short_leaves_the_list_as_it_was",
+                0,
+                cut_short,
+                (DIR, &root),
+            );
+            assert_eq!((out.status.code(), out.status.signal()), (code, signal), "{out:?}");
+            assert_eq!(saved(&file).await, [s(&a)], "cut short: {cut_short}");
+        }
+
+        // Where it can be written again, the next save writes the whole list.
+        let mut r = RegisteredRepos::new(file.clone());
+        r.load().await;
+        r.register(&b).await.unwrap();
+        assert_eq!(saved(&file).await, [s(&a), s(&b)]);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_cannot_be_saved_is_logged_and_kept_and_is_saved_whole_at_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (a, b) = (root.join("a"), root.join("b"));
+        new_repo(&a);
+        new_repo(&b);
+        // A file where the folder of the list should be.
+        let state = root.join("state");
+        std::fs::write(&state, "").unwrap();
+        let file = state.join("repos.json");
+        let mut r = RegisteredRepos::new(file.clone());
+        assert_eq!(r.register(&a).await, Ok(s(&a)));
+        let why = format!("could not save {} ", file.display());
+        let logged = crate::util::LOGGED
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.starts_with(&why));
+        assert!(logged);
+        assert_eq!(r.paths, [s(&a)]);
+
+        std::fs::remove_file(&state).unwrap();
+        r.register(&b).await.unwrap();
+        assert_eq!(saved(&file).await, [s(&a), s(&b)]);
     }
 }

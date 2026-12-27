@@ -5,26 +5,29 @@
 // Answering Claude Code's permission requests and Claude's questions from Gasho (permission.answer; the parts of
 // daemon.ts that 4rtofl/Gasho.Daemon#15 moves): through the PermissionRequest hook the daemon holds (permissions.rs),
 // or, for a session started from Gasho when it holds none (it restarted while the dialog was open, or the hook timed
-// out), from the transcript, by the keys of Claude Code's dialog. Also which requests each session shows.
+// out), from the transcript, by the keys of Claude Code's dialog. Also which requests each session shows, and the
+// answers of `gasho-daemon session answer` to a question (4rtofl/Gasho.Epic#1251).
 use std::sync::Arc;
 use std::time::Duration;
 
 use gasho_protocol::{
-    CommandResult, PermissionDecision, PermissionRequestInfo, PlanMode, QuestionAnswer, QuestionUnanswerable,
-    SessionInfo, SessionStatus,
+    AskedQuestion, CommandResult, Int, PermissionDecision, PermissionRequestInfo, PlanMode, QuestionAnswer,
+    QuestionUnanswerable, SessionInfo, SessionStatus,
 };
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::Daemon;
 use super::busy::failed;
 use super::stopping::INTERRUPT_SETTLE;
+use crate::control::failure;
 use crate::dialogs::{permission_dialog, permission_dialog_text};
 use crate::launch::result;
 use crate::log;
 use crate::managed::QueuedInput;
 use crate::permissions::{
-    AnswerDetails, OPEN_DIALOG, OPEN_QUESTION, answers_message, dialog_call, open_permission_request,
-    open_question_request, question_answers, shown_call,
+    AnswerDetails, OPEN_DIALOG, OPEN_QUESTION, QUESTION_NOT_HERE, answers_message, dialog_call,
+    open_permission_request, open_question_request, question_answers, shown_call,
 };
 use crate::screen::{bottom_lines, question_dialog, squeeze};
 use crate::util::clip;
@@ -32,15 +35,113 @@ use crate::util::clip;
 const GONE: &str = "この確認には、すでに答えられています。";
 const QUESTION_GONE: &str = "この質問には、すでに答えられています。";
 /// Why an answer to a question that Claude Code asks in the terminal only is refused (as gasho-hub refuses it).
-pub(crate) const TERMINAL_ONLY: &str = "この質問は Gasho から答えられなくなりました。端末で答えてください。";
+pub(crate) const TERMINAL_ONLY: &str = "この質問は Gasho から答えられなくなりました。ターミナルで答えてください。";
 /// How the id of a question shown from the screen only starts (see undelivered_question).
 const UNDELIVERED: &str = "undelivered:";
-const NO_DIALOG: &str = "端末に質問の画面が見当たらないため、答えられませんでした。端末か公式アプリで答えてください。";
+const NOT_STARTED_BY_GASHO: &str = "Gasho が起動した Claude Code のセッションではないので、答えられません。";
+const NO_QUESTION: &str = "このセッションは、いま質問を出していません。";
+const NOT_A_QUESTION: &str =
+    "このセッションは、質問ではなく、権限の確認か計画の承認で止まっています。session answer では答えられません。";
+const ANOTHER_QUESTION: &str =
+    "--id の質問は、いまの質問ではありません。答えを付けずに session answer を実行して、読み直してください。";
+/// Why an answer to a permission dialog is refused that is not on the screen, or may be another call's.
+const DIALOG_NOT_HERE: &str = "この確認は Gasho から答えられません。ターミナルか公式アプリで答えてください。";
+/// Why an answer whose keys could not be pressed is refused.
+const NOT_PRESSED: &str = "答えを送れませんでした。ターミナルか公式アプリで答えてください。";
 
 /// Why a plan approved to go on in auto mode goes on asking before each edit.
 pub(crate) const PLAN_NOT_AUTO: &str = "Fast がオンのあいだは auto mode を使えないので、計画を承認し、編集の前に確かめるモードで続けます。auto mode で続けるには、Fast をオフにしてください。";
 
+/// What `--answer` says to a question: the option of that name, or else the text itself.
+fn answer_of(q: &AskedQuestion, given: &str) -> QuestionAnswer {
+    let given = given.trim();
+    match q.options.iter().position(|o| o.label.trim() == given) {
+        Some(i) => QuestionAnswer {
+            picked: vec![Int(i as i64)],
+            text: None,
+        },
+        None => QuestionAnswer {
+            picked: Vec::new(),
+            text: Some(given.into()),
+        },
+    }
+}
+
+fn is_question(r: &PermissionRequestInfo) -> bool {
+    r.tool_name == "AskUserQuestion"
+}
+
 impl Daemon {
+    /// The requests a session waits on now, as the screens show them.
+    fn requests_of(&self, session_id: &str) -> Vec<PermissionRequestInfo> {
+        let Some(info) = self.state.lock().unwrap().tracked.get(session_id).cloned() else {
+            return Vec::new();
+        };
+        let mut one = self.launched_view(vec![info]);
+        self.with_permission_requests(&mut one);
+        one.pop().and_then(|i| i.permission_requests).unwrap_or_default()
+    }
+
+    /// Claude's question that a session waits on now; None while it asks none (a permission or a plan to approve is
+    /// no question).
+    pub(super) fn question_of(&self, session_id: &str) -> Option<PermissionRequestInfo> {
+        self.requests_of(session_id).into_iter().find(is_question)
+    }
+
+    /// `gasho-daemon session answer` (session.answer): Claude's question with its options, or, with `answers` (one for
+    /// each of its questions, in their order), answers it as from a screen. `id`: only while it is this question. A
+    /// permission and a plan are left to the person.
+    pub(crate) async fn answer_from_control(
+        self: &Arc<Self>,
+        request_id: &str,
+        session_id: &str,
+        id: Option<&str>,
+        answers: Option<&[String]>,
+    ) -> Value {
+        if !self.managed().has(session_id) {
+            return failure(NOT_STARTED_BY_GASHO);
+        }
+        let requests = self.requests_of(session_id);
+        let Some(q) = requests.iter().find(|r| is_question(r)) else {
+            return failure(if requests.is_empty() {
+                NO_QUESTION
+            } else {
+                NOT_A_QUESTION
+            });
+        };
+        if id.is_some_and(|id| id != q.id) {
+            return failure(ANOTHER_QUESTION);
+        }
+        let questions = match &q.questions {
+            Some(questions) if q.unanswerable.is_none() => questions,
+            _ => return failure(TERMINAL_ONLY),
+        };
+        let Some(answers) = answers else {
+            return json!({ "ok": true, "id": q.id, "questions": questions });
+        };
+        if answers.len() != questions.len() {
+            return failure(&format!(
+                "問いは {} つです。--answer を、問いの順に 1 つずつ付けてください。",
+                questions.len()
+            ));
+        }
+        let given = questions.iter().zip(answers).map(|(q, a)| answer_of(q, a)).collect();
+        let r = self
+            .answer_permission(
+                request_id,
+                session_id,
+                &q.id,
+                PermissionDecision::Allow,
+                Some(given),
+                None,
+                None,
+            )
+            .await;
+        let mut v = serde_json::to_value(r).unwrap_or_else(|_| failure("could not answer"));
+        v["id"] = json!(q.id);
+        v
+    }
+
     /// The requests each session waits on, as they are sent: those held through the hook, else (for a session started
     /// from Gasho) Claude's question or the permission dialog as the transcript and the screen show them.
     pub(crate) fn with_permission_requests(&self, sessions: &mut [SessionInfo]) {
@@ -344,11 +445,11 @@ impl Daemon {
                  ({})",
                 clip(&squeeze(&bottom_lines(&screen, 3).join(" ")), 200)
             );
-            return Err(NO_DIALOG);
+            return Err(QUESTION_NOT_HERE);
         }
         if let Err(e) = t.keys(terminal, &["Esc"]).await {
             log!("{name}: did not answer Claude's question from Gasho: Esc could not be pressed {e}");
-            return Err("端末を操作できなかったため、答えられませんでした。端末か公式アプリで答えてください。");
+            return Err(NOT_PRESSED);
         }
         Ok(())
     }
@@ -430,12 +531,13 @@ impl Daemon {
         if self.current_status(pid).await != Some(SessionStatus::Waiting) {
             return failed(GONE);
         }
-        let missing =
-            || failed("端末に確認の画面が見当たらないため、答えられませんでした。端末か公式アプリで答えてください。");
+        let missing = || {
+            log!("{name}: did not answer Claude Code's permission dialog: it is not on the screen");
+            failed(DIALOG_NOT_HERE)
+        };
         let other = || {
-            failed(
-                "端末の確認が、このカードの呼び出しについてのものか確かめられないため、答えませんでした。端末か公式アプリで答えてください。",
-            )
+            log!("{name}: did not answer Claude Code's permission dialog: it may be another call's");
+            failed(DIALOG_NOT_HERE)
         };
         let t = &self.l().terminals;
         let read = || async {
@@ -492,7 +594,7 @@ impl Daemon {
             Ok(None) => {}
             Err(e) => {
                 log!("{name}: could not answer Claude Code's permission dialog {e}");
-                return failed("端末を操作できなかったため、答えられませんでした。端末か公式アプリで答えてください。");
+                return failed(NOT_PRESSED);
             }
         }
         self.settle_after_answer(session_id, request_id, message.clone()).await;

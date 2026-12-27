@@ -1,0 +1,23 @@
+package gasho:plugin@2.0.0;
+
+/// This plugin's app part, in the app that runs it: Gasho.GPUI, on the person's own machine. It draws the plugin's
+/// views there, and handles what the person does in them there, with no round trip. The work is its daemon part's and
+/// its hub part's: it calls their methods (daemons.call, hub.call) through the Gasho server, with the caller "app".
+interface app-host {
+  use types.{json, log-level};
+
+  /// The plugin's id (gasho-plugin.json `id`).
+  id: func() -> string;
+  /// The version installed on the Gasho server (gasho-plugin.json `version`).
+  version: func() -> string;
+  /// The plugin API this app serves ("2.3"). What is @since a newer one is not there.
+  api: func() -> string;
+  /// The values of the settings with scope "app" (this app keeps its own), defaults included: a JSON object. The same
+  /// as app-info.settings.
+  settings: func() -> json;
+  /// The plugin's own folder in the app's data, on the person's machine (an absolute path), kept across its versions.
+  /// wasi:filesystem opens it, and nothing else.
+  data-dir: func() -> string;
+  /// Writes to the app's log, with the plugin's id. What the plugin writes to stdout and stderr goes there too.
+  log: func(level: log-level, message: string);
+}

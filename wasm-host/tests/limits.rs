@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gasho_wasm_host::engine::HostEngine;
-use gasho_wasm_host::watch::{Limits, RENDER_LIMIT, Watch};
+use gasho_wasm_host::watch::{Limits, MEMORY_EXCEEDED, RENDER_LIMIT, Watch};
 use wasmtime::Store;
 use wasmtime::component::{Component, Linker};
 
@@ -33,11 +33,20 @@ struct Data {
 }
 
 async fn part(engine: &HostEngine, watch: &Watch) -> (Store<Data>, wasmtime::component::Instance) {
-    let component = Component::new(engine.engine(), PART).unwrap();
+    let (store, instance) = part_of(engine, watch, PART).await;
+    (store, instance.unwrap())
+}
+
+async fn part_of(
+    engine: &HostEngine,
+    watch: &Watch,
+    text: &str,
+) -> (Store<Data>, wasmtime::Result<wasmtime::component::Instance>) {
+    let component = Component::new(engine.engine(), text).unwrap();
     let mut store = Store::new(engine.engine(), Data { limits: Limits::new() });
     watch.install(&mut store, |d| &mut d.limits);
     let linker = Linker::new(engine.engine());
-    let instance = linker.instantiate_async(&mut store, &component).await.unwrap();
+    let instance = linker.instantiate_async(&mut store, &component).await;
     (store, instance)
 }
 
@@ -89,4 +98,84 @@ async fn memory_past_512_mb_stops_only_the_part_that_asks() {
         .unwrap();
     assert_eq!(small.call_async(&mut other, ()).await.unwrap(), (1,));
     assert!(!other.data().limits.exceeded().load(Ordering::Relaxed));
+}
+
+/// A component of `count` instances of a module with a memory `memory`; the first two grow by the pages given.
+fn with_memories(memory: &str, count: usize) -> String {
+    let instances: String = (0..count)
+        .map(|n| format!("(core instance $i{n} (instantiate $m))"))
+        .collect();
+    let exports: String = ["a", "b"]
+        .iter()
+        .take(count)
+        .enumerate()
+        .map(|(n, name)| {
+            format!(
+                r#"(func (export "grow-{name}") (param "pages" u32) (result s32) (canon lift (core func $i{n} "grow")))"#
+            )
+        })
+        .collect();
+    format!(
+        r#"(component
+  (core module $m
+    (memory {memory})
+    (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0))))
+  {instances}
+  {exports}
+)"#
+    )
+}
+
+/// 300 MB, in pages of 64 KiB.
+const PAGES_300_MB: u32 = 4800;
+
+// 4rtofl/Gasho.Daemon#456, 5: the memories of a part are counted together.
+#[tokio::test(flavor = "multi_thread")]
+async fn memories_past_512_mb_together_stop_only_the_part_that_asks() {
+    let engine = HostEngine::new().unwrap();
+    let (watch, other_watch) = (Watch::new(), Watch::new());
+    let text = with_memories("1", 2);
+    let (mut store, instance) = part_of(&engine, &watch, &text).await;
+    let instance = instance.unwrap();
+    let (mut other, other_instance) = part_of(&engine, &other_watch, &text).await;
+    let other_instance = other_instance.unwrap();
+    let exceeded = store.data().limits.exceeded();
+
+    let first = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-a").unwrap();
+    let second = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-b").unwrap();
+    assert_eq!(first.call_async(&mut store, (PAGES_300_MB,)).await.unwrap(), (1,));
+    assert!(!exceeded.load(Ordering::Relaxed));
+    let e = second.call_async(&mut store, (PAGES_300_MB,)).await.unwrap_err();
+    assert!(format!("{e:#}").contains(MEMORY_EXCEEDED), "{e:#}");
+    assert!(exceeded.load(Ordering::Relaxed));
+
+    let grow = other_instance
+        .get_typed_func::<(u32,), (i32,)>(&mut other, "grow-a")
+        .unwrap();
+    assert_eq!(grow.call_async(&mut other, (PAGES_300_MB,)).await.unwrap(), (1,));
+}
+
+// Growing past what the memory itself declares fails (-1), and counts for nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_that_could_not_grow_is_not_counted() {
+    let engine = HostEngine::new().unwrap();
+    let watch = Watch::new();
+    // 320 MB each at most.
+    let (mut store, instance) = part_of(&engine, &watch, &with_memories("1 5120", 2)).await;
+    let instance = instance.unwrap();
+    let first = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-a").unwrap();
+    let second = instance.get_typed_func::<(u32,), (i32,)>(&mut store, "grow-b").unwrap();
+    for pages in [5120, 5120, 60_000] {
+        assert_eq!(first.call_async(&mut store, (pages,)).await.unwrap(), (-1,));
+    }
+    assert_eq!(second.call_async(&mut store, (PAGES_300_MB,)).await.unwrap(), (1,));
+    assert!(!store.data().limits.exceeded().load(Ordering::Relaxed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_with_too_many_memories_does_not_start() {
+    let engine = HostEngine::new().unwrap();
+    let watch = Watch::new();
+    assert!(part_of(&engine, &watch, &with_memories("1", 8)).await.1.is_ok());
+    assert!(part_of(&engine, &watch, &with_memories("1", 9)).await.1.is_err());
 }
