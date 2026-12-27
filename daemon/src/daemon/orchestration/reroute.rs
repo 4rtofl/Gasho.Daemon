@@ -52,6 +52,8 @@ pub(super) struct Given {
     pub(super) rerouted: Vec<OrchestrationRerouted>,
     /// The sessions that had it before, and stopped.
     pub(super) before: Vec<String>,
+    /// When the person last refused what the session asked for in its turn now (ms).
+    pub(super) refused_at: Option<i64>,
 }
 
 pub(crate) struct Reroutes {
@@ -152,8 +154,24 @@ impl Reroutes {
         }
     }
 
+    fn keep_refusal(&self, id: &str, at: Option<i64>) {
+        if self.given(id).is_some_and(|g| g.refused_at != at) {
+            self.change(|all| {
+                if let Some(g) = all.get_mut(id) {
+                    g.refused_at = at;
+                }
+            });
+        }
+    }
+
+    /// The person refused, at `at` (ms), what the session `id` asked for.
+    pub(crate) fn refused(&self, id: &str, at: i64) {
+        self.keep_refusal(id, Some(at));
+    }
+
     /// A turn of the session `id` started.
     pub(crate) fn went_on(&self, id: &str) {
+        self.keep_refusal(id, None);
         let mut stopped = self.stopped.lock().unwrap();
         *self.turns.lock().unwrap().entry(id.into()).or_default() += 1;
         stopped.remove(id);

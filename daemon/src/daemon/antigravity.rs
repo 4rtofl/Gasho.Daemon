@@ -13,7 +13,7 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AgentOperation, AgentStatus, CommandResult, DaemonToHub, HubToDaemon,
-    InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
+    InputFile, Int, PastConversation, PermissionDecision, SessionWire, SessionWireReposItem, SwitchField,
 };
 
 use super::{Daemon, every, spawn};
@@ -33,7 +33,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
-use crate::util::js_len;
+use crate::util::{js_len, now_ms};
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
@@ -696,9 +696,14 @@ impl Daemon {
                 answers,
                 ..
             } if self.acp_has(&session_id) => {
+                // Not once it is told: what it says to that may come first.
+                let at = now_ms();
                 let failed =
                     self.acp_of(&session_id)?
                         .answer(&session_id, &permission_id, decision, answers.as_deref());
+                if failed.is_none() && decision == PermissionDecision::Deny {
+                    self.reroutes.refused(&session_id, at);
+                }
                 reply(self, request_id, failed.map_or_else(|| result(true), error));
             }
             m => return Some(m),

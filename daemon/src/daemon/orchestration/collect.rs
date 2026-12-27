@@ -34,6 +34,7 @@ const REPLY_AT_LEAST: usize = 1_500;
 const SILENT_MS: i64 = 30_000;
 /// Whether the person stopped it is not told: Codex marks a turn that stopped with its app-server alike.
 const CUT: &str = "ターンが途中で中断され、作業は終わっていません。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください。reply があれば、中断するまでの途中の返答です。";
+const REFUSED: &str = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まりました。作業は終わっていません。やり直す前に、利用者に確かめてください。reply があれば、断られるまでの途中の返答です。";
 
 /// How a subtask goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,8 +44,8 @@ pub(super) enum State {
     Waiting(String),
     /// Its turn ended, with this reply.
     Done(String),
-    /// Its turn was cut before its end, with this reply until then.
-    Cut(Option<String>),
+    /// Its turn was cut before its end, for this reason, with this reply until then.
+    Cut(&'static str, Option<String>),
     Failed(String),
 }
 
@@ -88,6 +89,13 @@ pub(super) fn state_by(said: &[Message], last_activity_at: i64, now: i64) -> Sta
             "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。".into(),
         ),
     }
+}
+
+/// Whether the agent said nothing from `at` (ms) on. What it said before it asked for what was refused is no answer.
+fn is_silent_since(said: &[Message], at: i64) -> bool {
+    !said
+        .iter()
+        .any(|m| m.role == "assistant" && m.at.is_some_and(|t| t as i64 >= at))
 }
 
 /// The last `max` characters of a reply, and whether it is longer: what it comes to is at its end.
@@ -176,11 +184,18 @@ impl Daemon {
                                 let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
                                 match self.said_in(id, REPLIES).await {
                                     Ok(mut said) => {
-                                        if self.was_turn_cut(id).await {
-                                            let last = said.pop().filter(|m| m.role == "assistant");
-                                            State::Cut(last.map(|m| m.text))
+                                        let refused_at = self.reroutes.given(id).and_then(|g| g.refused_at);
+                                        let cut = if refused_at.is_some_and(|at| is_silent_since(&said, at)) {
+                                            Some(REFUSED)
                                         } else {
-                                            state_by(&said, since, now_ms())
+                                            self.was_turn_cut(id).await.then_some(CUT)
+                                        };
+                                        match cut {
+                                            Some(why) => {
+                                                let last = said.pop().filter(|m| m.role == "assistant");
+                                                State::Cut(why, last.map(|m| m.text))
+                                            }
+                                            None => state_by(&said, since, now_ms()),
                                         }
                                     }
                                     Err(e) => State::Failed(e),
@@ -217,7 +232,7 @@ impl Daemon {
 async fn told(found: &[(SessionInfo, Subtask)], states: Vec<State>, unstarted: Vec<(String, Option<String>)>) -> Value {
     let replies = states
         .iter()
-        .filter(|s| matches!(s, State::Done(_) | State::Cut(Some(_))))
+        .filter(|s| matches!(s, State::Done(_) | State::Cut(_, Some(_))))
         .count();
     let each = REPLY_AT_LEAST.max(REPLIES / replies.max(1));
     let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
@@ -243,9 +258,9 @@ async fn told(found: &[(SessionInfo, Subtask)], states: Vec<State>, unstarted: V
                 o["status"] = json!("failed");
                 o["error"] = json!(error);
             }
-            State::Cut(until_then) => {
+            State::Cut(why, until_then) => {
                 o["status"] = json!("failed");
-                o["error"] = json!(CUT);
+                o["error"] = json!(why);
                 reply = until_then;
             }
             State::Done(all) => {

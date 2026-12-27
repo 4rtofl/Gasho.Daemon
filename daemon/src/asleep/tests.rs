@@ -1076,6 +1076,76 @@ fn a_subtask_of_claude_code_is_told_to_commit_only_while_it_is_in_auto_mode() {
     });
 }
 
+// 4rtofl/Gasho.Daemon#542: its transcript marks a call that the person refused as one they stopped.
+#[test]
+fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what_it_asked_for_and_it_said_no_more() {
+    const STOPPED: &str = "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。";
+    let said = |role: &str, content: Value, at: i64| {
+        json!({ "type": role, "uuid": format!("{role}-{at}"), "timestamp": crate::util::iso_time(at),
+                "message": { "role": role, "content": content } })
+    };
+    rt().block_on(async {
+        for (refusal, status, told) in [
+            (Some(None), "failed", "断り"),
+            // Told why, Claude goes on.
+            (Some(Some("作らずに答えて")), "done", "作らずに答えます"),
+            (None, "failed", STOPPED),
+        ] {
+            let s = setup().await;
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            let at = now_ms() - HOUR;
+            write_transcript(&s, FORK, &[said("user", json!("a を作る"), at)]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "a を作る", "isolation": "read", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+            ] } });
+            let r = s.d.on_control(call).await;
+            assert_eq!(s.term.t().started.len(), 1, "{r}");
+            let pid = pid_of(s.term.t().procs.last().unwrap());
+            s.term
+                .agents(json!([row(s.first.0, SID, &s.folder), row(pid, FORK, &s.folder)]));
+            s.d.refresh_wait().await;
+
+            let input = json!({ "command": "touch a" });
+            let call = json!([{ "type": "text", "text": "作ります" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": input }]);
+            write_transcript(&s, FORK, &[said("assistant", call, at + 1)]);
+            if let Some(message) = refusal {
+                let hook = json!({ "hook_event_name": "PermissionRequest", "session_id": FORK, "cwd": s.folder,
+                                   "tool_name": "Bash", "tool_input": input });
+                let hold = s.d.hold_hook(&hook).unwrap();
+                let info = s.d.plugin_sessions().into_iter().find(|i| i.session_id == FORK).unwrap();
+                let answer = json!({ "type": "permission.answer", "requestId": "r1", "sessionId": FORK, "decision": "deny",
+                                     "permissionId": info.permission_requests.unwrap()[0].id, "message": message });
+                s.d.on_hub_message(serde_json::from_value(answer).unwrap());
+                assert!(hold.reply.await.unwrap().is_some());
+            }
+            let failed = json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "denied", "is_error": true }]);
+            let end = match status {
+                "done" => said("assistant", json!([{ "type": "text", "text": told }]), now_ms()),
+                _ => said("user", json!("[Request interrupted by user for tool use]"), at + 3),
+            };
+            write_transcript(&s, FORK, &[said("user", failed, at + 2), end]);
+            s.d.refresh_wait().await;
+
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let t = &r["subtasks"][0];
+            assert_eq!(t["status"], status, "{refusal:?}: {t}");
+            let says = t["error"].as_str().or(t["reply"].as_str()).unwrap();
+            assert!(says.contains(told), "{refusal:?}: {t}");
+        }
+    });
+}
+
 /// Adds `lines` to the transcript of the session `id`.
 fn write_transcript(s: &Setup, id: &str, lines: &[Value]) {
     use std::io::Write;

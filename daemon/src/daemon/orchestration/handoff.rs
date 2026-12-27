@@ -487,7 +487,7 @@ impl Daemon {
                 Some(State::Waiting(for_what)) => format!("利用者の答えを待っている（{for_what}）"),
                 Some(State::Failed(why)) => format!("止まっている（{why}）"),
                 None if self.was_turn_cut(&i.session_id).await => CUT.into(),
-                Some(State::Done(_) | State::Cut(_)) | None => "返答を終えている".into(),
+                Some(State::Done(_) | State::Cut(..)) | None => "返答を終えている".into(),
             };
             let on = given.as_ref().map(|g| g.on.clone()).unwrap_or(OrchestrationModel {
                 agent: i.agent.unwrap_or(AgentKind::Claude),
