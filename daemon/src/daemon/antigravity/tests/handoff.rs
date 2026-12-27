@@ -232,7 +232,12 @@ async fn the_new_session_is_told_that_a_subtask_stopped_as_the_person_refused_wh
     collected(&d, &key, json!({})).await.unwrap();
     agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
     let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
-    let (_, first) = handed_on(&f, &d, &mut sent, &old, &h).await;
+    let r = answer(&d, &mut sent, &old, &h.id, Some(&h.candidates[0])).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let new = r["sessionId"].as_str().unwrap();
+    // Not its answer (handed_on): the message has "質問" in it, at which the stand-in asks a question.
+    until(|| !f.agy.conversation(new).unwrap().said.is_empty()).await;
+    let first = f.agy.conversation(new).unwrap().said[0].1.clone();
     let refused = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まっている（作業は終わっていない）。やり直す前に、利用者に確かめてください";
     for (t, name, state) in [
         (&given[0], "止まる", refused),
