@@ -48,6 +48,13 @@ pub fn read_tail(file: &Path, bytes: u64) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&buf[from..]).into_owned())
 }
 
+/// The first `bytes` of a file.
+pub fn read_head(file: &Path, bytes: u64) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    std::fs::File::open(file)?.take(bytes).read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 /// A line of JSON with U+FFFD for each half of a surrogate pair, which JavaScript reads and serde_json does not.
 fn whole_pairs(line: &str) -> Cow<'_, str> {
     let b = line.as_bytes();

@@ -1018,7 +1018,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
         },
         "skills": {
@@ -1423,6 +1423,14 @@
             "canLaunch": {
               "type": "boolean"
             },
+            "canLaunchAgentModel": {
+              "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
+              "type": "boolean"
+            },
+            "canLaunchOrchestration": {
+              "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
+              "type": "boolean"
+            },
             "canLaunchTables": {
               "description": "Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
               "type": "boolean"
@@ -1548,6 +1556,10 @@
             },
             "modelsAt": {
               "$ref": "#/definitions/Int"
+            },
+            "orchestrationDefaults": {
+              "$ref": "#/definitions/OrchestrationDefaults",
+              "description": "What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings."
             },
             "profiles": {
               "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
@@ -3559,6 +3571,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "settings": {
+              "$ref": "#/definitions/OrchestrationSettings"
+            },
+            "type": {
+              "const": "orchestration.settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "before": {
               "$ref": "#/definitions/Int"
             },
@@ -3764,6 +3793,9 @@
             },
             "name": {
               "type": "string"
+            },
+            "orchestration": {
+              "type": "boolean"
             },
             "profile": {
               "$ref": "#/definitions/SessionProfile"
@@ -4119,6 +4151,34 @@
             }
           },
           "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "handoff": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/definitions/OrchestrationModel"
+            },
+            "type": {
+              "const": "session.handoff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handoff",
             "requestId",
             "sessionId",
             "type"
@@ -5976,6 +6036,316 @@
       ],
       "type": "string"
     },
+    "OrchestrationCandidate": {
+      "additionalProperties": true,
+      "description": "A model to give the work of a role to. `effort`: before that of the role.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "effort": {
+          "$ref": "#/definitions/OrchestrationEffort"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "model"
+      ],
+      "type": "object"
+    },
+    "OrchestrationDefaults": {
+      "additionalProperties": false,
+      "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+      "properties": {
+        "limits": {
+          "additionalProperties": false,
+          "description": "Absent from a gasho-daemon that goes by no usage limit.",
+          "properties": {
+            "commander": {
+              "$ref": "#/definitions/Int"
+            },
+            "worker": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "worker",
+            "commander"
+          ],
+          "type": "object"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationProfile"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "candidates": {
+                "items": {
+                  "$ref": "#/definitions/OrchestrationModel"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "recommended": {
+                "additionalProperties": false,
+                "properties": {
+                  "effort": {
+                    "$ref": "#/definitions/OrchestrationLevel"
+                  },
+                  "hard": {
+                    "$ref": "#/definitions/OrchestrationLevel"
+                  }
+                },
+                "required": [
+                  "effort"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "candidates"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models",
+        "roles"
+      ],
+      "type": "object"
+    },
+    "OrchestrationEffort": {
+      "description": "The effort level of a subtask that a session with the orchestration tools gives: \"recommended\" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.",
+      "enum": [
+        "recommended",
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string"
+    },
+    "OrchestrationLevel": {
+      "description": "A level of OrchestrationEffort.",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string"
+    },
+    "OrchestrationLimit": {
+      "additionalProperties": false,
+      "description": "A usage limit of a plan that a model is under.",
+      "properties": {
+        "account": {
+          "description": "The agent's account whose limit it is (AgentAccount.id).",
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "kind": {
+          "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+          "enum": [
+            "near",
+            "reached"
+          ],
+          "type": "string"
+        },
+        "percent": {
+          "description": "The share used, 0 to 100, when it was read.",
+          "type": "number"
+        },
+        "resetsAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it can be used again (ms since the epoch), when that is known."
+        },
+        "window": {
+          "additionalProperties": false,
+          "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+          "properties": {
+            "minutes": {
+              "$ref": "#/definitions/Int"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "agent",
+        "window",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "OrchestrationLimits": {
+      "additionalProperties": true,
+      "description": "From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.",
+      "properties": {
+        "commander": {
+          "$ref": "#/definitions/Int"
+        },
+        "worker": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "type": "object"
+    },
+    "OrchestrationModel": {
+      "additionalProperties": true,
+      "description": "A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "model"
+      ],
+      "type": "object"
+    },
+    "OrchestrationProfile": {
+      "additionalProperties": true,
+      "description": "What a model is good at, as the session that gives subtasks is told of it.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "model": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "model",
+        "note",
+        "tags"
+      ],
+      "type": "object"
+    },
+    "OrchestrationRerouted": {
+      "additionalProperties": false,
+      "description": "A model that a subtask was not given to, or not left with, and the limit that was why.",
+      "properties": {
+        "from": {
+          "$ref": "#/definitions/OrchestrationModel"
+        },
+        "limit": {
+          "$ref": "#/definitions/OrchestrationLimit"
+        }
+      },
+      "required": [
+        "from",
+        "limit"
+      ],
+      "type": "object"
+    },
+    "OrchestrationRole": {
+      "additionalProperties": true,
+      "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationCandidate"
+          },
+          "type": "array"
+        },
+        "effort": {
+          "$ref": "#/definitions/OrchestrationEffort"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "OrchestrationSettings": {
+      "additionalProperties": true,
+      "description": "What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.",
+      "properties": {
+        "commander": {
+          "additionalProperties": true,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent"
+          ],
+          "type": "object"
+        },
+        "limits": {
+          "$ref": "#/definitions/OrchestrationLimits"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationProfile"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationRole"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "PairRequest": {
       "additionalProperties": false,
       "description": "POST /api/pair",
@@ -6253,7 +6623,7 @@
         },
         "revision": {
           "$ref": "#/definitions/Int",
-          "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho."
+          "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind \"web\") to open Gasho Canary."
         },
         "settings": {
           "additionalProperties": {},
@@ -12176,6 +12546,32 @@
       ],
       "type": "object"
     },
+    "SessionHandoff": {
+      "additionalProperties": false,
+      "description": "Whether to hand the work of a session on to another model, as it is under `limit`.",
+      "properties": {
+        "candidates": {
+          "description": "The models that can take the work on now, the one to suggest first; none may be left.",
+          "items": {
+            "$ref": "#/definitions/OrchestrationModel"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.",
+          "type": "string"
+        },
+        "limit": {
+          "$ref": "#/definitions/OrchestrationLimit"
+        }
+      },
+      "required": [
+        "id",
+        "limit",
+        "candidates"
+      ],
+      "type": "object"
+    },
     "SessionInfo": {
       "additionalProperties": false,
       "properties": {
@@ -12241,6 +12637,10 @@
         },
         "github": {
           "$ref": "#/definitions/GitHubRepo"
+        },
+        "handoff": {
+          "$ref": "#/definitions/SessionHandoff",
+          "description": "A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset."
         },
         "hibernation": {
           "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
@@ -12328,6 +12728,13 @@
           "description": "Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).",
           "items": {
             "$ref": "#/definitions/SessionRepo"
+          },
+          "type": "array"
+        },
+        "rerouted": {
+          "description": "A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.",
+          "items": {
+            "$ref": "#/definitions/OrchestrationRerouted"
           },
           "type": "array"
         },

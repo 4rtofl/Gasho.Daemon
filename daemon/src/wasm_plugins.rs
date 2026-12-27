@@ -229,8 +229,8 @@ enum Req {
         place: String,
         session: Option<Session>,
         worktree: Option<Worktree>,
-        /// That of the parts the app draws.
-        app_revision: u32,
+        /// The app that shows them.
+        app: Box<AppInfo>,
         reply: Reply<Tree>,
     },
     Event {
@@ -1335,14 +1335,14 @@ impl WasmPlugins {
         tree.of_view()
     }
 
-    /// plugin.view.contributions, for an app that draws the parts up to `app_revision`.
+    /// plugin.view.contributions, for `app`.
     pub async fn contributions(
         &self,
         plugin: &str,
         place: String,
         session: Option<Session>,
         worktree: Option<Worktree>,
-        app_revision: u32,
+        app: AppInfo,
     ) -> Result<Drawn, String> {
         let session = session.map(|s| self.whole(s));
         let tree = self
@@ -1352,7 +1352,7 @@ impl WasmPlugins {
                     place,
                     session,
                     worktree,
-                    app_revision,
+                    app: Box::new(app),
                     reply,
                 },
                 RENDER_WAIT,
@@ -1693,7 +1693,7 @@ impl Serve {
                     return self.answer(reply, Ok(Err(Fail::user(CLOSED))));
                 }
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let r = match views::drawn_by(view.app.revision, self.ui.revision()) {
+                let r = match views::drawn_by(&view.app, self.ui.revision()) {
                     Ok(()) => self.ui.render(a, asked.instance, *view).await.map(Ok),
                     Err(e) => Ok(Err(Fail::user(e))),
                 };
@@ -1703,11 +1703,11 @@ impl Serve {
                 place,
                 session,
                 worktree,
-                app_revision,
+                app,
                 reply,
             } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let r = match views::drawn_by(app_revision, self.ui.revision()) {
+                let r = match views::drawn_by(&app, self.ui.revision()) {
                     Ok(()) => self.ui.contributions(a, place, session, worktree).await.map(Ok),
                     Err(e) => Ok(Err(Fail::user(e))),
                 };

@@ -23,7 +23,7 @@ use gasho_wasm_host::asked::{AskedView, AskedViews, CLOSED};
 use gasho_wasm_host::bindings::export::{lifecycle, methods};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
-use gasho_wasm_host::core::{CallContext, Core, Screen, Session, ViewContext, Worktree};
+use gasho_wasm_host::core::{AppInfo, CallContext, Core, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::errors::{Why, cut};
 use gasho_wasm_host::screens::Later;
@@ -827,7 +827,7 @@ impl HubParts {
     /// The tree of a view that was asked for, checked.
     pub async fn draw(&self, asked: AskedView, view: ViewContext) -> Result<Drawn, String> {
         let part = self.part(&asked.plugin).map_err(|f| f.error)?;
-        views::drawn_by(view.app.revision, part.revision)?;
+        views::drawn_by(&view.app, part.revision)?;
         let tree = part
             .ask(
                 |reply| Req::Render {
@@ -842,17 +842,17 @@ impl HubParts {
         tree.of_view()
     }
 
-    /// plugin.view.contributions, for an app that draws the parts up to `app_revision`.
+    /// plugin.view.contributions, for `app`.
     pub async fn contributions(
         &self,
         plugin: &str,
         place: String,
         session: Option<Session>,
         worktree: Option<Worktree>,
-        app_revision: u32,
+        app: &AppInfo,
     ) -> Result<Drawn, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
-        views::drawn_by(app_revision, part.revision)?;
+        views::drawn_by(app, part.revision)?;
         let tree = part
             .ask(
                 |reply| Req::Contributions {

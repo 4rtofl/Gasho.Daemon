@@ -39,7 +39,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 | メッセージ | すること |
 | --- | --- |
 | `plugin.request` | `methods.call` に渡し、`plugin.response` で答える。call-context は `kind`（`write` なら write）、`caller`、`machine`、`session`（`daemons` の一覧から引く）。`timeoutMs` は 1 秒から 120 秒（0 は 15 秒）で、超えると「時間がかかりすぎたので止めました。」で返す |
-| `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree` で返す。`revision` は、2.2 の component（`ui-2`）なら 2、2.0・2.1 の component（`ui`）なら 1。画面が描ける組（`view.app.revision`）がそれより古ければ、Gasho を更新するよう言う誤りで返す。2.2 の開いている view では、context が前と違えば、`render` の前に `update` を呼ぶ（[wasm-plugins.md](wasm-plugins.md) の「部品の 2 つめの組」） |
+| `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree` で返す。`revision` は、2.2 の component（`ui-2`）なら 2、2.0・2.1 の component（`ui`）なら 1。画面が描ける組（`view.app.revision`）がそれより古ければ、Gasho を更新するよう言う誤りで返す（Gasho.Web には、Gasho Canary で開くよう言う）。2.2 の開いている view では、context が前と違えば、`render` の前に `update` を呼ぶ（[wasm-plugins.md](wasm-plugins.md) の「部品の 2 つめの組」） |
 | `plugin.view.contributions` | `contributions` の木を `plugin.view.tree` で返す（`revision` は上と同じ） |
 | `plugin.view.event` | `handle`（`instance` があるとき）か `contribution-event`、画面への操作を `plugin.view.result` の `screen` で返す |
 | `plugin.view.close` | view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。先に届いた `plugin.view.render` がまだ描き始めていなければ、view を作らず、「この view は閉じられました。」の誤りで返す |

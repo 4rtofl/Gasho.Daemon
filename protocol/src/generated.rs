@@ -2541,7 +2541,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+///      "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
 ///    },
 ///    "skills": {
@@ -2665,7 +2665,7 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub scheduled_id: ::std::option::Option<::std::string::String>,
-    ///session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
+    ///session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
         default,
@@ -3323,6 +3323,14 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
+///        "canLaunchAgentModel": {
+///          "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
+///          "type": "boolean"
+///        },
+///        "canLaunchOrchestration": {
+///          "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
+///          "type": "boolean"
+///        },
 ///        "canLaunchTables": {
 ///          "description": "Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
 ///          "type": "boolean"
@@ -3448,6 +3456,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "modelsAt": {
 ///          "$ref": "#/definitions/Int"
+///        },
+///        "orchestrationDefaults": {
+///          "description": "What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings.",
+///          "$ref": "#/definitions/OrchestrationDefaults"
 ///        },
 ///        "profiles": {
 ///          "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
@@ -4282,6 +4294,20 @@ pub enum DaemonToHub {
         can_follow_hub: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
+        ///Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.
+        #[serde(
+            rename = "canLaunchAgentModel",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_agent_model: ::std::option::Option<bool>,
+        ///Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
+        #[serde(
+            rename = "canLaunchOrchestration",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_orchestration: ::std::option::Option<bool>,
         ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchTables",
@@ -4458,6 +4484,13 @@ pub enum DaemonToHub {
         models: ::std::option::Option<::std::vec::Vec<ModelOption>>,
         #[serde(rename = "modelsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
         models_at: ::std::option::Option<crate::int::Int>,
+        ///What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings.
+        #[serde(
+            rename = "orchestrationDefaults",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        orchestration_defaults: ::std::option::Option<OrchestrationDefaults>,
         ///The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         profiles: ::std::option::Option<::std::vec::Vec<SessionProfile>>,
@@ -7644,6 +7677,23 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "settings",
+///        "type"
+///      ],
+///      "properties": {
+///        "settings": {
+///          "$ref": "#/definitions/OrchestrationSettings"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "orchestration.settings"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "limit",
 ///        "requestId",
 ///        "sessionId",
@@ -7854,6 +7904,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        },
 ///        "name": {
 ///          "type": "string"
+///        },
+///        "orchestration": {
+///          "type": "boolean"
 ///        },
 ///        "profile": {
 ///          "$ref": "#/definitions/SessionProfile"
@@ -8206,6 +8259,34 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "session.fork"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "handoff",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "handoff": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "to": {
+///          "$ref": "#/definitions/OrchestrationModel"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.handoff"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -9463,6 +9544,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "agent.defaults")]
     AgentDefaults { defaults: AgentDefaults },
+    #[serde(rename = "orchestration.settings")]
+    OrchestrationSettings { settings: OrchestrationSettings },
     #[serde(rename = "transcript.get")]
     TranscriptGet {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -9534,6 +9617,8 @@ pub enum HubToDaemon {
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        orchestration: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         profile: ::std::option::Option<SessionProfile>,
         #[serde(rename = "requestId")]
@@ -9666,6 +9751,16 @@ pub enum HubToDaemon {
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.handoff")]
+    SessionHandoff {
+        handoff: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        to: ::std::option::Option<OrchestrationModel>,
     },
     #[serde(rename = "session.remove")]
     SessionRemove {
@@ -11219,6 +11314,946 @@ impl ::std::convert::TryFrom<::std::string::String> for MouseButton {
         value.parse()
     }
 }
+///A model to give the work of a role to. `effort`: before that of the role.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model to give the work of a role to. `effort`: before that of the role.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationEffort"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationCandidate {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<OrchestrationEffort>,
+    pub model: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
+    fn from(value: &OrchestrationCandidate) -> Self {
+        value.clone()
+    }
+}
+///What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+///  "type": "object",
+///  "required": [
+///    "models",
+///    "roles"
+///  ],
+///  "properties": {
+///    "limits": {
+///      "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///      "type": "object",
+///      "required": [
+///        "commander",
+///        "worker"
+///      ],
+///      "properties": {
+///        "commander": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "worker": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "models": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationProfile"
+///      }
+///    },
+///    "roles": {
+///      "type": "array",
+///      "items": {
+///        "type": "object",
+///        "required": [
+///          "candidates",
+///          "name"
+///        ],
+///        "properties": {
+///          "candidates": {
+///            "type": "array",
+///            "items": {
+///              "$ref": "#/definitions/OrchestrationModel"
+///            }
+///          },
+///          "name": {
+///            "type": "string"
+///          },
+///          "recommended": {
+///            "type": "object",
+///            "required": [
+///              "effort"
+///            ],
+///            "properties": {
+///              "effort": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              },
+///              "hard": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              }
+///            },
+///            "additionalProperties": false
+///          }
+///        },
+///        "additionalProperties": false
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaults {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationDefaultsLimits>,
+    pub models: ::std::vec::Vec<OrchestrationProfile>,
+    pub roles: ::std::vec::Vec<OrchestrationDefaultsRolesItem>,
+}
+impl ::std::convert::From<&OrchestrationDefaults> for OrchestrationDefaults {
+    fn from(value: &OrchestrationDefaults) -> Self {
+        value.clone()
+    }
+}
+///Absent from a gasho-daemon that goes by no usage limit.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///  "type": "object",
+///  "required": [
+///    "commander",
+///    "worker"
+///  ],
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsLimits {
+    pub commander: crate::int::Int,
+    pub worker: crate::int::Int,
+}
+impl ::std::convert::From<&OrchestrationDefaultsLimits> for OrchestrationDefaultsLimits {
+    fn from(value: &OrchestrationDefaultsLimits) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsRolesItem`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "candidates",
+///    "name"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationModel"
+///      }
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "recommended": {
+///      "type": "object",
+///      "required": [
+///        "effort"
+///      ],
+///      "properties": {
+///        "effort": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        },
+///        "hard": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsRolesItem {
+    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    pub name: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub recommended: ::std::option::Option<OrchestrationDefaultsRolesItemRecommended>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsRolesItem> for OrchestrationDefaultsRolesItem {
+    fn from(value: &OrchestrationDefaultsRolesItem) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsRolesItemRecommended`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "effort"
+///  ],
+///  "properties": {
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    },
+///    "hard": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsRolesItemRecommended {
+    pub effort: OrchestrationLevel,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hard: ::std::option::Option<OrchestrationLevel>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsRolesItemRecommended> for OrchestrationDefaultsRolesItemRecommended {
+    fn from(value: &OrchestrationDefaultsRolesItemRecommended) -> Self {
+        value.clone()
+    }
+}
+///The effort level of a subtask that a session with the orchestration tools gives: "recommended" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The effort level of a subtask that a session with the orchestration tools gives: \"recommended\" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.",
+///  "type": "string",
+///  "enum": [
+///    "recommended",
+///    "none",
+///    "low",
+///    "medium",
+///    "high",
+///    "xhigh",
+///    "max"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationEffort {
+    #[serde(rename = "recommended")]
+    Recommended,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationEffort {
+    fn from(value: &OrchestrationEffort) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationEffort {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Recommended => f.write_str("recommended"),
+            Self::None => f.write_str("none"),
+            Self::Low => f.write_str("low"),
+            Self::Medium => f.write_str("medium"),
+            Self::High => f.write_str("high"),
+            Self::Xhigh => f.write_str("xhigh"),
+            Self::Max => f.write_str("max"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationEffort {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "recommended" => Ok(Self::Recommended),
+            "none" => Ok(Self::None),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A level of OrchestrationEffort.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A level of OrchestrationEffort.",
+///  "type": "string",
+///  "enum": [
+///    "none",
+///    "low",
+///    "medium",
+///    "high",
+///    "xhigh",
+///    "max"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLevel {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLevel {
+    fn from(value: &OrchestrationLevel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::None => f.write_str("none"),
+            Self::Low => f.write_str("low"),
+            Self::Medium => f.write_str("medium"),
+            Self::High => f.write_str("high"),
+            Self::Xhigh => f.write_str("xhigh"),
+            Self::Max => f.write_str("max"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "none" => Ok(Self::None),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A usage limit of a plan that a model is under.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A usage limit of a plan that a model is under.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "kind",
+///    "window"
+///  ],
+///  "properties": {
+///    "account": {
+///      "description": "The agent's account whose limit it is (AgentAccount.id).",
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "kind": {
+///      "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///      "type": "string",
+///      "enum": [
+///        "near",
+///        "reached"
+///      ]
+///    },
+///    "percent": {
+///      "description": "The share used, 0 to 100, when it was read.",
+///      "type": "number"
+///    },
+///    "resetsAt": {
+///      "description": "When it can be used again (ms since the epoch), when that is known.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "window": {
+///      "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///      "type": "object",
+///      "properties": {
+///        "minutes": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "name": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimit {
+    ///The agent's account whose limit it is (AgentAccount.id).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    ///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+    pub kind: OrchestrationLimitKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub percent: ::std::option::Option<f64>,
+    ///When it can be used again (ms since the epoch), when that is known.
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub resets_at: ::std::option::Option<crate::int::Int>,
+    pub window: OrchestrationLimitWindow,
+}
+impl ::std::convert::From<&OrchestrationLimit> for OrchestrationLimit {
+    fn from(value: &OrchestrationLimit) -> Self {
+        value.clone()
+    }
+}
+///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///  "type": "string",
+///  "enum": [
+///    "near",
+///    "reached"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLimitKind {
+    #[serde(rename = "near")]
+    Near,
+    #[serde(rename = "reached")]
+    Reached,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLimitKind {
+    fn from(value: &OrchestrationLimitKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLimitKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Near => f.write_str("near"),
+            Self::Reached => f.write_str("reached"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLimitKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "near" => Ok(Self::Near),
+            "reached" => Ok(Self::Reached),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///  "type": "object",
+///  "properties": {
+///    "minutes": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimitWindow {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub minutes: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationLimitWindow> for OrchestrationLimitWindow {
+    fn from(value: &OrchestrationLimitWindow) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimitWindow {
+    fn default() -> Self {
+        Self {
+            minutes: Default::default(),
+            name: Default::default(),
+        }
+    }
+}
+///From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.",
+///  "type": "object",
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationLimits {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub worker: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&OrchestrationLimits> for OrchestrationLimits {
+    fn from(value: &OrchestrationLimits) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimits {
+    fn default() -> Self {
+        Self {
+            commander: Default::default(),
+            worker: Default::default(),
+        }
+    }
+}
+///A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationModel {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    pub model: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationModel> for OrchestrationModel {
+    fn from(value: &OrchestrationModel) -> Self {
+        value.clone()
+    }
+}
+///What a model is good at, as the session that gives subtasks is told of it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a model is good at, as the session that gives subtasks is told of it.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model",
+///    "note",
+///    "tags"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    },
+///    "note": {
+///      "type": "string"
+///    },
+///    "tags": {
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationProfile {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    pub model: ::std::string::String,
+    pub note: ::std::string::String,
+    pub tags: ::std::vec::Vec<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationProfile> for OrchestrationProfile {
+    fn from(value: &OrchestrationProfile) -> Self {
+        value.clone()
+    }
+}
+///A model that a subtask was not given to, or not left with, and the limit that was why.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model that a subtask was not given to, or not left with, and the limit that was why.",
+///  "type": "object",
+///  "required": [
+///    "from",
+///    "limit"
+///  ],
+///  "properties": {
+///    "from": {
+///      "$ref": "#/definitions/OrchestrationModel"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationRerouted {
+    pub from: OrchestrationModel,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&OrchestrationRerouted> for OrchestrationRerouted {
+    fn from(value: &OrchestrationRerouted) -> Self {
+        value.clone()
+    }
+}
+///A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else "recommended".
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+///  "type": "object",
+///  "required": [
+///    "name"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationCandidate"
+///      }
+///    },
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationEffort"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationRole {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub candidates: ::std::option::Option<::std::vec::Vec<OrchestrationCandidate>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<OrchestrationEffort>,
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationRole> for OrchestrationRole {
+    fn from(value: &OrchestrationRole) -> Self {
+        value.clone()
+    }
+}
+///What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.",
+///  "type": "object",
+///  "properties": {
+///    "commander": {
+///      "type": "object",
+///      "required": [
+///        "agent"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "model": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": true
+///    },
+///    "limits": {
+///      "$ref": "#/definitions/OrchestrationLimits"
+///    },
+///    "models": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationProfile"
+///      }
+///    },
+///    "roles": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationRole"
+///      }
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationSettings {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<OrchestrationSettingsCommander>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationLimits>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub models: ::std::option::Option<::std::vec::Vec<OrchestrationProfile>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub roles: ::std::option::Option<::std::vec::Vec<OrchestrationRole>>,
+}
+impl ::std::convert::From<&OrchestrationSettings> for OrchestrationSettings {
+    fn from(value: &OrchestrationSettings) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationSettings {
+    fn default() -> Self {
+        Self {
+            commander: Default::default(),
+            limits: Default::default(),
+            models: Default::default(),
+            roles: Default::default(),
+        }
+    }
+}
+///`OrchestrationSettingsCommander`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "agent"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationSettingsCommander {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationSettingsCommander> for OrchestrationSettingsCommander {
+    fn from(value: &OrchestrationSettingsCommander) -> Self {
+        value.clone()
+    }
+}
 ///POST /api/pair
 ///
 /// <details><summary>JSON schema</summary>
@@ -11894,7 +12929,7 @@ impl ::std::convert::From<PluginTree2> for PluginAnyTree {
 ///      "type": "boolean"
 ///    },
 ///    "revision": {
-///      "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho.",
+///      "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind \"web\") to open Gasho Canary.",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "settings": {
@@ -11925,7 +12960,7 @@ pub struct PluginAppInfo {
     pub kind: ::std::string::String,
     ///A narrow screen (a phone).
     pub narrow: bool,
-    ///The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho.
+    ///The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind "web") to open Gasho Canary.
     pub revision: crate::int::Int,
     ///The values of the plugin's settings with scope "app" (the screen's own, scope "browser" of plugin API 1).
     pub settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -23545,6 +24580,53 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
         value.clone()
     }
 }
+///Whether to hand the work of a session on to another model, as it is under `limit`.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Whether to hand the work of a session on to another model, as it is under `limit`.",
+///  "type": "object",
+///  "required": [
+///    "candidates",
+///    "id",
+///    "limit"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "description": "The models that can take the work on now, the one to suggest first; none may be left.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationModel"
+///      }
+///    },
+///    "id": {
+///      "description": "Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.",
+///      "type": "string"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHandoff {
+    ///The models that can take the work on now, the one to suggest first; none may be left.
+    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    ///Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.
+    pub id: ::std::string::String,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
+    fn from(value: &SessionHandoff) -> Self {
+        value.clone()
+    }
+}
 ///`SessionInfo`
 ///
 /// <details><summary>JSON schema</summary>
@@ -23622,6 +24704,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///    },
 ///    "github": {
 ///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "handoff": {
+///      "description": "A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.",
+///      "$ref": "#/definitions/SessionHandoff"
 ///    },
 ///    "hibernation": {
 ///      "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
@@ -23710,6 +24796,13 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///      "type": "array",
 ///      "items": {
 ///        "$ref": "#/definitions/SessionRepo"
+///      }
+///    },
+///    "rerouted": {
+///      "description": "A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationRerouted"
 ///      }
 ///    },
 ///    "resumeError": {
@@ -23847,6 +24940,9 @@ pub struct SessionInfo {
     pub git_branch: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub github: ::std::option::Option<GitHubRepo>,
+    ///A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub handoff: ::std::option::Option<SessionHandoff>,
     ///Sessions started from Gasho that nobody used for a while: "hibernated" while their Claude Code does not run (their conversation can still be read, and `status` stays "idle"), "resuming" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hibernation: ::std::option::Option<SessionInfoHibernation>,
@@ -23926,6 +25022,9 @@ pub struct SessionInfo {
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repos: ::std::option::Option<::std::vec::Vec<SessionRepo>>,
+    ///A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub rerouted: ::std::option::Option<::std::vec::Vec<OrchestrationRerouted>>,
     ///Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.
     #[serde(
         rename = "resumeError",

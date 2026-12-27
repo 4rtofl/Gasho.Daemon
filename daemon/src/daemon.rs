@@ -20,6 +20,7 @@ pub(crate) mod awaiting;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
+mod orchestration;
 pub(crate) mod pins;
 pub(crate) mod plugin_work;
 mod reactions;
@@ -63,6 +64,7 @@ use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
 use crate::managed::is_alive;
+use crate::orchestration::profiles::Guide;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
@@ -190,7 +192,7 @@ pub struct State {
     repos: Cache<Option<Vec<SessionRepo>>>,
     worktrees: Cache<Option<SessionWorktree>>,
     pub can_launch: bool,
-    claude: Option<ClaudeInfo>,
+    pub(crate) claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     antigravity: Option<AgentInfo>,
     qwen: Option<AgentInfo>,
@@ -296,6 +298,18 @@ pub struct Daemon {
     pub(crate) automations: automations::Automations,
     /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs).
     pub(crate) screen: screen::ScreenTools,
+    /// The subtasks being started for the sessions that give them (orchestration/delegate.rs).
+    subtasks: orchestration::delegate::Subtasks,
+    /// What the subtasks' sessions were given, and what is done about those that stopped at a usage limit
+    /// (orchestration/reroute.rs).
+    reroutes: orchestration::reroute::Reroutes,
+    /// What the person is asked about the sessions that give subtasks and are under a usage limit
+    /// (orchestration/handoff.rs).
+    handoffs: orchestration::handoff::Handoffs,
+    /// What is known of the usage limits of the agents' plans (orchestration/limits.rs).
+    limits: orchestration::limits::KnownLimits,
+    /// What the orchestration tools go by (orchestration/profiles.rs).
+    guide: Mutex<Arc<Guide>>,
 }
 
 /// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
@@ -362,6 +376,8 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
+        rerouted: None,
+        handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         started_at: None,
@@ -536,6 +552,11 @@ impl Daemon {
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
+            subtasks: orchestration::delegate::Subtasks::default(),
+            reroutes: orchestration::reroute::Reroutes::new(&cfg_state_dir),
+            handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
+            limits: orchestration::limits::KnownLimits::default(),
+            guide: Mutex::default(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -775,16 +796,15 @@ impl Daemon {
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
-    /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too, and the copies of sessions being asked (ask_copy.rs). The agents
-    /// that run in relays (acp_relay.rs) do not.
+    /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
+    /// asked (ask_copy.rs) stop too. The app-servers of Codex and the agents that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
-        self.codex.stop_all().await;
-        // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
+        // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
         tokio::join!(
+            self.codex.detach_all(),
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
             self.codex_acp.detach_all()
@@ -913,12 +933,13 @@ impl Daemon {
         text("cwd").is_some_and(|cwd| self.runs_for_plugin(cwd, text("session_id").unwrap_or_default()))
     }
 
-    fn on_hook(self: &Arc<Self>, payload: &Value) {
+    pub(crate) fn on_hook(self: &Arc<Self>, payload: &Value) {
         if self.is_from_plugin(payload) {
             return;
         }
         self.hook_seen(payload);
         self.note_transcript_path(payload);
+        self.note_permission_mode(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
@@ -927,7 +948,12 @@ impl Daemon {
             self.turn_started(&ev.session_id);
             self.forget_stopped_turn(&ev.session_id);
         }
+        if ev.event == "StopFailure" {
+            self.subtask_stopped(&ev.session_id);
+            self.commander_ended(&ev.session_id, true);
+        }
         if ev.event == "Stop" {
+            self.commander_ended(&ev.session_id, false);
             self.title_turn(&ev.session_id, payload);
             self.automation_turn_ended(&ev.session_id, payload);
             self.note_ended_turn(&ev.session_id, payload);
@@ -1433,6 +1459,8 @@ impl Daemon {
         sessions.extend(self.codex_view());
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
+        self.with_rerouted(&mut sessions);
+        self.with_handoff(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
         sessions
@@ -1674,16 +1702,21 @@ impl Daemon {
         self.emit_capabilities();
     }
 
+    /// The models Codex offers. While its sessions start over codex-acp, they are codex-acp's, named as the app-server
+    /// names them.
+    fn codex_models(&self) -> Option<Vec<AgentModel>> {
+        if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
+        } else {
+            self.codex.models()
+        }
+    }
+
     pub(crate) fn emit_capabilities(&self) {
         if !self.hub.connected() {
             return;
         }
-        // While Codex's sessions start over codex-acp, its models are codex-acp's, named as the app-server names them.
-        let codex_models = if crate::settings::read(&self.cfg.state_dir).codex_acp {
-            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
-        } else {
-            self.codex.models()
-        };
+        let codex_models = self.codex_models();
         let agy_models = self.antigravity.models();
         let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
@@ -1753,6 +1786,9 @@ impl Daemon {
             can_senju: Some(true),
             can_switch_account: Some(true),
             can_launch_tables: Some(true),
+            can_launch_agent_model: Some(true),
+            can_launch_orchestration: Some(true),
+            orchestration_defaults: Some(crate::orchestration::profiles::defaults()),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
@@ -1896,6 +1932,7 @@ impl Daemon {
                 result: self.start_update(&version),
             },
             H::SessionLaunch { request_id, .. }
+            | H::SessionHandoff { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
@@ -1959,10 +1996,11 @@ impl Daemon {
             | H::MachineName { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
-            // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
+            // launch.defaults, agent.defaults, orchestration.settings and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
             | H::AgentDefaults { .. }
+            | H::OrchestrationSettings { .. }
             | H::WorktreeNameResult { .. }
             | H::Unrecognized => return,
         };

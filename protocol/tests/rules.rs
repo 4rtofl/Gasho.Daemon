@@ -35,6 +35,19 @@ fn a_type_not_known_is_unrecognized() {
 }
 
 #[test]
+fn a_field_not_known_is_left_out_of_the_settings_of_the_orchestration_and_the_rest_is_read() {
+    let known = r#"{"type":"orchestration.settings","settings":{
+        "commander":{"agent":"claude"},
+        "models":[{"agent":"claude","model":"opus","tags":[],"note":""}],
+        "roles":[{"name":"r","candidates":[{"agent":"claude","model":"opus"}]}]}}"#;
+    let added = r#"{"type":"orchestration.settings","settings":{"x":{"y":1},
+        "commander":{"agent":"claude","x":1},
+        "models":[{"agent":"claude","model":"opus","tags":[],"note":"","x":1}],
+        "roles":[{"name":"r","x":1,"candidates":[{"agent":"claude","model":"opus","x":1}]}]}}"#;
+    assert_eq!(h2d(added).unwrap(), h2d(known).unwrap());
+}
+
+#[test]
 fn a_value_not_known_is_unrecognized() {
     let m = h2d(r#"{"type":"launch.defaults","effort":"ultra-future"}"#).unwrap();
     assert_eq!(

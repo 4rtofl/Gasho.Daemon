@@ -17,7 +17,7 @@ use wasmtime::{Result, Store};
 
 use crate::bindings::import::types::PluginError;
 use crate::bindings::{export, import, ui_1};
-use crate::core::{Core, Session, ViewContext, Worktree};
+use crate::core::{AppInfo, Core, Session, ViewContext, Worktree};
 use crate::groups::{Groups, Write};
 use crate::screens::Screen;
 use crate::watch::HANDLE_LIMIT;
@@ -26,10 +26,16 @@ use crate::{tree, tree_2};
 /// In place of a tree that the app cannot draw.
 pub const OLD_APP: &str = "このプラグインの画面を出すには、Gasho を新しいバージョンに更新してください。";
 
-/// Whether an app that draws the parts up to the revision `app` (app-info.revision) draws those of `parts`; what the
-/// person is told when not.
-pub fn drawn_by(app: u32, parts: u32) -> Result<(), String> {
-    if app < parts { Err(OLD_APP.into()) } else { Ok(()) }
+/// The same in Gasho.Web, whose last version stays with the parts of revision 1: updating it would not help.
+pub const NOT_ON_WEB: &str = "このプラグインの画面は、Gasho.Web では出せません。Gasho Canary で開いてください。";
+
+/// Whether `app` draws the parts of the revision `parts` (it draws those up to app-info.revision); what the person is
+/// told when not.
+pub fn drawn_by(app: &AppInfo, parts: u32) -> Result<(), String> {
+    if app.revision >= parts {
+        return Ok(());
+    }
+    Err(if app.kind == "web" { NOT_ON_WEB } else { OLD_APP }.into())
 }
 
 /// A tree, as the part gave it.
