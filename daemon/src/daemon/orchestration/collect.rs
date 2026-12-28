@@ -147,6 +147,15 @@ impl Daemon {
             .collect()
     }
 
+    /// Whether the session `id`, whose turn ended, said nothing more once the person had refused what it asked for. Also
+    /// when what was said in it cannot be read: the person is asked then.
+    pub(super) async fn was_refused(self: &Arc<Self>, id: &str) -> bool {
+        let Some(at) = self.reroutes.given(id).and_then(|g| g.refused_at) else {
+            return false;
+        };
+        is_silent_since(&self.said_in(id, REPLIES).await.unwrap_or_default(), at)
+    }
+
     /// Waits until each of the subtasks asked for has ended, one waits for the person, or the time is up, and says how
     /// each goes.
     pub(super) async fn collect(self: &Arc<Self>, me: &str, call: Collect) -> Result<Value, String> {
@@ -184,8 +193,7 @@ impl Daemon {
                                 let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
                                 match self.said_in(id, REPLIES).await {
                                     Ok(mut said) => {
-                                        let refused_at = self.reroutes.given(id).and_then(|g| g.refused_at);
-                                        let cut = if refused_at.is_some_and(|at| is_silent_since(&said, at)) {
+                                        let cut = if self.was_refused(id).await {
                                             Some(REFUSED)
                                         } else {
                                             self.was_turn_cut(id).await.then_some(CUT)

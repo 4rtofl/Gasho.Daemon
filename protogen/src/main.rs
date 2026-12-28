@@ -13,7 +13,8 @@
 //    optional field that may be `null` (`emoji?: string | null`) becomes an `Option<Option<…>>`: `Some(None)` is `null`.
 // Before typify, a union of enums of strings (`SwitchField | "files"`) becomes one enum of strings, which then gets
 // `Unrecognized` too (but one that also takes any string, `"opus" | (string & {})`, becomes a String that keeps it), and the members of a tagged union that have the same tag (a result that is `ok` or not) become
-// one, so that typify makes it a tagged enum. The protocol's `Int` (`@asType integer`) becomes `crate::int::Int`, which reads a finite number
+// one, so that typify makes it a tagged enum; one that names another tagged union (`BrowserViewCommand`) takes in its
+// members, for the same. The protocol's `Int` (`@asType integer`) becomes `crate::int::Int`, which reads a finite number
 // rounded. See ../../protocol/README.md for how it is run.
 use std::collections::HashSet;
 use std::process::ExitCode;
@@ -387,8 +388,75 @@ fn merge_shared_tags(schema: &mut Value) -> usize {
     merged
 }
 
+/// A tagged union that holds another one by its name (`HubToDaemon = … | BrowserViewCommand`), or an object with a tag,
+/// takes in its members: typify makes a union with a member that has no tag of its own an untagged enum of `VariantN`s,
+/// which knows no type it was not made with. A definition that nothing else names goes.
+fn flatten_tagged_unions(schema: &mut Value) -> usize {
+    const TO: &str = "#/definitions/";
+    let Some(defs) = schema.get("definitions").and_then(Value::as_object).cloned() else {
+        return 0;
+    };
+    let tagged = |m: &Value| {
+        ["type", "t"]
+            .iter()
+            .any(|t| m["properties"][t].get("const").is_some_and(Value::is_string))
+    };
+    // The members of the definition `name`, when all of them have a tag in the end.
+    fn members(
+        defs: &serde_json::Map<String, Value>,
+        m: &Value,
+        tagged: &dyn Fn(&Value) -> bool,
+    ) -> Option<Vec<Value>> {
+        if tagged(m) {
+            return Some(vec![m.clone()]);
+        }
+        let def = match m["$ref"].as_str() {
+            Some(r) => defs.get(r.strip_prefix(TO)?)?,
+            None => m,
+        };
+        if tagged(def) {
+            return Some(vec![def.clone()]);
+        }
+        let all: Option<Vec<Vec<Value>>> = def["anyOf"]
+            .as_array()?
+            .iter()
+            .map(|m| members(defs, m, tagged))
+            .collect();
+        Some(all?.concat())
+    }
+    let mut taken: HashSet<String> = HashSet::new();
+    for (name, def) in &defs {
+        let Some(all) = def["anyOf"].as_array() else { continue };
+        let named: Vec<&str> = all
+            .iter()
+            .filter_map(|m| m["$ref"].as_str()?.strip_prefix(TO))
+            .collect();
+        if named.is_empty() || !all.iter().any(tagged) {
+            continue;
+        }
+        if let Some(flat) = members(&defs, def, &tagged) {
+            schema["definitions"][name]["anyOf"] = Value::Array(flat);
+            taken.extend(named.into_iter().map(str::to_string));
+        }
+    }
+    // One may be named by another that goes.
+    let count = taken.len();
+    loop {
+        let text = schema.to_string();
+        let gone = taken.iter().find(|t| !text.contains(&format!("\"{TO}{t}\""))).cloned();
+        let Some(name) = gone else { break };
+        taken.remove(&name);
+        if let Some(defs) = schema["definitions"].as_object_mut() {
+            defs.remove(&name);
+        }
+    }
+    count
+}
+
 fn generate(schema: &str) -> Result<(String, Fix), String> {
     let mut schema: Value = serde_json::from_str(schema).map_err(|e| format!("the schema is not JSON: {e}"))?;
+    let taken = flatten_tagged_unions(&mut schema);
+    eprintln!("took {taken} unions and objects with a tag into the tagged unions that name them");
     let opened = open_string_unions(&mut schema);
     eprintln!("made {opened} unions of strings and any string into any string");
     let merged = merge_string_unions(&mut schema);

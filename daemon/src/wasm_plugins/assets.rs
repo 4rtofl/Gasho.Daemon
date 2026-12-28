@@ -153,7 +153,7 @@ impl Assets {
             image_type(&start)
         });
         let mime = mime.await.ok().flatten().ok_or_else(not_there)?;
-        read_part_as(&path.to_string_lossy(), mime, offset, length).await
+        read_part_as(&path, mime, offset, length).await
     }
 }
 

@@ -548,12 +548,13 @@ impl Daemon {
     }
 
     /// The attachment folders whose files a session's conversation may show (media.get): those of a session started
-    /// from Gasho, by any id it has had, or the one of a Codex session. None for any other session, which has none.
+    /// from Gasho, by any id it has had, or the one of a session of another agent. None for any other session, which has
+    /// none.
     pub(crate) fn attachment_dirs(&self, session_id: &str) -> Vec<PathBuf> {
         if let Some(m) = self.managed().find(session_id) {
             return self.attachments_of_session(m);
         }
-        if self.codex.cwd_of(session_id).is_some() {
+        if self.codex.cwd_of(session_id).is_some() || self.acp_has(session_id) {
             return vec![self.attachments_of(session_id)];
         }
         Vec::new()
@@ -2913,6 +2914,7 @@ impl Daemon {
         let r = self.remove_session(session_id).await;
         if r.ok {
             self.l().pins.set(session_id, false);
+            self.browsers.remove(session_id).await;
         }
         r
     }
@@ -3130,6 +3132,7 @@ impl Daemon {
                 continue;
             }
             self.l().pins.rekey(&from, &to);
+            self.browsers.rekey(&from, &to);
             self.l().scheduled.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {
