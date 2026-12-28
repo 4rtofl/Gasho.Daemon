@@ -1080,10 +1080,6 @@ fn a_subtask_of_claude_code_is_told_to_commit_only_while_it_is_in_auto_mode() {
 #[test]
 fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what_it_asked_for_and_it_said_no_more() {
     const STOPPED: &str = "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。";
-    let said = |role: &str, content: Value, at: i64| {
-        json!({ "type": role, "uuid": format!("{role}-{at}"), "timestamp": crate::util::iso_time(at),
-                "message": { "role": role, "content": content } })
-    };
     rt().block_on(async {
         for (refusal, status, told) in [
             (Some(None), "failed", "断り"),
@@ -1092,31 +1088,13 @@ fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what
             (None, "failed", STOPPED),
         ] {
             let s = setup().await;
-            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
-                status: gasho_protocol::AgentStatus::Available,
-                subscription_type: Some("max".into()),
-                version: Some("2.1.358".into()),
-            });
-            let catalog = crate::model_catalog::tests::catalog_2_1_353();
-            s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
-            s.d.managed().get_mut(SID).unwrap().orchestration = true;
-            s.d.bind_screen_key("k", SID);
-            *s.term.listed_as.lock().unwrap() = FORK.into();
             let at = now_ms() - HOUR;
-            write_transcript(&s, FORK, &[said("user", json!("a を作る"), at)]);
-            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
-                { "prompt": "a を作る", "isolation": "read", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
-            ] } });
-            let r = s.d.on_control(call).await;
-            assert_eq!(s.term.t().started.len(), 1, "{r}");
-            let pid = pid_of(s.term.t().procs.last().unwrap());
-            s.term
-                .agents(json!([row(s.first.0, SID, &s.folder), row(pid, FORK, &s.folder)]));
-            s.d.refresh_wait().await;
+            write_transcript(&s, FORK, &[line("user", json!("a を作る"), at)]);
+            given_to_claude(&s).await;
 
             let input = json!({ "command": "touch a" });
             let call = json!([{ "type": "text", "text": "作ります" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": input }]);
-            write_transcript(&s, FORK, &[said("assistant", call, at + 1)]);
+            write_transcript(&s, FORK, &[line("assistant", call, at + 1)]);
             if let Some(message) = refusal {
                 let hook = json!({ "hook_event_name": "PermissionRequest", "session_id": FORK, "cwd": s.folder,
                                    "tool_name": "Bash", "tool_input": input });
@@ -1129,10 +1107,10 @@ fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what
             }
             let failed = json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "denied", "is_error": true }]);
             let end = match status {
-                "done" => said("assistant", json!([{ "type": "text", "text": told }]), now_ms()),
-                _ => said("user", json!("[Request interrupted by user for tool use]"), at + 3),
+                "done" => line("assistant", json!([{ "type": "text", "text": told }]), now_ms()),
+                _ => line("user", json!("[Request interrupted by user for tool use]"), at + 3),
             };
-            write_transcript(&s, FORK, &[said("user", failed, at + 2), end]);
+            write_transcript(&s, FORK, &[line("user", failed, at + 2), end]);
             s.d.refresh_wait().await;
 
             let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
@@ -1142,6 +1120,78 @@ fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what
             assert_eq!(t["status"], status, "{refusal:?}: {t}");
             let says = t["error"].as_str().or(t["reply"].as_str()).unwrap();
             assert!(says.contains(told), "{refusal:?}: {t}");
+        }
+    });
+}
+
+/// A line of a transcript.
+fn line(role: &str, content: Value, at: i64) -> Value {
+    json!({ "type": role, "uuid": format!("{role}-{at}"), "timestamp": crate::util::iso_time(at),
+            "message": { "role": role, "content": content } })
+}
+
+/// Has the session SID give a subtask to a Claude Code, which is the session FORK: its process.
+async fn given_to_claude(s: &Setup) -> i64 {
+    s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+        status: gasho_protocol::AgentStatus::Available,
+        subscription_type: Some("max".into()),
+        version: Some("2.1.358".into()),
+    });
+    let catalog = crate::model_catalog::tests::catalog_2_1_353();
+    s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+    s.d.managed().get_mut(SID).unwrap().orchestration = true;
+    s.d.bind_screen_key("k", SID);
+    *s.term.listed_as.lock().unwrap() = FORK.into();
+    let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+        { "prompt": "a を作る", "isolation": "read", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+    ] } });
+    let r = s.d.on_control(call).await;
+    assert_eq!(s.term.t().started.len(), 1, "{r}");
+    let pid = pid_of(s.term.t().procs.last().unwrap());
+    s.term
+        .agents(json!([row(s.first.0, SID, &s.folder), row(pid, FORK, &s.folder)]));
+    s.d.refresh_wait().await;
+    pid
+}
+
+// 4rtofl/Gasho.Daemon#554: a turn that the person stops ends without a hook, and its transcript with their side.
+#[test]
+fn a_subtask_of_claude_code_is_marked_as_failed_once_it_was_stopped_and_as_done_once_the_next_turn_ended() {
+    let marked = |s: &Setup| {
+        let info = s.d.plugin_sessions().into_iter().find(|i| i.session_id == FORK);
+        serde_json::to_value(info.unwrap()).unwrap()["subtask"].clone()
+    };
+    let works = json!({ "firstSessionId": FORK });
+    rt().block_on(async {
+        // Stopped with a part of its answer written, and before any of it was.
+        for begun in [true, false] {
+            let s = setup().await;
+            // Long ago: one that is silent is taken to have stopped only after a while.
+            let at = now_ms() - HOUR;
+            write_transcript(&s, FORK, &[line("user", json!("a を作る"), at)]);
+            let pid = given_to_claude(&s).await;
+            let turn = async |status: &str| {
+                let mut child = row(pid, FORK, &s.folder);
+                child["status"] = json!(status);
+                s.term.agents(json!([row(s.first.0, SID, &s.folder), child]));
+                s.d.refresh_wait().await;
+            };
+            turn("busy").await;
+            assert_eq!(marked(&s), works);
+            if begun {
+                write_transcript(&s, FORK, &[line("assistant", json!([{ "type": "text", "text": "作ります" }]), at + 1)]);
+            }
+            write_transcript(&s, FORK, &[line("user", json!("[Request interrupted by user]"), at + 2)]);
+            turn("idle").await;
+            until("the stop is told", || marked(&s)["outcome"] == "failed").await;
+
+            turn("busy").await;
+            s.d.on_hook(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": FORK, "cwd": s.folder, "prompt": "続けて" }));
+            assert_eq!(marked(&s), works);
+            let end = json!([{ "type": "text", "text": "作りました" }]);
+            write_transcript(&s, FORK, &[line("user", json!("続けて"), at + 3), line("assistant", end, at + 4)]);
+            turn("idle").await;
+            until("the end is told", || marked(&s)["outcome"] == "done").await;
         }
     });
 }
@@ -1772,6 +1822,42 @@ fn a_session_a_reaction_started_stays_its_hibernated_after_a_restart_and_woken()
         again.refresh_wait().await;
         assert_eq!(s.shown().unwrap()["reactionId"], REACTION);
         assert_eq!(again.managed().get(SID).unwrap().reaction_id.as_deref(), Some(REACTION));
+    });
+}
+
+// 4rtofl/Gasho.Daemon#554
+#[test]
+fn a_subtask_stays_marked_as_one_hibernated_after_a_restart_and_woken_and_a_fork_of_it_is_none() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        // As orchestration_delegate keeps it: it went on with what another session was given.
+        let given = json!({ SID: {
+            "task": { "prompt": "調べる", "isolation": "read" }, "name": "調査", "cwd": s.folder, "outcome": "done",
+            "on": { "agent": "claude", "model": "claude-haiku-5-5" }, "tried": [], "rerouted": [], "before": ["first"],
+        } });
+        std::fs::write(s.dir.join("subtasks.json"), given.to_string()).unwrap();
+        s.term.agents(json!([]));
+        let (again, sent) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        s.sent = sent;
+        assert!(hibernated(&again, SID).is_some());
+        let marked = json!({ "firstSessionId": "first", "outcome": "done" });
+        assert_eq!(s.shown().unwrap()["subtask"], marked);
+        assert!(input(&again, SID, "続き").await.ok);
+        waking(&again).await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "続き")).await;
+        again.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["subtask"]["firstSessionId"], "first");
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = again.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        let all = again.plugin_sessions();
+        let fork = all.into_iter().find(|i| i.session_id == FORK);
+        assert_eq!(serde_json::to_value(fork.unwrap()).unwrap()["subtask"], Value::Null);
     });
 }
 

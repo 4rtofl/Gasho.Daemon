@@ -124,6 +124,8 @@ pub(crate) struct World {
     pub hold: HashMap<&'static str, Arc<Notify>>,
     /// How many times a process asked the client something (a permission, a question).
     pub asked: usize,
+    /// The tool that a turn whose prompt says "道具を使って" calls, and what that answers.
+    pub tool: Option<(&'static str, String)>,
     /// Where a turn whose prompt says "区切り" waits, once it has begun to write (release).
     pub gate: Arc<Notify>,
     /// The processes are the mock of agy's (mock_agents/agy.rs), which keeps its conversations in this folder, and not
@@ -708,6 +710,17 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         call["status"] = json!("completed");
         call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": "工程を受けました（2 件中 1 件完了）。" } }]);
         conn.update(&session, call);
+    }
+    if text.contains("道具を使って") {
+        let (name, answer) = conn.world.lock().unwrap().tool.clone().unwrap();
+        let id = format!("call_{name}");
+        let content = json!([{ "type": "content", "content": { "type": "text", "text": answer } }]);
+        for update in [
+            json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": name, "title": name, "kind": "other", "status": "pending", "rawInput": {} }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "content": content }),
+        ] {
+            conn.update(&session, update);
+        }
     }
     let finish = |reply: String, stop: &str| {
         if !reply.is_empty() {

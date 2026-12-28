@@ -1852,6 +1852,41 @@ mod tests {
         assert_eq!(meta.open_calls.map(|c| c.len()), Some(2));
     }
 
+    // 4rtofl/Gasho.Daemon#554: the screens read in it which sessions were started there.
+    #[tokio::test]
+    async fn the_answer_of_orchestration_delegate_is_shown_whole_also_first_on_a_page_and_other_answers_are_cut() {
+        let answer = crate::orchestration::tests::long_answer();
+        let at = "2026-12-25T00:00:00.000Z";
+        let input = json!({ "tasks": [{ "prompt": "調".repeat(5000) }] });
+        let lines: String = [
+            call("t1", "mcp__gasho__orchestration_delegate", input, at),
+            result("t1", &answer, None, at),
+            call("t2", "mcp__gasho__orchestration_collect", json!({}), at),
+            result("t2", &answer, None, at),
+        ]
+        .iter()
+        .map(|r| format!("{r}\n"))
+        .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        std::fs::write(&file, lines).unwrap();
+        let mut tail = TranscriptTail::new(file);
+        let mut read = Vec::new();
+        tail.read(&mut TranscriptMeta::default(), |e| read.extend(e)).await;
+        let shown = |e: &TranscriptEntry| match &e.blocks[0] {
+            TranscriptBlock::ToolResult { content, .. } => content.clone(),
+            TranscriptBlock::ToolUse { input, .. } => input.clone(),
+            b => panic!("{b:?}"),
+        };
+        assert!(shown(&read[0]).ends_with(" chars)"));
+        assert_eq!(shown(&read[1]), answer);
+        assert_eq!(shown(&read[3]), clip(&answer, 2000));
+        for (before, i) in [(2, 1), (4, 3)] {
+            let page = tail.page(Some(before), 1).await.unwrap();
+            assert_eq!(page.entries, [read[i].clone()]);
+        }
+    }
+
     #[tokio::test]
     async fn tail_reads_what_is_appended_and_pages() {
         let dir = tempfile::tempdir().unwrap();

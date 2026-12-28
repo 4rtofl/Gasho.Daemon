@@ -2911,3 +2911,76 @@ async fn a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_ha
         "{done}"
     );
 }
+
+// 4rtofl/Gasho.Daemon#554
+#[tokio::test]
+async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_once_the_next_turn_ended() {
+    let user = |id: &str| json!({ "type": "userMessage", "id": id, "content": [{ "type": "text", "text": "調べて" }] });
+    let agent = |id: &str| json!({ "type": "agentMessage", "id": id, "text": "調べました。" });
+    // Stopped with a part of its answer written, and before any of it was.
+    for begun in [true, false] {
+        let f = Fixture::new();
+        // As orchestration_delegate keeps it.
+        let given = json!({ THREAD: {
+            "task": { "prompt": "調べて", "isolation": "read" }, "name": "調査", "cwd": f.folder,
+            "on": { "agent": "codex", "model": "gpt-6.3-astra" }, "tried": [], "rerouted": [], "before": [],
+        } });
+        std::fs::write(f.tmp.path().join("subtasks.json"), given.to_string()).unwrap();
+        let (d, _sent) = f.daemon();
+        let folder = f.folder.to_string_lossy().into_owned();
+        let options = StartOptions::default();
+        d.codex
+            .launch(&folder, None, None, None, None, None, false, &options, None)
+            .await
+            .unwrap();
+        let info = || {
+            d.plugin_sessions()
+                .into_iter()
+                .find(|s| s.session_id == THREAD)
+                .unwrap()
+        };
+        let marked = || serde_json::to_value(info()).unwrap()["subtask"].clone();
+        // What the thread has, for when it is read; what it gains is told too.
+        let said = |turn: &str, items: &[Value]| {
+            let all: Vec<Value> = items.iter().map(|i| json!({ "turnId": turn, "item": i })).collect();
+            f.server.handle("thread/items/list", move |_, _| {
+                Ok(json!({ "data": all, "nextCursor": null }))
+            });
+            for i in items {
+                f.server.notify("item/completed", json!({ "item": i }));
+            }
+        };
+        let starts = async |turn: &str| {
+            f.server.notify("turn/started", json!({ "turn": { "id": turn } }));
+            until("the turn", 5000, || {
+                info().status == gasho_protocol::SessionStatus::Busy
+            })
+            .await;
+            assert_eq!(marked(), json!({ "firstSessionId": THREAD }));
+        };
+        let ends = |turn: &str, status: &str| {
+            let t = json!({ "id": turn, "status": status, "items": [] });
+            let all = json!([t]);
+            f.server.handle("thread/turns/list", move |_, _| {
+                Ok(json!({ "data": all, "nextCursor": null }))
+            });
+            f.server.notify("turn/completed", json!({ "turn": t }));
+        };
+        starts("turn-1").await;
+        said(
+            "turn-1",
+            &if begun {
+                vec![user("u1"), agent("m1")]
+            } else {
+                vec![user("u1")]
+            },
+        );
+        ends("turn-1", "interrupted");
+        until("the stop", 10_000, || marked()["outcome"] == "failed").await;
+
+        starts("turn-2").await;
+        said("turn-2", &[user("u2"), agent("m2")]);
+        ends("turn-2", "completed");
+        until("the end", 10_000, || marked()["outcome"] == "done").await;
+    }
+}

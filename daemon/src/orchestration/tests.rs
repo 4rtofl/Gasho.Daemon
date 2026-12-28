@@ -5,10 +5,29 @@
 use std::collections::HashSet;
 
 use gasho_protocol::{AgentKind, OrchestrationEffort};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::profiles::{Guide, defaults};
 use super::{Collect, Delegate, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, NAMES, RULE_TEXT, list};
+
+/// An answer of orchestration_delegate on as many subtasks as one call takes, about as long as it gets: some started,
+/// each in a worktree and past the models it was not given to, and the others did not, each with why.
+pub(crate) fn long_answer() -> String {
+    let reason = "Claude Code の 5 時間の利用枠を 95% まで使っています（リセット：12/25 21:42）";
+    let passed = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+        .map(|m| json!({ "from": { "agent": "claude", "model": m }, "reason": reason }));
+    let tasks: Vec<Value> = (0..MAX_TASKS)
+        .map(|i| match i % 2 {
+            0 => json!({
+                "name": format!("作業 {i}"), "status": "started", "session": format!("00000000-0000-4000-8000-{i:012}"),
+                "agent": "antigravity", "model": "gemini-4-carbon", "isolation": "worktree", "effort": "high",
+                "rerouted": passed, "folder": format!("/home/{}work-{i}", "folder/".repeat(20)), "branch": format!("work-{i}"),
+            }),
+            _ => json!({ "name": format!("作業 {i}"), "status": "failed", "error": format!("候補 {i}：{reason}。").repeat(10) }),
+        })
+        .collect();
+    json!({ "tasks": tasks }).to_string()
+}
 
 #[test]
 fn every_candidate_of_a_role_has_a_note_and_is_there_once() {
