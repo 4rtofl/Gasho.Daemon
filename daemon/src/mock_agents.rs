@@ -200,9 +200,11 @@ mod tests {
             Path::new("/opt/it's/gasho-daemon"),
             Path::new("/s/mock-agents"),
             "/w/見本",
+            None,
             "codex",
         );
         assert!(t.starts_with("#!/bin/sh\n"));
+        assert!(!t.contains(DELAY_ENV), "{t}");
         assert!(t.contains(
             "GASHO_MOCK_HOME='/s/mock-agents'\nGASHO_MOCK_AGENTS_FOLDER='/w/見本'\nexport GASHO_MOCK_HOME GASHO_MOCK_AGENTS_FOLDER\n"
         ));
@@ -257,7 +259,7 @@ mod tests {
         let program = dir.path().join("gasho-daemon");
         assert_eq!(cfg.automations_state_dir(), dir.path().join("state"));
         assert_eq!(cfg.mock_home, None);
-        assert_eq!(prepare(&mut cfg, &program, "/w").unwrap(), home);
+        assert_eq!(prepare(&mut cfg, &program, "/w", None).unwrap(), home);
         assert_eq!(cfg.mock_home.as_deref(), Some(home.as_path()));
         assert_eq!(cfg.accounts_state_dir(), home);
         // The automations are the mocks' own, with the sample Reactions.
@@ -275,14 +277,14 @@ mod tests {
         assert!(!dir.path().join("home").exists());
     }
 
-    // The sessions' environment is clean of it (managed::clean_env): /mock:reaction's folder comes from the command
-    // (4rtofl/Gasho.Daemon#257).
+    // The sessions' environment is clean of them (managed::clean_env): /mock:reaction's folder comes from the command
+    // (4rtofl/Gasho.Daemon#257), and so does how long the mocks wait (4rtofl/Gasho.Daemon#554).
     #[test]
-    fn a_mock_started_with_a_clean_environment_has_the_sample_folder_of_the_start() {
+    fn a_mock_started_with_a_clean_environment_has_the_sample_folder_and_the_delay_of_the_start() {
         // Alone: it runs what gasho-daemon itself writes in this process (4rtofl/Gasho.Epic#1711).
         if !crate::util::test_is_alone(
             module_path!(),
-            "a_mock_started_with_a_clean_environment_has_the_sample_folder_of_the_start",
+            "a_mock_started_with_a_clean_environment_has_the_sample_folder_and_the_delay_of_the_start",
         ) {
             return;
         }
@@ -292,9 +294,9 @@ mod tests {
         let program = dir.path().join("gasho-daemon");
         crate::util::write_program(
             &program,
-            &format!("#!/bin/sh\nprintf '%s\\n' \"${HOME_ENV}\" \"${FOLDER_ENV}\" \"$*\"\n"),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"${HOME_ENV}\" \"${FOLDER_ENV}\" \"${DELAY_ENV}\" \"$*\"\n"),
         );
-        let home = prepare(&mut cfg, &program, "/w/見本 's").unwrap();
+        let home = prepare(&mut cfg, &program, "/w/見本 's", Some("1200")).unwrap();
         let out = std::process::Command::new(&cfg.claude_bin)
             .arg("-p")
             .env_clear()
@@ -304,7 +306,7 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
-            format!("{}\n/w/見本 's\nmock-agent claude -p\n", home.display())
+            format!("{}\n/w/見本 's\n1200\nmock-agent claude -p\n", home.display())
         );
     }
 
