@@ -34,8 +34,18 @@ pub const MAX_WAIT_SECONDS: u64 = 100;
 /// The same in Codex over codex-acp, which gives a tool up after Codex's default, 60 seconds.
 pub const SHORT_WAIT_SECONDS: u64 = 45;
 
-/// The paragraph of the rule on the orchestration tools.
-pub const RULE_TEXT: &str = "このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。任せる前に orchestration_roster で、使える役割・モデル・特徴・Effort を見る。役割の effort が recommended なら、ふだんは orchestration_delegate に effort を渡さず、役割の recommended の段階で起動する。難しい作業のときだけ、recommended の hard の段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。段階が固定されていれば、利用者の設定なので、渡さなくてよい。実装を伴う作業は、コード調査 → 設計 → 設計レビュー → 実装 → コードレビュー の順に任せる。前の段階の結果（調べたこと、設計、レビューの指摘、実装のブランチ名など）は、次の指示文に入れる。小さな作業では、要らない段階を省く。この名前の役割が orchestration_roster に無ければ、ある役割で進める。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。別のリポジトリの作業は、folder にそのフォルダーの絶対パスを渡して、そこで動かす（渡せるセッションは道具の説明にある）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
+/// The section of the rule on the orchestration tools, the last of it. What a session does before it takes up work comes
+/// first: told only that it may give work on, one did it all alone without a thought of it (4rtofl/Gasho.Epic#1928).
+/// The subagents of its own agent can read this too (Claude Code gives them the MCP server's instructions).
+pub const RULE_TEXT: &str = "\n\n\
+# オーケストレーション：作業に取りかかる前に必ずすること\n\n\
+作業を頼まれたら、調査や実装に取りかかる前に、必ず次の 3 つをする。依頼の文に、ほかのエージェントやモデルに任せることの指定が無くても、省かない。\n\n\
+1. orchestration_roster（Gasho の MCP の道具）を呼び、いま使える役割とモデルを見る。\n\
+2. 作業のどこを、どの役割・モデルに任せるかを、利用者に短く示す。\n\
+3. 任せないなら、任せない理由を、利用者に短く書く。\n\n\
+示したら、返事を待たずに進めてよい。自分ですぐ終わる小さな作業は、任せない判断でよい（そのときも、理由を書く）。ほかのエージェントから作業を任された Subagent は、この 3 つをせず、任された作業だけをする。\n\n\
+## 任せ方\n\n\
+このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。どれに任せるかは、orchestration_roster の役割・モデル・特徴・Effort を見て選ぶ。役割の effort が recommended なら、ふだんは orchestration_delegate に effort を渡さず、役割の recommended の段階で起動する。難しい作業のときだけ、recommended の hard の段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。段階が固定されていれば、利用者の設定なので、渡さなくてよい。実装を伴う作業は、コード調査 → 設計 → 設計レビュー → 実装 → コードレビュー の順に任せる。前の段階の結果（調べたこと、設計、レビューの指摘、実装のブランチ名など）は、次の指示文に入れる。小さな作業を任せるときは、要らない段階を省いてよい（取りかかる前の 3 つは省かない）。この名前の役割が orchestration_roster に無ければ、ある役割で進める。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。別のリポジトリの作業は、folder にそのフォルダーの絶対パスを渡して、そこで動かす（渡せるセッションは道具の説明にある）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
 
 /// How a subtask is kept apart from the session that gives it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

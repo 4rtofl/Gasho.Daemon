@@ -946,6 +946,42 @@ pub(crate) mod tests {
         assert!(without.key().is_none());
     }
 
+    // 4rtofl/Gasho.Daemon#550: the rule on the orchestration tools is a section of its own after the rest, for every agent
+    // and in the MCP server's instructions. It starts with the three things a session does before it takes up work.
+    // Without the tools there is nothing of it.
+    #[test]
+    fn the_rule_on_the_orchestration_tools_starts_with_what_a_session_does_before_it_takes_up_work() {
+        let on = Tools {
+            orchestration: true,
+            ..Tools::ALL
+        };
+        let rules = |t: Tools| {
+            [
+                system_prompt(t),
+                codex_instructions(None, t),
+                antigravity_instructions(None, t),
+                t.rule(),
+            ]
+        };
+        for (with, without) in rules(on).iter().zip(rules(Tools::ALL)) {
+            assert!(!without.contains("orchestration") && !without.contains("オーケストレーション"));
+            let section = with.strip_prefix(&without).unwrap();
+            assert!(section.starts_with("\n\n# オーケストレーション"), "{section}");
+            let mut lines = section.lines().filter(|l| !l.is_empty()).skip(1);
+            let asked = lines.next().unwrap();
+            assert!(asked.contains("取りかかる前に、必ず"), "{asked}");
+            for said in [
+                ["1. ", "orchestration_roster", "呼"],
+                ["2. ", "任せるか", "利用者に短く示す"],
+                ["3. ", "任せないなら", "理由"],
+            ] {
+                let line = lines.next().unwrap();
+                assert!(line.starts_with(said[0]), "{line}");
+                assert!(said.iter().all(|w| line.contains(w)), "{line}");
+            }
+        }
+    }
+
     // The screen tools of the Senjus: none of the three agents asks for their calls, as gasho-daemon asks
     // the person itself. Claude Code allows them (`--allowedTools`), Codex approves them with a timeout longer than a
     // call takes, Antigravity is answered by gasho-daemon (antigravity.rs: gasho_tool_allowed). The server is given the
