@@ -6,7 +6,7 @@
 // internal to Claude Code, so unknown records are ignored rather than rejected. Also the background work a transcript
 // says Claude started (BackgroundTasks, and mayRun of sessions.ts), and where a session's transcript is
 // (findTranscript of sessions.ts).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gasho_protocol::{
@@ -19,6 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::js::{self, is_space, is_word, utf16_index};
 use crate::media::{SEND_FILE_TOOL, sent_files};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_delegate};
 use crate::turns::Turns;
 use crate::util::{clip, input_summary, str_of};
 
@@ -407,6 +408,8 @@ pub struct TranscriptMeta {
     /// The scratchpads Claude Code told the model of (`environment`), oldest first: one for each time its process was
     /// started, again or woken. The clean-up keeps their folders (claude_tmp.rs).
     pub scratchpads: IndexSet<String>,
+    /// The calls of orchestration_delegate: a result names its call only, and theirs are shown whole.
+    delegated: HashSet<String>,
 }
 
 /// How many open calls are kept: a turn that leaves more open is not waiting on a dialog for the oldest.
@@ -1296,6 +1299,9 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                                 calls.remove(0);
                             }
                         }
+                        if let Some(id) = id.filter(|_| name.is_some_and(is_delegate)) {
+                            meta.delegated.insert(id.into());
+                        }
                         let shown = match input {
                             None | Some(Value::Null) => "{}".to_string(),
                             Some(i) => js::stringify(i),
@@ -1334,9 +1340,10 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                             let kept = if results == 1 { rec.get("toolUseResult") } else { None };
                             meta.background.result(done, kept, &text, is_error, at);
                         }
+                        let delegate = done.is_some_and(|id| meta.delegated.contains(id));
                         blocks.push(TranscriptBlock::ToolResult {
                             tool_use_id: done.map(str::to_string),
-                            content: clip(&text, MAX_TOOL),
+                            content: clip(&text, if delegate { MAX_ANSWER_SHOWN } else { MAX_TOOL }),
                             is_error,
                         });
                     }
@@ -1406,6 +1413,8 @@ pub struct TranscriptTail {
     starts: Vec<u64>,
     /// The turns of the entries read.
     turns: Turns,
+    /// As TranscriptMeta::delegated, of the entries read: a page may have a result without its call.
+    delegated: HashSet<String>,
     /// How often the file was opened to read what was appended (for the tests).
     #[cfg(test)]
     pub(crate) opened: usize,
@@ -1427,6 +1436,7 @@ impl TranscriptTail {
             rest: Vec::new(),
             starts: Vec::new(),
             turns: Turns::default(),
+            delegated: HashSet::new(),
             #[cfg(test)]
             opened: 0,
         }
@@ -1475,8 +1485,13 @@ impl TranscriptTail {
             let mut out = Vec::new();
             let starts = &mut self.starts;
             let turns = &mut self.turns;
+            let delegated = &mut self.delegated;
             parse_lines(&data[..complete], meta, |entry, at, command| {
                 turns.take(&entry, starts.len() as i64, command);
+                delegated.extend(entry.blocks.iter().filter_map(|b| match b {
+                    TranscriptBlock::ToolUse { id, name, .. } if is_delegate(name) => id.clone(),
+                    _ => None,
+                }));
                 out.push(entry);
                 starts.push(base + at as u64);
             });
@@ -1507,9 +1522,14 @@ impl TranscriptTail {
             self.offset - self.rest.len() as u64
         };
         let mut entries = Vec::new();
-        // An entry is made from its own line alone; what the lines say about the session was taken when they were read.
+        // An entry is made from its own line, and by the calls its results are of; what the lines say about the session
+        // was taken when they were read.
+        let mut meta = TranscriptMeta {
+            delegated: self.delegated.clone(),
+            ..TranscriptMeta::default()
+        };
         let buf = read_range(&self.file, from, to - from).await?;
-        parse_lines(&buf, &mut TranscriptMeta::default(), |e, _, _| entries.push(e));
+        parse_lines(&buf, &mut meta, |e, _, _| entries.push(e));
         Ok(Page { entries, start, total })
     }
 }
