@@ -179,3 +179,15 @@ fn a_session_is_told_the_roles_in_the_order_of_the_work_that_ends_in_code() {
     let flow: Vec<String> = defaults().roles.into_iter().take(5).map(|r| r.name).collect();
     assert!(RULE_TEXT.contains(&flow.join(" → ")), "{RULE_TEXT}");
 }
+
+// 4rtofl/Gasho.Daemon#550
+#[test]
+fn a_session_goes_on_without_an_answer_and_may_keep_small_work_and_what_it_was_given_as_a_subagent() {
+    for said in [
+        "返事を待たずに進めてよい",
+        "小さな作業は、任せない判断でよい",
+        "Subagent は、この 3 つをせず",
+    ] {
+        assert!(RULE_TEXT.contains(said), "{said}");
+    }
+}
