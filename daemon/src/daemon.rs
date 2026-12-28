@@ -312,6 +312,8 @@ pub struct Daemon {
     limits: orchestration::limits::KnownLimits,
     /// What the orchestration tools go by (orchestration/profiles.rs).
     guide: Mutex<Arc<Guide>>,
+    /// Itself, for what starts work of its own from a borrow of it (orchestration/mark.rs).
+    me: Arc<std::sync::OnceLock<std::sync::Weak<Daemon>>>,
 }
 
 /// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
@@ -380,6 +382,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
         rerouted: None,
+        subtask: None,
         handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
@@ -562,6 +565,7 @@ impl Daemon {
             handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
             limits: orchestration::limits::KnownLimits::default(),
             guide: Mutex::default(),
+            me: me.clone(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -1470,6 +1474,7 @@ impl Daemon {
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
         self.with_rerouted(&mut sessions);
+        self.with_subtasks(&mut sessions);
         self.with_handoff(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
@@ -1506,6 +1511,7 @@ impl Daemon {
             return;
         }
         let mut sessions = self.sessions_view(tracked);
+        self.see_subtasks(&sessions);
         if let Some(w) = self.plugins.components() {
             w.sessions_now(|| {
                 let json = sessions.iter().filter_map(|i| serde_json::to_value(i).ok());

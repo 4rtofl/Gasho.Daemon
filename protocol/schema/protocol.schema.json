@@ -14286,6 +14286,10 @@
         "status": {
           "$ref": "#/definitions/SessionStatus"
         },
+        "subtask": {
+          "$ref": "#/definitions/SessionSubtask",
+          "description": "The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added."
+        },
         "terminal": {
           "description": "The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.",
           "type": "string"
@@ -14425,6 +14429,32 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "SessionSubtask": {
+      "additionalProperties": false,
+      "description": "What a session is as that of a subtask (SessionInfo.subtask).",
+      "properties": {
+        "firstSessionId": {
+          "description": "The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+          "enum": [
+            "done",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "replacedBy": {
+          "description": "The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "firstSessionId"
+      ],
+      "type": "object"
     },
     "SessionWire": {
       "additionalProperties": false,

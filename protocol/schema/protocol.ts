@@ -233,6 +233,14 @@ export interface SessionInfo {
    */
   rerouted?: OrchestrationRerouted[];
   /**
+   * The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens
+   * show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the
+   * session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when
+   * gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's),
+   * and from a gasho-daemon before it was added.
+   */
+  subtask?: SessionSubtask;
+  /**
    * A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is
    * asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is
    * answered, or the limit is reset.
@@ -311,6 +319,23 @@ export interface SessionParent {
   sessionId: string;
   /** The parent's folder when it started the session. */
   cwd: string;
+}
+
+/** What a session is as that of a subtask (SessionInfo.subtask). */
+export interface SessionSubtask {
+  /**
+   * The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after
+   * a usage limit, has the same.
+   */
+  firstSessionId: string;
+  /** The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then. */
+  replacedBy?: string;
+  /**
+   * How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for
+   * the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is
+   * there.
+   */
+  outcome?: "done" | "failed";
 }
 
 /** What a session waits for before it goes on by itself (SessionInfo.awaiting). */

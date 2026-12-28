@@ -516,6 +516,7 @@ impl Daemon {
             rerouted: p.rerouted.clone(),
             before: Vec::new(),
             refused_at: None,
+            outcome: None,
             task: task.clone(),
         };
         let started = self.start_subtask_in(giver, given, &p, &|| Ok(())).await;
