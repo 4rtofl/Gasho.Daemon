@@ -40,11 +40,12 @@ use std::path::{Path, PathBuf};
 
 use crate::config::DaemonConfig;
 
-/// Where the mocks find their folder: the commands in bin/ set it, with the sample folder (FOLDER_ENV). The sessions'
-/// environment has neither (managed::clean_env).
+/// Where the mocks find their folder: the commands in bin/ set it, with the sample folder (FOLDER_ENV) and how long the
+/// mocks wait (DELAY_ENV). The sessions' environment has none of them (managed::clean_env).
 pub const HOME_ENV: &str = "GASHO_MOCK_HOME";
 pub const ENABLE_ENV: &str = "GASHO_MOCK_AGENTS";
 pub const FOLDER_ENV: &str = "GASHO_MOCK_AGENTS_FOLDER";
+pub const DELAY_ENV: &str = "GASHO_MOCK_AGENTS_DELAY_MS";
 pub const ENABLE_FLAG: &str = "--mock-agents";
 
 /// The ids of the sample conversations, the same at each start.
@@ -91,12 +92,15 @@ fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// The command that runs the mock `agent` with this program, its folder and the sample folder `folder` set.
-fn command_text(program: &Path, home: &Path, folder: &str, agent: &str) -> String {
+/// The command that runs the mock `agent` with this program, its folder, the sample folder `folder` and `delay`
+/// (DELAY_ENV) set.
+fn command_text(program: &Path, home: &Path, folder: &str, delay: Option<&str>, agent: &str) -> String {
+    let delay = delay.map(|d| format!("export {DELAY_ENV}={}\n", quoted(d)));
     format!(
-        "#!/bin/sh\n# Written by gasho-daemon for its mock agents (GASHO_MOCK_AGENTS); written again at each start.\n{HOME_ENV}={}\n{FOLDER_ENV}={}\nexport {HOME_ENV} {FOLDER_ENV}\nexec {} mock-agent {agent} \"$@\"\n",
+        "#!/bin/sh\n# Written by gasho-daemon for its mock agents (GASHO_MOCK_AGENTS); written again at each start.\n{HOME_ENV}={}\n{FOLDER_ENV}={}\nexport {HOME_ENV} {FOLDER_ENV}\n{}exec {} mock-agent {agent} \"$@\"\n",
         quoted(&home.to_string_lossy()),
         quoted(folder),
+        delay.unwrap_or_default(),
         quoted(&program.to_string_lossy())
     )
 }
@@ -110,13 +114,13 @@ fn write_file(file: &Path, text: &str) -> Result<(), String> {
 
 /// Turns the mocks on for `cfg`: writes the commands that run them, points the agents' programs and Claude Code's
 /// folder at them, puts gasho-daemon's hooks into the mocks' Claude Code settings, and puts the sample conversations
-/// back for `folder`. `program` is this gasho-daemon, as the commands and the hooks run it.
-pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<PathBuf, String> {
+/// back for `folder`. `program` is this gasho-daemon, as the commands and the hooks run it; `delay` is its DELAY_ENV.
+pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str, delay: Option<&str>) -> Result<PathBuf, String> {
     let home = cfg.state_dir.join("mock-agents");
     let bin = home.join("bin");
     for agent in ["claude", "codex", "agy", "qwen"] {
         let file = bin.join(agent);
-        write_file(&file, &command_text(program, &home, folder, agent))?;
+        write_file(&file, &command_text(program, &home, folder, delay, agent))?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("{}: {e}", file.display()))?;

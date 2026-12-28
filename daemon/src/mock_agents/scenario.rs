@@ -859,7 +859,7 @@ pub fn pace() -> std::time::Duration {
     if cfg!(test) {
         return std::time::Duration::ZERO;
     }
-    let ms = std::env::var("GASHO_MOCK_AGENTS_DELAY_MS")
+    let ms = std::env::var(super::DELAY_ENV)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(150);
