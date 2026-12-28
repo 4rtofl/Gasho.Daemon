@@ -120,7 +120,8 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     assert_eq!(wait["maximum"], json!(MAX_WAIT_SECONDS));
 
     let whole = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "name": "調査", "role": "設計",
-        "agent": "codex", "model": "gpt-6.3-astra", "account": "a", "effort": "high" }] });
+        "agent": "codex", "model": "gpt-6.3-astra", "account": "a", "effort": "high",
+        "folder": "/other" }] });
     let mut said: Vec<&String> = whole["tasks"][0].as_object().unwrap().keys().collect();
     let mut schema: Vec<&String> = tasks["items"]["properties"].as_object().unwrap().keys().collect();
     said.sort();
@@ -132,7 +133,7 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     for wrong in [
         json!({ "tasks": [{ "prompt": "x" }] }),
         json!({ "tasks": [{ "prompt": "x", "isolation": "none" }] }),
-        // Where it runs and what it may do are not the caller's to say.
+        // What it may do is not the caller's to say.
         json!({ "tasks": [{ "prompt": "x", "isolation": "read", "cwd": "/" }] }),
         json!({ "tasks": [{ "prompt": "x", "isolation": "read", "permissionMode": "bypassPermissions" }] }),
     ] {
@@ -151,6 +152,17 @@ fn a_session_is_told_when_the_effort_level_is_its_own_to_choose() {
         let said = said.as_str().unwrap();
         assert!(said.contains("recommended") && said.contains("固定"), "{said}");
         assert!(said.contains("hard"), "{said}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#551
+#[test]
+fn a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions_can() {
+    assert!(RULE_TEXT.contains("別のリポジトリ"), "{RULE_TEXT}");
+    let folder = &list()[1]["inputSchema"]["properties"]["tasks"]["items"]["properties"]["folder"];
+    let said = folder["description"].as_str().unwrap();
+    for word in ["別のリポジトリ", "絶対パス", "auto", "danger-full-access"] {
+        assert!(said.contains(word), "{said}");
     }
 }
 

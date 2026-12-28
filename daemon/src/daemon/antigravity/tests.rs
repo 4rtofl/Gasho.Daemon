@@ -27,6 +27,7 @@ use crate::orchestration::access::Access;
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
+mod elsewhere;
 mod handoff;
 
 /// No terminal: a session of Antigravity has none.
@@ -1277,36 +1278,32 @@ async fn a_subtask_starts_at_the_level_the_person_fixed_else_at_the_one_asked_fo
     }
 }
 
-/// Makes the fixture's folder a git repository with one commit.
-fn repository(f: &Fixture) {
-    for args in [
-        &["init", "--quiet", "--initial-branch=main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            "first",
-        ],
-    ] {
-        let ok = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&f.folder)
-            .status()
-            .unwrap();
-        assert!(ok.success(), "{args:?}");
-    }
+/// git in `folder`, as someone who can commit.
+fn commit_in(folder: &str, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .status()
+        .unwrap();
+    assert!(ok.success(), "{args:?}");
 }
 
-/// The folders of the worktrees of the fixture's repository, itself first.
-fn worktrees(f: &Fixture) -> Vec<String> {
+/// Makes `folder` a git repository with one commit.
+fn repository_in(folder: &str) {
+    commit_in(folder, &["init", "--quiet", "--initial-branch=main"]);
+    commit_in(folder, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+}
+
+fn repository(f: &Fixture) {
+    repository_in(&f.folder);
+}
+
+/// The folders of the worktrees of the repository `folder`, itself first.
+fn worktrees_in(folder: &str) -> Vec<String> {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(&f.folder)
+        .current_dir(folder)
         .output()
         .unwrap();
     String::from_utf8(out.stdout)
@@ -1314,6 +1311,10 @@ fn worktrees(f: &Fixture) -> Vec<String> {
         .lines()
         .filter_map(|l| l.strip_prefix("worktree ").map(String::from))
         .collect()
+}
+
+fn worktrees(f: &Fixture) -> Vec<String> {
+    worktrees_in(&f.folder)
 }
 
 // 4rtofl/Gasho.Daemon#500

@@ -238,6 +238,8 @@ struct FakeStart {
     killed: Mutex<Vec<String>>,
     /// Starts right at the prompt (the folder is trusted).
     trusted: bool,
+    /// Starts at the trust question, whatever is on the screen before.
+    asks: bool,
     /// No effort level on the line above the prompt box: Claude Code shows one only for a while after a change.
     quiet: bool,
     /// Claude Code's file (`registry`) has the session id without a state as soon as it starts.
@@ -269,6 +271,7 @@ impl FakeStart {
             started: Mutex::new(Vec::new()),
             killed: Mutex::new(Vec::new()),
             trusted: false,
+            asks: false,
             quiet: false,
             id_first: false,
             no_status: false,
@@ -322,6 +325,9 @@ impl SessionTerminal for FakeStart {
         }
         if self.trusted {
             self.to(Shown::Repl);
+        }
+        if self.asks {
+            self.to(Shown::Trust);
         }
         Box::pin(async move { Ok(pid) })
     }
@@ -4268,6 +4274,56 @@ fn a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own() {
         assert_eq!(args[at + 1], "medium");
         // 4rtofl/Gasho.Daemon#511: stopped at a usage limit, it does not go on by itself beside the one that took over.
         assert_eq!(settings_of(&args)["autoContinueAtUsageLimit"], false);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#551: the person trusted the folder of the session that gives the work, and not this one.
+#[test]
+fn a_subtask_of_claude_code_does_not_start_in_another_folder_that_the_person_has_not_trusted() {
+    rt().block_on(async {
+        for isolation in ["read", "worktree"] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart {
+                asks: true,
+                ..FakeStart::new(&f)
+            });
+            // The screen of the session that gives the work: at its prompt, in auto mode.
+            *fake.shown.lock().unwrap() = Shown::Repl;
+            let (d, _sent) = f.daemon_with_mcp(fake.clone());
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: None,
+                version: None,
+            });
+            let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+            giver.orchestration = true;
+            d.managed().add(giver);
+            d.bind_screen_key("k", "giver");
+
+            let other = crate::worktrees::tests::setup();
+            let before = (other.branches(), other.run(&other.repo, &["worktree", "list"]));
+            let tasks = json!([{ "prompt": "進める", "isolation": isolation, "folder": other.repo, "agent": "claude",
+                                 "model": "claude-haiku-4-5-20251001" }]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+            let r = d.on_control(call).await;
+            let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let t = &told["tasks"][0];
+            assert_eq!(t["status"], "failed", "{t}");
+            let why = t["error"].as_str().unwrap();
+            assert!(why.contains("まだ Claude Code に信頼されていません") && why.contains("利用者"), "{why}");
+
+            let started = fake.started.lock().unwrap()[0].clone();
+            assert!(started.cwd.starts_with(&*other.dir.to_string_lossy()), "{}", started.cwd);
+            // Nor would it go by the settings of that folder.
+            assert!(started.args.iter().any(|a| a == "--restricted"), "{:?}", started.args);
+            assert!(fake.keys().is_empty());
+            assert_eq!(fake.killed.lock().unwrap().len(), 1);
+            // The worktree made for it is gone, with its branch.
+            let after = (other.branches(), other.run(&other.repo, &["worktree", "list"]));
+            assert_eq!(after, before);
+        }
     });
 }
 
