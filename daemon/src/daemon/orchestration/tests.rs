@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gasho_protocol::{
     AgentKind, AgentStatus, Int, ModelOption, OrchestrationLimit, OrchestrationLimitKind, OrchestrationModel,
-    SessionInfo, SessionModel,
+    SessionInfo, SessionModel, SessionParent,
 };
 use gasho_wasm_host::core::Message;
 use serde_json::{Value, json};
@@ -14,15 +14,16 @@ use serde_json::{Value, json};
 use super::super::Daemon;
 use super::super::trial::tests::{make, make_with};
 use super::collect::{State, state_by, state_of};
-use super::delegate::{self, Pick, folder_name, message};
+use super::delegate::{self, Giver, Pick, Place, folder_name, message};
 use super::limits::KnownLimits;
 use super::{Offer, model_of};
 use crate::accounts::{Agent, ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
 use crate::managed::ManagedSession;
+use crate::orchestration::access::{Access, Subtask};
 use crate::orchestration::limits::{self, Window};
 use crate::orchestration::profiles::{Guide, Role};
-use crate::orchestration::{Collect, Task};
+use crate::orchestration::{Collect, Isolation, Task};
 
 const SID: &str = "s-1";
 
@@ -674,25 +675,81 @@ fn a_subtasks_worktree_has_a_name_that_git_and_every_file_system_take_and_its_me
         assert_ne!(n, folder_name(name));
     }
     assert!(folder_name(&"long ".repeat(40)).len() < 60);
-    for (branch, commits, says) in [
-        (None, false, "ファイルは変えないでください"),
+    let worktree = |commits: bool| Place::Worktree {
+        branch: "fix-1",
+        commits,
+    };
+    for (place, says) in [
         (
-            Some("fix-1"),
-            true,
+            Place::Shared,
+            "ファイルは変えないでください。ここは任せた側と同じフォルダーで",
+        ),
+        (
+            Place::Other,
+            "ファイルは変えないでください。ここは任せた側とは別のフォルダーで",
+        ),
+        (
+            worktree(true),
             "ブランチ fix-1）。変更はこの中だけで行い、終わったらコミットしてください",
         ),
         (
-            Some("fix-1"),
-            false,
+            worktree(false),
             "ブランチ fix-1）。変更はこの中だけで行い、コミットはしないでください",
         ),
     ] {
-        let m = message("!rm -rf .", branch, commits);
+        let m = message("!rm -rf .", place);
         assert!(
             m.starts_with("Gasho の別のセッションから") && m.ends_with("\n\n!rm -rf ."),
             "{m}"
         );
         assert!(m.contains(says), "{m}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#551
+#[test]
+fn only_a_session_that_leaves_its_folder_without_asking_gives_subtasks_in_another() {
+    let giver = |agent: AgentKind, access: Access, foreign: bool| Giver {
+        at: SessionParent {
+            session_id: SID.into(),
+            cwd: "/w".into(),
+        },
+        agent,
+        access,
+        foreign,
+        elsewhere: false,
+    };
+    for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity] {
+        for access in [Access::Read, Access::Ask, Access::Edit, Access::Auto] {
+            let leaves = access == Access::Auto && agent != AgentKind::Antigravity;
+            assert_eq!(
+                giver(agent, access, false).leaves_its_folder(),
+                leaves,
+                "{agent:?} {access:?}"
+            );
+            // One that went on with the work of another agent's.
+            assert!(!giver(agent, access, true).leaves_its_folder());
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#551: codex-acp takes no config of a session.
+#[tokio::test]
+async fn codex_is_given_another_folder_only_where_it_can_be_kept_from_the_settings_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    let sub = Subtask {
+        access: Access::Auto,
+        isolation: Isolation::Read,
+        foreign: true,
+        elsewhere: true,
+        base: None,
+        commander: false,
+    };
+    for codex_acp in [false, true] {
+        crate::settings::set(dir.path(), crate::settings::CODEX_ACP, codex_acp).unwrap();
+        let why = d.kept_from(&sub, AgentKind::Codex, dir.path()).await;
+        assert_eq!(why.is_some_and(|w| w.contains("codex-acp")), codex_acp);
     }
 }
 

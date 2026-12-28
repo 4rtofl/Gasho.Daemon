@@ -339,6 +339,12 @@ impl Daemon {
                 "{why}。任せたセッションが、ファイルを変えない設定になっているので、ほかのモデルには替えていません。"
             ));
         }
+        giver.elsewhere = given.task.folder.is_some();
+        if giver.elsewhere && !giver.leaves_its_folder() {
+            return Err(format!(
+                "{why}。任せたセッションが、フォルダーの外を利用者の確認なしには触れない設定になっているので、ほかのモデルには替えていません。"
+            ));
+        }
         let mut tried = given.tried.clone();
         let mut unstarted = String::new();
         loop {

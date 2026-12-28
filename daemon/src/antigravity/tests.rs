@@ -2699,6 +2699,7 @@ async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_and_when_it_i
         access: Access::Edit,
         isolation: Isolation::Worktree,
         foreign: false,
+        elsewhere: false,
         base: Some("c0ffee".into()),
         commander: false,
     };
@@ -2736,6 +2737,7 @@ async fn a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks() {
             access: Access::Auto,
             isolation: Isolation::Worktree,
             foreign: false,
+            elsewhere: false,
             base: None,
             commander: false,
         }),

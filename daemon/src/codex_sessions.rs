@@ -983,7 +983,7 @@ impl CodexSessions {
             Some((self.o.instructions)(tools))
         };
         if let Some(sub) = &options.subtask {
-            sub.codex_params(config.as_ref().map_err(String::clone)?, &mut params);
+            sub.codex_params(cwd, config.as_ref().map_err(String::clone)?, &mut params);
         }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
@@ -1549,7 +1549,7 @@ impl CodexSessions {
         else {
             return Ok(None);
         };
-        sub.codex_params(&read_config(rpc, &cwd).await?, params);
+        sub.codex_params(&cwd, &read_config(rpc, &cwd).await?, params);
         Ok(Some(sub))
     }
 

@@ -455,6 +455,7 @@ async fn the_work_of_claude_code_goes_on_in_another_agent_that_is_kept_to_what_i
         access: Access::Read,
         isolation: Isolation::Worktree,
         foreign: true,
+        elsewhere: false,
         base: None,
         commander: true,
     };

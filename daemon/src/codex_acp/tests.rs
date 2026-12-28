@@ -1427,6 +1427,7 @@ async fn a_subtask_and_its_fork_are_put_in_the_mode_it_is_kept_to() {
         access: Access::Ask,
         isolation: Isolation::Worktree,
         foreign: false,
+        elsewhere: false,
         base: Some("c0ffee".into()),
         commander: false,
     };

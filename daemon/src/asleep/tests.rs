@@ -1294,6 +1294,7 @@ fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was
             access: Access::Ask,
             isolation: Isolation::Worktree,
             foreign: true,
+            elsewhere: false,
             base: None,
             commander: false,
         });
@@ -1505,6 +1506,7 @@ fn the_new_session_has_the_subtasks_by_the_time_it_reads_its_first_message() {
             access: Access::Ask,
             isolation: Isolation::Read,
             foreign: false,
+            elsewhere: false,
             base: None,
             commander: false,
         });
@@ -1624,6 +1626,7 @@ fn a_claude_code_that_went_on_with_anothers_work_comes_back_in_the_mode_it_was_l
             access: Access::Ask,
             isolation: Isolation::Worktree,
             foreign: true,
+            elsewhere: false,
             base: None,
             commander: true,
         });
