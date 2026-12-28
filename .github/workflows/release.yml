@@ -159,7 +159,9 @@ jobs:
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE_2_1=$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       - if: needs.plan.outputs.release == 'true'
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked -- --skip browser::tests::
+          cargo test --workspace --locked browser::tests:: -- --test-threads=4
       # The tarballs and manifest.json in dist/release, checked as install.sh and an update read them.
       - run: node scripts/release.ts pack
       - run: node scripts/check-release.ts

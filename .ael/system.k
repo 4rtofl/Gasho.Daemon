@@ -40,6 +40,11 @@ ael.Requirement("host_plugins_and_automations") {
     statement = "プラグインの daemon の部分を動かし、GitHub の出来事や時刻をきっかけにセッションを起動する自動処理を動かす。"
 }
 
+ael.Requirement("browse_pages") {
+    title = "ページをパネルで見て操作する"
+    statement = "Gasho の画面から、working server の上のブラウザーでページを開き、見て、マウスとキーで操作できる（4rtofl/Gasho.Epic#1554）。"
+}
+
 ael.Constraint("protocol_is_generated") {
     title = "protocol の型は作ったもの"
     category = "compatibility"
