@@ -2950,7 +2950,10 @@ async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_
                 f.server.notify("item/completed", json!({ "item": i }));
             }
         };
+        // Codex tells the status by itself, before the start of a turn and after its end.
+        let is_now = |status: Value| f.server.notify("thread/status/changed", json!({ "status": status }));
         let starts = async |turn: &str| {
+            is_now(json!({ "type": "active", "activeFlags": [] }));
             f.server.notify("turn/started", json!({ "turn": { "id": turn } }));
             until("the turn", 5000, || {
                 info().status == gasho_protocol::SessionStatus::Busy
@@ -2965,6 +2968,7 @@ async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_
                 Ok(json!({ "data": all, "nextCursor": null }))
             });
             f.server.notify("turn/completed", json!({ "turn": t }));
+            is_now(json!({ "type": "idle" }));
         };
         starts("turn-1").await;
         said(
