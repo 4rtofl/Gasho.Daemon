@@ -1503,7 +1503,8 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
         let n = 0;
         const told = () => `${{++n}} ${{t.selectionStart}} ${{t.selectionEnd}} ${{JSON.stringify(t.value).replaceAll(" ", "_")}}`;
         addEventListener("keyup", () => {{ if (document.activeElement === t) document.title = told(); }});
-        addEventListener("scroll", () => {{ document.title = scrollY ? "scrolled" : "top"; }});
+        let ends = 0;
+        addEventListener("scrollend", () => {{ document.title = `end ${{++ends}} ${{scrollY ? "scrolled" : "top"}}`; }});
         </script>"#
     );
     let s = site(&[("/", &page)]);
@@ -1570,11 +1571,25 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
         rig.key(key, code, None, &["meta"]);
     }
     rig.key("F1", "F1", None, &[]);
-    rig.key("End", "End", None, &[]);
-    rig.title("scrolled").await;
-    assert_eq!(rig.states["v"].tabs.len(), before);
-    rig.key("Home", "Home", None, &[]);
-    rig.title("top").await;
+    // Chromium scrolls smoothly: a key that comes before the scroll of the one before has ended is lost, and on a slow
+    // machine a scroll may end where it began. So each key waits for the end of a scroll, and is pressed again only
+    // after one that went nowhere. A key that begins no scroll, as in the field, is never pressed again.
+    let mut ends = 0;
+    for (key, place) in [("End", "scrolled"), ("Home", "top")] {
+        let mut there = false;
+        for _ in 0..5 {
+            rig.key(key, key, None, &[]);
+            ends += 1;
+            let end = format!("end {ends} ");
+            let s = rig.state("v", key, |s| s.shown().title.starts_with(&end)).await;
+            there = s.shown().title.ends_with(place);
+            if there {
+                break;
+            }
+        }
+        assert!(there, "{key} never scrolls the page");
+        assert_eq!(rig.states["v"].tabs.len(), before);
+    }
 }
 
 #[tokio::test]
