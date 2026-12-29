@@ -1694,8 +1694,8 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
     assert_eq!(r["ok"], false);
 }
 
-/// with_work, whose `codex` starts the app-server of an account once: it runs already from then on. Gives WORK's, and
-/// the starts and stops asked of it since the last look.
+/// with_work, whose `codex` starts WORK's app-server once: it runs already from then on. Gives it, and the starts and
+/// stops asked of it since the last look (not those of the default account's, which Codex's models are read from).
 fn with_work_started_once(f: &Fixture) -> (FakeAppServer, impl Fn() -> Vec<String>) {
     let work = with_work(f);
     let dir = f.tmp.path();
@@ -1703,7 +1703,8 @@ fn with_work_started_once(f: &Fixture) -> (FakeAppServer, impl Fn() -> Vec<Strin
     crate::util::write_program(
         &dir.join("codex"),
         &format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Logged in using ChatGPT' >&2;;\n'app-server daemon')\n  echo \"$3\" >> '{log}'\n  if [ -e '{ran}' ]; then echo '{}'; else touch '{ran}'; echo '{}'; fi;;\nesac\n",
+            "#!/bin/sh\ncase \"$1 $2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Logged in using ChatGPT' >&2;;\n'app-server daemon')\n  case \"$CODEX_HOME\" in *{WORK}) ;; *) echo '{}'; exit;; esac\n  echo \"$3\" >> '{log}'\n  if [ -e '{ran}' ]; then echo '{}'; else touch '{ran}'; echo '{}'; fi;;\nesac\n",
+            json!({ "status": "started", "socketPath": f.server.socket }),
             json!({ "status": "alreadyRunning", "socketPath": work.socket }),
             json!({ "status": "started", "socketPath": work.socket }),
             log = log.display(),
@@ -2005,6 +2006,11 @@ async fn the_sessions_of_codex_over_codex_acp_run_in_a_process_of_each_account_w
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let folder = f.folder.to_string_lossy().into_owned();
+    // The process that reads codex-acp's models once Codex is found is not one of the sessions'.
+    d.refresh_codex().await;
+    until("the models", 5000, || d.codex_acp.models().is_some()).await;
+    until("the process ended", 5000, || acp.world.lock().unwrap().running == 0).await;
+    starts.lock().unwrap().clear();
     for (id, account) in [("w1", Some(WORK)), ("h1", None), ("w2", Some(WORK))] {
         let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, id, account)).await;
         assert_eq!(r["ok"], true, "{id} {r}");
@@ -2751,6 +2757,122 @@ async fn the_models_of_codex_are_read_for_the_roster_before_any_session_of_codex
         (&json!("codex"), &json!("gpt-6.2-sol"))
     );
     assert!(f.server.called("thread/start").is_empty());
+}
+
+// ---- the models Codex offers, read as gasho-daemon starts (4rtofl/Gasho.Daemon#565) ----
+
+/// What `run` does of Codex as gasho-daemon starts.
+async fn codex_looked_for(d: &Arc<Daemon>) {
+    d.start_codex().await;
+    d.refresh_codex().await;
+}
+
+/// The models of Codex, once the capabilities tell them.
+async fn models_told(sent: &mut UnboundedReceiver<String>) -> Value {
+    let mut seen = Vec::new();
+    let models = |seen: &[Value]| codex_told(seen).and_then(|c| c.get("models").cloned());
+    until("the models", 5000, || {
+        sent_now(sent, &mut seen);
+        models(&seen).is_some()
+    })
+    .await;
+    models(&seen).unwrap()
+}
+
+// 1
+#[tokio::test]
+async fn with_no_session_of_codex_its_models_and_effort_levels_are_told_as_gasho_daemon_starts() {
+    let f = Fixture::new();
+    list_sol(&f);
+    let (d, mut sent) = f.daemon();
+    codex_looked_for(&d).await;
+    assert_eq!(
+        models_told(&mut sent).await,
+        json!([{ "id": "gpt-6.2-sol", "name": "GPT-6.2-Sol", "efforts": ["low", "high"], "defaultEffort": "low" }])
+    );
+    // No session of Codex uses the app-server: it is left again.
+    until("left", 5000, || f.server.clients() == 0).await;
+}
+
+// 2
+#[tokio::test]
+async fn with_only_a_hibernated_session_of_codex_its_models_are_told_as_gasho_daemon_starts_and_it_stays_hibernated() {
+    let f = Fixture::new();
+    list_sol(&f);
+    let kept = json!([{ "threadId": THREAD, "cwd": f.folder, "launchedAt": 1, "hibernated": { "at": 2 } }]);
+    std::fs::write(f.tmp.path().join("codex-threads.json"), kept.to_string()).unwrap();
+    let (d, mut sent) = f.daemon();
+    codex_looked_for(&d).await;
+    assert_eq!(
+        models_told(&mut sent).await,
+        json!([{ "id": "gpt-6.2-sol", "name": "GPT-6.2-Sol", "efforts": ["low", "high"], "defaultEffort": "low" }])
+    );
+    assert!(f.server.called("thread/resume").is_empty());
+    assert_eq!(
+        d.codex.sessions()[0].hibernation,
+        Some(gasho_protocol::SessionInfoHibernation::Hibernated)
+    );
+}
+
+// 3
+#[tokio::test]
+async fn without_codex_or_its_login_no_app_server_is_started_for_its_models_as_gasho_daemon_starts() {
+    for installed in [true, false] {
+        let f = Fixture::new();
+        list_sol(&f);
+        let (codex, asked) = (f.tmp.path().join("codex"), f.tmp.path().join("asked"));
+        if installed {
+            crate::util::write_program(
+                &codex,
+                &format!(
+                    "#!/bin/sh\ncase \"$1 $2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Not logged in' >&2; exit 1;;\n'app-server daemon') echo \"$3\" >> '{}'; echo '{}';;\nesac\n",
+                    asked.display(),
+                    json!({ "status": "started", "socketPath": f.server.socket })
+                ),
+            );
+        } else {
+            std::fs::remove_file(&codex).unwrap();
+        }
+        let (d, _sent) = f.daemon();
+        codex_looked_for(&d).await;
+        assert_eq!(
+            d.codex_info().map(|c| c.status),
+            installed.then_some(gasho_protocol::AgentStatus::LoginRequired)
+        );
+        // It would be started in the background.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!asked.exists(), "installed: {installed}");
+        assert!(f.server.called("model/list").is_empty(), "installed: {installed}");
+    }
+}
+
+#[tokio::test]
+async fn with_codex_acp_on_its_models_are_told_as_gasho_daemon_starts_and_the_app_server_is_not_asked() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    list_sol(&f);
+    let (d, mut sent) = f.daemon();
+    codex_looked_for(&d).await;
+    let models = models_told(&mut sent).await;
+    assert_eq!(models[0]["id"], crate::codex_acp::fake::MODELS[0].0, "{models}");
+    assert!(!acp.params("session/options").is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(f.server.called("model/list").is_empty());
+}
+
+#[tokio::test]
+async fn a_codex_that_does_not_say_its_models_is_not_asked_again_each_time_it_is_looked_for() {
+    let f = Fixture::new();
+    f.server.handle("model/list", |_, _| Err("no models".into()));
+    let (d, _sent) = f.daemon();
+    codex_looked_for(&d).await;
+    let asked = || f.server.called("model/list").len();
+    until("asked and left", 5000, || asked() > 0 && f.server.clients() == 0).await;
+    let before = asked();
+    d.refresh_codex().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(asked(), before);
 }
 
 // ---- a worktree a thread is starting in (worktrees.remove-unused, 4rtofl/Gasho.Daemon#475, 14) ----
