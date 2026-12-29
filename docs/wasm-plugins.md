@@ -6,7 +6,9 @@ SPDX-License-Identifier: MPL-2.0
 
 # wasm のプラグイン（plugin API 2）
 
-gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebAssembly の component として wasmtime で動かします（4rtofl/Gasho.Epic#1175）。`gasho-plugin.json` に `wasm` があり、その `wasm.api` を受けられる（major が同じで、minor がこの gasho-daemon の `2.2` 以下）プラグインは、daemon.js の代わりに component の `daemon` を動かします。受けられないときは、今までどおり daemon.js を動かします。`GASHO_PLUGINS=none` のときは、どちらも動かしません。
+gasho-daemon は、plugin API 2 のプラグインの daemon の部分を、WebAssembly の component として wasmtime で動かします（4rtofl/Gasho.Epic#1175）。`gasho-plugin.json` に `wasm` があり、その `wasm.api` を受けられる（major が同じで、minor がこの gasho-daemon の `2.3` 以下）プラグインは、daemon.js の代わりに component の `daemon` を動かします。受けられないときは、今までどおり daemon.js を動かします。`GASHO_PLUGINS=none` のときは、どちらも動かしません。
+
+2.3 で増えたのは、`contributes` に書けるもの（`sessionPanelGroups` と、`sessionPanel` の `group`。セッション画面のヘッダーのボタンのまとまり。4rtofl/Gasho.Epic#1995）だけです。gasho-daemon は `contributes` を読みません。WIT は 2.2.0 のままで、2.3 のプラグインの component も 2.2 の WIT で作ります。下で「2.2 の component」と書いたものは、2.3 のプラグインの component にも当てはまります。
 
 ## 受け取りと確かめ
 
@@ -67,7 +69,7 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 
 | interface | gasho-daemon がすること |
 | --- | --- |
-| `host` | id、版（component の SHA-256）、API（`2.2`）、machine（名前は、Gasho サーバーが `machine.name` で知らせたもの。知らされるまでと、知らせない Gasho サーバーではホスト名）、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
+| `host` | id、版（component の SHA-256）、API（`2.3`）、machine（名前は、Gasho サーバーが `machine.name` で知らせたもの。知らされるまでと、知らせない Gasho サーバーではホスト名）、設定（scope が server）、Gasho が示すフォルダー、data-dir、ログ |
 | `github` | gh を gasho-daemon が動かす（daemon.js と同じ GitHubProxy）。`write` と `write-noted` は、下の「GitHub への書き込み」。通すのは「[github が通す引数](#github-が通す引数)」のものだけ。`read-attachment` は下の「GitHub に付けた画像」 |
 | `files` | git のリポジトリのファイルを読む（下の「リポジトリのファイル」） |
 | `process` | 権限 `process` があり、`wasm.commands` にある名前（「/」の無い名前）だけ。claude・codex・agy・qwen・gh は gasho-daemon と同じ手順で探す（`GASHO_CLAUDE_BIN` など）。ほかは PATH から。cwd・env・プログラムの探し方は「[process の決まり](#process-の決まり)」 |

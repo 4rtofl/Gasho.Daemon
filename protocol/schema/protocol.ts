@@ -2161,6 +2161,11 @@ export interface PluginWasmSpec {
    * "session-categories", "worktree-groupings", "sidebar-badges"), each with one item whose `id` is the place's. So are the daemon part's, with
    * an `api` of 2.2 or later: "sessionHeader" ("session-header": the header over a conversation) and "worktreeTabs"
    * ("worktree-tabs": the row of a worktree's tabs).
+   *
+   * With an `api` of 2.3 or later: "sessionPanelGroups", groups of the session panels' buttons in the header, which an
+   * app draws itself. An item has an `id`, a `label` (required), and may have an `icon`, a `title` and an `order`; a
+   * "sessionPanel" item goes in one with `group`. A group's id is shared by all plugins, so the panels of several go in
+   * one group; of several items with the same id, the one of the plugin first by name is used.
    */
   contributes?: Record<string, PluginContribution[]>;
 }
@@ -2188,9 +2193,12 @@ export interface PluginContribution {
    */
   hideSessionTabs?: boolean;
   // Those that follow: with an `api` of 2.2 or later only.
-  /** A session panel: the order of its button in the header, the lowest first (500 when absent). */
+  /**
+   * A session panel: the order of its button in the header, or in its group, the lowest first (500 when absent). A group
+   * of session panels: the order of its button in the header (the lowest `order` of its panels shown when absent).
+   */
   order?: Int;
-  /** A session panel: the tooltip of its button. */
+  /** A session panel or a group of them: the tooltip of its button. */
   title?: string;
   /** A session panel, only in some sessions: "github", those of a repository on GitHub. */
   when?: "github";
@@ -2206,6 +2214,12 @@ export interface PluginContribution {
   size?: "stat" | "small" | "medium" | "large";
   /** A home tile of twice the height. */
   tall?: boolean;
+  // With an `api` of 2.3 or later only.
+  /**
+   * A session panel: the id of the group ("sessionPanelGroups", this plugin's or another's) its button goes in. Its
+   * button is on its own when no plugin has that group, or when no other panel of the group is shown.
+   */
+  group?: string;
 }
 
 /** A component of a plugin (plugin API 2), as the Gasho server keeps and serves it. */
