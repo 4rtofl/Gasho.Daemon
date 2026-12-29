@@ -1717,6 +1717,15 @@ impl Daemon {
             None => log!("Codex is not installed"),
         }
         self.emit_capabilities();
+        // Not waited for: the capabilities are sent again once they are read. Not at each refresh, which would start
+        // the app-server of a Codex that does not say them again and again.
+        if self.codex_available() {
+            spawn(self, |d| async move {
+                if let Err(e) = d.read_codex_models().await {
+                    log!("could not read the models of Codex {e}");
+                }
+            });
+        }
     }
 
     /// The models Codex offers. While its sessions start over codex-acp, they are codex-acp's, named as the app-server

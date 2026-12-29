@@ -1694,8 +1694,8 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
     assert_eq!(r["ok"], false);
 }
 
-/// with_work, whose `codex` starts the app-server of an account once: it runs already from then on. Gives WORK's, and
-/// the starts and stops asked of it since the last look.
+/// with_work, whose `codex` starts WORK's app-server once: it runs already from then on. Gives it, and the starts and
+/// stops asked of it since the last look (not those of the default account's, which Codex's models are read from).
 fn with_work_started_once(f: &Fixture) -> (FakeAppServer, impl Fn() -> Vec<String>) {
     let work = with_work(f);
     let dir = f.tmp.path();
@@ -1703,7 +1703,8 @@ fn with_work_started_once(f: &Fixture) -> (FakeAppServer, impl Fn() -> Vec<Strin
     crate::util::write_program(
         &dir.join("codex"),
         &format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Logged in using ChatGPT' >&2;;\n'app-server daemon')\n  echo \"$3\" >> '{log}'\n  if [ -e '{ran}' ]; then echo '{}'; else touch '{ran}'; echo '{}'; fi;;\nesac\n",
+            "#!/bin/sh\ncase \"$1 $2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Logged in using ChatGPT' >&2;;\n'app-server daemon')\n  case \"$CODEX_HOME\" in *{WORK}) ;; *) echo '{}'; exit;; esac\n  echo \"$3\" >> '{log}'\n  if [ -e '{ran}' ]; then echo '{}'; else touch '{ran}'; echo '{}'; fi;;\nesac\n",
+            json!({ "status": "started", "socketPath": f.server.socket }),
             json!({ "status": "alreadyRunning", "socketPath": work.socket }),
             json!({ "status": "started", "socketPath": work.socket }),
             log = log.display(),
@@ -2005,6 +2006,11 @@ async fn the_sessions_of_codex_over_codex_acp_run_in_a_process_of_each_account_w
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let folder = f.folder.to_string_lossy().into_owned();
+    // The process that reads codex-acp's models once Codex is found is not one of the sessions'.
+    d.refresh_codex().await;
+    until("the models", 5000, || d.codex_acp.models().is_some()).await;
+    until("the process ended", 5000, || acp.world.lock().unwrap().running == 0).await;
+    starts.lock().unwrap().clear();
     for (id, account) in [("w1", Some(WORK)), ("h1", None), ("w2", Some(WORK))] {
         let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, id, account)).await;
         assert_eq!(r["ok"], true, "{id} {r}");
