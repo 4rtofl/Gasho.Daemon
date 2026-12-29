@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::log;
-pub use crate::mcp::{Asks, Tools};
+pub use crate::mcp::Tools;
 use crate::util::{Run, run};
 
 /// The variables the relay reads besides where to send (hooks::SOCKET_ENV): the hook server's secret, and the user's own
@@ -66,10 +66,11 @@ pub fn system_prompt(tools: Tools) -> String {
 
 /// The same rule for the threads of Codex that Gasho starts, as their developer instructions. Codex has neither the
 /// plugin nor the hook, so the rule names the skill's file. Codex's sandbox stops connections to the control socket
-/// (EPERM under read-only, and workspace-write without network), hence the approval to run outside it: asked for
-/// `session launch` alone, written out whole, and without a rule to allow it from then on. An approval "from now on"
-/// is a prefix rule kept for every thread of Codex, and `session send` (whose "!" runs a shell), `session remove` and
-/// `worktree remove` outside the sandbox would let a thread get round its sandbox and its approvals.
+/// (EPERM under read-only, and workspace-write without network), hence the approval to run outside it: of
+/// gasho-daemon's commands, asked for `session launch` alone, written out whole, and without a rule to allow it from
+/// then on. An approval "from now on" is a prefix rule kept for every thread of Codex, and `session send` (whose "!"
+/// runs a shell), `session remove` and `worktree remove` outside the sandbox would let a thread get round its sandbox
+/// and its approvals.
 pub fn codex_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
@@ -83,7 +84,7 @@ pub fn codex_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
     };
     let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{REF_RULE}{tools}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}{CODEX_SANDBOX_BROKEN}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{WAIT_RULE}{WAIT_AS_IS}{REF_RULE}{tools}"
     )
 }
 
@@ -119,7 +120,11 @@ fn acp_instructions(agent: &str, plugin_dir: Option<&Path>, tools: Tools) -> Str
 }
 
 /// What Codex may run outside its sandbox, and how (codex_instructions).
-const CODEX_LAUNCH_ONLY: &str = "Codex のサンドボックスの中からは gasho-daemon につながらない。サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ。このコマンドは、引数を省かずに書き、ほかのコマンドと `&&`・`;`・`|` などでつながず、シェルの変数や展開を使わずに、それだけを 1 つのコマンドとして実行する（`gasho-daemon` が PATH に無ければ、その絶対パスで書く）。承認を求めるときに、今後も同じ形のコマンドを許可する規則（prefix_rule）は付けない。`gasho-daemon session send`・`gasho-daemon session remove`・`gasho-daemon worktree remove` など、ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない。起動したセッションに指示を足すときや、worktree とセッションを片付けるときは、利用者に頼む。";
+const CODEX_LAUNCH_ONLY: &str = "Codex のサンドボックスの中からは gasho-daemon につながらない。gasho-daemon のコマンドのうち、サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ。このコマンドは、引数を省かずに書き、ほかのコマンドと `&&`・`;`・`|` などでつながず、シェルの変数や展開を使わずに、それだけを 1 つのコマンドとして実行する（`gasho-daemon` が PATH に無ければ、その絶対パスで書く）。承認を求めるときに、今後も同じ形のコマンドを許可する規則（prefix_rule）は付けない。`gasho-daemon session send`・`gasho-daemon session remove`・`gasho-daemon worktree remove` など、ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない。起動したセッションに指示を足すときや、worktree とセッションを片付けるときは、利用者に頼む。gasho-daemon 以外のコマンド（`git worktree add` など）は、この制限を受けず、Codex のふだんの決まりのとおりに承認を求めてよい。";
+
+/// What Codex does when its sandbox cannot start on this machine (bwrap without the right to set up its namespaces):
+/// every command fails then, those that only read too, and only the person's approval lets one run.
+const CODEX_SANDBOX_BROKEN: &str = "コマンドの中身によらず `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` のような `bwrap:` のエラーで失敗するときは、サンドボックスそのものが起動できていない。gasho-daemon 以外のコマンドは、要るものだけを、サンドボックスの外で実行する承認を求めてやり直す（worktree を作る、指示文のファイルを書く、なども同じ）。承認なしにサンドボックスを外そうとしない。利用者には、原因がコマンドではなく、このマシンで Codex のサンドボックス（bwrap）が起動できないことにあると、エラーの文と一緒に伝える。承認を求められない設定のときも、そう伝える。";
 
 /// The commands, as words, that Claude Code runs in the sessions Gasho starts: the status line's (the relay), the
 /// PreToolUse hook's, the question hook's (which takes the hook server's URL after these words), and the hook's of Read
@@ -360,27 +365,28 @@ pub fn reaction_args(plugin_dir: Option<&Path>, mcp: Option<&GashoMcp>, reaction
     args
 }
 
-/// Gasho's MCP server (`gasho-daemon mcp`, mcp.rs), which the sessions are given, with its tools (`tools`): run by the program that stays across updates
-/// (install::lasting_program, `current`'s gasho-daemon for an installed version), as a session may outlive the version
-/// that started it.
+/// Gasho's MCP server (`gasho-daemon mcp`, mcp.rs), which the sessions are given, with its tools (`tools`): run by the
+/// program that stays across updates (install::lasting_program, `current`'s gasho-daemon for an installed version), as a
+/// session may outlive the version that started it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GashoMcp {
     pub program: PathBuf,
     pub tools: Tools,
-    /// With the screen or the browser tools: the key that names the session to gasho-daemon (made anew at each start; see
-    /// Daemon::screen_key), and its control socket, which the server is given in its environment (senju::tools).
+    /// With tools gasho-daemon answers (Tools::needs_key): the key that names the session to gasho-daemon (made anew at
+    /// each start; see Daemon::make_screen_key), and its control socket, which the server is given in its environment
+    /// (senju::tools).
     pub screen: Option<ScreenEnv>,
 }
 
-/// What `gasho-daemon mcp` is given for the screen tools (senju::tools::KEY_ENV and SOCKET_ENV).
+/// What `gasho-daemon mcp` is given for the tools gasho-daemon answers (senju::tools::KEY_ENV and SOCKET_ENV).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScreenEnv {
     pub key: String,
     pub socket: PathBuf,
 }
 
-/// The keys of the screen tools (daemon/screen.rs): one is made at each start of an agent with them, and bound to the
-/// session, at once when its id is known (`session`), else once it is (bind).
+/// The keys of the tools gasho-daemon answers (daemon/screen.rs): one is made at each start of an agent with them, and
+/// bound to the session, at once when its id is known (`session`), else once it is (bind).
 pub trait ScreenKeys: Send + Sync {
     fn make(&self, session: Option<&str>) -> Option<ScreenEnv>;
     fn bind(&self, key: &str, session: &str);
@@ -403,8 +409,8 @@ impl ScreenKeys for FakeKeys {
 }
 
 impl GashoMcp {
-    /// The server with `tools`: none when there is no tool to give. The key of the screen tools is not kept: each start
-    /// is given one of its own (with_screen).
+    /// The server with `tools`: none when there is no tool to give. The key is not kept: each start is given one of its
+    /// own (with_screen).
     pub fn with(&self, tools: Tools) -> Option<GashoMcp> {
         tools.any().then(|| GashoMcp {
             program: self.program.clone(),
@@ -413,21 +419,22 @@ impl GashoMcp {
         })
     }
 
-    /// The same with the key and socket of the screen and the browser tools (when it has any of them).
+    /// The same with a key and the socket (when it has tools gasho-daemon answers).
     pub fn with_screen(mut self, key: String, socket: PathBuf) -> GashoMcp {
-        if self.tools.reach_out() {
+        if self.tools.needs_key() {
             self.screen = Some(ScreenEnv { key, socket });
         }
         self
     }
 
-    /// The server for a start of an agent with `tools` (none without any): with the screen or the browser tools, a key
-    /// made for this start by `keys` (bound to `session` when it is known; see key). Without `keys`, they are left out.
+    /// The server for a start of an agent with `tools` (none without any): with tools gasho-daemon answers, a key made
+    /// for this start by `keys` (bound to `session` when it is known; see key). Without `keys`, they are left out.
     pub fn for_start(&self, tools: Tools, keys: Option<&dyn ScreenKeys>, session: Option<&str>) -> Option<GashoMcp> {
-        let env = tools.reach_out().then(|| keys.and_then(|k| k.make(session))).flatten();
+        let env = tools.needs_key().then(|| keys.and_then(|k| k.make(session))).flatten();
         let tools = Tools {
             screen: tools.screen && env.is_some(),
             browser: tools.browser && env.is_some(),
+            orchestration: tools.orchestration && env.is_some(),
             ..tools
         };
         let m = self.with(tools)?;
@@ -437,7 +444,7 @@ impl GashoMcp {
         })
     }
 
-    /// The key it was given for the screen tools, to bind once the session's id is known.
+    /// The key it was given, to bind once the session's id is known.
     pub fn key(&self) -> Option<&str> {
         self.screen.as_ref().map(|s| s.key.as_str())
     }
@@ -451,7 +458,7 @@ impl GashoMcp {
         json!([crate::mcp::COMMAND, crate::mcp::TOOLS_OPTION, self.tools.words()])
     }
 
-    /// The variables of its environment: the screen tools' key and socket.
+    /// The variables of its environment: the key and the socket.
     fn env(&self) -> Vec<(&'static str, String)> {
         match &self.screen {
             Some(s) => vec![
@@ -495,10 +502,11 @@ impl GashoMcp {
             params["config"] = json!({});
         }
         let mut server = self.stdio();
-        if self.tools.reach_out() {
+        if self.tools.needs_key() {
             // The screen and the browser tools are not asked for in Codex: gasho-daemon asks the person (senju.rs,
-            // browser/leave.rs). Their calls wait for the person's answer, and for the Senju or the page: longer than
-            // Codex waits for a tool by default.
+            // browser/leave.rs). Nor are the orchestration tools: a subtask may do no more than the session
+            // (daemon/orchestration.rs). Their calls wait for the person's answer, for the Senju, for the page, for the
+            // subtasks: longer than Codex waits for a tool by default.
             server["default_tools_approval_mode"] = json!("approve");
             server["tool_timeout_sec"] = json!(crate::senju::tools::TOOL_TIMEOUT.as_secs());
         }
@@ -517,7 +525,7 @@ impl GashoMcp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NONE: Tools = Tools {
@@ -805,6 +813,20 @@ mod tests {
         assert!(codex.contains("規則（prefix_rule）は付けない"));
     }
 
+    // The limit is on gasho-daemon's commands alone: where the sandbox cannot start, every other command needs the
+    // person's approval to run at all, `git worktree add` before a launch too (4rtofl/Gasho.Epic#1838).
+    #[test]
+    fn codex_may_ask_to_run_other_commands_outside_a_sandbox_that_does_not_start() {
+        let codex = codex_instructions(None, NONE);
+        assert!(codex.contains("gasho-daemon のコマンドのうち、サンドボックスの外で実行する承認を求めてよいのは"));
+        assert!(codex.contains("gasho-daemon 以外のコマンド（`git worktree add` など）は、この制限を受けず"));
+        assert!(codex.contains("`bwrap:` のエラー"));
+        assert!(codex.contains("承認なしにサンドボックスを外そうとしない"));
+        for other in [antigravity_instructions(None, NONE), qwen_instructions(None, NONE)] {
+            assert!(!other.contains("bwrap"));
+        }
+    }
+
     // The steps of a piece of work: the paragraph on the steps, after the figures' when both are given, for every agent;
     // Gasho's MCP server with set_steps alone, or with every tool. The figures' alone: neither of them.
     #[test]
@@ -865,6 +887,81 @@ mod tests {
         );
         let args = agent_worktree_args(plugin, Some(&steps));
         assert_eq!(args[3], system_prompt(STEPS));
+    }
+
+    /// Keys that make "the-key" at every start, and keep the sessions it was bound to.
+    #[derive(Default)]
+    pub(crate) struct OneKey(std::sync::Mutex<Vec<String>>);
+
+    impl OneKey {
+        pub(crate) fn bound(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl ScreenKeys for OneKey {
+        fn make(&self, session: Option<&str>) -> Option<ScreenEnv> {
+            if let Some(s) = session {
+                self.bind("the-key", s);
+            }
+            Some(ScreenEnv {
+                key: "the-key".into(),
+                socket: "/state/control.sock".into(),
+            })
+        }
+        fn bind(&self, _: &str, session: &str) {
+            self.0.lock().unwrap().push(session.into());
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#500: the orchestration tools go to gasho-daemon with the key of the start, as the screen tools
+    // do, and no agent asks for their calls. Without a key they are left out, with their paragraph.
+    #[test]
+    fn the_orchestration_tools_are_not_asked_for_by_any_agent_and_their_server_gets_the_key() {
+        let on = Tools {
+            orchestration: true,
+            ..Tools::ALL
+        };
+        let base = GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: Tools::default(),
+            screen: None,
+        };
+        let keys = OneKey::default();
+        let mcp = base.for_start(on, Some(&keys), Some("s-1")).unwrap();
+        assert_eq!(mcp.tools, on);
+        assert_eq!(mcp.key(), Some("the-key"));
+        assert_eq!(keys.bound(), ["s-1"]);
+        let claude = mcp.claude_args();
+        assert!(
+            claude[0].contains(r#""args":["mcp","--tools","visuals,steps,orchestration"]"#),
+            "{}",
+            claude[0]
+        );
+        assert!(claude[0].contains(r#""GASHO_SCREEN_KEY":"the-key""#), "{}", claude[0]);
+        for t in crate::orchestration::NAMES {
+            assert!(claude[1].contains(&format!("mcp__gasho__{t}")), "{t}: {}", claude[1]);
+        }
+        let mut params = json!({});
+        mcp.add_to_codex(&mut params);
+        let server = &params["config"]["mcp_servers.gasho"];
+        assert_eq!(server["default_tools_approval_mode"], json!("approve"));
+        assert!(server["tool_timeout_sec"].as_u64().unwrap() > crate::orchestration::MAX_WAIT_SECONDS);
+        assert_eq!(
+            mcp.acp()["env"][0],
+            json!({ "name": "GASHO_SCREEN_KEY", "value": "the-key" })
+        );
+        for rule in [
+            system_prompt(on),
+            codex_instructions(None, on),
+            antigravity_instructions(None, on),
+        ] {
+            assert!(rule.ends_with(crate::orchestration::RULE_TEXT));
+        }
+
+        let without = base.for_start(on, None, None).unwrap();
+        assert_eq!(without.tools, Tools::ALL);
+        assert!(without.key().is_none());
     }
 
     // The screen tools of the Senjus: none of the three agents asks for their calls, as gasho-daemon asks

@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::log;
+use crate::mcp::StartOptions;
+use crate::orchestration::access::Subtask;
 use crate::util::{js_len, now_ms};
 
 /// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
@@ -160,6 +162,13 @@ pub struct ManagedSession {
     /// opened again or forked (mcp::Tools::browser).
     #[serde(default, skip_serializing_if = "is_false")]
     pub browser: bool,
+    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500): kept as
+    /// `tables` is (mcp::Tools::orchestration).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orchestration: bool,
+    /// Started by orchestration_delegate: what it is kept to, also when it is woken or forked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtask: Option<Subtask>,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -212,14 +221,6 @@ impl ManagedSession {
     /// The profile it was started with (see chat::profile_of).
     pub fn profile(&self) -> Option<gasho_protocol::SessionProfile> {
         crate::chat::profile_of(self.profile.as_deref())
-    }
-
-    /// What its start asked for (session_args::Asks).
-    pub fn asks(&self) -> crate::session_args::Asks {
-        crate::session_args::Asks {
-            tables: self.tables,
-            browser: self.browser,
-        }
     }
 
     pub fn is_chat(&self) -> bool {
@@ -277,9 +278,38 @@ impl ManagedSession {
             no_screen: false,
             tables: false,
             browser: false,
+            orchestration: false,
+            subtask: None,
             reaction_id: None,
             rest: Map::new(),
         }
+    }
+
+    /// What its start asked for: it is started again with the same.
+    pub fn start_options(&self) -> StartOptions {
+        StartOptions {
+            no_screen: self.no_screen,
+            tables: self.tables,
+            browser: self.browser,
+            orchestration: self.orchestration,
+            subtask: self.subtask.clone(),
+        }
+    }
+
+    /// Keeps what its start asked for.
+    pub fn set_start_options(&mut self, o: StartOptions) {
+        let StartOptions {
+            no_screen,
+            tables,
+            browser,
+            orchestration,
+            subtask,
+        } = o;
+        self.no_screen = no_screen;
+        self.tables = tables;
+        self.browser = browser;
+        self.orchestration = orchestration;
+        self.subtask = subtask;
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.

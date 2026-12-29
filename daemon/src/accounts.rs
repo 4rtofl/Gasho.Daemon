@@ -118,7 +118,7 @@ const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
 const CODEX_OWN: [&str; 2] = ["auth.json", "app-server-control"];
 /// Where agy keeps its login and state, under HOME.
-const AGY_DIR: &str = ".gemini/antigravity-cli";
+pub(crate) const AGY_DIR: &str = ".gemini/antigravity-cli";
 /// What agy's processes of an account keep apart from "home", at each level of its HOME: the home folder but .gemini,
 /// ~/.gemini but antigravity-cli, and of that its login and cache/.
 const AGY_LEVELS: [(&str, &[&str]); 3] = [
@@ -135,8 +135,8 @@ pub(crate) const CLAUDE_ASKS: &str = "Paste code";
 
 /// Where Accounts::api_conversations is kept, in the state folder.
 const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
-/// The empty folder, in the state folder, where Claude Code is asked for the models it offers (model_catalog.rs).
-const CATALOG_DIR: &str = "model-catalog";
+/// The empty folder, in the state folder, where an agent is asked for the models it offers (model_catalog.rs).
+pub const CATALOG_DIR: &str = "model-catalog";
 /// How long the models Claude Code offers an account are kept before they are asked again.
 const CATALOG_MAX_AGE_MS: i64 = 24 * 3_600_000;
 /// After an account's models could not be read, how long until they are asked again.
@@ -774,7 +774,7 @@ impl Accounts {
     }
 
     /// The folder of an account: that of "home", or its own.
-    fn home_dir(&self, agent: Agent) -> PathBuf {
+    pub(crate) fn home_dir(&self, agent: Agent) -> PathBuf {
         match agent {
             Agent::Claude => self.o.claude_home.clone(),
             Agent::Codex => self

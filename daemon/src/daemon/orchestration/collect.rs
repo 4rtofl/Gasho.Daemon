@@ -1,0 +1,230 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// orchestration_collect: how the subtasks a session gave go, and what they answered. They are found by the sessions'
+// own records (who launched each, and what it is kept to as a subtask), so a call after gasho-daemon started again goes
+// on where the one before it ended.
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use gasho_protocol::{AgentKind, PermissionRequestInfo, SessionInfo, SessionStatus};
+use gasho_wasm_host::core::Message;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use super::super::Daemon;
+use crate::orchestration::Collect;
+use crate::orchestration::access::Subtask;
+use crate::util::now_ms;
+use crate::worktrees::changes_since;
+
+/// How often the sessions are looked at while a call waits.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// How much of the replies one answer has, in characters: an agent cuts a tool's answer that is longer than what it
+/// takes (Codex at some 10,000 tokens). They share it, but each has at least the second.
+const REPLIES: usize = 12_000;
+const REPLY_AT_LEAST: usize = 1_500;
+/// One that has not answered is taken to have stopped once nothing has happened in it for this long: its turn may be
+/// about to start.
+const SILENT_MS: i64 = 30_000;
+
+/// How a subtask goes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum State {
+    Working,
+    /// It goes on once the person has answered this.
+    Waiting(String),
+    /// Its turn ended, with this reply.
+    Done(String),
+    Failed(String),
+}
+
+/// What the person is asked, in short.
+fn asked(r: &PermissionRequestInfo) -> String {
+    let summary = r.summary.as_deref().unwrap_or_default();
+    match &r.questions {
+        Some(q) => {
+            let all: Vec<&str> = q.iter().map(|q| q.question.as_str()).collect();
+            format!("質問：{}", all.join(" / "))
+        }
+        None if r.plan.is_some() => "計画の承認を求めています".into(),
+        None if summary.is_empty() => format!("{} を使う許可を求めています", r.tool_name),
+        None => format!("{} を使う許可を求めています：{summary}", r.tool_name),
+    }
+}
+
+/// How the session goes, as far as its status says; none when its turn ended, or has not begun.
+pub(super) fn state_of(info: &SessionInfo) -> Option<State> {
+    if let Some(r) = info.permission_requests.as_ref().and_then(|r| r.first()) {
+        return Some(State::Waiting(asked(r)));
+    }
+    match info.status {
+        SessionStatus::Waiting => Some(State::Waiting(
+            info.waiting_for
+                .clone()
+                .unwrap_or_else(|| "利用者の答えを待っています".into()),
+        )),
+        // `gasho-daemon session wait`: it goes on by itself.
+        SessionStatus::Idle if info.awaiting.is_none() && info.pending_inputs.is_none_or(|n| n.0 == 0) => None,
+        _ => Some(State::Working),
+    }
+}
+
+/// How a session whose status says nothing goes, by what was said in it.
+pub(super) fn state_by(said: &[Message], last_activity_at: i64, now: i64) -> State {
+    match said.last() {
+        Some(m) if m.role == "assistant" => State::Done(m.text.clone()),
+        _ if now - last_activity_at < SILENT_MS => State::Working,
+        _ => State::Failed(
+            "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。".into(),
+        ),
+    }
+}
+
+/// The last `max` characters of a reply, and whether it is longer: what it comes to is at its end.
+fn end_of(reply: &str, max: usize) -> (String, bool) {
+    let over = reply.chars().count().saturating_sub(max);
+    (reply.chars().skip(over).collect(), over > 0)
+}
+
+impl Daemon {
+    /// The subtasks that the session `me` gave, oldest first, with what each is kept to.
+    fn subtasks_of(&self, me: &str) -> Vec<(SessionInfo, Subtask)> {
+        let gave = |by: &str| {
+            // It had another id before /clear.
+            by == me || self.managed().find(by).is_some_and(|m| m.session_id == me)
+        };
+        let mut found: Vec<(SessionInfo, Subtask)> = self
+            .plugin_sessions()
+            .into_iter()
+            .filter(|i| i.launched_by.as_ref().is_some_and(|p| gave(&p.session_id)))
+            .filter_map(|i| {
+                let id = i.session_id.as_str();
+                let own = self.managed().get(id).and_then(|m| m.subtask.clone());
+                let kept = own
+                    .or_else(|| self.codex.subtask(id))
+                    .or_else(|| self.acp_of(id).and_then(|a| a.subtask(id)))?;
+                Some((i, kept))
+            })
+            .collect();
+        found.sort_by_key(|(i, _)| i.started_at.map_or(0, |t| t.0));
+        found
+    }
+
+    /// Waits until each of the subtasks asked for has ended, one waits for the person, or the time is up, and says how
+    /// each goes.
+    pub(super) async fn collect(self: &Arc<Self>, me: &str, call: Collect) -> Result<Value, String> {
+        let longest = self.longest_wait(me);
+        let wait = call
+            .wait_seconds
+            .map_or(longest, |s| longest.min(Duration::from_secs(s)));
+        let until = Instant::now() + wait;
+        let me = self.parent_at(me).map_or_else(|| me.to_string(), |p| p.session_id);
+        // What each that has ended answered: read once.
+        let mut ended: HashMap<String, State> = HashMap::new();
+        loop {
+            let mut found = self.subtasks_of(&me);
+            if let Some(ids) = &call.sessions {
+                let given = |id: &String| found.iter().any(|(i, _)| i.session_id == *id);
+                if let Some(other) = ids.iter().find(|id| !given(id)) {
+                    return Err(format!("このセッションが任せたサブタスクではありません：{other}"));
+                }
+                found.retain(|(i, _)| ids.contains(&i.session_id));
+            }
+            let mut states = Vec::new();
+            for (info, _) in &found {
+                let id = &info.session_id;
+                let state = match (state_of(info), ended.get(id).cloned()) {
+                    (Some(s), _) => {
+                        ended.remove(id);
+                        s
+                    }
+                    (None, Some(s)) => s,
+                    (None, None) => {
+                        let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
+                        let s = match self.said_in(id, REPLIES).await {
+                            Ok(said) => state_by(&said, since, now_ms()),
+                            Err(e) => State::Failed(e),
+                        };
+                        if s != State::Working {
+                            ended.insert(id.clone(), s.clone());
+                        }
+                        s
+                    }
+                };
+                states.push(state);
+            }
+            // Those that did not start, and those still starting, have no session to ask for.
+            let starting = call.sessions.is_none() && self.subtasks.starting(&me);
+            let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
+            let working = starting || states.contains(&State::Working);
+            if waits || !working || Instant::now() >= until {
+                let unstarted = match &call.sessions {
+                    None => self.subtasks.take_unstarted(&me),
+                    Some(_) => Vec::new(),
+                };
+                return Ok(told(&found, states, unstarted).await);
+            }
+            tokio::time::sleep_until(until.min(Instant::now() + LOOK_EVERY)).await;
+        }
+    }
+}
+
+/// orchestration_collect's answer. `unstarted`: the subtasks without a session, with why (none: still starting).
+async fn told(found: &[(SessionInfo, Subtask)], states: Vec<State>, unstarted: Vec<(String, Option<String>)>) -> Value {
+    let done = states.iter().filter(|s| matches!(s, State::Done(_))).count();
+    let each = REPLY_AT_LEAST.max(REPLIES / done.max(1));
+    let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
+    let one = async |(info, kept): &(SessionInfo, Subtask), state: State| {
+        let mut o = json!({
+            "session": info.session_id,
+            "name": info.name,
+            "agent": info.agent.unwrap_or(AgentKind::Claude),
+            "model": info.model,
+        });
+        let ended = matches!(state, State::Done(_));
+        match state {
+            State::Working => o["status"] = json!("working"),
+            State::Waiting(reason) => {
+                o["status"] = json!("waiting");
+                o["reason"] = json!(reason);
+            }
+            State::Failed(error) => {
+                o["status"] = json!("failed");
+                o["error"] = json!(error);
+            }
+            State::Done(reply) => {
+                let (reply, cut) = end_of(&reply, each);
+                o["status"] = json!("done");
+                o["reply"] = json!(reply);
+                if cut {
+                    o["replyCut"] =
+                        json!("長いので、はじめを省いています。このセッションの ID だけを渡すと、長く読めます。");
+                }
+            }
+        }
+        if let Some(base) = kept.base.as_deref().filter(|_| ended) {
+            match changes_since(Path::new(&info.cwd), base).await {
+                Ok(c) => o["changes"] = json!(c),
+                Err(e) => o["changesError"] = json!(e),
+            }
+        }
+        o
+    };
+    let mut subtasks: Vec<Value> = join_all(found.iter().zip(states).map(|(f, s)| one(f, s))).await;
+    subtasks.extend(unstarted.into_iter().map(|(name, error)| match error {
+        None => json!({ "name": name, "status": "working" }),
+        Some(e) => json!({ "name": name, "status": "failed", "error": e }),
+    }));
+    let mut answer = json!({ "subtasks": subtasks });
+    if waits {
+        answer["note"] = json!(
+            "確認待ちのものは、利用者が Gasho の画面で答えるまで進みません。利用者に伝えてください。ほかのサブタスクを待つなら、sessions にその ID だけを渡してください。"
+        );
+    }
+    answer
+}

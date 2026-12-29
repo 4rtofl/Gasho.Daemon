@@ -180,7 +180,7 @@ pub fn call(env: Option<&ScreenEnv>, tool: &str, input: &Value) -> Option<Called
         _ => None,
     };
     Some(Called {
-        answer: tools::call_daemon(tool, input, var),
+        answer: tools::call_daemon(tools::CALL_OP, tool, input, var),
     })
 }
 

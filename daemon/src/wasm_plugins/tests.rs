@@ -26,14 +26,26 @@ use super::redraws::GATHER;
 use super::*;
 use crate::plugin_host::testing::fake_gh;
 
+mod asked_2;
+mod github_2;
+mod operations_2;
+mod parts_2;
+mod sessions_2;
+mod traps_2;
+
 /// The tests' component; none (and a note) where it was not built.
-fn probe() -> Option<Vec<u8>> {
+pub(crate) fn probe() -> Option<Vec<u8>> {
     built("GASHO_WASM_PROBE")
 }
 
 /// The same built against plugin API 2.0's WIT, as the plugins released for it are.
 fn probe_2_0() -> Option<Vec<u8>> {
     built("GASHO_WASM_PROBE_2_0")
+}
+
+/// And against plugin API 2.1's: its views are of revision 1 of the parts, as 2.0's.
+fn probe_2_1() -> Option<Vec<u8>> {
+    built("GASHO_WASM_PROBE_2_1")
 }
 
 fn built(var: &str) -> Option<Vec<u8>> {
@@ -52,6 +64,16 @@ fn built(var: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// Moves tokio's clock on by `d` (in a test of one thread), and lets the tasks run whose time has come. The clock runs
+/// again at once: left paused, it would run ahead of what the components do.
+pub(crate) async fn time_passes(d: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(d).await;
+    tokio::time::resume();
+    // The timers that are over are seen to when the runtime waits next, the earliest first: before this one.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+}
+
 struct FakeHost {
     folders: Vec<String>,
     /// What runs for "claude" (as GASHO_CLAUDE_BIN names it).
@@ -59,6 +81,16 @@ struct FakeHost {
     /// The questions put to a copy of a session, and those that were stopped.
     asked: Arc<Mutex<Vec<(String, AskOptions)>>>,
     stopped: Arc<AtomicUsize>,
+    sessions: Mutex<Vec<Session>>,
+    /// What was asked to be started, and to be removed when it is not used.
+    launched: Mutex<Vec<LaunchOptions>>,
+    removed: Mutex<Vec<RemoveUnused>>,
+    /// The command.result of both and of the commands, and what the worktree is used by.
+    answer: Mutex<Value>,
+    /// They are answered once this has a permit, when it is set.
+    held: Mutex<Option<Arc<Semaphore>>>,
+    worktrees: Mutex<Vec<Worktree>>,
+    in_use: Mutex<Option<String>>,
 }
 
 /// The messages of the session "s1".
@@ -100,21 +132,25 @@ impl PartHost for FakeHost {
         })
     }
     fn sessions(&self) -> Vec<Session> {
-        vec![Session {
-            id: "s1".into(),
-            machine: "m1".into(),
-            agent: "claude".into(),
-            cwd: "/tmp".into(),
-            managed: true,
-            status: "idle".into(),
-            ..Default::default()
-        }]
+        self.sessions.lock().unwrap().clone()
+    }
+    fn launch(&self, options: LaunchOptions) -> BoxFuture<'static, CommandResult> {
+        self.launched.lock().unwrap().push(options);
+        self.answered()
+    }
+    fn remove_unused(&self, options: RemoveUnused) -> BoxFuture<'static, Result<CommandResult, String>> {
+        self.removed.lock().unwrap().push(options);
+        let r = match self.in_use.lock().unwrap().clone() {
+            Some(why) => Err(why),
+            None => Ok(serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap()),
+        };
+        Box::pin(async { r })
     }
     fn activity(&self, _id: &str) -> crate::wasm_plugins::Activity {
         (None, None)
     }
     fn worktrees(&self) -> Vec<Worktree> {
-        Vec::new()
+        self.worktrees.lock().unwrap().clone()
     }
     fn folders(&self) -> Vec<String> {
         self.folders.clone()
@@ -127,7 +163,20 @@ impl PartHost for FakeHost {
         }
     }
     fn command(&self, _m: Value) -> BoxFuture<'static, CommandResult> {
-        Box::pin(async { serde_json::from_value(json!({"ok": false, "error": "no"})).unwrap() })
+        self.answered()
+    }
+}
+
+impl FakeHost {
+    fn answered(&self) -> BoxFuture<'static, CommandResult> {
+        let r = serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap();
+        let held = self.held.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                held.acquire().await.unwrap().forget();
+            }
+            r
+        })
     }
 }
 
@@ -179,6 +228,21 @@ fn held_harness(bytes: Vec<u8>) -> H {
         claude: fake_claude(dir.path()),
         asked: Arc::default(),
         stopped: Arc::default(),
+        sessions: Mutex::new(vec![Session {
+            id: "s1".into(),
+            machine: "m1".into(),
+            agent: "claude".into(),
+            cwd: "/tmp".into(),
+            managed: true,
+            status: "idle".into(),
+            ..Default::default()
+        }]),
+        launched: Mutex::default(),
+        removed: Mutex::default(),
+        answer: Mutex::new(json!({"ok": false, "error": "no"})),
+        in_use: Mutex::default(),
+        held: Mutex::default(),
+        worktrees: Mutex::default(),
     });
     let github = Arc::new(GitHubProxy::new(fake_gh(dir.path())));
     let plugins = WasmPlugins::new(WasmOptions {
@@ -207,6 +271,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
         },
         host: host.clone(),
         attachments: Attachments::new(github.clone()),
+        assets: Assets::new(dir.path().join("images")),
         github,
         changed: Arc::new(|| {}),
     });
@@ -224,7 +289,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
 }
 
 /// An entry of a plugin built for the plugin API `api`.
-fn entry_for(api: &str, id: &str, sha: &str, permissions: &[&str]) -> DaemonPluginEntry {
+pub(crate) fn entry_for(api: &str, id: &str, sha: &str, permissions: &[&str]) -> DaemonPluginEntry {
     let mut e = entry(id, sha, permissions, &[]);
     e.wasm.as_mut().unwrap().api = api.into();
     e
@@ -284,6 +349,7 @@ impl H {
         tokio::spawn(async move {
             plugins
                 .request(
+                    "r1",
                     "probe",
                     None,
                     method,
@@ -316,6 +382,7 @@ impl H {
     async fn call(&self, id: &str, method: &str, params: Value, write: bool) -> Result<Value, Fail> {
         self.plugins
             .request(
+                "r1",
                 id,
                 None,
                 method.into(),
@@ -360,7 +427,7 @@ impl H {
     fn event(&self, instance: &str, action: &str) -> tokio::task::JoinHandle<Result<Vec<Value>, String>> {
         let (plugins, instance) = (self.plugins.clone(), instance.to_string());
         let event = json!({"action": action, "key": "k", "value": {"tag": "none"}});
-        tokio::spawn(async move { plugins.event("probe", Some(instance), None, &event).await })
+        tokio::spawn(async move { plugins.event("r1", "probe", Some(instance), None, &event).await })
     }
 
     /// Waits until the method `method` of "probe" answers `want`.
@@ -388,7 +455,7 @@ impl H {
     async fn write_on_go(&self, time: Duration) -> Result<Option<Value>, Fail> {
         let ask = json!({"args": ["issue", "pin", "1", "--repo", "o/r"], "repo": "o/r"});
         self.plugins
-            .request("probe", None, "write-on-go".into(), Some(ask), time, true, "app")
+            .request("r1", "probe", None, "write-on-go".into(), Some(ask), time, true, "app")
             .await
     }
 
@@ -407,9 +474,9 @@ impl H {
             id: id.into(),
             app: AppInfo {
                 kind: "web".into(),
-                revision: 1,
-                narrow: false,
+                revision: 2,
                 settings: "{}".into(),
+                ..Default::default()
             },
             ..Default::default()
         }
@@ -933,7 +1000,16 @@ async fn code_that_never_ends_is_stopped_with_an_error_and_the_daemon_goes_on() 
     h.running("probe").await;
     let r = h
         .plugins
-        .request("probe", None, "spin".into(), None, Duration::from_secs(2), false, "app")
+        .request(
+            "r1",
+            "probe",
+            None,
+            "spin".into(),
+            None,
+            Duration::from_secs(2),
+            false,
+            "app",
+        )
         .await
         .unwrap_err();
     assert_eq!(r.error, TIMED_OUT);
@@ -970,7 +1046,7 @@ async fn memory_past_512_mb_fails_only_that_plugin() {
 // 完了の条件 9: a tree that names a node not before it, holds one twice, or is too large is not sent: an error.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
-    let Some(bytes) = probe() else { return };
+    let Some(bytes) = probe_2_1() else { return };
     let h = harness(bytes);
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     h.running("probe").await;
@@ -978,7 +1054,7 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
         let e = h.plugins.render("probe", id.into(), h.view(id)).await.unwrap_err();
         assert!(e.contains(said), "{id}: {e}");
     }
-    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
+    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap().tree;
     assert_eq!(
         t["nodes"][0]["part"],
         json!({"tag": "text", "val": {"text": "instance v1", "style": "normal", "tone": "neutral", "selectable": false}})
@@ -986,6 +1062,7 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
     let screen = h
         .plugins
         .event(
+            "r1",
             "probe",
             Some("v1".into()),
             None,
@@ -994,12 +1071,13 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
         .await
         .unwrap();
     assert_eq!(screen, vec![json!({"type": "toast", "message": "probe: k"})]);
-    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap();
+    let t = h.plugins.render("probe", "v1".into(), h.view("ok")).await.unwrap().tree;
     assert_eq!(t["nodes"][2]["part"]["val"]["text"], "clicks 1");
     h.plugins.close("probe", "v1".into());
     let e = h
         .plugins
         .event(
+            "r1",
             "probe",
             Some("v1".into()),
             None,
@@ -1014,49 +1092,61 @@ async fn a_bad_tree_is_an_error_and_a_good_one_is_sent() {
 // other views go on meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends() {
-    let Some(bytes) = probe() else { return };
-    let h = harness(bytes);
-    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
-    h.running("probe").await;
-    for v in ["v1", "v2"] {
-        h.plugins.render("probe", v.into(), h.view("ok")).await.unwrap();
-    }
-    let waiting = h.event("v1", "wait");
-    h.answers("waiting", json!(1)).await;
-    h.plugins.close("probe", "v1".into());
-    // For the screen it is closed at once.
-    assert_eq!(h.event("v1", "toast").await.unwrap(), Err(NO_VIEW.into()));
-    assert_eq!(
-        h.event("v2", "toast").await.unwrap(),
-        Ok(vec![json!({"type": "toast", "message": "probe: k"})])
-    );
-    h.answers("dropped", json!([])).await;
-    assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
+    for bytes in [probe_2_1(), probe()] {
+        let Some(bytes) = bytes else { return };
+        let h = harness(bytes);
+        h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+        h.running("probe").await;
+        for v in ["v1", "v2"] {
+            h.plugins.render("probe", v.into(), h.view("ok")).await.unwrap();
+        }
+        let waiting = h.event("v1", "wait");
+        h.answers("waiting", json!(1)).await;
+        h.plugins.close("probe", "v1".into());
+        // For the screen it is closed at once.
+        assert_eq!(h.event("v1", "toast").await.unwrap(), Err(NO_VIEW.into()));
+        assert_eq!(
+            h.event("v2", "toast").await.unwrap(),
+            Ok(vec![json!({"type": "toast", "message": "probe: k"})])
+        );
+        h.answers("dropped", json!([])).await;
+        assert_eq!(h.state("probe"), (DaemonPluginStatusState::Running, None));
 
-    h.call("probe", "go", json!({}), false).await.unwrap();
-    assert_eq!(
-        waiting.await.unwrap(),
-        Ok(vec![json!({"type": "toast", "message": "waited: v1"})])
-    );
-    h.answers("dropped", json!(["v1"])).await;
-    // With no call under way, it is dropped at once.
-    h.plugins.close("probe", "v2".into());
-    h.answers("dropped", json!(["v1", "v2"])).await;
+        h.call("probe", "go", json!({}), false).await.unwrap();
+        assert_eq!(
+            waiting.await.unwrap(),
+            Ok(vec![json!({"type": "toast", "message": "waited: v1"})])
+        );
+        h.answers("dropped", json!(["v1"])).await;
+        // With no call under way, it is dropped at once.
+        h.plugins.close("probe", "v2".into());
+        h.answers("dropped", json!(["v1", "v2"])).await;
+    }
 }
 
-// 4rtofl/Gasho.Epic#1652: so is a view closed while it is drawn for the first time.
+// 4rtofl/Gasho.Epic#1652: so is a view closed while it is drawn for the first time; one whose drawing had not begun is
+// not made (4rtofl/Gasho.Daemon#475, 12).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_closed_while_it_is_first_drawn_is_dropped() {
-    let Some(bytes) = probe() else { return };
-    let h = harness(bytes);
-    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
-    h.running("probe").await;
-    let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
-    // Polled once, it has asked the part; the close comes right behind.
-    assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
-    h.plugins.close("probe", "v1".into());
-    drawing.await.unwrap();
-    h.answers("dropped", json!(["v1"])).await;
+    for bytes in [probe_2_1(), probe()] {
+        let Some(bytes) = bytes else { return };
+        let h = harness(bytes);
+        h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+        h.running("probe").await;
+        let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
+        // Polled once, it has asked the part; the close comes right behind.
+        assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
+        h.plugins.close("probe", "v1".into());
+        let made = match drawing.await {
+            Ok(_) => json!(["v1"]),
+            Err(e) => {
+                assert_eq!(e, CLOSED);
+                json!([])
+            }
+        };
+        assert_eq!(h.event("v1", "toast").await.unwrap(), Err(NO_VIEW.into()));
+        h.answers("dropped", made).await;
+    }
 }
 
 // 完了の条件 10: the same SHA-256 is got and compiled once; started again, it is loaded from the cache.
@@ -1254,6 +1344,7 @@ async fn a_shared_value_of_more_than_64_kb_is_an_error_and_is_not_sent() {
     let set = tokio::spawn(async move {
         plugins
             .request(
+                "r1",
                 "probe",
                 None,
                 "shared-set".into(),
@@ -1357,6 +1448,7 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
     let set = tokio::spawn(async move {
         plugins
             .request(
+                "r1",
                 "probe",
                 None,
                 "shared-set".into(),
@@ -1572,6 +1664,7 @@ async fn a_call_waits_until_the_part_is_ready_for_as_long_as_it_may_take() {
     let late = h
         .plugins
         .request(
+            "r1",
             "probe",
             None,
             "write".into(),
@@ -1604,8 +1697,30 @@ async fn the_calls_that_wait_say_why_the_part_could_not_be_made_ready() {
     }
 }
 
+// 4rtofl/Gasho.Daemon#475, 11: a component waits for its turn to be compiled, and is not compiled when its plugin is
+// removed meanwhile; the others go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_that_waits_to_be_compiled_is_not_once_its_plugin_is_removed() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    let held = h.plugins.turns.turn(0).await;
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    crate::plugin_host::testing::until(|| h.plugins.turns.waiting() == 1).await;
+    assert_eq!(h.state("probe").0, DaemonPluginStatusState::Stopped);
+    h.plugins.update(vec![]);
+    drop(held);
+    let turn = tokio::time::timeout(Duration::from_secs(10), h.plugins.turns.turn(0));
+    drop(turn.await.unwrap());
+    let engine = h.plugins.engine().unwrap().0;
+    let cache = ComponentCache::new(h.dir.path().join("cache"));
+    assert!(!cache.has_compiled(engine.engine(), &h.sha));
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    assert!(cache.has_compiled(engine.engine(), &h.sha));
+}
+
 // 完了の条件 3: so do a view's render, its events and the contributions, in the order they came: a view closed meanwhile
-// is not left behind.
+// is not made (4rtofl/Gasho.Daemon#475, 12).
 #[tokio::test(flavor = "multi_thread")]
 async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_order() {
     let Some(bytes) = probe() else { return };
@@ -1618,24 +1733,24 @@ async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     let toast = json!({"action": "toast", "key": "k", "value": {"tag": "none"}});
     let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
-    let mut pressing = Box::pin(h.plugins.event("probe", Some("v1".into()), None, &toast));
-    let mut listing = Box::pin(h.plugins.contributions("probe", "session-header".into(), None, None));
+    let mut other = Box::pin(h.plugins.render("probe", "v2".into(), h.view("ok")));
+    let mut pressing = Box::pin(h.plugins.event("r1", "probe", Some("v1".into()), None, &toast));
+    let mut listing = Box::pin(h.plugins.contributions("probe", "worktree-tabs".into(), None, None, 2));
     // Polled once, each has been asked.
     assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
+    assert!(futures_util::FutureExt::now_or_never(&mut other).is_none());
     assert!(futures_util::FutureExt::now_or_never(&mut pressing).is_none());
     assert!(futures_util::FutureExt::now_or_never(&mut listing).is_none());
     h.plugins.close("probe", "v1".into());
-    assert_eq!(h.waiting("probe"), 4);
+    assert_eq!(h.waiting("probe"), 5);
     h.gate.add_permits(1);
-    let (drawn, pressed, listed) = tokio::join!(drawing, pressing, listing);
-    assert_eq!(drawn.unwrap()["nodes"][0]["part"]["val"]["text"], "instance v1");
-    // The view may still be drawn for the first time.
-    assert!(
-        matches!(&pressed, Ok(s) if s[0]["message"] == "probe: k") || pressed == Err(NO_VIEW.into()),
-        "{pressed:?}"
-    );
-    assert_eq!(listed.unwrap()["nodes"][0]["part"]["val"]["text"], "header ");
-    h.answers("dropped", json!(["v1"])).await;
+    let (drawn, other, pressed, listed) = tokio::join!(drawing, other, pressing, listing);
+    assert_eq!(drawn, Err(CLOSED.into()));
+    assert_eq!(other.unwrap().tree["nodes"][1]["part"]["val"]["text"], "instance v2");
+    assert_eq!(pressed, Err(NO_VIEW.into()));
+    assert_eq!(listed.unwrap().tree["nodes"][0]["part"]["val"]["view"], "pr");
+    h.plugins.close("probe", "v2".into());
+    h.answers("dropped", json!(["v2"])).await;
 }
 
 // 完了の条件 4 and 5: the version before answers until the new one is ready; then the new one takes the calls, and the
@@ -1879,6 +1994,7 @@ async fn hub_call_goes_through_the_gasho_server_to_the_hub_part() {
         tokio::spawn(async move {
             plugins
                 .request(
+                    "r1",
                     "probe",
                     None,
                     "hub".into(),
@@ -2106,6 +2222,7 @@ async fn hub_call_reaches_the_hub_part_that_gasho_plugin_host_runs() {
     let call = tokio::spawn(async move {
         plugins
             .request(
+                "r1",
                 "probe",
                 None,
                 "hub".into(),
@@ -2162,6 +2279,7 @@ async fn a_call_from_the_hub_part_has_the_caller_hub() {
     let r = h
         .plugins
         .request(
+            "r1",
             "probe",
             None,
             "echo".into(),
@@ -2302,26 +2420,34 @@ fn error_of(r: &Value) -> &str {
     e.unwrap_or_else(|| panic!("no error: {r}"))
 }
 
-// 完了の条件 1: a component built for plugin API 2.0 and one built for 2.1 run; one for 2.2 is not taken.
+// 完了の条件 1 of 4rtofl/Gasho.Daemon#462 and #474: the components built for plugin API 2.0, 2.1 and 2.2 run, and draw
+// their views with the parts they were built with; one for 2.3 is not taken.
 #[tokio::test(flavor = "multi_thread")]
-async fn components_for_2_0_and_2_1_run_and_one_for_2_2_is_not_taken() {
-    assert!(runs_component(&entry_for("2.0", "p", "00", &[])));
-    assert!(runs_component(&entry_for("2.1", "p", "00", &[])));
-    assert!(!runs_component(&entry_for("2.2", "p", "00", &[])));
-    let (Some(old), Some(new)) = (probe_2_0(), probe()) else {
+async fn components_for_2_0_to_2_2_run_and_one_for_2_3_is_not_taken() {
+    for api in ["2.0", "2.1", "2.2"] {
+        assert!(runs_component(&entry_for(api, "p", "00", &[])), "{api}");
+    }
+    assert!(!runs_component(&entry_for("2.3", "p", "00", &[])));
+    let (Some(first), Some(second), Some(third)) = (probe_2_0(), probe_2_1(), probe()) else {
         return;
     };
-    assert_ne!(cache::sha256_hex(&old), cache::sha256_hex(&new));
-    for (api, bytes) in [("2.0", old), ("2.1", new)] {
+    assert_ne!(cache::sha256_hex(&first), cache::sha256_hex(&second));
+    for (api, bytes, revision) in [("2.0", first, 1), ("2.1", second, 1), ("2.2", third, 2)] {
         let h = harness(bytes);
         h.plugins.update(vec![entry_for(api, "probe", &h.sha, &[])]);
         h.running("probe").await;
         let r = h.call("probe", "echo", json!({"a": 1}), false).await.unwrap();
         assert_eq!(r["params"], json!({"a": 1}), "{api}");
         let info = h.call("probe", "info", json!({}), false).await.unwrap();
-        assert_eq!(info["api"], "2.1", "{api}");
-        // Its views and its hook.
-        h.plugins.render("probe", "v".into(), h.view("ok")).await.unwrap();
+        assert_eq!(info["api"], "2.2", "{api}");
+        let t = h.plugins.render("probe", "v".into(), h.view("ok")).await.unwrap();
+        assert_eq!(t.revision, revision, "{api}");
+        let t = h
+            .plugins
+            .contributions("probe", "none".into(), None, None, 2)
+            .await
+            .unwrap();
+        assert_eq!((t.revision, &t.tree["nodes"]), (revision, &json!([])), "{api}");
         h.plugins.stop_all().await;
     }
 }

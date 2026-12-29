@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// The life of a plugin's part.
 interface lifecycle {
@@ -11,9 +11,9 @@ interface lifecycle {
   /// Before it is stopped: disabled, removed, replaced by a new version, its host stopping. `run` should end too.
   /// After 5 s, the part is stopped anyway.
   stop: async func();
-  /// Something the part reads changed: "settings", "folders" (the daemon part), "sessions", "worktrees", "machines" (the
-  /// hub part and the app part), "refresh" (the app part, when its daemon part or hub part called ui-host.refresh), or
-  /// "shared" with its `key`. A string, so that new kinds come in minor versions.
+  /// Something the part reads changed: "settings", "folders" (the daemon part), "sessions" (every part; the daemon part
+  /// @since 2.2), "worktrees", "machines" (the hub part and the app part), "refresh" (the app part, when its daemon part
+  /// or hub part called ui-host.refresh), or "shared" with its `key`. A string, so that new kinds come in minor versions.
   changed: func(what: string, key: option<string>);
 }
 
@@ -63,7 +63,7 @@ world daemon-plugin {
   export lifecycle;
   export methods;
   export hooks;
-  export ui;
+  export ui-2;
 }
 
 /// A plugin's hub part (hub.wasm): gasho-plugin-host runs it beside gasho-hub, on the Gasho server. It draws the views
@@ -78,7 +78,7 @@ world hub-plugin {
 
   export lifecycle;
   export methods;
-  export ui;
+  export ui-2;
 }
 
 /// A plugin's app part (app.wasm): Gasho.GPUI runs it on the person's machine, for the views gasho-plugin.json
@@ -96,5 +96,5 @@ world app-plugin {
   import ui-host;
 
   export lifecycle;
-  export ui;
+  export ui-2;
 }

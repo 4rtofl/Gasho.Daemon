@@ -4,8 +4,9 @@
 
 // Which of the host's calls a part's import comes from. Each call into a part (methods.call, a render, …) is a task
 // group of wasmtime's (TaskGroupHook): the host marks the groups of the calls that may change things (a method of kind
-// "write"), and an import (github.write) asks whether the group running now is one of them. The guest cannot change
-// the group it runs in, so a read method cannot write by calling from a task of its own.
+// "write", or, since plugin API 2.2, what the person did in a view), and an import (github.write) asks whether the group
+// running now is one of them. The guest cannot change the group it runs in, so a read method cannot write by calling from
+// a task of its own.
 //
 // A group lives as long as the tasks it started, past the answer of its call and past the time the call had: so the
 // permission ends by itself, with the MayWrite of the call or at its deadline, whichever comes first.
@@ -16,17 +17,27 @@ use std::time::Instant;
 use wasmtime::Result;
 use wasmtime::component::{TaskGroupHook, TaskGroupId};
 
+/// What a call that may change things came of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Write {
+    /// What the person did in a view or a contribution; else a method of kind "write".
+    pub screen: bool,
+    /// The message that asked for it.
+    pub request: String,
+}
+
 #[derive(Default)]
 struct State {
     current: Option<TaskGroupId>,
-    writes: HashMap<TaskGroupId, Write>,
+    writes: HashMap<TaskGroupId, Allowed>,
     serial: u64,
 }
 
 /// The permission of a group's call.
-struct Write {
+struct Allowed {
     serial: u64,
     until: Instant,
+    write: Arc<Write>,
 }
 
 /// The groups of a store (Groups::hook), and those that may write.
@@ -47,12 +58,14 @@ impl Groups {
         }
     }
 
-    /// The call of `group` may write until `until`, while the MayWrite is kept: drop it once the call has answered.
-    pub fn allow_write(&self, group: TaskGroupId, until: Instant) -> MayWrite {
+    /// The call of `group`, which came of `write`, may write until `until`, while the MayWrite is kept: drop it once the
+    /// call has answered.
+    pub fn allow_write(&self, group: TaskGroupId, until: Instant, write: Write) -> MayWrite {
         let mut s = self.state.lock().unwrap();
         s.serial += 1;
         let serial = s.serial;
-        s.writes.insert(group, Write { serial, until });
+        let write = Arc::new(write);
+        s.writes.insert(group, Allowed { serial, until, write });
         MayWrite {
             state: self.state.clone(),
             group,
@@ -60,13 +73,12 @@ impl Groups {
         }
     }
 
-    /// Whether the code running now is of a call that may write: asked when an import is called, before it waits. What
-    /// was begun then goes on when the permission ends.
-    pub fn may_write(&self) -> bool {
+    /// What the code running now came of, when it is of a call that may write: asked when an import is called, before it
+    /// waits. What was begun then goes on when the permission ends.
+    pub fn may_write(&self) -> Option<Arc<Write>> {
         let s = self.state.lock().unwrap();
-        s.current
-            .and_then(|g| s.writes.get(&g))
-            .is_some_and(|w| Instant::now() < w.until)
+        let allowed = s.writes.get(&s.current?)?;
+        (Instant::now() < allowed.until).then(|| allowed.write.clone())
     }
 }
 

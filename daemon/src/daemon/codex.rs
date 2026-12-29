@@ -6,7 +6,6 @@
 // of Codex's app-server, forking one, listing a folder's threads and opening one again, and what the Gasho server asks
 // of one (its conversation, inputs, approvals, stopping it). The threads themselves are codex_sessions.rs's; what only
 // Claude Code's sessions do is refused here as daemon.ts refuses it.
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -17,7 +16,7 @@ use gasho_protocol::{
 };
 
 use super::{Daemon, every, spawn};
-use crate::codex::{start_codex_server, stop_codex_server};
+use crate::codex::{StartedServers, start_codex_server, stop_codex_server};
 use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
@@ -25,8 +24,9 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
+use crate::mcp::StartOptions;
 use crate::session_args::codex_instructions;
-use crate::session_args::{Asks, GashoMcp, Tools};
+use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
 
@@ -60,8 +60,7 @@ pub(super) fn codex_parts(
         move || me.get().and_then(Weak::upgrade)
     };
     let codex_bin = cfg.codex_bin.clone();
-    // The scope of the app-server that gasho-daemon started last for each account, to be stopped with it.
-    let scopes: Arc<std::sync::Mutex<HashMap<String, String>>> = Arc::default();
+    let started = Arc::new(StartedServers::load(cfg.state_dir.join("codex-app-servers.json")));
     CodexSessions::new(CodexOptions {
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
@@ -81,9 +80,9 @@ pub(super) fn codex_parts(
         screen_keys: Some(Arc::new(super::screen::DaemonKeys(Arc::new(daemon.clone())))),
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: {
-            let (codex_bin, scopes, accounts) = (codex_bin.clone(), scopes.clone(), accounts.clone());
+            let (codex_bin, started, accounts) = (codex_bin.clone(), started.clone(), accounts.clone());
             Arc::new(move |id: &str| {
-                let (terminals, codex_bin, scopes) = (terminals.clone(), codex_bin.clone(), scopes.clone());
+                let (terminals, codex_bin, started) = (terminals.clone(), codex_bin.clone(), started.clone());
                 let account = accounts.prepare(crate::accounts::Agent::Codex, id);
                 let id = id.to_string();
                 Box::pin(async move {
@@ -96,27 +95,33 @@ pub(super) fn codex_parts(
                         .await;
                     let in_scope = command.first().is_some_and(|c| c == "systemd-run");
                     let server = start_codex_server(&command, &codex_env(&account)).await?;
-                    if server.started && in_scope {
-                        scopes.lock().unwrap().insert(id, name);
+                    if server.started {
+                        started.add(&id, &server.socket, in_scope.then_some(name));
                     }
                     Ok(server)
                 })
             })
         },
+        started_before: started.accounts(),
         // `codex app-server daemon stop` leaves a process in the scope it was started in: the scope is stopped too.
         stop_server: {
             let accounts = accounts.clone();
             Arc::new(move |id: &str| {
-                let codex_bin = codex_bin.clone();
+                let (codex_bin, started) = (codex_bin.clone(), started.clone());
                 let account = accounts.env(crate::accounts::Agent::Codex, id);
-                let unit = scopes.lock().unwrap().remove(id);
+                let id = id.to_string();
                 Box::pin(async move {
+                    let Some(server) = started.take(&id) else { return };
+                    if !server.runs().await {
+                        log!("Codex's app-server that gasho-daemon started runs no more; one started since is left");
+                        return;
+                    }
                     let command = vec![codex_bin, "app-server".into(), "daemon".into(), "stop".into()];
                     if let Err(e) = stop_codex_server(&command, &codex_env(&account)).await {
                         log!("could not stop Codex's app-server {e}");
                     }
-                    if let Some(unit) = unit {
-                        let scope = format!("{unit}.scope");
+                    if let Some(scope) = server.scope() {
+                        let scope = format!("{scope}.scope");
                         let o = crate::util::Run::default();
                         if let Err(e) = crate::util::run("systemctl", &["--user", "stop", &scope], &o).await {
                             log!("could not stop {scope} {}", e.message);
@@ -174,7 +179,7 @@ pub(super) fn codex_parts(
         },
         append: {
             let hub = hub.clone();
-            Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
+            Arc::new(move |session_id, entries| hub.send_gained(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
         turn: {
             let daemon = daemon.clone();
@@ -302,21 +307,21 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given, with the `defaults` of
-    /// agent.defaults that Codex offers (else Codex's own). `launched_by` is the session that runs the command
-    /// (control.rs: caller_session_id), remembered as its parent as a session of Claude Code's is. It runs with
-    /// `account`, else with the default.
+    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` and on `model` if given (refused
+    /// when Codex does not offer it), with the `defaults` of agent.defaults that Codex offers (else Codex's own).
+    /// `launched_by` is the session that runs the command (control.rs: caller_session_id), remembered as its parent as a
+    /// session of Claude Code's is. It runs with `account`, else with the default.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_codex(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
-        no_screen: bool,
-        asks: Asks,
+        options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -358,11 +363,11 @@ impl Daemon {
                             &dir,
                             checked.as_deref(),
                             effort,
+                            model,
                             defaults,
                             parent,
                             chat,
-                            no_screen,
-                            asks,
+                            options,
                             account,
                         )
                         .await;
@@ -379,11 +384,11 @@ impl Daemon {
                 &dir,
                 checked.as_deref(),
                 effort,
+                model,
                 defaults,
                 parent,
                 chat,
-                no_screen,
-                asks,
+                options,
                 account,
             )
             .await
@@ -418,27 +423,17 @@ impl Daemon {
         dir: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         parent: Option<gasho_protocol::SessionParent>,
         chat: bool,
-        no_screen: bool,
-        asks: Asks,
+        options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
         let account = account.unwrap_or_else(|| self.accounts.default_id(crate::accounts::Agent::Codex));
         match self
             .codex_acp
-            .start(
-                dir,
-                name,
-                effort,
-                defaults,
-                parent,
-                chat,
-                no_screen,
-                asks,
-                Some(account),
-            )
+            .start(dir, name, effort, model, defaults, parent, chat, options, Some(account))
             .await
         {
             Ok((session_id, warning)) => {
@@ -511,6 +506,7 @@ impl Daemon {
         let Some(source) = self.codex.sessions().into_iter().find(|s| s.session_id == session_id) else {
             return error("このセッションは見つかりません。");
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         let checked = match fork_named(name, &source) {
             Ok(n) => n,
             Err(e) => return error(e),
@@ -550,6 +546,7 @@ impl Daemon {
         else {
             return error("このセッションは見つかりません。");
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         let checked = match fork_named(name, &source) {
             Ok(n) => n,
             Err(e) => return error(e),
@@ -646,11 +643,13 @@ impl Daemon {
                 }
             };
         }
-        match self
-            .codex
-            .reopen(thread_id, &|cwd: &str| folders.contains(cwd), account)
-            .await
-        {
+        // Its folder is known once Codex has told it, right before the thread is opened there.
+        let starting = std::sync::Mutex::new(None);
+        let chat_folder = |cwd: &str| {
+            *starting.lock().unwrap() = Some(self.launched.starting.begin(cwd));
+            folders.contains(cwd)
+        };
+        match self.codex.reopen(thread_id, &chat_folder, account).await {
             Ok(id) => {
                 log!("opened Codex's thread {id} again");
                 CommandResult {

@@ -120,11 +120,18 @@ pub fn catalog_of(stdout: &str) -> Option<Vec<CatalogModel>> {
     None
 }
 
+/// Makes the empty folder an agent is asked in for the models it offers.
+pub fn make_folder(dir: &Path) -> Result<(), String> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("cannot make {} {e}", dir.display()))
+}
+
 /// Asks Claude Code (`bin`, with the account's `env`) for the models it offers, in the empty folder `cwd`.
 pub async fn read(bin: &str, env: &[(String, String)], cwd: &Path) -> Result<Vec<CatalogModel>, String> {
-    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(cwd) {
-        return Err(format!("cannot make {} {e}", cwd.display()));
-    }
+    make_folder(cwd)?;
     let request = request();
     let stdout =
         match crate::accounts::command_with(bin, &ARGS, env, TIMEOUT, Some(cwd), Some(request.as_bytes())).await {

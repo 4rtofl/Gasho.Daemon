@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The orchestration tools of Gasho's MCP server (`gasho-daemon mcp --tools …,orchestration`; 4rtofl/Gasho.Epic#1735),
+// with which a session gives parts of its work to other agents and models: how they are listed, what their calls take,
+// and the rule on them. A call goes to gasho-daemon over the control socket (op orchestration.call), naming its session
+// by the key it was started with, as a screen tool's does (senju/tools.rs); gasho-daemon answers it
+// (daemon/orchestration.rs). Only a session whose start asked for them (session.launch's `orchestration`) has them.
+use gasho_protocol::AgentKind;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub mod access;
+pub mod profiles;
+
+/// The control socket's op that calls an orchestration tool.
+pub const CALL_OP: &str = "orchestration.call";
+
+pub const ROSTER: &str = "orchestration_roster";
+pub const DELEGATE: &str = "orchestration_delegate";
+pub const COLLECT: &str = "orchestration_collect";
+pub const NAMES: [&str; 3] = [ROSTER, DELEGATE, COLLECT];
+
+/// How many subtasks one call of orchestration_delegate starts at most.
+pub const MAX_TASKS: usize = 8;
+
+/// How long orchestration_collect waits at most, and by default (seconds). Below the shortest wait of the agents for a
+/// tool: Claude Code moves a call on to the background after 2 minutes, agy gives one up after 3, and Codex is given
+/// senju::tools::TOOL_TIMEOUT.
+pub const MAX_WAIT_SECONDS: u64 = 100;
+/// The same in Codex over codex-acp, which gives a tool up after Codex's default, 60 seconds.
+pub const SHORT_WAIT_SECONDS: u64 = 45;
+
+/// The paragraph of the rule on the orchestration tools.
+pub const RULE_TEXT: &str = "このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。任せる前に orchestration_roster で、使える役割・モデル・特徴・Effort を見る。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
+
+/// How a subtask is kept apart from the session that gives it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Isolation {
+    /// In the same folder, for work that changes no file.
+    Read,
+    /// In a worktree of its own, on a branch of its own.
+    Worktree,
+}
+
+/// A subtask, as orchestration_delegate takes it: for a role, or for an agent (and one of its models).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Task {
+    pub prompt: String,
+    pub isolation: Isolation,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub agent: Option<AgentKind>,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// An API connection of Claude Code's, by the id orchestration_roster gives.
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Delegate {
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Collect {
+    /// The subtasks to wait for (their session ids); all of the session's when absent.
+    #[serde(default)]
+    pub sessions: Option<Vec<String>>,
+    #[serde(default)]
+    pub wait_seconds: Option<u64>,
+}
+
+/// The effort levels a subtask can ask for, lowest first: each is set as the nearest its model has.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The tools, as tools/list says them.
+pub fn list() -> Vec<Value> {
+    let roles: Vec<&str> = profiles::ROLES.iter().map(|r| r.name).collect();
+    vec![
+        json!({
+            "name": ROSTER,
+            "title": "任せられるエージェントとモデルを見る",
+            "description": "この working server でいま使えるエージェントとモデルを、特徴・対応する Effort・向く役割とともに返す。役割ごとの候補（先頭から順に使う）も返す。ログインしているのにモデルの一覧を読めなかったエージェントがあれば、理由とともに unread に入る。orchestration_delegate の前に呼ぶ。",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }),
+        json!({
+            "name": DELEGATE,
+            "title": "サブタスクを並列に任せる",
+            "description": format!("サブタスクを 1 つ以上（{MAX_TASKS} つまで）まとめて渡し、それぞれを別のセッションとして並列に起動する。終わりは待たずに、起動できたセッションの ID と、起動できなかったサブタスクの理由を返す。結果は orchestration_collect で受け取る。"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_TASKS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "prompt": { "type": "string", "description": "指示文。任された側はこの会話を知らないので、目的・見るファイル・守ること・返してほしい答えを書く" },
+                                "isolation": { "type": "string", "enum": ["read", "worktree"], "description": "read：同じフォルダーで動く。ファイルを変えない作業に。worktree：今のコミットから新しい worktree とブランチを作り、その中で動く。ファイルを変える作業に。コミットに利用者の確認が要る設定では、変更をコミットせずに worktree に残す" },
+                                "name": { "type": "string", "description": "サブタスクの短い名前。画面のセッションの名前と、worktree とブランチの名前になる" },
+                                "role": { "type": "string", "enum": roles, "description": "役割。その役割の候補のうち、最初の使えるモデルで起動する。agent と model を渡すなら省ける" },
+                                "agent": { "type": "string", "enum": ["claude", "codex", "antigravity", "qwen"], "description": "エージェントを選ぶとき" },
+                                "model": { "type": "string", "description": "モデルを選ぶとき（orchestration_roster の model）。agent と一緒に渡す" },
+                                "account": { "type": "string", "description": "orchestration_roster のモデルに account があるとき、その値" },
+                                "effort": { "type": "string", "enum": EFFORTS, "description": "希望する Effort。モデルに無い段階は、近い段階にする。省けばモデルの既定" }
+                            },
+                            "required": ["prompt", "isolation"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["tasks"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+        }),
+        json!({
+            "name": COLLECT,
+            "title": "任せたサブタスクの結果を受け取る",
+            "description": format!("任せたサブタスクが終わるのを待ち、それぞれの状態（完了・作業中・確認待ち・失敗）と最後の返答を返す。worktree のものには、ブランチと変更の要約（コミット、差分、コミットせずに残した変更）も付く。すべて終わるか、どれかが確認待ちになるか、待つ時間（長くて {MAX_WAIT_SECONDS} 秒）が過ぎると返る。作業中のものが残っていたら、もう一度呼ぶ。"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessions": { "type": "array", "items": { "type": "string" }, "description": "待つサブタスクのセッションの ID。省けば、このセッションが任せたものすべて。長い返答は、1 つだけ渡すと長く読める" },
+                    "waitSeconds": { "type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS, "description": format!("待つ時間（秒）。省けば {MAX_WAIT_SECONDS}。0 なら待たずに今の状態を返す") }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }),
+    ]
+}
+
+#[cfg(test)]
+mod tests;

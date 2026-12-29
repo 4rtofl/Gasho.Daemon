@@ -207,6 +207,17 @@ impl Attachments {
         })
     }
 
+    /// As if the image at `url` had been read.
+    #[cfg(test)]
+    pub fn known_image(&self, url: &str, media_type: &str, data: Vec<u8>) {
+        let image = GithubImage {
+            media_type: media_type.into(),
+            data: Arc::new(data),
+            sha256: Arc::default(),
+        };
+        self.keep(url, &Ok(Some(image)));
+    }
+
     #[cfg(test)]
     fn known(&self, url: &str) -> Option<Answer> {
         self.inner.lock().unwrap().known(url)
@@ -321,6 +332,7 @@ impl Attachments {
         Ok(Some(GithubImage {
             media_type,
             data: Arc::new(reply.body),
+            sha256: Arc::default(),
         }))
     }
 }

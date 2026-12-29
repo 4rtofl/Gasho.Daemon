@@ -47,7 +47,9 @@ use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_uuid;
-use crate::session_args::{Asks, GashoMcp, Tools};
+use crate::mcp::StartOptions;
+use crate::orchestration::access::{Access, Subtask, asks_about_each};
+use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
 use crate::util::{clip, iso_time, now_ms};
@@ -132,10 +134,11 @@ pub struct Flavor {
     /// codex_map.rs names them and told as hooks (PreToolUse, PostToolUse), a subagent as a call of Agent and work in the
     /// background, a compaction marked.
     pub as_codex: bool,
-    /// The rawInput of a permission it asks for names the MCP server the tool is of (agy's ServerName): a call of a tool
-    /// of Gasho's MCP server is told by it, and allowed once without asking the person (gasho_tool_allowed). Else the
+    /// The field of the rawInput of a permission it asks for that names the MCP server the tool is of (agy's
+    /// ServerName, codex-acp's server): a call of a tool of Gasho's MCP server is told by it, and allowed once without
+    /// asking the person (gasho_tool_allowed; with codex-acp, only in a session with the orchestration tools). None: the
     /// person is asked about every permission.
-    pub names_mcp_server: bool,
+    pub mcp_server_in: Option<&'static str>,
 }
 
 pub static ANTIGRAVITY: Flavor = Flavor {
@@ -152,7 +155,7 @@ pub static ANTIGRAVITY: Flavor = Flavor {
     options: false,
     shell: false,
     as_codex: false,
-    names_mcp_server: true,
+    mcp_server_in: Some("ServerName"),
 };
 
 pub static QWEN: Flavor = Flavor {
@@ -169,12 +172,20 @@ pub static QWEN: Flavor = Flavor {
     options: false,
     shell: false,
     as_codex: false,
-    names_mcp_server: false,
+    mcp_server_in: None,
 };
 
 impl Flavor {
     fn disconnected(&self) -> String {
         format!("{} との接続が切れました。", self.name)
+    }
+
+    /// What a session whose turn stopped with gasho-daemon is told once gasho-daemon starts again.
+    pub(crate) fn turn_cut(&self) -> String {
+        format!(
+            "gasho-daemon と {} が止まったため、作業中のターンが中断しました。続けるには、もう一度送ってください。",
+            self.name
+        )
     }
 
     fn no_always(&self) -> String {
@@ -464,6 +475,9 @@ struct Saved {
     /// The tools of Gasho's MCP server it was started with (AgyOptions::mcp_tools): `visuals` and `steps`.
     #[serde(flatten)]
     tools: Tools,
+    /// It is a subtask that another session gave: what it is kept to, its mode for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subtask: Option<Subtask>,
     /// The account of Antigravity it runs with (4rtofl/Gasho.Daemon#231), while accounts of Antigravity are managed:
     /// that of its start, kept while it hibernates and wakes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -471,6 +485,10 @@ struct Saved {
     /// The relay its agent runs in (acp_relay.rs), while it runs there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelayKept>,
+    /// A turn was under way (Session::turn): a gasho-daemon that starts again tells it was cut, unless a relay goes on
+    /// with it (tell_cut).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    turn: bool,
     /// The commands run after "!" since the last message, with what they printed: sent before the next one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shell_said: Vec<String>,
@@ -493,6 +511,21 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// An entry of a conversation, made now.
+fn entry_now(role: TranscriptEntryRole, blocks: Vec<TranscriptBlock>, interrupted: bool) -> TranscriptEntry {
+    TranscriptEntry {
+        blocks,
+        compaction: None,
+        interrupted: interrupted.then_some(true),
+        is_sidechain: None,
+        queued: None,
+        role,
+        stop_blocked: None,
+        ts: Some(iso_time(now_ms())),
+        uuid: random_uuid(),
+    }
+}
+
 /// A session's relay, and what the session knows of what agy said that a gasho-daemon attaching to the relay again
 /// needs: agy does not say it again.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -511,6 +544,12 @@ struct RelayKept {
     asking: Vec<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     answers: HashMap<String, String>,
+    /// The last of the entries was still being written, and which message it was (its messageId, if it had one): it is
+    /// gone on with. A gasho-daemon that does not know this (up to 1.132) has the entry as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    writing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
 }
 
 impl RelayKept {
@@ -671,9 +710,11 @@ impl Session {
         !self.hibernated && self.opening.is_none() && self.rpc.as_ref().is_some_and(|r| r.open())
     }
 
-    /// What is kept of it: with what a gasho-daemon attaching to its relay again needs.
-    fn saved_now(&self) -> Saved {
+    /// What is kept of it: with what a gasho-daemon attaching to its relay again needs, and, as this one ends
+    /// (`exiting`), what is being written.
+    fn saved_now(&self, exiting: bool) -> Saved {
         let mut saved = self.saved.clone();
+        saved.turn |= self.turn.is_some();
         if let Some(r) = saved.relay.as_mut() {
             r.config.clone_from(&self.config);
             r.commands.clone_from(&self.commands);
@@ -681,6 +722,15 @@ impl Session {
             r.last_said.clone_from(&self.last_said);
             r.asking.clone_from(&self.asking);
             r.answers.clone_from(&self.answers);
+            if let Some((role, text)) = self.chunk.clone().filter(|_| exiting && self.replay.is_none()) {
+                if role == TranscriptEntryRole::Assistant {
+                    r.last_said = Some(text.clone());
+                }
+                r.writing = true;
+                r.message.clone_from(&self.chunk_id);
+                let blocks = vec![TranscriptBlock::Text { text }];
+                saved.entries.push(entry_now(role, blocks, false));
+            }
         }
         saved
     }
@@ -698,6 +748,16 @@ impl Session {
         self.last_said = r.last_said;
         self.asking = r.asking;
         self.answers = r.answers;
+        if r.writing
+            && let Some(e) = self.saved.entries.pop()
+        {
+            let text = e.blocks.into_iter().filter_map(|b| match b {
+                TranscriptBlock::Text { text } => Some(text),
+                _ => None,
+            });
+            self.chunk = Some((e.role, text.collect()));
+            self.chunk_id = r.message;
+        }
         self.saved.relay = RelayKept::named(Some(r.name));
     }
 
@@ -729,17 +789,7 @@ impl Session {
         blocks: Vec<TranscriptBlock>,
         interrupted: bool,
     ) -> Option<TranscriptEntry> {
-        let entry = TranscriptEntry {
-            blocks,
-            compaction: None,
-            interrupted: interrupted.then_some(true),
-            is_sidechain: None,
-            queued: None,
-            role,
-            stop_blocked: None,
-            ts: Some(iso_time(now_ms())),
-            uuid: random_uuid(),
-        };
+        let entry = entry_now(role, blocks, interrupted);
         if let Some(replayed) = self.replay.as_mut() {
             replayed.push(entry);
             return None;
@@ -1622,11 +1672,11 @@ impl AgySessions {
         }
     }
 
-    /// Reads the models the agent offers in `folder` before any session runs (session/options, Flavor::options), with
-    /// the account `account`: they are learnt as a session's are.
+    /// Reads the models the agent offers in `folder` before any session runs, with the account `account` (session/options,
+    /// Flavor::options; else as a conversation opens, one opened for it): they are learnt as a session's are.
     pub async fn read_models(&self, folder: &str, account: Option<&str>) -> Result<(), String> {
         if !self.o.flavor.options {
-            return Ok(());
+            return self.read_opened_models(folder, account).await;
         }
         let (starting, caps) = self.process(account, false).await?;
         if !offers(&caps, "options") {
@@ -1651,32 +1701,71 @@ impl AgySessions {
         Ok(())
     }
 
-    /// The configOptions a session starts with (Flavor::options): the model of `defaults` and the thinking level nearest
-    /// to `effort` (else to the default one), as session/options lists them for the folder, which are learnt as the
-    /// models. What it does not list is left out (start says why).
+    /// The models of an agent that says them only as a conversation opens: one in which nothing is said is opened in a
+    /// process started for it, and closed.
+    async fn read_opened_models(&self, folder: &str, account: Option<&str>) -> Result<(), String> {
+        let rpc = (self.o.start)(folder, false, account, "", Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+        // Closed also when the reading is given up on (its future dropped by a timeout).
+        let _closing = CloseOnDrop::new(&rpc);
+        let opened = async {
+            rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
+                .await?;
+            let params = json!({ "cwd": folder, "mcpServers": [] });
+            rpc.request("session/new", params, Some(OPEN_TIMEOUT)).await
+        }
+        .await
+        .map_err(|e: RpcError| {
+            if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
+                (self.o.logged_out)(account);
+            }
+            message_of(self.o.flavor, &e)
+        })?;
+        let learnt = learn(
+            &mut self.lock().models,
+            opened.get("configOptions").unwrap_or(&Value::Null),
+            true,
+        );
+        if learnt {
+            self.models_learnt();
+        }
+        if let Some(id) = str_at(&opened, "sessionId") {
+            self.let_go(id, rpc.clone(), true).await;
+        }
+        Ok(())
+    }
+
+    /// The configOptions a session starts with (Flavor::options): `model`, else that of `defaults`, and the thinking
+    /// level nearest to `effort` (else to the default one), as session/options lists them for the folder, which are
+    /// learnt as the models. A `model` it does not list is refused; what else it does not list is left out (start says
+    /// why).
     async fn initial_options(
         &self,
         rpc: &Arc<AcpRpc>,
         cwd: &str,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
-    ) -> Vec<Value> {
+    ) -> Result<Vec<Value>, String> {
         let listed = match rpc
             .request("session/options", json!({ "cwd": cwd }), Some(REQUEST_TIMEOUT))
             .await
         {
             Ok(a) => a.get("configOptions").cloned().unwrap_or(Value::Null),
             Err(e) => {
+                // A model asked for is then looked for once the conversation opens (start).
                 log!("could not read the options of {} {e}", self.o.flavor.name);
-                return Vec::new();
+                return Ok(Vec::new());
             }
         };
         let learnt = learn(&mut self.lock().models, &listed, true);
         if learnt {
             self.models_learnt();
         }
+        if let Some(problem) = model.and_then(|m| self.model_problem(m, &listed)) {
+            return Err(problem);
+        }
         let Some(list) = listed.as_array() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let id_of = |category: &str| {
             list.iter()
@@ -1686,9 +1775,10 @@ impl AgySessions {
         };
         let mut entries = Vec::new();
         let model = select_of(list, "model").and_then(|(_, choices)| {
-            defaults
-                .and_then(|d| d.model.clone())
+            model
+                .or_else(|| defaults.and_then(|d| d.model.as_deref()))
                 .filter(|m| choices.iter().any(|(v, _)| v == m))
+                .map(String::from)
         });
         if let (Some(m), Some(config)) = (&model, id_of("model")) {
             entries.push(json!({ "configId": config, "value": m }));
@@ -1708,7 +1798,17 @@ impl AgySessions {
                 entries.push(json!({ "configId": config, "value": v }));
             }
         }
-        entries
+        Ok(entries)
+    }
+
+    /// Why a session cannot start on `model`, given the configOptions (`config`) the agent offers.
+    fn model_problem(&self, model: &str, config: &Value) -> Option<String> {
+        let offered = config
+            .as_array()
+            .and_then(|list| select_of(list, "model"))
+            .map(|(_, choices)| choices)
+            .unwrap_or_default();
+        crate::codex_sessions::model_problem(self.o.flavor.name, model, offered.iter().map(|(v, _)| v.as_str()))
     }
 
     /// Where agy's models are kept, beside the sessions.
@@ -1720,7 +1820,8 @@ impl AgySessions {
         })
     }
 
-    /// The models agy offers to switch to, as its sessions told them; None until one has run on this working server.
+    /// The models agy offers to switch to, as its sessions told them; None until one has run on this working server, or
+    /// they were read without one (read_models).
     pub fn models(&self) -> Option<Vec<AgentModel>> {
         let inner = self.lock();
         (!inner.models.is_empty()).then(|| {
@@ -1780,6 +1881,7 @@ impl AgySessions {
                 .collect()
         };
         self.attach_relays(&ids).await;
+        self.tell_cut(&ids).await;
         for (id, serial) in &ids {
             self.describe(id, *serial).await;
         }
@@ -1792,6 +1894,40 @@ impl AgySessions {
             if self.lock().sessions.get(&id).is_some_and(|s| !s.saved.queue.is_empty()) {
                 self.wake(&id);
             }
+        }
+    }
+
+    /// Says that their turn was cut, in the sessions loaded whose turn was under way as gasho-daemon ended and that no
+    /// relay goes on with. It is kept before it is told, so that it is told once.
+    async fn tell_cut(&self, ids: &[(String, u64)]) {
+        let why = self.o.flavor.turn_cut();
+        let cut: Vec<_> = {
+            let mut inner = self.lock();
+            ids.iter()
+                .filter_map(|(id, serial)| {
+                    let s = inner.session(id, *serial)?;
+                    if !std::mem::take(&mut s.saved.turn) || s.rpc.is_some() {
+                        return None;
+                    }
+                    // Marked as interrupted: Gasho shows no other word of a turn's end in its conversation.
+                    let said = s.record(
+                        TranscriptEntryRole::System,
+                        vec![TranscriptBlock::Text { text: why.clone() }],
+                        true,
+                    );
+                    let event = hook_event(id, &s.info.cwd, "StopFailure", Some(why.clone()), None);
+                    Some((id, said, event))
+                })
+                .collect()
+        };
+        if cut.is_empty() {
+            return;
+        }
+        self.save().await;
+        for (id, said, event) in cut {
+            log!("the turn of {}'s session {id} was cut", self.o.flavor.name);
+            self.appended(id, said.into_iter().collect());
+            (self.o.event)(event);
         }
     }
 
@@ -1808,11 +1944,8 @@ impl AgySessions {
             }
         }
         let Some(relay) = &self.o.relay else {
-            let mut inner = self.lock();
-            for (id, serial) in by_relay.values().flatten() {
-                if let Some(s) = inner.session(id, *serial) {
-                    s.saved.relay = None;
-                }
+            for sessions in by_relay.values() {
+                self.relay_gone(sessions);
             }
             return;
         };
@@ -1845,14 +1978,28 @@ impl AgySessions {
                             relay.relays.stop(&name).await;
                         }
                     }
-                    let mut inner = self.lock();
-                    for (id, serial) in &sessions {
-                        if let Some(s) = inner.session(id, *serial) {
-                            s.saved.relay = None;
-                        }
-                    }
+                    self.relay_gone(&sessions);
                 }
             }
+        }
+    }
+
+    /// No relay goes on with these sessions: what one was writing as the gasho-daemon before ended stays the entry it
+    /// was kept as, and is told now.
+    fn relay_gone(&self, sessions: &[(String, u64)]) {
+        let written: Vec<(&String, TranscriptEntry)> = {
+            let mut inner = self.lock();
+            sessions
+                .iter()
+                .filter_map(|(id, serial)| {
+                    let saved = &mut inner.session(id, *serial)?.saved;
+                    saved.relay.take().filter(|r| r.writing)?;
+                    Some((id, saved.entries.last()?.clone()))
+                })
+                .collect()
+        };
+        for (id, entry) in written {
+            self.appended(id, vec![entry]);
         }
     }
 
@@ -2019,8 +2166,8 @@ impl AgySessions {
     }
 
     /// gasho-daemon ends (an update, or the service stopped): the relays go on, and keep what agy says for the
-    /// gasho-daemon that starts next. What was being written is recorded as it is so far, and the sessions are saved
-    /// with their relays.
+    /// gasho-daemon that starts next. The sessions are saved with their relays and what is being written, which the next
+    /// one goes on with: the browsers are told of it once it is whole, as they do not take an entry again.
     pub async fn detach_all(&self) {
         self.exiting.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut relayed: Vec<Arc<AcpRpc>> = Vec::new();
@@ -2030,18 +2177,6 @@ impl AgySessions {
             }
         }
         futures_util::future::join_all(relayed.iter().map(|r| r.detach())).await;
-        let appended: Vec<(String, Vec<TranscriptEntry>)> = {
-            let mut inner = self.lock();
-            inner
-                .sessions
-                .values_mut()
-                .filter(|s| s.saved.relay.is_some())
-                .filter_map(|s| s.flush().map(|e| (s.info.session_id.clone(), vec![e])))
-                .collect()
-        };
-        for (id, entries) in appended {
-            self.appended(&id, entries);
-        }
         self.save().await;
     }
 
@@ -2056,6 +2191,34 @@ impl AgySessions {
 
     pub fn cwd_of(&self, id: &str) -> Option<String> {
         self.lock().sessions.get(id).map(|s| s.info.cwd.clone())
+    }
+
+    /// Whether the session `id` was started with the orchestration tools (Tools::orchestration).
+    pub fn orchestrates(&self, id: &str) -> bool {
+        self.lock()
+            .sessions
+            .get(id)
+            .is_some_and(|s| s.saved.tools.orchestration)
+    }
+
+    /// What the session `id` is kept to, as a subtask that another session gave.
+    pub fn subtask(&self, id: &str) -> Option<Subtask> {
+        self.lock().sessions.get(id)?.saved.subtask.clone()
+    }
+
+    /// Whether the session `id` is a subtask in a mode that may go further than what it is kept to, after its own
+    /// could not be set.
+    fn unkept(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| {
+            let asks = s.select("mode").is_some_and(|(current, _)| asks_about_each(&current));
+            s.saved.subtask.is_some() && !asks
+        })
+    }
+
+    /// How far the session `id` goes without asking the person, by the mode it is in.
+    pub fn access(&self, id: &str) -> Access {
+        let mode = self.lock().sessions.get(id).and_then(|s| s.select("mode"));
+        Access::of_acp(mode.as_ref().map(|(current, _)| current.as_str()))
     }
 
     /// Whether the session `id` was started with the tables of a reply (Tools::table).
@@ -2175,16 +2338,18 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent, false, false, false, None)
+        let options = StartOptions::default();
+        self.start(cwd, name, effort, None, None, parent, false, &options, None)
             .await
             .map(|(id, _)| id)
     }
 
     /// Starts a session in `cwd`: a process of agy, and a new conversation of it, with the rule of the sessions Gasho
-    /// starts. It runs on the model of `defaults` (agent.defaults) when agy offers it, at the thinking level nearest to
-    /// `effort` (one of Claude Code's), else to the default one. Returns the session's id, and a warning when a default
-    /// was left out or the model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web
-    /// only and is started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
+    /// starts. It runs on `model` if given (when agy does not offer it, or does not switch to it, no session starts), else
+    /// on the model of `defaults` (agent.defaults) when agy offers it, at the thinking level nearest to `effort` (one of
+    /// Claude Code's), else to the default one. Returns the session's id, and a warning when a default was left out or the
+    /// default model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web only and is
+    /// started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
     /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
     #[allow(clippy::too_many_arguments)]
     pub async fn start(
@@ -2192,14 +2357,13 @@ impl AgySessions {
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
         chat: bool,
-        no_screen: bool,
-        asks: impl Into<Asks>,
+        options: &StartOptions,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
-        let asks: Asks = asks.into();
         // An effort level of Claude Code's, or a level of the agent's by its name ("none", Codex's "minimal").
         if let Some(e) = effort
             && e.parse::<EffortLevel>().is_err()
@@ -2212,16 +2376,10 @@ impl AgySessions {
         // Gasho's MCP server and the rule on its tools: the session keeps them.
         // A chat has the web only, so it has neither.
         let tools = match &self.o.mcp {
-            Some(_) if !chat && no_screen => (self.o.mcp_tools)().without_screen(),
-            Some(_) if !chat => (self.o.mcp_tools)(),
+            Some(_) if !chat => (self.o.mcp_tools)().asked(options),
             _ => Tools::default(),
         };
-        let tools = Tools {
-            table: asks.tables && tools.visuals,
-            browser: asks.browser && !chat,
-            ..tools
-        };
-        // The key of the screen tools of this start: bound to the session once agy names it.
+        // The key of this start, for the tools gasho-daemon answers: bound to the session once agy names it.
         let mcp = self.server(tools, None);
         let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
         let instructions = if chat {
@@ -2270,7 +2428,7 @@ impl AgySessions {
                 params["systemPrompt"] = system_prompt(&instructions);
             }
             if self.o.flavor.options && offers(&caps, "options") {
-                let entries = self.initial_options(&rpc, cwd, effort, defaults).await;
+                let entries = self.initial_options(&rpc, cwd, effort, model, defaults).await?;
                 if !entries.is_empty() {
                     params["configOptions"] = json!(entries);
                 }
@@ -2289,6 +2447,25 @@ impl AgySessions {
             Some(id) => Ok((id.to_string(), o)),
             None => Err(format!("{} がセッションの ID を返しませんでした。", self.o.flavor.name)),
         });
+        // An agent without session/options says which models it offers only as a conversation opens: one opened in vain
+        // is closed again.
+        let opened = match opened {
+            Ok((id, o)) => {
+                let config = o.get("configOptions").unwrap_or(&Value::Null);
+                match model.and_then(|m| self.model_problem(m, config)) {
+                    Some(problem) => {
+                        let learnt = learn(&mut self.lock().models, config, true);
+                        if learnt {
+                            self.models_learnt();
+                        }
+                        self.let_go(&id, rpc.clone(), true).await;
+                        Err(problem)
+                    }
+                    None => Ok((id, o)),
+                }
+            }
+            Err(e) => Err(e),
+        };
         let (id, opened) = match opened {
             Ok(o) => o,
             Err(e) => {
@@ -2312,6 +2489,7 @@ impl AgySessions {
             launched_by: parent,
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             tools,
+            subtask: options.subtask.clone(),
             account,
             relay: RelayKept::named(relay),
             ..Saved::default()
@@ -2355,15 +2533,18 @@ impl AgySessions {
         }
         // The defaults agy does not offer are left out, and the warning says why.
         let mut why = Vec::new();
-        let model = defaults.and_then(|d| d.model.as_deref()).filter(|m| {
-            let listed = offered.iter().any(|o| o == m);
-            if !listed {
-                why.push(format!(
-                    "既定のモデル「{m}」は、この working server の {} にないため、使わずに起動しました。",
-                    self.o.flavor.name
-                ));
-            }
-            listed
+        let asked = model;
+        let model = asked.or_else(|| {
+            defaults.and_then(|d| d.model.as_deref()).filter(|m| {
+                let listed = offered.iter().any(|o| o == m);
+                if !listed {
+                    why.push(format!(
+                        "既定のモデル「{m}」は、この working server の {} にないため、使わずに起動しました。",
+                        self.o.flavor.name
+                    ));
+                }
+                listed
+            })
         });
         // An effort level asked for goes before the default one.
         let level = effort.or_else(|| {
@@ -2381,6 +2562,10 @@ impl AgySessions {
         let (model_set, level_set) = self.switch(&id, serial, model, level, effort.is_some()).await;
         if let Err(e) = model_set {
             log!("could not set the model of {}'s session {id} {e}", self.o.flavor.name);
+            if let Some(m) = asked {
+                self.remove(&id).await;
+                return Err(format!("モデル「{m}」に切り替えられませんでした：{e}"));
+            }
             why.push(format!(
                 "モデルを設定できず、{} の既定のモデルで起動しました：{e}",
                 self.o.flavor.name
@@ -2399,6 +2584,11 @@ impl AgySessions {
         // Told at the start only: one opened again is put in it again without a word (see open).
         if let Err(e) = self.set_mode(&id, serial).await {
             log!("could not set the mode of {}'s session {id} {e}", self.o.flavor.name);
+            // A subtask is not left in a mode that may go further than the session that gave it.
+            if self.unkept(&id) {
+                self.remove(&id).await;
+                return Err(format!("権限のモードを設定できませんでした：{e}"));
+            }
             why.push(format!(
                 "{} を {} のモードにできず、既定のモードのまま起動しました：{e}",
                 self.o.flavor.name,
@@ -2457,16 +2647,17 @@ impl AgySessions {
         Ok(())
     }
 
-    /// Puts the session in the flavor's mode (agy's "auto"), unless it is a chat (which keeps the web-only agent's) or
-    /// is in it already. Refused when agy offers no such mode, will not switch to it (agy's "auto" needs the sandbox of
-    /// its terminal), or says after the switch that it is in another one.
+    /// Puts the session in the flavor's mode (agy's "auto"; a subtask, in the one it is kept to), unless it is a chat
+    /// (which keeps the web-only agent's) or is in it already. Refused when agy offers no such mode, will not switch to
+    /// it (agy's "auto" needs the sandbox of its terminal), or says after the switch that it is in another one.
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
-        let Some(mode) = self.o.flavor.mode else {
-            return Ok(());
-        };
-        let (rpc, config_id) = {
+        let (rpc, config_id, mode) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+            let kept = s.saved.subtask.as_ref().map(|t| t.acp_mode(self.o.flavor.kind));
+            let Some(mode) = kept.or(self.o.flavor.mode) else {
+                return Ok(());
+            };
             if s.saved.profile.is_some() {
                 return Ok(());
             }
@@ -2487,7 +2678,7 @@ impl AgySessions {
                 .clone()
                 .filter(|r| r.open())
                 .ok_or_else(|| self.o.flavor.disconnected())?;
-            (rpc, s.config_id("mode").unwrap_or("mode".into()))
+            (rpc, s.config_id("mode").unwrap_or("mode".into()), mode)
         };
         let answer = rpc
             .request(
@@ -2820,6 +3011,12 @@ impl AgySessions {
                 "could not set the mode of {}'s session {id} again {e}",
                 self.o.flavor.name
             );
+            // Nor is a subtask gone on with then (see start).
+            if self.unkept(id) {
+                let failed = self.failed_to_open(id, serial, format!("権限のモードを設定できませんでした：{e}"));
+                self.let_go(id, rpc, true).await;
+                return failed;
+            }
         }
         log!("{}'s session {id} runs again", self.o.flavor.name);
         self.save().await;
@@ -3671,11 +3868,14 @@ impl AgySessions {
         method: &str,
         params: &Map<String, Value>,
     ) {
-        // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (names_mcp_server):
-        // gasho-daemon asks the person about the screen tools itself (senju.rs), and the others change nothing.
-        if self.o.flavor.names_mcp_server
+        // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (mcp_server_in):
+        // gasho-daemon asks the person about the screen tools itself (senju.rs), the orchestration tools let a subtask
+        // do no more than the session, and the others change nothing. Codex's sessions without the orchestration tools
+        // still ask the person.
+        if let Some(server_in) = self.o.flavor.mcp_server_in
             && method == "session/request_permission"
-            && let Some(option) = gasho_tool_allowed(params)
+            && (self.o.flavor.kind != AgentKind::Codex || self.orchestrates(id))
+            && let Some(option) = gasho_tool_allowed(server_in, params)
         {
             rpc.respond(
                 &rid,
@@ -4432,7 +4632,7 @@ impl AgySessions {
     /// kept of the conversation up to there, and goes on in the process of `account` (else the session's), in its
     /// folder, with its rule, its tools and its model; the session itself goes on as it was.
     pub async fn fork(self: &Arc<Self>, id: &str, name: &str, account: Option<String>) -> Result<String, String> {
-        let (cwd, chat, tools, own, cursor, entries, dropped, dropped_said, model, level, profile) = {
+        let (cwd, chat, tools, subtask, own, cursor, entries, dropped, dropped_said, model, level, profile) = {
             let inner = self.lock();
             let s = inner.sessions.get(id).ok_or(NO_SESSION)?;
             // While a turn runs, up to the end of the last one that ended; else all of it.
@@ -4446,6 +4646,7 @@ impl AgySessions {
                 s.info.cwd.clone(),
                 s.saved.profile.is_some(),
                 s.saved.tools,
+                s.saved.subtask.clone(),
                 s.saved.account.clone(),
                 s.saved.end_cursor.clone(),
                 s.saved.entries[..upto].to_vec(),
@@ -4502,6 +4703,7 @@ impl AgySessions {
             profile,
             entries,
             tools,
+            subtask,
             account,
             dropped,
             dropped_said,
@@ -4546,6 +4748,13 @@ impl AgySessions {
                 self.o.flavor.name
             );
         }
+        // A copy of a subtask is kept to what it was.
+        if let Err(e) = self.set_mode(&fork, serial).await
+            && self.unkept(&fork)
+        {
+            self.remove(&fork).await;
+            return Err(format!("権限のモードを設定できませんでした：{e}"));
+        }
         self.describe(&fork, serial).await;
         self.save().await;
         self.changed();
@@ -4556,7 +4765,8 @@ impl AgySessions {
     /// One write at a time, renamed over the file, so that an exit while writing leaves the last one.
     async fn save(&self) {
         let _one = self.saving.lock().await;
-        let list: Vec<Saved> = self.lock().sessions.values().map(Session::saved_now).collect();
+        let exiting = self.exiting.load(std::sync::atomic::Ordering::SeqCst);
+        let list: Vec<Saved> = self.lock().sessions.values().map(|s| s.saved_now(exiting)).collect();
         let Ok(text) = serde_json::to_string(&list) else { return };
         write_over(&self.o.file, text).await;
     }
@@ -4597,11 +4807,11 @@ fn servers_of(mcp: Option<&GashoMcp>) -> Value {
     }
 }
 
-/// The option that allows a call of a tool of Gasho's MCP server once, when agy asks for one (its rawInput's
-/// ServerName is Gasho's): such a call is not asked for. Only for a flavor with `names_mcp_server`.
-pub(crate) fn gasho_tool_allowed(params: &Map<String, Value>) -> Option<String> {
+/// The option that allows a call of a tool of Gasho's MCP server once, when the agent asks for one (the field
+/// `server_in` of its rawInput is Gasho's; Flavor::mcp_server_in): such a call is not asked for.
+pub(crate) fn gasho_tool_allowed(server_in: &str, params: &Map<String, Value>) -> Option<String> {
     let input = params.get("toolCall")?.get("rawInput")?;
-    if str_at(input, "ServerName") != Some(crate::mcp::SERVER_NAME) {
+    if str_at(input, server_in) != Some(crate::mcp::SERVER_NAME) {
         return None;
     }
     params

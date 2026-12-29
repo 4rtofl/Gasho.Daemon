@@ -1,0 +1,100 @@
+package gasho:plugin@2.1.0;
+
+/// The life of a plugin's part.
+interface lifecycle {
+  use types.{plugin-error};
+
+  /// Once, when it starts: before any other call. Quick; work that goes on goes in `run`.
+  init: func() -> result<_, plugin-error>;
+  /// Work that goes on without calls (watching, timers), for as long as the part runs: called once, after init.
+  run: async func() -> result<_, plugin-error>;
+  /// Before it is stopped: disabled, removed, replaced by a new version, its host stopping. `run` should end too.
+  /// After 5 s, the part is stopped anyway.
+  stop: async func();
+  /// Something the part reads changed: "settings", "folders" (the daemon part), "sessions", "worktrees", "machines" (the
+  /// hub part and the app part), "refresh" (the app part, when its daemon part or hub part called ui-host.refresh), or
+  /// "shared" with its `key`. A string, so that new kinds come in minor versions.
+  changed: func(what: string, key: option<string>);
+}
+
+/// The part's methods (gasho-plugin.json `methods`): for an app's own parts (Gasho.GPUI's Just Chat, say), for the
+/// plugin's other parts (daemons.call, hub.call: its app part calls them so too), and for automations.
+interface methods {
+  use types.{json, plugin-error, call-context};
+
+  /// Params and result are JSON.
+  call: async func(method: string, params: json, context: call-context) -> result<json, plugin-error>;
+}
+
+/// What gasho-daemon asks the daemon part when something happens.
+interface hooks {
+  use types.{session};
+
+  record notification {
+    /// Up to 120 characters; also what the lock screen shows.
+    title: string,
+    /// Up to 300 characters.
+    body: option<string>,
+  }
+
+  /// A session started from Gasho ended a turn (needs the permission "session.notification"): a notification to send
+  /// in place of Gasho's own, or none to leave Gasho's. Gasho's waits for it for at most 5 s.
+  session-stopped: async func(session: session) -> option<notification>;
+}
+
+/// A plugin's daemon part (daemon.wasm): gasho-daemon runs it on every working server where the plugin is enabled. It
+/// draws the views that belong to a working server, and does the work there.
+world daemon-plugin {
+  /// What Rust's std needs (wasm32-wasip3). The host gives an empty environment, no network, stdout and stderr to its
+  /// log, and only the part's data-dir as a folder.
+  include wasi:cli/imports@0.3.0;
+
+  import host;
+  import github;
+  import process;
+  @since(version = 2.1.0)
+  import files;
+  import sessions;
+  import worktrees;
+  import shared;
+  import hub;
+  import ui-host;
+
+  export lifecycle;
+  export methods;
+  export hooks;
+  export ui;
+}
+
+/// A plugin's hub part (hub.wasm): gasho-plugin-host runs it beside gasho-hub, on the Gasho server. It draws the views
+/// that belong to no working server (pages, home tiles, the sidebar's lists), and brings the working servers together.
+world hub-plugin {
+  include wasi:cli/imports@0.3.0;
+
+  import hub-host;
+  import daemons;
+  import shared;
+  import ui-host;
+
+  export lifecycle;
+  export methods;
+  export ui;
+}
+
+/// A plugin's app part (app.wasm): Gasho.GPUI runs it on the person's machine, for the views gasho-plugin.json
+/// `contributes` gives to "app". What the person does in them is handled there, and the work is asked of the daemon part
+/// and the hub part. An app that runs no app part (Gasho.Web) draws the next part a view names, or leaves the view out.
+world app-plugin {
+  /// The host gives an empty environment, no network, stdout and stderr to the app's log, and only the part's data-dir
+  /// as a folder.
+  include wasi:cli/imports@0.3.0;
+
+  import app-host;
+  import daemons;
+  import hub;
+  import shared;
+  import ui-host;
+
+  export lifecycle;
+  export ui;
+}

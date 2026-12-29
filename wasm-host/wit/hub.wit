@@ -1,9 +1,11 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// This plugin's hub part, on the Gasho server. gasho-plugin-host runs it beside gasho-hub, which it asks for all
 /// that follows.
 interface hub-host {
   use types.{json, log-level};
+  @since(version = 2.2.0)
+  use types.{plugin-error};
 
   /// The plugin's id (gasho-plugin.json `id`).
   id: func() -> string;
@@ -13,6 +15,10 @@ interface hub-host {
   api: func() -> string;
   /// The values of the settings with scope "hub" (one value on the Gasho server), defaults included: a JSON object.
   settings: func() -> json;
+  /// Sets one of those settings, to a value that suits its type: what the person does in the plugin's own part of the
+  /// settings screen (a list of texts to edit, say). changed("settings") follows, here and for a setting shown in the apps.
+  @since(version = 2.2.0)
+  set-setting: async func(name: string, value: json) -> result<_, plugin-error>;
   /// The plugin's own folder on the Gasho server (an absolute path), kept across its versions. wasi:filesystem opens
   /// it, and nothing else.
   data-dir: func() -> string;
@@ -32,6 +38,38 @@ interface daemons {
     online: func() -> bool;
     /// The version of this plugin enabled there: none where it is not.
     plugin-version: func() -> option<string>;
+    /// The agents installed there.
+    @since(version = 2.2.0)
+    agents: func() -> list<agent>;
+    /// The profiles its sessions can be started with ("chat"), besides none.
+    @since(version = 2.2.0)
+    profiles: func() -> list<string>;
+  }
+
+  /// An agent installed on a working server.
+  @since(version = 2.2.0)
+  resource agent {
+    /// "claude", "codex", "antigravity", …
+    id: func() -> string;
+    /// "available", or why it cannot be used: "loginRequired", …
+    status: func() -> string;
+    /// gasho-daemon starts sessions of it.
+    can-launch: func() -> bool;
+    /// What its sessions can do: "model", "effort", "fork", "chat", …
+    operations: func() -> list<string>;
+    /// The models its sessions can use, as it lists them: none when it does not tell.
+    models: func() -> list<agent-model>;
+  }
+
+  @since(version = 2.2.0)
+  resource agent-model {
+    /// What launch-options.set-model and input-options.set-agent-model take.
+    id: func() -> string;
+    /// Its name for people.
+    name: func() -> string;
+    /// The effort levels it can be switched to, the lowest first: none when it takes none, or when they are not known.
+    efforts: func() -> list<string>;
+    default-effort: func() -> option<string>;
   }
 
   all: func() -> list<working-server>;
@@ -43,4 +81,17 @@ interface daemons {
   /// the hub part) or "app" (from the app part). Fails with a user error when the working server is not connected, or
   /// the plugin is not enabled there.
   call: async func(machine: string, method: string, params: json) -> result<json, plugin-error>;
+
+  @since(version = 2.2.0)
+  resource call-options {
+    constructor();
+    /// For the operations log, which records the calls of "write" methods: what is done, in a few words for the person
+    /// ("#17 のラベルを変える").
+    set-summary: func(summary: string);
+    /// How long to wait for the answer, in milliseconds: up to the method's own time when not set.
+    set-timeout-ms: func(ms: u32);
+  }
+  /// `call`, with options.
+  @since(version = 2.2.0)
+  call-with: async func(machine: string, method: string, params: json, options: call-options) -> result<json, plugin-error>;
 }
