@@ -28,6 +28,7 @@ use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
 mod elsewhere;
+mod failed;
 mod handoff;
 mod subtask;
 

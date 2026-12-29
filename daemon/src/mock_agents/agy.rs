@@ -1108,10 +1108,18 @@ mod tests {
     fn connected_with(
         respond: impl Fn(&str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
     ) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
+        connected_to(false, respond)
+    }
+
+    /// As connected_with; `qwen`: to the mock as Qwen Code.
+    fn connected_to(
+        qwen: bool,
+        respond: impl Fn(&str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
+    ) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (their_read, their_write) = tokio::io::split(theirs);
-        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into()), false));
+        tokio::spawn(serve(their_read, their_write, store_in(dir.path().join("agy")), qwen));
         let heard: Heard = Arc::default();
         let h = heard.clone();
         let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
@@ -1213,6 +1221,31 @@ mod tests {
         assert!(e.to_string().contains(&scenario::testing::fail_message()), "{e}");
     }
 
+    // 4rtofl/Gasho.Daemon#563: agy ends a turn at a limit without an error.
+    #[tokio::test]
+    async fn as_qwen_code_it_ends_a_turn_with_an_error_that_tells_a_usage_limit_from_another_failure() {
+        let (_dir, rpc, heard) = connected_to(true, |_, _| Value::Null);
+        let s = rpc.request("session/new", json!({ "cwd": "/w" }), T).await.unwrap();
+        for (text, limit) in [("エラー", false), ("上限", true)] {
+            let prompt = json!({ "sessionId": s["sessionId"], "prompt": [{ "type": "text", "text": text }] });
+            let e = rpc.request("session/prompt", prompt, T).await.unwrap_err();
+            let crate::acp_rpc::RpcError::Failed { message, code, data } = &e else {
+                panic!("{e:?}");
+            };
+            assert_eq!(*code, Some(-32603), "{e:?}");
+            // As the real one's are told.
+            let hit = crate::orchestration::limits::qwen_hit(message, data.as_ref());
+            assert_eq!(hit.is_some(), limit, "{e:?}");
+            if !limit {
+                assert_eq!(message, "Internal error");
+                let details = data.as_ref().and_then(|d| d["details"].as_str());
+                assert_eq!(details, Some(scenario::testing::fail_message().as_str()));
+            }
+        }
+        // What it said until then stays.
+        assert!(kinds(&heard).contains(&"agent_message_chunk".to_string()));
+    }
+
     #[tokio::test]
     async fn it_ends_when_its_input_closes_also_while_it_waits_for_an_answer() {
         let dir = tempfile::tempdir().unwrap();
@@ -1247,7 +1280,7 @@ mod tests {
     #[tokio::test]
     async fn the_sample_conversation_is_listed_and_played_back_by_session_load() {
         let (dir, rpc, heard) = connected(true);
-        store_in(dir.path().into())
+        store_in(dir.path().join("agy"))
             .save(&scenario::sample_conversation(
                 "sample-agy",
                 "/w",

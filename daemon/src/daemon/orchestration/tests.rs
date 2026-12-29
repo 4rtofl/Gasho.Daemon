@@ -1094,3 +1094,43 @@ async fn what_a_turn_of_claude_code_stopped_at_is_read_from_its_transcript_also_
     std::fs::write(&file, error(json!({}))).unwrap();
     assert_eq!(d.limit_hit(SID, true).await, None);
 }
+
+// 4rtofl/Gasho.Daemon#563: the error was told as its answer.
+#[tokio::test]
+async fn a_turn_of_claude_code_that_ended_with_an_error_has_failed_with_what_it_had_said_until_the_next_one_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let info = crate::daemon::new_session_for_tests(SID, "/work");
+    d.state.lock().unwrap().tracked.insert(SID.into(), info.clone());
+    let project = dir
+        .path()
+        .join("claude-dir/projects")
+        .join(crate::history::project_dir_name("/work"));
+    std::fs::create_dir_all(&project).unwrap();
+    let file = project.join(format!("{SID}.jsonl"));
+    let line = |role: &str, text: &str| json!({ "type": role, "message": { "role": role, "content": [{ "type": "text", "text": text }] } });
+    let user = line("user", "調べて");
+    let begun = line("assistant", "途中まで調べました。");
+    let mut error = line("assistant", "API Error: 529 Overloaded");
+    error["isApiErrorMessage"] = json!(true);
+    let ends = async |lines: &[&Value]| {
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&file, text).unwrap();
+        d.state_at_end(&info).await
+    };
+    for (lines, until_then) in [
+        (&[&user, &error][..], None),
+        (&[&user, &begun, &error], Some("途中まで調べました。")),
+    ] {
+        let State::Cut(why, reply) = ends(lines).await else {
+            panic!("it failed: {lines:?}");
+        };
+        assert!(why.contains("API Error: 529 Overloaded"), "{why}");
+        assert_eq!(reply.as_deref(), until_then);
+    }
+
+    let (next, end) = (line("user", "続けて"), line("assistant", "調べおわりました。"));
+    let done = State::Done("調べおわりました。".into());
+    assert_eq!(ends(&[&user, &begun, &error, &next, &end]).await, done);
+}

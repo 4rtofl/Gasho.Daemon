@@ -111,6 +111,8 @@ pub(crate) struct World {
     pub without_models: bool,
     /// The models whose turns end at once with this text, as agy ends one at a usage limit: without an error.
     pub spent: HashMap<&'static str, &'static str>,
+    /// The models whose turns end with this error of session/prompt.
+    pub fails: HashMap<&'static str, Value>,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -734,10 +736,15 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         );
         conn.result(&id, json!({ "stopReason": stop, "usage": usage(19461) }));
     };
-    let spent = {
+    let (spent, fails) = {
         let w = conn.world.lock().unwrap();
-        w.spent.get(w.conversations[&session].model.as_str()).copied()
+        let model = w.conversations[&session].model.as_str();
+        (w.spent.get(model).copied(), w.fails.get(model).cloned())
     };
+    if let Some(error) = fails {
+        *conn.active.lock().unwrap() = None;
+        return conn.send(json!({ "id": id, "error": error }));
+    }
     if let Some(last) = spent {
         *conn.active.lock().unwrap() = None;
         return finish(last.into(), "end_turn");
@@ -970,7 +977,8 @@ async fn an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits(
         e,
         RpcError::Failed {
             message: "Authentication required".into(),
-            code: Some(-32000)
+            code: Some(-32000),
+            data: None
         }
     );
     let e = rpc
