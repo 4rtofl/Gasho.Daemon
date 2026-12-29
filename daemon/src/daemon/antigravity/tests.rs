@@ -27,7 +27,10 @@ use crate::orchestration::access::Access;
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
+mod elsewhere;
+mod failed;
 mod handoff;
+mod subtask;
 
 /// No terminal: a session of Antigravity has none.
 struct NoTerminals;
@@ -1279,36 +1282,32 @@ async fn a_subtask_starts_at_the_level_the_person_fixed_else_at_the_one_asked_fo
     }
 }
 
-/// Makes the fixture's folder a git repository with one commit.
-fn repository(f: &Fixture) {
-    for args in [
-        &["init", "--quiet", "--initial-branch=main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            "first",
-        ],
-    ] {
-        let ok = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&f.folder)
-            .status()
-            .unwrap();
-        assert!(ok.success(), "{args:?}");
-    }
+/// git in `folder`, as someone who can commit.
+fn commit_in(folder: &str, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .status()
+        .unwrap();
+    assert!(ok.success(), "{args:?}");
 }
 
-/// The folders of the worktrees of the fixture's repository, itself first.
-fn worktrees(f: &Fixture) -> Vec<String> {
+/// Makes `folder` a git repository with one commit.
+fn repository_in(folder: &str) {
+    commit_in(folder, &["init", "--quiet", "--initial-branch=main"]);
+    commit_in(folder, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+}
+
+fn repository(f: &Fixture) {
+    repository_in(&f.folder);
+}
+
+/// The folders of the worktrees of the repository `folder`, itself first.
+fn worktrees_in(folder: &str) -> Vec<String> {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(&f.folder)
+        .current_dir(folder)
         .output()
         .unwrap();
     String::from_utf8(out.stdout)
@@ -1316,6 +1315,10 @@ fn worktrees(f: &Fixture) -> Vec<String> {
         .lines()
         .filter_map(|l| l.strip_prefix("worktree ").map(String::from))
         .collect()
+}
+
+fn worktrees(f: &Fixture) -> Vec<String> {
+    worktrees_in(&f.folder)
 }
 
 // 4rtofl/Gasho.Daemon#500
@@ -1586,7 +1589,25 @@ async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_wo
 
 /// Waits until the subtask `id` has begun to write its reply ("区切り" and "長く" have it stay there).
 async fn writing(d: &Arc<Daemon>, id: &str) {
-    until(|| d.antigravity.being_written(id).as_deref() == Some("書きはじめ。")).await;
+    let writes = || d.acp_of(id).unwrap().being_written(id);
+    until(|| writes().as_deref() == Some("書きはじめ。")).await;
+}
+
+/// The session `id` as the screens are told it.
+fn told_of(d: &Arc<Daemon>, id: &str) -> gasho_protocol::SessionInfo {
+    let mut all = d.plugin_sessions();
+    all.retain(|s| s.session_id == id);
+    all.remove(0)
+}
+
+/// Its SessionInfo.subtask; null without one.
+fn mark(d: &Arc<Daemon>, id: &str) -> Value {
+    serde_json::to_value(told_of(d, id)).unwrap()["subtask"].clone()
+}
+
+/// Waits until the session `id` is marked as a subtask whose turn ended so.
+async fn ended(d: &Arc<Daemon>, id: &str, outcome: &str) {
+    until(|| mark(d, id)["outcome"] == outcome).await;
 }
 
 /// The only subtask of the session of `key`, as orchestration_collect tells it once it has ended.
@@ -2313,6 +2334,34 @@ async fn the_mock_says_that_a_subtask_waits_for_the_person_and_it_goes_on_once_a
     .expect("it goes on");
 }
 
+// 4rtofl/Gasho.Daemon#554: what the screens show of subtasks, all at once.
+#[tokio::test]
+async fn the_mock_gives_work_that_asks_the_person_that_fails_and_that_is_done() {
+    let mut f = Fixture::new();
+    let (d, mut sent, parent) = mocked(&mut f, true).await;
+    let last = said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-mixed").await;
+    assert!(
+        last.contains("- 許可の要る作業（antigravity・gemini-4-mock）：確認待ち（"),
+        "{last}"
+    );
+    let given = started_by(&d, &parent);
+    assert_eq!(given.len(), 4);
+    let of = |name: &str| {
+        let s = given.iter().find(|s| s.name.as_deref() == Some(name));
+        s.unwrap().session_id.as_str()
+    };
+    for (name, outcome) in [
+        ("図をかく", "done"),
+        ("構成を調べる", "done"),
+        ("上限で止まる作業", "failed"),
+    ] {
+        ended(&d, of(name), outcome).await;
+    }
+    let asks = of("許可の要る作業");
+    assert!(told_of(&d, asks).permission_requests.is_some());
+    assert_eq!(mark(&d, asks), json!({ "firstSessionId": asks }));
+}
+
 // 4rtofl/Gasho.Daemon#511
 #[tokio::test]
 async fn the_mock_gives_work_that_stops_at_a_usage_limit_and_says_when_no_other_model_can_take_it() {
@@ -2366,6 +2415,7 @@ async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
         "orchestrate-read",
         "orchestrate-worktree",
         "orchestrate-ask",
+        "orchestrate-mixed",
         "orchestrate-limit",
         "orchestrate-near",
         "orchestrate-stop",

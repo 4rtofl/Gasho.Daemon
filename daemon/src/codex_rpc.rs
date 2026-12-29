@@ -24,7 +24,11 @@ pub enum RpcError {
     /// The connection ended before the answer came: nothing says whether the request was carried out.
     Closed(String),
     /// What the app-server answered the request with, as an error.
-    Failed { message: String, code: Option<i64> },
+    Failed {
+        message: String,
+        code: Option<i64>,
+        data: Option<Value>,
+    },
     /// It could not be asked, or no answer came in time.
     Other(String),
 }
@@ -218,6 +222,7 @@ impl CodexRpc {
                     .unwrap_or("Codex がエラーを返しました。")
                     .to_string(),
                 code: e.get("code").and_then(Value::as_i64),
+                data: e.get("data").cloned(),
             }),
             None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),
         };

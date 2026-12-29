@@ -6,12 +6,14 @@
 // (4rtofl/Gasho.Epic#1737): in the same worktree, with what the first one changed. The session that stopped stays, and
 // orchestration_collect tells of the new one. What each session was given is kept in a file, so that it can be given
 // again after gasho-daemon started again; what is being done about a session that stopped is not.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, OrchestrationModel, OrchestrationRerouted, SessionInfo};
+use gasho_protocol::{
+    AgentKind, OrchestrationModel, OrchestrationRerouted, SessionInfo, SessionSubtask, SessionSubtaskOutcome,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -20,11 +22,10 @@ use super::collect::State;
 use super::model_of;
 use crate::log;
 use crate::orchestration::access::Access;
-use crate::orchestration::limits::{Hit, called, claude_error, claude_hit, reason_of};
+use crate::orchestration::limits::{Hit, called, claude_hit, reason_of};
 use crate::orchestration::{Isolation, Task};
 use crate::terminal::replace_private;
 use crate::util::now_ms;
-use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
 
 const FILE: &str = "subtasks.json";
 /// How often, and how many times, the transcript of a Claude Code whose turn failed is read for why: it is written at
@@ -54,6 +55,14 @@ pub(super) struct Given {
     pub(super) before: Vec<String>,
     /// When the person last refused what the session asked for in its turn now (ms).
     pub(super) refused_at: Option<i64>,
+    /// How the session's last turn ended, once that was looked for (mark.rs).
+    pub(super) outcome: Option<SessionSubtaskOutcome>,
+}
+
+/// The session that has the subtask that `id` was given: `id` itself until another went on with it.
+fn now_in<'a>(given: &'a HashMap<String, Given>, id: &'a str) -> &'a str {
+    let after = given.iter().filter(|(_, g)| g.before.iter().any(|b| b == id));
+    after.max_by_key(|(_, g)| g.before.len()).map_or(id, |(after, _)| after)
 }
 
 pub(crate) struct Reroutes {
@@ -66,6 +75,8 @@ pub(crate) struct Reroutes {
     /// How many turns of each session have started: a stop is that of the turn it was seen after, and is over once
     /// another one starts.
     turns: Mutex<HashMap<String, u64>>,
+    /// The sessions of which how the last turn ended is being looked for (mark.rs).
+    looking: Mutex<HashSet<String>>,
 }
 
 impl Reroutes {
@@ -86,6 +97,7 @@ impl Reroutes {
             given: Mutex::new(given),
             stopped: Mutex::default(),
             turns: Mutex::default(),
+            looking: Mutex::default(),
         }
     }
 
@@ -108,17 +120,25 @@ impl Reroutes {
         self.given.lock().unwrap().get(id).cloned()
     }
 
-    /// The session that has the subtask that `id` was given: `id` itself until another went on with it.
+    /// As now_in.
     pub(super) fn now(&self, id: &str) -> String {
+        now_in(&self.given.lock().unwrap(), id).to_string()
+    }
+
+    /// What the session `id` is as that of a subtask; none for any other.
+    pub(super) fn mark(&self, id: &str) -> Option<SessionSubtask> {
         let given = self.given.lock().unwrap();
-        let after = given.iter().filter(|(_, g)| g.before.iter().any(|b| b == id));
-        after
-            .max_by_key(|(_, g)| g.before.len())
-            .map_or_else(|| id.to_string(), |(after, _)| after.clone())
+        let g = given.get(id)?;
+        let replaced_by = Some(now_in(&given, id)).filter(|now| *now != id).map(String::from);
+        Some(SessionSubtask {
+            first_session_id: g.before.first().map_or(id, String::as_str).into(),
+            outcome: g.outcome.filter(|_| replaced_by.is_none()),
+            replaced_by,
+        })
     }
 
     /// The turn of the session `id` that is its last now.
-    fn turn(&self, id: &str) -> u64 {
+    pub(super) fn turn(&self, id: &str) -> u64 {
         self.turns.lock().unwrap().get(id).copied().unwrap_or_default()
     }
 
@@ -169,12 +189,46 @@ impl Reroutes {
         self.keep_refusal(id, Some(at));
     }
 
+    pub(super) fn keep_outcome(&self, id: &str, outcome: Option<SessionSubtaskOutcome>) {
+        let given = self.given.lock().unwrap().get(id).map(|g| g.outcome);
+        if given.is_some_and(|o| o != outcome) {
+            self.change(|all| {
+                if let Some(g) = all.get_mut(id) {
+                    g.outcome = outcome;
+                }
+            });
+        }
+    }
+
+    /// How `turn` of the session `id` ended: kept, unless another one has started since. Whether it was.
+    pub(super) fn ended(&self, id: &str, turn: u64, outcome: SessionSubtaskOutcome) -> bool {
+        let turns = self.turns.lock().unwrap();
+        let is_last = turns.get(id).copied().unwrap_or_default() == turn;
+        if is_last {
+            self.keep_outcome(id, Some(outcome));
+        }
+        is_last
+    }
+
+    /// Whether to look for how the last turn of the session `id` ended: no one does yet. Until `looked`.
+    pub(super) fn look(&self, id: &str) -> bool {
+        self.looking.lock().unwrap().insert(id.into())
+    }
+
+    pub(super) fn looked(&self, id: &str) {
+        self.looking.lock().unwrap().remove(id);
+    }
+
     /// A turn of the session `id` started.
     pub(crate) fn went_on(&self, id: &str) {
         self.keep_refusal(id, None);
-        let mut stopped = self.stopped.lock().unwrap();
-        *self.turns.lock().unwrap().entry(id.into()).or_default() += 1;
-        stopped.remove(id);
+        {
+            let mut stopped = self.stopped.lock().unwrap();
+            *self.turns.lock().unwrap().entry(id.into()).or_default() += 1;
+            stopped.remove(id);
+        }
+        // Once the turn is counted: how the one before ended is not kept any more from then on (ended).
+        self.keep_outcome(id, None);
     }
 
     pub(super) fn state(&self, id: &str) -> Option<State> {
@@ -233,11 +287,8 @@ impl Daemon {
         }
         let looks = if ended { LOOKS } else { 1 };
         for _ in 0..looks {
-            if let Some(file) = self.transcript_file(id).await {
-                let tail = tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES)).await;
-                if let Some(error) = tail.ok()?.ok().and_then(|t| claude_error(&t)) {
-                    return claude_hit(&error);
-                }
+            if let Some(error) = self.claude_error(id).await {
+                return claude_hit(&error);
             }
             if ended {
                 tokio::time::sleep(LOOK_STEP).await;
@@ -339,6 +390,12 @@ impl Daemon {
                 "{why}。任せたセッションが、ファイルを変えない設定になっているので、ほかのモデルには替えていません。"
             ));
         }
+        giver.elsewhere = given.task.folder.is_some();
+        if giver.elsewhere && !giver.leaves_its_folder() {
+            return Err(format!(
+                "{why}。任せたセッションが、フォルダーの外を利用者の確認なしには触れない設定になっているので、ほかのモデルには替えていません。"
+            ));
+        }
         let mut tried = given.tried.clone();
         let mut unstarted = String::new();
         loop {
@@ -365,6 +422,7 @@ impl Daemon {
                 tried: tried.clone(),
                 rerouted,
                 before,
+                outcome: None,
                 ..given.clone()
             };
             match self.start_subtask_in(&giver, next, &p, &still).await {

@@ -30,6 +30,7 @@ mod collect;
 pub(super) mod delegate;
 pub(super) mod handoff;
 pub(super) mod limits;
+mod mark;
 pub(super) mod reroute;
 
 /// How long a call waits for the agents to say which models they offer: a part of what the shortest call may take
@@ -258,13 +259,7 @@ impl Daemon {
                 self.offered().iter().any(|o| o.agent == agent)
             }
             AgentKind::Codex if codex => {
-                if self.codex_models().is_none() {
-                    self.read_codex_acp_models().await;
-                }
-                // Without codex-acp's, the app-server's.
-                if self.codex_models().is_none() {
-                    self.codex.read_models_now().await?;
-                }
+                self.read_codex_models().await?;
                 self.codex_models().is_some()
             }
             AgentKind::Antigravity if agy => self.read_acp_models(&self.antigravity).await?,

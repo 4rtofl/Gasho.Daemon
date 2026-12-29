@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 
 use crate::acp_relay::{AgentCommand, AttachError, Attached, Relays};
 use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
-use crate::codex_map::stringify_pretty;
+use crate::codex_map::{TURN_ERROR, stringify_pretty};
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
 use crate::launch::{error, result};
@@ -49,7 +49,8 @@ use crate::log;
 use crate::managed::random_uuid;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, asks_about_each};
-use crate::orchestration::limits::{CODEX_ACP_SPENT, Hit, antigravity_hit};
+use crate::orchestration::limits::{CODEX_ACP_SPENT, Hit, antigravity_hit, qwen_hit};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_delegate};
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -595,8 +596,8 @@ struct Session {
     turn: Option<u64>,
     /// What the turn said last, for its Stop.
     last_said: Option<String>,
-    /// The last turn stopped at a usage limit, as codex-acp says with an error.
-    spent: bool,
+    /// The usage limit that the last turn stopped at, as codex-acp and Qwen Code say with an error.
+    spent: Option<Hit>,
     pending: indexmap::IndexMap<String, Pending>,
     /// ask_question's calls not ended yet, and the answers given to them: agy ends the call with nothing in its
     /// result, so the result recorded says the question and its answer (as Claude Code's AskUserQuestion does).
@@ -678,7 +679,7 @@ impl Session {
             prompts: 0,
             turn: None,
             last_said: None,
-            spent: false,
+            spent: None,
             pending: Default::default(),
             asking: Vec::new(),
             answers: HashMap::new(),
@@ -793,7 +794,17 @@ impl Session {
         blocks: Vec<TranscriptBlock>,
         interrupted: bool,
     ) -> Option<TranscriptEntry> {
-        let entry = entry_now(role, blocks, interrupted);
+        self.put(entry_now(role, blocks, interrupted))
+    }
+
+    /// Records the error that a turn ended with, as record does.
+    fn record_error(&mut self, text: String) -> Option<TranscriptEntry> {
+        let mut entry = entry_now(TranscriptEntryRole::System, vec![TranscriptBlock::Text { text }], false);
+        entry.uuid += TURN_ERROR;
+        self.put(entry)
+    }
+
+    fn put(&mut self, entry: TranscriptEntry) -> Option<TranscriptEntry> {
         if let Some(replayed) = self.replay.as_mut() {
             replayed.push(entry);
             return None;
@@ -1265,8 +1276,8 @@ pub(crate) fn ms_of_iso(s: &str) -> Option<i64> {
     Some((days * 86_400 + h * 3600 + min * 60 - off * 60) * 1000 + (sec * 1000.0).round() as i64)
 }
 
-/// What a tool did, as its result shows: the text agy gave, the files it wrote, or its raw output.
-fn result_text(update: &Value) -> String {
+/// What a tool did, as its result shows: the text agy gave, the files it wrote, or its raw output, `most` of it.
+fn result_text(update: &Value, most: usize) -> String {
     let mut parts = Vec::new();
     for c in update.get("content").and_then(Value::as_array).into_iter().flatten() {
         match str_at(c, "type") {
@@ -1286,7 +1297,7 @@ fn result_text(update: &Value) -> String {
     {
         parts.push(stringify_pretty(raw));
     }
-    clip(&parts.join("\n"), MAX_TOOL)
+    clip(&parts.join("\n"), most)
 }
 
 /// The command a tool's call runs: agy's run_command's CommandLine, or Qwen Code's run_shell_command's command.
@@ -1354,11 +1365,18 @@ fn message_of(flavor: &Flavor, e: &RpcError) -> String {
         RpcError::Failed {
             code: Some(-32000),
             message,
+            ..
         } if flavor.kind == AgentKind::Qwen && message.contains("Missing credentials") => QWEN_NO_KEY.into(),
         RpcError::Failed { code: Some(-32000), .. } => flavor.login.into(),
         RpcError::Failed { code: Some(-32002), .. } => {
             format!("{} にこの会話がありません（閉じられたか、消えました）。", flavor.name)
         }
+        // How the ACP library that agents are written with answers for any exception: why is only in its data.
+        RpcError::Failed {
+            message,
+            data: Some(data),
+            ..
+        } if message == "Internal error" => str_at(data, "details").unwrap_or(message).into(),
         e => e.to_string(),
     }
 }
@@ -2215,7 +2233,7 @@ impl AgySessions {
         let inner = self.lock();
         let s = inner.sessions.get(id)?;
         if self.o.flavor.kind != AgentKind::Antigravity {
-            return s.spent.then(Hit::default);
+            return s.spent.clone();
         }
         // Kept with the conversation, so also after gasho-daemon started again.
         let last = s
@@ -3390,7 +3408,7 @@ impl AgySessions {
             appended.extend(said);
             s.turn = Some(prompt);
             s.last_said = None;
-            s.spent = false;
+            s.spent = None;
             s.touch();
             s.status();
             let named = s.saved.auto_name
@@ -3460,20 +3478,15 @@ impl AgySessions {
                     ended = s.last_said.clone();
                 }
                 Err(e) => {
-                    s.spent = self.o.flavor.kind == AgentKind::Codex
-                        && matches!(
-                            e,
-                            RpcError::Failed {
-                                code: Some(CODEX_ACP_SPENT),
-                                ..
-                            }
-                        );
+                    s.spent = match (self.o.flavor.kind, e) {
+                        (AgentKind::Codex, RpcError::Failed { code, .. }) => {
+                            (*code == Some(CODEX_ACP_SPENT)).then(Hit::default)
+                        }
+                        (AgentKind::Qwen, RpcError::Failed { message, data, .. }) => qwen_hit(message, data.as_ref()),
+                        _ => None,
+                    };
                     let m = message_of(self.o.flavor, e);
-                    appended.extend(s.record(
-                        TranscriptEntryRole::System,
-                        vec![TranscriptBlock::Text { text: m.clone() }],
-                        false,
-                    ));
+                    appended.extend(s.record_error(m.clone()));
                     events.push(("StopFailure", Some(clip(&m, MAX_SUMMARY))));
                 }
             }
@@ -3724,7 +3737,14 @@ impl AgySessions {
                     if ended && s.results.insert(tool.clone()) {
                         appended.extend(s.flush());
                         s.asking.retain(|c| *c != tool);
-                        let mut content = result_text(update);
+                        // The end of a call may not name its tool.
+                        let named = s.replay.as_ref().unwrap_or(&s.saved.entries);
+                        let named = named.iter().rev().flat_map(|e| &e.blocks).find_map(|b| match b {
+                            TranscriptBlock::ToolUse { id, name, .. } if id.as_ref() == Some(&tool) => Some(name),
+                            _ => None,
+                        });
+                        let delegate = named.is_some_and(|name| is_delegate(name));
+                        let mut content = result_text(update, if delegate { MAX_ANSWER_SHOWN } else { MAX_TOOL });
                         if let Some(said) = s.answers.remove(&tool)
                             && content.is_empty()
                         {
@@ -4023,13 +4043,7 @@ impl AgySessions {
                     let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
                     let working = s.turn.take().is_some();
                     if working {
-                        appended.extend(s.record(
-                            TranscriptEntryRole::System,
-                            vec![TranscriptBlock::Text {
-                                text: self.o.flavor.disconnected(),
-                            }],
-                            false,
-                        ));
+                        appended.extend(s.record_error(self.o.flavor.disconnected()));
                     }
                     s.status();
                     let event = working.then(|| {

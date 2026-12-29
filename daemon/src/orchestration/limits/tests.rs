@@ -267,3 +267,39 @@ fn a_limit_is_told_with_its_agent_its_window_how_much_is_used_and_when_it_is_res
         assert_eq!(reason(limit), told);
     }
 }
+
+// As Qwen Code 0.30.0 answers session/prompt: seen of it but for `subscriptionQuota` and 429, which its code has.
+#[test]
+fn qwen_code_stopped_at_its_quota_when_its_error_says_so_and_not_when_it_failed_otherwise() {
+    let exhausted = "Quota exhausted: Your weekly quota has been exceeded. It will reset at 2026-12-30 09:00:00 UTC.";
+    let details = |text: &str| Some(json!({ "details": text }));
+    let own = |quota: Value| Some(json!({ "details": "x", "subscriptionQuota": quota }));
+    for (message, data, resets_at) in [
+        (exhausted, details(exhausted), None),
+        (exhausted, None, None),
+        ("Internal error", details(exhausted), None),
+        (
+            "x",
+            own(json!({ "type": "subscription_quota", "resetAt": 1_790_000_000 })),
+            Some(1_790_000_000_000),
+        ),
+        ("x", own(json!({ "type": "subscription_quota" })), None),
+    ] {
+        let hit = qwen_hit(message, data.as_ref());
+        assert_eq!(
+            hit,
+            Some(Hit {
+                window: None,
+                resets_at
+            }),
+            "{message} {data:?}"
+        );
+    }
+    for (message, data) in [
+        ("Rate limit exceeded. Try again later.", None),
+        ("Internal error", details("401 Incorrect API key provided.")),
+        ("Internal error", details("The log says \"Quota exhausted: \".")),
+    ] {
+        assert_eq!(qwen_hit(message, data.as_ref()), None, "{message} {data:?}");
+    }
+}

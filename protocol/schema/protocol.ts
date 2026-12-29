@@ -233,6 +233,14 @@ export interface SessionInfo {
    */
   rerouted?: OrchestrationRerouted[];
   /**
+   * The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens
+   * show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the
+   * session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when
+   * gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's),
+   * and from a gasho-daemon before it was added.
+   */
+  subtask?: SessionSubtask;
+  /**
    * A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is
    * asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is
    * answered, or the limit is reset.
@@ -311,6 +319,23 @@ export interface SessionParent {
   sessionId: string;
   /** The parent's folder when it started the session. */
   cwd: string;
+}
+
+/** What a session is as that of a subtask (SessionInfo.subtask). */
+export interface SessionSubtask {
+  /**
+   * The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after
+   * a usage limit, has the same.
+   */
+  firstSessionId: string;
+  /** The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then. */
+  replacedBy?: string;
+  /**
+   * How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for
+   * the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is
+   * there.
+   */
+  outcome?: "done" | "failed";
 }
 
 /** What a session waits for before it goes on by itself (SessionInfo.awaiting). */
@@ -1297,6 +1322,11 @@ export interface MachineInfo {
    * Absent until its gasho-daemon tells them, and from an older one.
    */
   scheduledMessages?: ScheduledMessage[];
+  /**
+   * Whether gasho-daemon takes file.get's `encoding` (4rtofl/Gasho.Epic#1273). Absent from an older one, which drops
+   * a file.get with it.
+   */
+  canReadFileEncodings?: boolean;
 }
 
 /**
@@ -1770,7 +1800,7 @@ export interface FileStamp {
 /**
  * A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's
  * data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than
- * UTF-8), or too large to send.
+ * UTF-8, unless file.get had an `encoding`), or too large to send.
  */
 export interface FileContent {
   /** As asked for: from the session's folder, "/"-separated. */
@@ -1781,10 +1811,15 @@ export interface FileContent {
   hash?: string;
   /** The text as it is in the file, with its line endings and byte order mark. */
   text?: string;
+  /**
+   * The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always
+   * told in UTF-8. Only a file read as the UTF-8 it is may be written.
+   */
+  encoding?: string;
   image?: { mime: string; data: string };
   binary?: boolean;
   tooLarge?: boolean;
-  /** gasho-daemon may write it (the file's permissions). */
+  /** gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8). */
   writable: boolean;
 }
 
@@ -2136,6 +2171,11 @@ export interface PluginWasmSpec {
    * "session-categories", "worktree-groupings", "sidebar-badges"), each with one item whose `id` is the place's. So are the daemon part's, with
    * an `api` of 2.2 or later: "sessionHeader" ("session-header": the header over a conversation) and "worktreeTabs"
    * ("worktree-tabs": the row of a worktree's tabs).
+   *
+   * With an `api` of 2.3 or later: "sessionPanelGroups", groups of the session panels' buttons in the header, which an
+   * app draws itself. An item has an `id`, a `label` (required), and may have an `icon`, a `title` and an `order`; a
+   * "sessionPanel" item goes in one with `group`. A group's id is shared by all plugins, so the panels of several go in
+   * one group; of several items with the same id, the one of the plugin first by name is used.
    */
   contributes?: Record<string, PluginContribution[]>;
 }
@@ -2163,9 +2203,12 @@ export interface PluginContribution {
    */
   hideSessionTabs?: boolean;
   // Those that follow: with an `api` of 2.2 or later only.
-  /** A session panel: the order of its button in the header, the lowest first (500 when absent). */
+  /**
+   * A session panel: the order of its button in the header, or in its group, the lowest first (500 when absent). A group
+   * of session panels: the order of its button in the header (the lowest `order` of its panels shown when absent).
+   */
   order?: Int;
-  /** A session panel: the tooltip of its button. */
+  /** A session panel or a group of them: the tooltip of its button. */
   title?: string;
   /** A session panel, only in some sessions: "github", those of a repository on GitHub. */
   when?: "github";
@@ -2181,6 +2224,12 @@ export interface PluginContribution {
   size?: "stat" | "small" | "medium" | "large";
   /** A home tile of twice the height. */
   tall?: boolean;
+  // With an `api` of 2.3 or later only.
+  /**
+   * A session panel: the id of the group ("sessionPanelGroups", this plugin's or another's) its button goes in. Its
+   * button is on its own when no plugin has that group, or when no other panel of the group is shown.
+   */
+  group?: string;
 }
 
 /** A component of a plugin (plugin API 2), as the Gasho server keeps and serves it. */
@@ -4068,6 +4117,8 @@ export type DaemonToHub =
       canReactions?: true;
       /** Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages. */
       canScheduleMessages?: boolean;
+      /** Takes file.get's `encoding`. */
+      canReadFileEncodings?: boolean;
       /** Answers browser.open and the messages of its views (IntegratedBrowser). */
       canBrowser?: boolean;
       /** Takes session.launch's `browser`: the browser tools of a session's agent. */
@@ -4240,7 +4291,8 @@ export type HubToDaemon =
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
-  | { type: "file.get"; requestId: string; sessionId: string; path: string }
+  /** `encoding`: sent only to a gasho-daemon that says canReadFileEncodings (it is the browser's). */
+  | { type: "file.get"; requestId: string; sessionId: string; path: string; encoding?: string }
   /**
    * Part of a file that Claude sent to the person in a session (a "files" block's `path`): `length` bytes from
    * `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the files that the session's
@@ -4489,8 +4541,13 @@ export type ClientToHub =
    * folder, "/"-separated, without "." or ".." ("" for the folder itself, "src/lib").
    */
   | { type: "dir.get"; machine: string; sessionId: string; path: string }
-  /** A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. */
-  | { type: "file.get"; machine: string; sessionId: string; path: string }
+  /**
+   * A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. `encoding`
+   * (canReadFileEncodings): the encoding to read a text in, "UTF-8", "Shift_JIS", "EUC-JP", "UTF-16LE" or "UTF-16BE";
+   * or "auto", to have gasho-daemon tell which of them it is in. The answer names the one it was read in
+   * (FileContent.encoding). Absent: a text in another encoding than UTF-8 is told to be binary.
+   */
+  | { type: "file.get"; machine: string; sessionId: string; path: string; encoding?: string }
   | { type: "notification.read"; ids: string[] }
   /** Looks up the latest published versions now (answered with latest). */
   | { type: "latest.check" }
@@ -4866,7 +4923,7 @@ export type SessionCommand =
    * Writes a text file inside the session's folder (`path` as in file.get), as UTF-8, up to 1 MB (gasho-daemon 0.11.0
    * and later). `baseHash`: the file's hash when it was read; if the file is no longer that, nothing is written and
    * the result says so (`conflict`). Without it, the file is overwritten. `create`: makes a new file instead, in a
-   * folder that is there; nothing that is already there is overwritten.
+   * folder that is there; nothing that is already there is overwritten. A file that is not a UTF-8 text is refused.
    */
   | { type: "file.write"; sessionId: string; path: string; content: string; baseHash?: string; create?: boolean }
   /**

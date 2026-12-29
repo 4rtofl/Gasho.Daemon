@@ -859,7 +859,7 @@ pub fn pace() -> std::time::Duration {
     if cfg!(test) {
         return std::time::Duration::ZERO;
     }
-    let ms = std::env::var("GASHO_MOCK_AGENTS_DELAY_MS")
+    let ms = std::env::var(super::DELAY_ENV)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(150);
@@ -1207,7 +1207,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 29] = [
+    const IDS: [&str; 30] = [
         "plain",
         "handoff",
         "ask",
@@ -1233,6 +1233,7 @@ mod tests {
         "orchestrate-read",
         "orchestrate-worktree",
         "orchestrate-ask",
+        "orchestrate-mixed",
         "orchestrate-limit",
         "orchestrate-near",
         "orchestrate-stop",
@@ -1276,9 +1277,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 29);
-        assert_eq!(all().offered(Agent::Codex).count(), 24);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 23);
+        assert_eq!(all().offered(Agent::Claude).count(), 30);
+        assert_eq!(all().offered(Agent::Codex).count(), 25);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 24);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }

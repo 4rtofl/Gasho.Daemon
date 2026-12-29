@@ -16,7 +16,7 @@ use gasho_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::super::Daemon;
-use super::collect::{State, state_of};
+use super::collect::{MAX_ERROR, State, state_of};
 use super::delegate::Giver;
 use super::limits::{Plan, UNTOLD_MS};
 use super::{Offer, candidates, model_of};
@@ -31,7 +31,7 @@ use crate::orchestration::handoff::{Given, Story};
 use crate::orchestration::limits::called;
 use crate::orchestration::profiles::Guide;
 use crate::terminal::replace_private;
-use crate::util::now_ms;
+use crate::util::{clip, now_ms};
 
 const FILE: &str = "handoffs.json";
 /// The roles whose candidates can take the work on, after the model that the person starts such sessions with.
@@ -489,7 +489,13 @@ impl Daemon {
                 Some(State::Failed(why)) => format!("止まっている（{why}）"),
                 None if self.was_refused(&i.session_id).await => REFUSED.into(),
                 None if self.was_turn_cut(&i.session_id).await => CUT.into(),
-                Some(State::Done(_) | State::Cut(..)) | None => "返答を終えている".into(),
+                Some(State::Done(_) | State::Cut(..)) | None => match self.turn_error(&i.session_id).await {
+                    Some(error) => {
+                        let error = clip(&error, MAX_ERROR);
+                        format!("エラーで止まっている（作業は終わっていない。エラー：{error}）")
+                    }
+                    None => "返答を終えている".into(),
+                },
             };
             let on = given.as_ref().map(|g| g.on.clone()).unwrap_or(OrchestrationModel {
                 agent: i.agent.unwrap_or(AgentKind::Claude),

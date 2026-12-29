@@ -3051,6 +3051,7 @@ mod tests {
                 "older-page-error.md",
                 "orchestrate-ask.md",
                 "orchestrate-limit.md",
+                "orchestrate-mixed.md",
                 "orchestrate-near.md",
                 "orchestrate-read.md",
                 "orchestrate-stop.md",

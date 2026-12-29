@@ -14,8 +14,9 @@ use serde_json::Value;
 
 use super::Daemon;
 use crate::antigravity::said_by_person;
-use crate::codex_map::was_cut;
+use crate::codex_map::{turn_error, was_cut};
 use crate::orchestration::handoff::last_steps;
+use crate::orchestration::limits::claude_error;
 use crate::wasm_plugins::NO_SESSION;
 use crate::wasm_plugins::messages::{TAIL_BYTES, joined, of_transcript, read_head, read_tail, time_of};
 
@@ -62,6 +63,14 @@ fn ends_cut(entries: &[TranscriptEntry]) -> bool {
     last.is_some_and(is_mark)
 }
 
+/// The error that a conversation ends with: that of its last turn, with nothing said since.
+fn ends_with_error(entries: &[TranscriptEntry]) -> Option<&str> {
+    let last = entries
+        .iter()
+        .rfind(|e| turn_error(e).is_some() || message_of(e).is_some())?;
+    turn_error(last)
+}
+
 impl Daemon {
     /// Whether the last turn of the session `id` was cut: the person stopped it, or its agent stopped with gasho-daemon.
     /// Not told of Claude Code's sessions.
@@ -71,6 +80,24 @@ impl Daemon {
             None => self.codex.page(id, None, PAGE).await,
         };
         ends_cut(&entries)
+    }
+
+    /// The error that the last turn of the session `id` ended with, in words.
+    pub(super) async fn turn_error(self: &Arc<Self>, id: &str) -> Option<String> {
+        if self.codex.has(id) || self.acp_has(id) {
+            let (entries, _) = self.page_before(id, None).await.ok()?;
+            return ends_with_error(&entries).map(String::from);
+        }
+        let error = self.claude_error(id).await?;
+        let text = error.pointer("/message/content/0/text").and_then(Value::as_str);
+        text.map(String::from)
+    }
+
+    /// The error that the transcript of the session `id` of Claude Code ends with (claude_error).
+    pub(super) async fn claude_error(self: &Arc<Self>, id: &str) -> Option<Value> {
+        let file = self.transcript_file(id).await?;
+        let tail = tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES)).await;
+        claude_error(&tail.ok()?.ok()?)
     }
 
     /// The end of what was said in a session, the oldest first: `max` messages, or more, or all there are.

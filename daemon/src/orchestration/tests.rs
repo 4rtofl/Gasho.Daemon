@@ -5,10 +5,29 @@
 use std::collections::HashSet;
 
 use gasho_protocol::{AgentKind, OrchestrationEffort};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::profiles::{Guide, defaults};
 use super::{Collect, Delegate, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, NAMES, RULE_TEXT, list};
+
+/// An answer of orchestration_delegate on as many subtasks as one call takes, about as long as it gets: some started,
+/// each in a worktree and past the models it was not given to, and the others did not, each with why.
+pub(crate) fn long_answer() -> String {
+    let reason = "Claude Code の 5 時間の利用枠を 95% まで使っています（リセット：12/25 21:42）";
+    let passed = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+        .map(|m| json!({ "from": { "agent": "claude", "model": m }, "reason": reason }));
+    let tasks: Vec<Value> = (0..MAX_TASKS)
+        .map(|i| match i % 2 {
+            0 => json!({
+                "name": format!("作業 {i}"), "status": "started", "session": format!("00000000-0000-4000-8000-{i:012}"),
+                "agent": "antigravity", "model": "gemini-4-carbon", "isolation": "worktree", "effort": "high",
+                "rerouted": passed, "folder": format!("/home/{}work-{i}", "folder/".repeat(20)), "branch": format!("work-{i}"),
+            }),
+            _ => json!({ "name": format!("作業 {i}"), "status": "failed", "error": format!("候補 {i}：{reason}。").repeat(10) }),
+        })
+        .collect();
+    json!({ "tasks": tasks }).to_string()
+}
 
 #[test]
 fn every_candidate_of_a_role_has_a_note_and_is_there_once() {
@@ -120,7 +139,8 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     assert_eq!(wait["maximum"], json!(MAX_WAIT_SECONDS));
 
     let whole = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "name": "調査", "role": "設計",
-        "agent": "codex", "model": "gpt-6.3-astra", "account": "a", "effort": "high" }] });
+        "agent": "codex", "model": "gpt-6.3-astra", "account": "a", "effort": "high",
+        "folder": "/other" }] });
     let mut said: Vec<&String> = whole["tasks"][0].as_object().unwrap().keys().collect();
     let mut schema: Vec<&String> = tasks["items"]["properties"].as_object().unwrap().keys().collect();
     said.sort();
@@ -132,7 +152,7 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     for wrong in [
         json!({ "tasks": [{ "prompt": "x" }] }),
         json!({ "tasks": [{ "prompt": "x", "isolation": "none" }] }),
-        // Where it runs and what it may do are not the caller's to say.
+        // What it may do is not the caller's to say.
         json!({ "tasks": [{ "prompt": "x", "isolation": "read", "cwd": "/" }] }),
         json!({ "tasks": [{ "prompt": "x", "isolation": "read", "permissionMode": "bypassPermissions" }] }),
     ] {
@@ -151,6 +171,17 @@ fn a_session_is_told_when_the_effort_level_is_its_own_to_choose() {
         let said = said.as_str().unwrap();
         assert!(said.contains("recommended") && said.contains("固定"), "{said}");
         assert!(said.contains("hard"), "{said}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#551
+#[test]
+fn a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions_can() {
+    assert!(RULE_TEXT.contains("別のリポジトリ"), "{RULE_TEXT}");
+    let folder = &list()[1]["inputSchema"]["properties"]["tasks"]["items"]["properties"]["folder"];
+    let said = folder["description"].as_str().unwrap();
+    for word in ["別のリポジトリ", "絶対パス", "auto", "danger-full-access"] {
+        assert!(said.contains(word), "{said}");
     }
 }
 
@@ -178,4 +209,16 @@ fn a_session_is_told_what_a_usage_limit_does_to_the_work_it_gives() {
 fn a_session_is_told_the_roles_in_the_order_of_the_work_that_ends_in_code() {
     let flow: Vec<String> = defaults().roles.into_iter().take(5).map(|r| r.name).collect();
     assert!(RULE_TEXT.contains(&flow.join(" → ")), "{RULE_TEXT}");
+}
+
+// 4rtofl/Gasho.Daemon#550
+#[test]
+fn a_session_goes_on_without_an_answer_and_may_keep_small_work_and_what_it_was_given_as_a_subagent() {
+    for said in [
+        "返事を待たずに進めてよい",
+        "小さな作業は、任せない判断でよい",
+        "Subagent は、この 3 つをせず",
+    ] {
+        assert!(RULE_TEXT.contains(said), "{said}");
+    }
 }

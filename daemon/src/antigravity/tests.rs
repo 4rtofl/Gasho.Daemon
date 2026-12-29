@@ -355,6 +355,25 @@ async fn a_session_starts_as_gasho_with_the_rule_and_its_answer_is_recorded_with
     assert_eq!(s.appended.lock().unwrap().len(), 2);
 }
 
+// 4rtofl/Gasho.Daemon#554: the screens read in it which sessions were started there.
+#[tokio::test]
+async fn the_answer_of_orchestration_delegate_is_shown_whole_and_the_other_tools_answers_are_cut() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let answer = crate::orchestration::tests::long_answer();
+    for (tool, shown) in [
+        ("mcp_gasho_orchestration_delegate", answer.clone()),
+        ("mcp_gasho_orchestration_collect", crate::util::clip(&answer, 2000)),
+    ] {
+        s.agy.world.lock().unwrap().tool = Some((tool, answer.clone()));
+        let r = s.sessions.input(&id, said("道具を使って"), &AgySwitch::default()).await;
+        assert!(r.ok, "{r:?}");
+        let result = (User, format!("tool_result false {shown}"));
+        until(|| s.texts(&id).contains(&result)).await;
+        s.idle(&id).await;
+    }
+}
+
 /// Gasho's hook answers force_ask to a file written into /tmp (agy_hooks.rs): agy asks as for a command, with the same
 /// two options (agy 1.5.26), and a write denied fails.
 #[tokio::test]
@@ -2734,6 +2753,7 @@ async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_and_when_it_i
         access: Access::Edit,
         isolation: Isolation::Worktree,
         foreign: false,
+        elsewhere: false,
         base: Some("c0ffee".into()),
         commander: false,
     };
@@ -2771,6 +2791,7 @@ async fn a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks() {
             access: Access::Auto,
             isolation: Isolation::Worktree,
             foreign: false,
+            elsewhere: false,
             base: None,
             commander: false,
         }),

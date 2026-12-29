@@ -468,6 +468,17 @@ impl Daemon {
         }
     }
 
+    /// Reads the models Codex offers when they are not known yet: codex-acp's, or without them the app-server's.
+    pub(super) async fn read_codex_models(self: &Arc<Self>) -> Result<(), String> {
+        if self.codex_models().is_none() {
+            self.read_codex_acp_models().await;
+        }
+        if self.codex_models().is_none() {
+            self.codex.read_models_now().await?;
+        }
+        Ok(())
+    }
+
     /// Reads codex-acp's models while the setting codex-acp is on, codex-acp is found, and they are not known yet
     /// (no session of it has run): in the home folder, with the default account.
     pub(super) async fn read_codex_acp_models(self: &Arc<Self>) {
@@ -493,7 +504,7 @@ impl Daemon {
 
     /// Whether Codex was last found installed and logged in. Not looked for again here: a listing or an opening that
     /// is not Codex's would start it otherwise.
-    fn codex_available(&self) -> bool {
+    pub(super) fn codex_available(&self) -> bool {
         self.codex_info().map(|c| c.status) == Some(AgentStatus::Available)
     }
 

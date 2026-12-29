@@ -4075,6 +4075,7 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
             access: Access::Edit,
             isolation: Isolation::Worktree,
             foreign: true,
+            elsewhere: true,
             base: None,
             commander: false,
         }),
@@ -4092,6 +4093,9 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
         );
         assert_eq!(params["config"]["mcp_servers.github.enabled"], false);
         assert_eq!(params["config"]["sandbox_workspace_write.network_access"], false);
+        // 4rtofl/Gasho.Daemon#551
+        let trust = &params["config"]["projects"]["/work"]["trust_level"];
+        assert_eq!(trust, "untrusted", "{params}");
     };
     kept(&t.server.called("thread/start")[0]);
 
@@ -4128,6 +4132,7 @@ async fn a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_t
             access: Access::Auto,
             isolation: Isolation::Worktree,
             foreign: false,
+            elsewhere: false,
             base: None,
             commander: false,
         }),
@@ -4173,6 +4178,7 @@ async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_withou
             access: Access::Read,
             isolation: Isolation::Read,
             foreign: true,
+            elsewhere: false,
             base: None,
             commander: false,
         }),
