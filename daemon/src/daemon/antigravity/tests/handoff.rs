@@ -214,6 +214,28 @@ async fn the_new_session_is_told_that_a_subtask_was_cut_until_it_goes_on() {
     assert!(first.contains(&done), "{done} is not in {first}");
 }
 
+// 4rtofl/Gasho.Daemon#563
+#[tokio::test]
+async fn the_new_session_is_told_that_a_subtask_stopped_with_an_error_and_with_which() {
+    let mut f = Fixture::new();
+    let (d, mut sent, old, key) = commander(&mut f).await;
+    let error = json!({ "code": -32603, "message": "the model crashed" });
+    f.agy.world.lock().unwrap().fails.insert(CARBON, error);
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "name": "調査", "role": "実装" }]);
+    let given = delegated(&d, &key, task).await;
+    let id = given[0]["session"].as_str().unwrap();
+    super::ended(&d, id, "failed").await;
+    f.agy.world.lock().unwrap().fails.clear();
+    agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+    let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+    let (_, first) = handed_on(&f, &d, &mut sent, &old, &h).await;
+    let line = first.lines().find(|l| l.contains(id)).unwrap();
+    assert!(
+        line.contains("エラーで止まっている") && line.contains("the model crashed"),
+        "{line}"
+    );
+}
+
 // 4rtofl/Gasho.Daemon#546: it was told as one that had answered.
 #[tokio::test]
 async fn the_new_session_is_told_that_a_subtask_stopped_as_the_person_refused_what_it_asked_for_unless_it_answered() {

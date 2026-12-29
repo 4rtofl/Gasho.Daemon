@@ -2833,6 +2833,20 @@ async fn the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_to
 // 4rtofl/Gasho.Daemon#511: what it had said until then was told as its answer.
 #[tokio::test]
 async fn a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_had_said_and_as_done_once_it_went_on() {
+    told_as_failed_until_it_goes_on(json!({ "id": "turn-1", "status": "interrupted" }), "途中で中断").await;
+}
+
+// 4rtofl/Gasho.Daemon#563: the same.
+#[tokio::test]
+async fn a_subtask_on_codex_whose_turn_failed_is_told_as_failed_with_the_error_and_as_done_once_it_went_on() {
+    let error = json!({ "message": "stream disconnected before completion", "codexErrorInfo": "other" });
+    let turn = json!({ "id": "turn-1", "status": "failed", "error": error });
+    told_as_failed_until_it_goes_on(turn, "stream disconnected before completion").await;
+}
+
+/// A subtask on Codex that said something in `turn`, the first one, is told as failed for `why` with it, and as done
+/// once it went on.
+async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
     let f = Fixture::new();
     let (d, mut sent) = f.daemon();
     let folder = f.folder.to_string_lossy().into_owned();
@@ -2869,8 +2883,8 @@ async fn a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_ha
     f.server.handle("thread/items/list", move |_, _| {
         Ok(json!({ "data": items, "nextCursor": null }))
     });
-    f.server.handle("thread/turns/list", |_, _| {
-        Ok(json!({ "data": [{ "id": "turn-1", "status": "interrupted" }], "nextCursor": null }))
+    f.server.handle("thread/turns/list", move |_, _| {
+        Ok(json!({ "data": [turn], "nextCursor": null }))
     });
     let told = async || {
         let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": {} });
@@ -2884,7 +2898,7 @@ async fn a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_ha
         (&json!("failed"), &json!("調べはじめました。")),
         "{cut}"
     );
-    assert!(cut["error"].as_str().unwrap().contains("途中で中断"), "{cut}");
+    assert!(cut["error"].as_str().unwrap().contains(why), "{cut}");
 
     // The person has it go on.
     for (method, params) in [
@@ -2918,8 +2932,8 @@ async fn a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_ha
 async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_once_the_next_turn_ended() {
     let user = |id: &str| json!({ "type": "userMessage", "id": id, "content": [{ "type": "text", "text": "調べて" }] });
     let agent = |id: &str| json!({ "type": "agentMessage", "id": id, "text": "調べました。" });
-    // Stopped with a part of its answer written, and before any of it was.
-    for begun in [true, false] {
+    // Stopped with a part of its answer written, and before any of it was; and ended with an error (#563).
+    for (begun, stopped) in [(true, "interrupted"), (false, "interrupted"), (true, "failed")] {
         let f = Fixture::new();
         // As orchestration_delegate keeps it.
         let given = json!({ THREAD: {
@@ -2963,7 +2977,8 @@ async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_
             assert_eq!(marked(), json!({ "firstSessionId": THREAD }));
         };
         let ends = |turn: &str, status: &str| {
-            let t = json!({ "id": turn, "status": status, "items": [] });
+            let error = (status == "failed").then(|| json!({ "message": "stream disconnected" }));
+            let t = json!({ "id": turn, "status": status, "items": [], "error": error });
             let all = json!([t]);
             f.server.handle("thread/turns/list", move |_, _| {
                 Ok(json!({ "data": all, "nextCursor": null }))
@@ -2980,7 +2995,7 @@ async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_
                 vec![user("u1")]
             },
         );
-        ends("turn-1", "interrupted");
+        ends("turn-1", stopped);
         until("the stop", 10_000, || marked()["outcome"] == "failed").await;
 
         starts("turn-2").await;

@@ -22,11 +22,10 @@ use super::collect::State;
 use super::model_of;
 use crate::log;
 use crate::orchestration::access::Access;
-use crate::orchestration::limits::{Hit, called, claude_error, claude_hit, reason_of};
+use crate::orchestration::limits::{Hit, called, claude_hit, reason_of};
 use crate::orchestration::{Isolation, Task};
 use crate::terminal::replace_private;
 use crate::util::now_ms;
-use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
 
 const FILE: &str = "subtasks.json";
 /// How often, and how many times, the transcript of a Claude Code whose turn failed is read for why: it is written at
@@ -288,11 +287,8 @@ impl Daemon {
         }
         let looks = if ended { LOOKS } else { 1 };
         for _ in 0..looks {
-            if let Some(file) = self.transcript_file(id).await {
-                let tail = tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES)).await;
-                if let Some(error) = tail.ok()?.ok().and_then(|t| claude_error(&t)) {
-                    return claude_hit(&error);
-                }
+            if let Some(error) = self.claude_error(id).await {
+                return claude_hit(&error);
             }
             if ended {
                 tokio::time::sleep(LOOK_STEP).await;

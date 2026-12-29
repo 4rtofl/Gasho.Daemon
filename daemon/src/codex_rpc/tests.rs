@@ -287,7 +287,8 @@ async fn it_introduces_itself_then_asks_and_gets_the_answer_or_the_error() {
         rpc.request("thread/resume", json!({})).await,
         Err(RpcError::Failed {
             message: "no rollout found for thread id x".into(),
-            code: Some(-32600)
+            code: Some(-32600),
+            data: None
         })
     );
 }

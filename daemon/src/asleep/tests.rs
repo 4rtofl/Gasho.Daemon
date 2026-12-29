@@ -1163,8 +1163,8 @@ fn a_subtask_of_claude_code_is_marked_as_failed_once_it_was_stopped_and_as_done_
     };
     let works = json!({ "firstSessionId": FORK });
     rt().block_on(async {
-        // Stopped with a part of its answer written, and before any of it was.
-        for begun in [true, false] {
+        // Stopped with a part of its answer written, and before any of it was; and ended with an error (#563).
+        for (begun, error) in [(true, false), (false, false), (true, true)] {
             let s = setup().await;
             // Long ago: one that is silent is taken to have stopped only after a while.
             let at = now_ms() - HOUR;
@@ -1181,7 +1181,12 @@ fn a_subtask_of_claude_code_is_marked_as_failed_once_it_was_stopped_and_as_done_
             if begun {
                 write_transcript(&s, FORK, &[line("assistant", json!([{ "type": "text", "text": "作ります" }]), at + 1)]);
             }
-            write_transcript(&s, FORK, &[line("user", json!("[Request interrupted by user]"), at + 2)]);
+            let mut end = line("user", json!("[Request interrupted by user]"), at + 2);
+            if error {
+                end = line("assistant", json!([{ "type": "text", "text": "API Error: 529 Overloaded" }]), at + 2);
+                end["isApiErrorMessage"] = json!(true);
+            }
+            write_transcript(&s, FORK, &[end]);
             turn("idle").await;
             until("the stop is told", || marked(&s)["outcome"] == "failed").await;
 

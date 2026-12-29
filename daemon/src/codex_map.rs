@@ -671,6 +671,20 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
     }
 }
 
+/// What the id of the entry with the error that a turn ended with ends in, which tells it from what else gasho-daemon
+/// says in a conversation.
+pub const TURN_ERROR: &str = ":error";
+
+/// The error that a turn ended with, when the entry is that.
+pub fn turn_error(e: &TranscriptEntry) -> Option<&str> {
+    match e.blocks.first()? {
+        TranscriptBlock::Text { text } if e.role == TranscriptEntryRole::System && e.uuid.ends_with(TURN_ERROR) => {
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
 /// What a turn's end adds to the conversation: the mark of an interrupted turn, the error of a failed one.
 pub fn entries_of_turn_end(turn: &Value) -> Vec<TranscriptEntry> {
     let ts = turn
@@ -690,7 +704,7 @@ pub fn entries_of_turn_end(turn: &Value) -> Vec<TranscriptEntry> {
         }],
         Some("failed") => match error_message(turn) {
             Some(message) => vec![entry(
-                format!("{id}:error"),
+                format!("{id}{TURN_ERROR}"),
                 ts,
                 TranscriptEntryRole::System,
                 vec![text_block(clip(message, MAX_TEXT))],
