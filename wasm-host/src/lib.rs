@@ -75,10 +75,18 @@ mod tests {
         assert!(super::serves("2.0"));
         assert!(super::serves("2.1"));
         assert!(super::serves("2.2"));
-        assert!(!super::serves("2.3"));
+        assert!(super::serves("2.3"));
+        assert!(!super::serves("2.4"));
         assert!(!super::serves("1.31"));
         assert!(!super::serves("2"));
         assert!(!super::serves("x"));
+    }
+
+    // The plugin API goes up without the WIT when it adds nothing for a component (2.3: `contributes` only).
+    #[test]
+    fn the_wit_is_of_its_own_version() {
+        let package = format!("package gasho:plugin@{};", super::WIT);
+        assert!(include_str!("../wit/plugin.wit").contains(&package), "{package}");
     }
 
     #[test]
