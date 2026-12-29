@@ -44,6 +44,7 @@ use crate::launch::{error, result};
 use crate::log;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::limits::codex_spent;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
@@ -250,6 +251,8 @@ struct Thread {
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
+    /// The last turn stopped at a usage limit.
+    spent: bool,
     /// How many turns have started: a command for the shell and a compaction start one that their answer does not name.
     turns_started: u64,
     /// The input that started the turn going on.
@@ -831,6 +834,29 @@ impl CodexSessions {
         self.tools_of(session_id).browser
     }
 
+    /// Whether the thread `session_id` was started without the screen tools (Tools::no_screen).
+    pub fn has_no_screen(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).no_screen
+    }
+
+    /// Makes `parent` the session that started the threads among `ids`, for good.
+    pub async fn set_parent(&self, ids: &[String], parent: &SessionParent) {
+        let any = {
+            let mut inner = self.lock();
+            let mut any = false;
+            for id in ids {
+                if let Some(t) = inner.threads.get_mut(id) {
+                    t.info.launched_by = Some(parent.clone());
+                    any = true;
+                }
+            }
+            any
+        };
+        if any {
+            self.save().await;
+        }
+    }
+
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let now = now_ms();
         let inner = self.lock();
@@ -875,7 +901,8 @@ impl CodexSessions {
     /// one, or Codex the other), and with the defaults of agent.defaults that Codex offers there. The others are left
     /// out, and the warning says why. `launched_by` is the session that started it, as its parent is remembered. A
     /// `chat` (chat.rs) has neither Gasho's rule (it has no tool to start a session with) nor the person's sandbox and
-    /// approvals. It runs with `account`, else with the default.
+    /// approvals. It runs with `account`, else with the default. A subtask (StartOptions::subtask) has none of the
+    /// person's defaults: without `effort`, it is at the level of its model's own.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -892,11 +919,13 @@ impl CodexSessions {
         let _hold = self.hold();
         let account = account.unwrap_or_else(|| (self.o.default_account)());
         let rpc = self.ensure(&account).await?;
+        let defaults = defaults.filter(|_| options.subtask.is_none());
         // A model and an effort level asked for go before the default ones.
         let asked = model;
         let mut model = asked.or_else(|| defaults.and_then(|d| d.model.as_deref()));
         let mut default_effort = defaults.and_then(|d| d.effort.as_deref()).filter(|_| effort.is_none());
         let mut warning = None;
+        let mut own_effort = None;
         // config/read is read once here; what else the thread starts with from the person's config takes this too.
         let config = read_config(&rpc, cwd).await;
         if effort.is_some() || model.is_some() || default_effort.is_some() {
@@ -920,6 +949,11 @@ impl CodexSessions {
                     if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
                         return Err(problem);
                     }
+                    // Without a level, Codex would take the one of the person's config.
+                    if options.subtask.is_some() {
+                        let on = models.into_iter().find(|m| Some(m.id.as_str()) == model);
+                        own_effort = on.and_then(|m| m.default_effort);
+                    }
                 }
                 Err(e) if effort.is_some() || asked.is_some() => {
                     return Err(match asked {
@@ -937,7 +971,7 @@ impl CodexSessions {
         if let Some(m) = model {
             params["model"] = json!(m);
         }
-        if let Some(e) = effort.or(default_effort) {
+        if let Some(e) = effort.or(default_effort).or(own_effort.as_deref()) {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
@@ -1499,6 +1533,11 @@ impl CodexSessions {
     /// What the thread is kept to, as a subtask that another session gave.
     pub fn subtask(&self, session_id: &str) -> Option<Subtask> {
         self.lock().threads.get(session_id)?.subtask.clone()
+    }
+
+    /// Whether the thread's last turn stopped at a usage limit.
+    pub fn stopped_at_limit(&self, session_id: &str) -> bool {
+        self.lock().threads.get(session_id).is_some_and(|t| t.spent)
     }
 
     /// How far the thread goes without asking the person, as Codex last told.
@@ -2587,6 +2626,7 @@ impl CodexSessions {
                 "turn/started" => {
                     t.told.clear();
                     t.turns_started += 1;
+                    t.spent = false;
                     t.turn_id = params
                         .get("turn")
                         .and_then(|turn| turn.get("id"))
@@ -3567,6 +3607,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         resume_error: None,
         turn_id: None,
         last_turn_ended: None,
+        spent: false,
         turns_started: 0,
         sent_text: None,
         said: None,
@@ -3616,6 +3657,7 @@ fn on_turn_end(t: &mut Thread, turn: &Value) -> Said {
         }
     }
     t.info.last_activity_at = Some(Int(now_ms()));
+    t.spent = codex_spent(turn);
     let appended = t.add_entries(entries_of_turn_end(turn));
     let mut events = Vec::new();
     let mut ended = None;

@@ -161,10 +161,16 @@ pub(super) fn codex_parts(
         event: {
             let (hub, daemon) = (hub.clone(), daemon.clone());
             Arc::new(move |event| {
-                if event.event == "UserPromptSubmit"
-                    && let Some(d) = daemon()
-                {
-                    d.turn_started(&event.session_id);
+                if let Some(d) = daemon() {
+                    match event.event.as_str() {
+                        "UserPromptSubmit" => d.turn_started(&event.session_id),
+                        "Stop" => d.commander_ended(&event.session_id, false),
+                        "StopFailure" => {
+                            d.subtask_stopped(&event.session_id);
+                            d.commander_ended(&event.session_id, true);
+                        }
+                        _ => {}
+                    }
                 }
                 hub.send(DaemonToHub::Hook { event })
             })

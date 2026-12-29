@@ -926,6 +926,12 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         w.next += 1;
         format!("call_{}", w.next)
     };
+    // "上限", "混雑": codex-acp 2.18.0's answers at a usage limit of Codex's, and to any other failure.
+    let failed = [("上限", -32003), ("混雑", -32603)];
+    if let Some((why, code)) = failed.iter().find(|(why, _)| text.contains(why)) {
+        conn.active.lock().unwrap().remove(&session);
+        return conn.error(&id, *code, why);
+    }
     let reply = if text.contains("権限") {
         let command = "/bin/bash -lc 'touch x.txt'";
         let call = json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "execute", "title": "touch x.txt",

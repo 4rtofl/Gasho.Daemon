@@ -13,7 +13,7 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AgentOperation, AgentStatus, CommandResult, DaemonToHub, HubToDaemon,
-    InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
+    InputFile, Int, PastConversation, PermissionDecision, SessionWire, SessionWireReposItem, SwitchField,
 };
 
 use super::{Daemon, every, spawn};
@@ -33,7 +33,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
-use crate::util::js_len;
+use crate::util::{js_len, now_ms};
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
@@ -382,10 +382,16 @@ pub(super) fn acp_parts(
         event: {
             let (hub, daemon) = (hub.clone(), daemon.clone());
             Arc::new(move |event| {
-                if event.event == "UserPromptSubmit"
-                    && let Some(d) = daemon()
-                {
-                    d.turn_started(&event.session_id);
+                if let Some(d) = daemon() {
+                    match event.event.as_str() {
+                        "UserPromptSubmit" => d.turn_started(&event.session_id),
+                        // agy ends a turn that stops at a usage limit as one that is done.
+                        "Stop" | "StopFailure" => {
+                            d.subtask_stopped(&event.session_id);
+                            d.commander_ended(&event.session_id, true);
+                        }
+                        _ => {}
+                    }
                 }
                 hub.send(DaemonToHub::Hook { event })
             })
@@ -467,7 +473,7 @@ fn image_type(file: &Path) -> Option<&'static str> {
 
 impl Daemon {
     /// The sessions of Antigravity, of Qwen Code, and of Codex over codex-acp.
-    fn acp_all(&self) -> [&Arc<AgySessions>; 3] {
+    pub(super) fn acp_all(&self) -> [&Arc<AgySessions>; 3] {
         [&self.antigravity, &self.qwen, &self.codex_acp]
     }
 
@@ -690,9 +696,14 @@ impl Daemon {
                 answers,
                 ..
             } if self.acp_has(&session_id) => {
+                // Not once it is told: what it says to that may come first.
+                let at = now_ms();
                 let failed =
                     self.acp_of(&session_id)?
                         .answer(&session_id, &permission_id, decision, answers.as_deref());
+                if failed.is_none() && decision == PermissionDecision::Deny {
+                    self.reroutes.refused(&session_id, at);
+                }
                 reply(self, request_id, failed.map_or_else(|| result(true), error));
             }
             m => return Some(m),

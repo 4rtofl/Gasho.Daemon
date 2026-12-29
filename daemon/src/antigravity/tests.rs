@@ -1455,8 +1455,8 @@ async fn a_model_without_thinking_levels_takes_none_and_the_level_is_not_set_aga
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     let before = set(&s).len();
     s.sessions.input(&id, said("起きて"), &AgySwitch::default()).await;
+    until(|| s.texts(&id).last().unwrap().1 == "応答：起きて（text）").await;
     s.idle(&id).await;
-    until(|| s.info(&id).hibernation.is_none()).await;
     assert_eq!(set(&s)[before..], [pair("model", "gemini-pro-orchestrator")]);
     assert_eq!(s.info(&id).agent_effort, None);
 
@@ -2266,10 +2266,15 @@ async fn in_a_relay_a_session_of_qwen_code_goes_on_with_its_turn_over_a_restart_
     a_turn_goes_on_over_a_restart(&QWEN).await;
 }
 
-/// What the session's agent is writing, not an entry yet.
+impl AgySessions {
+    /// What the agent of the session `id` is writing, not an entry yet.
+    pub(crate) fn being_written(&self, id: &str) -> Option<String> {
+        self.lock().sessions[id].chunk.as_ref().map(|(_, text)| text.clone())
+    }
+}
+
 fn being_written(s: &Setup, id: &str) -> Option<String> {
-    let inner = s.sessions.lock();
-    inner.sessions[id].chunk.as_ref().map(|(_, text)| text.clone())
+    s.sessions.being_written(id)
 }
 
 /// A session in a relay, its agent in the middle of writing "書きはじめ。" and gasho-daemon ended then.
@@ -2730,6 +2735,7 @@ async fn a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_and_when_it_i
         isolation: Isolation::Worktree,
         foreign: false,
         base: Some("c0ffee".into()),
+        commander: false,
     };
     let options = StartOptions {
         subtask: Some(kept.clone()),
@@ -2766,6 +2772,7 @@ async fn a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks() {
             isolation: Isolation::Worktree,
             foreign: false,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };

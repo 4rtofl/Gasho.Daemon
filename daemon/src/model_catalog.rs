@@ -60,6 +60,24 @@ pub fn is_value(v: &str) -> bool {
         && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._:[]@/".contains(&b))
 }
 
+/// The effort level that the model `id` runs at when none is asked for or saved, which the reply does not tell (as of
+/// Claude Code 2.1.358): <https://code.claude.com/docs/en/model-config>, "Adjust effort level". None for one that has
+/// no levels, or that the page does not name.
+pub fn default_effort(id: &str) -> Option<EffortLevel> {
+    let mut parts = id.trim_end_matches("[1m]").strip_prefix("claude-")?.split('-');
+    let family = parts.next()?;
+    let major: u32 = parts.next()?.parse().ok()?;
+    // "claude-opus-5-20260101" has a date there.
+    let minor = parts.next().and_then(|n| n.parse::<u32>().ok()).filter(|n| *n < 100);
+    match (family, (major, minor.unwrap_or(0))) {
+        ("opus" | "sonnet", version) if version >= (5, 5) => Some(EffortLevel::Medium),
+        ("fable", (5, 2)) | ("haiku", (5, 5)) => Some(EffortLevel::Medium),
+        ("opus", (4, 7)) => Some(EffortLevel::Xhigh),
+        ("opus", (4, 6 | 8) | (5, 0)) | ("sonnet", (4, 6) | (5, 0)) | ("fable", (5, 0 | 1)) => Some(EffortLevel::High),
+        _ => None,
+    }
+}
+
 /// One of the reply's `models` as Gasho tells it. None without a value `--model` can take, or without a name.
 fn model_of(m: &Value) -> Option<CatalogModel> {
     let text = |k: &str| {

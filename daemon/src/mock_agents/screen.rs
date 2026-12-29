@@ -2,27 +2,47 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The screen tools in the mock agents (4rtofl/Gasho.Daemon#246): a step Screen calls one as the real agents do, by
+// The screen tools in the mock agents (4rtofl/Gasho.Daemon#246): a step Call calls one as the real agents do, by
 // what gasho-daemon gave the session for Gasho's MCP server. gasho-daemon gives the server the session's key and its
 // control socket in its environment (session_args.rs, GashoMcp): in Claude Code's --mcp-config, in Codex's
 // mcp_servers.gasho of thread/start and thread/resume, in the mcpServers of ACP's session/new, load and resume. The
 // mock reads them there and calls the tool with what `gasho-daemon mcp` does with it (senju::tools::call_daemon):
 // over the control socket (screen.call), where gasho-daemon decides it (senju.rs), asks the person when it must, and
 // sends it to the Gasho server. Only the stdio of `gasho-daemon mcp` is left out: the mock does not start the server.
+// The orchestration tools go the same way (orchestration.call; mock_agents/orchestration.rs).
 use serde_json::{Value, json};
 
+use super::orchestration as giving;
+use crate::orchestration;
 use crate::senju::tools::{self, KEY_ENV, SOCKET_ENV};
 
-/// What a session was given for the screen tools: its key and gasho-daemon's control socket.
+/// What a session was given for the tools that gasho-daemon answers: its key and gasho-daemon's control socket, and
+/// which of them it has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScreenEnv {
     pub key: String,
     pub socket: String,
+    pub screen: bool,
+    pub orchestration: bool,
 }
 
-/// What the mock says when its session has no screen tools, and the turn ends: why there are no mock Senjus, when the
-/// mocks' folder `home` says it (senju::MISSING_FILE), else how a session is given them.
-pub fn no_tools_text(home: Option<&std::path::Path>) -> String {
+impl ScreenEnv {
+    /// Whether the session has the tool.
+    pub fn has(&self, tool: &str) -> bool {
+        if orchestration::NAMES.contains(&tool) {
+            self.orchestration
+        } else {
+            self.screen
+        }
+    }
+}
+
+/// What the mock says when its session has not the tool, and the turn ends. Of a screen tool: why there are no mock
+/// Senjus, when the mocks' folder `home` says it (senju::MISSING_FILE), else how a session is given them.
+pub fn no_tools_text(tool: &str, home: Option<&std::path::Path>) -> String {
+    if orchestration::NAMES.contains(&tool) {
+        return giving::NO_TOOLS_TEXT.into();
+    }
     match home.and_then(super::senju::missing_reason) {
         Some(why) => format!(
             "仮の Senju がありません（{why}）。このセッションには、Gasho の画面の道具がありません。ここで止めます。"
@@ -35,8 +55,18 @@ pub fn no_tools_text(home: Option<&std::path::Path>) -> String {
 /// yet), and the step does not go on: the turn ends, as the rule on the screen tools says (senju::tools::RULE_TEXT).
 pub const REFUSED_TEXT: &str = "画面の道具が使えないと答えた（断られた、または確認の答えを待っている）ので、答えの文のとおりにし、同じ呼び出しは繰り返さずに、ここで止めます。";
 
-/// A server's entry with the screen tools: its `--tools` has `screen`, and its environment the key and the socket
-/// (`env` as an object, as Claude Code and Codex take it, or as ACP's list of names and values).
+/// What the mock says when the call of `tool` was refused.
+pub fn refused_text(tool: &str) -> &'static str {
+    if orchestration::NAMES.contains(&tool) {
+        giving::REFUSED_TEXT
+    } else {
+        REFUSED_TEXT
+    }
+}
+
+/// A server's entry with the screen tools or the orchestration tools: its `--tools` has `screen` or `orchestration`,
+/// and its environment the key and the socket (`env` as an object, as Claude Code and Codex take it, or as ACP's list
+/// of names and values).
 pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
     let args = entry.get("args")?.as_array()?;
     let tools = args
@@ -44,7 +74,9 @@ pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
         .skip_while(|a| a.as_str() != Some(crate::mcp::TOOLS_OPTION))
         .nth(1)
         .and_then(Value::as_str)?;
-    if !tools.split(',').any(|t| t.trim() == "screen") {
+    let on = |word: &str| tools.split(',').any(|t| t.trim() == word);
+    let (screen, orchestration) = (on("screen"), on("orchestration"));
+    if !screen && !orchestration {
         return None;
     }
     let var = |name: &str| -> Option<String> {
@@ -62,6 +94,8 @@ pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
     Some(ScreenEnv {
         key: var(KEY_ENV).filter(|k| !k.is_empty())?,
         socket: var(SOCKET_ENV).filter(|s| !s.is_empty())?,
+        screen,
+        orchestration,
     })
 }
 
@@ -170,21 +204,27 @@ impl Called {
     }
 }
 
-/// Calls the screen tool `tool` with `input` as `gasho-daemon mcp` does, by what the session was given (`env`): None
-/// when it was given no screen tools (the agent has no such tool; NO_TOOLS_TEXT).
+/// Calls the tool `tool` with `input` as `gasho-daemon mcp` does, by what the session was given (`env`): None when it
+/// was not given it (the agent has no such tool; no_tools_text).
 pub fn call(env: Option<&ScreenEnv>, tool: &str, input: &Value) -> Option<Called> {
-    let env = env?;
+    let env = env.filter(|e| e.has(tool))?;
+    let op = if orchestration::NAMES.contains(&tool) {
+        orchestration::CALL_OP
+    } else {
+        tools::CALL_OP
+    };
     let var = |k: &str| match k {
         KEY_ENV => Some(env.key.clone()),
         SOCKET_ENV => Some(env.socket.clone()),
         _ => None,
     };
     Some(Called {
-        answer: tools::call_daemon(tools::CALL_OP, tool, input, var),
+        answer: tools::call_daemon(op, tool, input, var),
     })
 }
 
-/// Checks a step Screen of a file: the tool is one of the screen tools, and its input reads as its command.
+/// Checks a step Call of a file that names a screen tool: the tool is one of the screen tools, and its input reads as
+/// its command.
 pub fn check(tool: &str, input: &Value) -> Result<(), String> {
     if !tools::NAMES.contains(&tool) {
         return Err(format!(
@@ -249,6 +289,8 @@ pub mod testing {
             env: ScreenEnv {
                 key: "key-1".into(),
                 socket: socket.to_string_lossy().into_owned(),
+                screen: true,
+                orchestration: true,
             },
             _dir: dir,
             asked,

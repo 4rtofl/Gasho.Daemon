@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use super::limits;
 use super::login::{self, Account, Cli};
 use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
 use crate::managed::random_uuid;
@@ -181,6 +182,7 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
         );
     };
     let (five, week) = me.used();
+    let marked = super::mock_home().and_then(|h| limits::used(&h, limits::AGY, now));
     let left = |used: u64| 1.0 - used as f64 / 100.0;
     let bucket = |window: &str, used: u64, resets: Option<i64>| {
         let mut b = json!({ "window": window, "remaining_fraction": left(used) });
@@ -198,7 +200,10 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
                 "description": "Models within this group: Gemini 4 (mock)",
                 "buckets": [
                     bucket("weekly", week, Some(now + 43 * HOUR)),
-                    bucket("5h", five, Some(now + 2 * HOUR)),
+                    match marked {
+                        Some((percent, resets)) => bucket("5h", percent, Some(resets)),
+                        None => bucket("5h", five, Some(now + 2 * HOUR)),
+                    },
                 ],
             },
             {
@@ -663,6 +668,7 @@ impl Agent {
         let stopped = || run.load(Ordering::SeqCst) != RUN;
         let mut failure = None;
         let mut answer: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         let declined = |turn: &mut Turn, text: &str| {
             let id = format!("{}-{}", turn.id, turn.events.len());
             self.update(
@@ -679,7 +685,7 @@ impl Agent {
             let id = format!("{}-{}", turn.id, turn.events.len());
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref()));
                     for piece in scenario::pieces(&text) {
                         self.update(
                             session,
@@ -777,20 +783,25 @@ impl Agent {
                         error: false,
                     });
                 }
-                Step::Screen {
+                Step::Call {
                     tool,
                     input,
                     may_refuse,
                 } => {
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let env = self
                         .sessions
                         .lock()
                         .unwrap()
                         .get(session)
                         .and_then(|s| s.screen.clone());
-                    if env.is_none() {
+                    if !env.as_ref().is_some_and(|e| e.has(&tool)) {
                         // agy has no such tool: the session was not given it.
-                        declined(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        declined(
+                            &mut turn,
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
+                        );
                         break;
                     }
                     let call = screen_call(&id, &tool, &input, None);
@@ -823,7 +834,7 @@ impl Agent {
                             output: said.into(),
                             error: true,
                         });
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
                         break;
                     }
                     let (t, i) = (tool.clone(), input.clone());
@@ -832,6 +843,7 @@ impl Agent {
                         .ok()
                         .flatten();
                     let Some(called) = called else { break };
+                    giving.heard(&tool, &called);
                     let mut done = screen_call(&id, &tool, &input, Some(&called.text()));
                     if called.error() {
                         done["status"] = json!("failed");
@@ -845,7 +857,15 @@ impl Agent {
                         error: called.error(),
                     });
                     if called.error() && !may_refuse {
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
+                        break;
+                    }
+                }
+                Step::Limit(l) => {
+                    // The mocks' folder: the store is <home>/agy/sessions (store_in).
+                    let home = self.store.dir.ancestors().nth(2);
+                    if home.is_some_and(|h| limits::step(h, limits::AGY, l, now_ms()).is_some()) {
+                        declined(&mut turn, &limits::agy_text(limits::RESETS_MS));
                         break;
                     }
                 }
@@ -1328,7 +1348,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 14);
+        assert_eq!(names.len(), 1 + 23);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.

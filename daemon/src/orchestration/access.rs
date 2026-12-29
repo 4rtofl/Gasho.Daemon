@@ -33,11 +33,22 @@ impl Access {
     /// Of a session of Claude Code, by its permission mode (screen::mode_shown).
     pub fn of_claude(mode: Option<&str>) -> Access {
         match mode {
-            Some("manual" | "dontAsk") => Access::Ask,
+            // The manual mode is "default" where Claude Code notes it itself.
+            Some("manual" | "default" | "dontAsk") => Access::Ask,
             Some("acceptEdits") => Access::Edit,
             Some("auto" | "bypassPermissions") => Access::Auto,
             _ => Access::Read,
         }
+    }
+
+    /// Of a session of Claude Code, by the mode it noted last in its `transcript`: in lines of their own and with each
+    /// message of the person's (2.1.337 to 2.1.354).
+    pub fn noted_by_claude(transcript: &str) -> Option<Access> {
+        let mut lines = transcript.lines().rev().filter(|l| l.contains("\"permissionMode\""));
+        lines.find_map(|l| {
+            let line: Value = serde_json::from_str(l).ok()?;
+            Some(Access::of_claude(Some(line.get("permissionMode")?.as_str()?)))
+        })
     }
 
     /// Of a thread of Codex's app-server, by its sandbox (`sandbox` of the answer to thread/start, `sandboxPolicy` of
@@ -87,6 +98,10 @@ pub struct Subtask {
     /// The commit its worktree was made at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// It is no subtask, but a session that went on with the work of another one with the orchestration tools
+    /// (daemon/orchestration/handoff.rs): it is kept to what that one could do, and gives subtasks itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commander: bool,
 }
 
 /// The tools of Claude Code that change files.
@@ -106,6 +121,9 @@ impl Subtask {
     /// with the commands they allow and the hooks they run, and holds the file tools to the folder.
     pub fn claude_args(&self) -> Vec<String> {
         let mode = match self.access {
+            // The person takes its plan before it changes anything. Not with the tools of `--restricted` below, which
+            // lack the one that shows a plan.
+            Access::Read if self.commander && !self.foreign => "plan",
             Access::Read | Access::Ask => "manual",
             Access::Edit => "acceptEdits",
             Access::Auto => "auto",
@@ -227,7 +245,8 @@ pub fn already_allowed(agent: AgentKind, home: &Path, folder: &Path, top: &Path)
     }
 }
 
-fn name_of(agent: AgentKind) -> &'static str {
+/// The agent as the person knows it.
+pub fn name_of(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Codex => "Codex",
         AgentKind::Antigravity => "Antigravity",

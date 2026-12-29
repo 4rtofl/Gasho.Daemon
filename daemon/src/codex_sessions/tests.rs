@@ -1044,6 +1044,29 @@ async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_fro
     assert_eq!(t.named("StopFailure")[0].summary.as_deref(), Some("上限です"));
 }
 
+// 4rtofl/Gasho.Daemon#511
+#[tokio::test]
+async fn a_turn_that_codex_ends_at_a_usage_limit_is_known_from_other_failures_until_the_next_one() {
+    let t = Setup::new();
+    t.launch().await;
+    let ended = async |n: usize, info: Value| {
+        let error = json!({ "message": "x", "codexErrorInfo": info });
+        t.server.notify(
+            "turn/completed",
+            json!({ "turn": { "id": format!("turn-{n}"), "status": "failed", "error": error } }),
+        );
+        until("the failure", 5000, || t.named("StopFailure").len() == n).await;
+        t.sessions.stopped_at_limit(THREAD)
+    };
+    assert!(!ended(1, json!("rateLimitExceeded")).await);
+    assert!(ended(2, json!("usageLimitExceeded")).await);
+    t.server.notify(
+        "turn/started",
+        json!({ "turn": { "id": "turn-3", "status": "inProgress" } }),
+    );
+    until("the next turn", 5000, || !t.sessions.stopped_at_limit(THREAD)).await;
+}
+
 #[tokio::test]
 async fn an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop() {
     let t = Setup::new();
@@ -4053,6 +4076,7 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
             isolation: Isolation::Worktree,
             foreign: true,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };
@@ -4085,6 +4109,61 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
     assert_eq!(t.sessions.subtask("fork-1"), options.subtask);
 }
 
+// 4rtofl/Gasho.Daemon#507
+#[tokio::test]
+async fn a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_the_persons() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| {
+        Ok(json!({ "config": { "model": "gpt-a", "model_reasoning_effort": "high" } }))
+    });
+    t.server.handle("model/list", |_, _| {
+        let efforts = json!([{ "reasoningEffort": "low" }, { "reasoningEffort": "medium" }, { "reasoningEffort": "high" }]);
+        Ok(json!({ "data": [
+            { "id": "gpt-a", "model": "gpt-a", "isDefault": true, "supportedReasoningEfforts": efforts, "defaultReasoningEffort": "medium" },
+            { "id": "gpt-b", "model": "gpt-b", "supportedReasoningEfforts": efforts, "defaultReasoningEffort": "low" },
+        ] }))
+    });
+    let subtask = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Auto,
+            isolation: Isolation::Worktree,
+            foreign: false,
+            base: None,
+            commander: false,
+        }),
+        ..StartOptions::default()
+    };
+    let defaults = AgentDefault {
+        model: None,
+        effort: Some("high".into()),
+    };
+    for (options, effort, starts_at) in [
+        (&subtask, None, "low"),
+        (&subtask, Some("medium"), "medium"),
+        (&StartOptions::default(), None, "high"),
+    ] {
+        t.sessions
+            .launch(
+                "/work",
+                None,
+                effort,
+                Some("gpt-b"),
+                Some(&defaults),
+                None,
+                false,
+                options,
+                None,
+            )
+            .await
+            .unwrap();
+        let start = t.server.called("thread/start").pop().unwrap();
+        assert_eq!(
+            (&start["model"], &start["config"]["model_reasoning_effort"]),
+            (&json!("gpt-b"), &json!(starts_at))
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_without() {
     let t = Setup::new();
@@ -4095,6 +4174,7 @@ async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_withou
             isolation: Isolation::Read,
             foreign: true,
             base: None,
+            commander: false,
         }),
         ..StartOptions::default()
     };

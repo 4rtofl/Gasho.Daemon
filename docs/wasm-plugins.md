@@ -175,7 +175,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 ### 会話（`sessions.messages`）
 
 - 利用者とエージェントの発言だけを、切らずに、古い順で返す。新しいほうから 50 件まで。同じ側が続けて書いた文は、空行を挟んで 1 つにする
-- 返さないもの：ツールの呼び出しと結果、思考、Subagent、`!` で動かしたコマンドとその出力、割り込みの印、gasho-daemon が会話に書く知らせ、Claude Code が発言に足すもの（`<system-reminder>` など）
+- 返さないもの：ツールの呼び出しと結果、思考、Subagent、`!` で動かしたコマンドとその出力、割り込みの印、gasho-daemon が会話に書く知らせ、Claude Code が発言に足すもの（`<system-reminder>`、貼り付けた文を囲む `<pasted_content>` のタグなど。タグの中の文は返す）
 - Claude Code は、記録（`~/.claude/projects/…/<id>.jsonl`）の終わりの 2 MB を読む。Codex と Antigravity は、gasho-daemon が持っている会話を終わりから読む。Codex の長い発言（40,000 文字を超えるもの）は、画面には切って見せているので、全文を Codex から読み直す
 
 ### セッションの情報と起動（2.2）
@@ -208,7 +208,7 @@ view を捨てる合図は `plugin.view.close` だけなので、届かなかっ
 
 ### 部品の 2 つめの組（`ui-2`）
 
-- 画面が描ける組（`app.revision`）が component の組より古いと、component には聞かずに、Gasho を更新するよう言う誤りを返す
+- 画面が描ける組（`app.revision`）が component の組より古いと、component には聞かずに、Gasho を更新するよう言う誤りを返す。Gasho.Web（`app.kind` が `web`）は、最後のバージョンまで 1 つめの組だけを描くので、代わりに Gasho Canary で開くよう言う（4rtofl/Gasho.Daemon#522）
 - 木の確かめに、見出し（`header.actions`）が指す node と、`card.menu`・`row.menu` の指す先が `menu` か `popover` であることが加わる。node の無い木は「見せるものが無い」という答えで、view でもそのまま送る（`ui` の view では今までどおり誤り）
 - 開いている view の context（params・セッション・worktree・`app`・下書きなど）が前と違う `plugin.view.render` では、`render` の前に `update` を 1 回呼ぶ。セッションと worktree は、同じものを指しているかだけを見る。JSON の項目の順番の違いは数えない
 

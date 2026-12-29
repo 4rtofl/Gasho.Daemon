@@ -109,6 +109,8 @@ pub(crate) struct World {
     pub ignore_auto: bool,
     /// configOptions names no model (not seen of the real agy).
     pub without_models: bool,
+    /// The models whose turns end at once with this text, as agy ends one at a usage limit: without an error.
+    pub spent: HashMap<&'static str, &'static str>,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -124,6 +126,9 @@ pub(crate) struct World {
     pub asked: usize,
     /// Where a turn whose prompt says "区切り" waits, once it has begun to write (release).
     pub gate: Arc<Notify>,
+    /// The processes are the mock of agy's (mock_agents/agy.rs), which keeps its conversations in this folder, and not
+    /// the stand-in's.
+    pub mock: Option<std::path::PathBuf>,
     /// The output of each process started, the latest last (say, end).
     outs: Vec<mpsc::UnboundedSender<String>>,
     next: u64,
@@ -191,6 +196,12 @@ impl FakeAgy {
         let (client, agent) = tokio::io::duplex(1 << 20);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
+        let mock = self.world.lock().unwrap().mock.clone();
+        if let Some(dir) = mock {
+            use crate::mock_agents::agy::{serve, store_in};
+            tokio::spawn(serve(agent_read, agent_write, store_in(dir), false));
+            return (client_read, client_write);
+        }
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let (end_tx, mut end_rx) = oneshot::channel::<()>();
         {
@@ -663,8 +674,9 @@ fn usage(total: i64) -> Value {
     json!({ "inputTokens": total - 20, "outputTokens": 20, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 5, "totalTokens": total })
 }
 
-/// Answers a prompt. What it does depends on its text: "権限" asks to run a command, "質問" asks a question, "長く"
-/// writes until it is cancelled or another prompt comes.
+/// Answers a prompt. What it does depends on its text: "権限" asks to run a command (refused, it ends the turn with
+/// nothing said, but for "断られたら答える"), "質問" asks a question, "長く" writes until it is cancelled or another
+/// prompt comes. "工程を書いて" writes its steps with Gasho's set_steps first.
 async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params: Value) {
     let first = {
         let mut w = conn.world.lock().unwrap();
@@ -687,6 +699,16 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         gate.notified().await;
         conn.chunk(&session, "agent_message_chunk", "書きおわり。");
     }
+    if text.contains("工程を書いて") {
+        let mut call = json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_steps{}", text.len()), "name": "mcp_gasho_set_steps",
+            "title": "set_steps", "kind": "other", "status": "pending", "rawInput": { "steps": [
+                { "title": "入口を調べる", "status": "completed" }, { "title": "入口を直す", "status": "in_progress" }] } });
+        conn.update(&session, call.clone());
+        call["sessionUpdate"] = json!("tool_call_update");
+        call["status"] = json!("completed");
+        call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": "工程を受けました（2 件中 1 件完了）。" } }]);
+        conn.update(&session, call);
+    }
     let finish = |reply: String, stop: &str| {
         if !reply.is_empty() {
             conn.chunk(&session, "agent_message_chunk", &reply);
@@ -699,6 +721,14 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         );
         conn.result(&id, json!({ "stopReason": stop, "usage": usage(19461) }));
     };
+    let spent = {
+        let w = conn.world.lock().unwrap();
+        w.spent.get(w.conversations[&session].model.as_str()).copied()
+    };
+    if let Some(last) = spent {
+        *conn.active.lock().unwrap() = None;
+        return finish(last.into(), "end_turn");
+    }
     let call_id = format!(
         "call_{}",
         conn.next_ask.load(Ordering::SeqCst) * 1000 + text.len() as u64
@@ -744,7 +774,11 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                 *conn.active.lock().unwrap() = None;
                 return finish(String::new(), "cancelled");
             }
-            String::new()
+            if text.contains("断られたら答える") {
+                "やめておきます。".to_string()
+            } else {
+                String::new()
+            }
         }
     } else if text.contains("質問") {
         let asked = json!({ "questions": [{ "is_multi_select": false, "options": ["A", "B"], "question": "A と B のどちらで進めますか？" }] });
@@ -779,21 +813,14 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                 *conn.active.lock().unwrap() = None;
                 return finish(String::new(), "cancelled");
             }
-            _ = conn.steer.notified() => {}
+            // Not one that came to an earlier turn: it was answered there, but may still be told here.
+            _ = async {
+                while conn.steered.lock().unwrap().is_none() {
+                    conn.steer.notified().await;
+                }
+            } => {}
         }
-        // The text being written is written to its end; then the prompt sent meanwhile is answered.
-        conn.chunk(&session, "agent_message_chunk", "書きおわり。");
-        let Some((second, more)) = conn.steered.lock().unwrap().take() else {
-            return;
-        };
-        *conn.active.lock().unwrap() = None;
-        conn.chunk(&session, "agent_message_chunk", &format!("足された発言：{more}"));
-        conn.update(
-            &session,
-            json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
-        );
-        conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
-        return;
+        "書きおわり。".to_string()
     } else {
         let kinds: Vec<&str> = params
             .get("prompt")
@@ -802,8 +829,18 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             .unwrap_or_default();
         format!("応答：{text}（{}）", kinds.join(","))
     };
+    let steered = conn.steered.lock().unwrap().take();
     *conn.active.lock().unwrap() = None;
-    finish(reply, "end_turn");
+    let Some((second, more)) = steered else {
+        return finish(reply, "end_turn");
+    };
+    // The text being written is written to its end; then the prompt sent meanwhile is answered.
+    conn.chunk(&session, "agent_message_chunk", &format!("{reply}足された発言：{more}"));
+    conn.update(
+        &session,
+        json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
+    );
+    conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
 }
 
 // ---- the connection itself ----
@@ -872,6 +909,38 @@ async fn a_request_is_answered_by_its_number_and_the_agents_own_requests_keep_th
     let done = asking.await.unwrap().unwrap();
     assert_eq!(done["stopReason"], json!("end_turn"));
     assert_eq!(done["usage"]["totalTokens"], json!(19461));
+}
+
+/// As the inputs that waited for agy to run are sent (AgySessions::send_waiting), one right after the other: the second
+/// comes before the turn of the first has begun.
+#[tokio::test]
+async fn a_prompt_sent_right_after_another_is_answered_too() {
+    let agy = FakeAgy::new();
+    let (handler, heard) = hearing();
+    let rpc = agy.connect(handler);
+    let made = rpc
+        .request("session/new", json!({ "cwd": "/w", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    let prompt = |text: &str| {
+        let params = json!({ "sessionId": made["sessionId"], "prompt": [{ "type": "text", "text": text }] });
+        rpc.request("session/prompt", params, Some(Duration::from_secs(5)))
+    };
+    let (first, second) = tokio::join!(prompt("起きて"), prompt("続けて"));
+    assert_eq!(first.unwrap()["stopReason"], json!("end_turn"));
+    assert_eq!(second.unwrap()["stopReason"], json!("end_turn"));
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("応答：起きて") && said.contains("続けて"), "{said}");
+
+    // A later turn that goes on until a prompt comes still waits for one of its own.
+    let joining = async {
+        until(|| format!("{:?}", heard.lock().unwrap()).contains("書きはじめ。")).await;
+        prompt("足して").await
+    };
+    let (long, joined) = tokio::join!(prompt("長く"), joining);
+    assert!(long.is_ok() && joined.is_ok(), "{long:?} {joined:?}");
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("足された発言：足して"), "{said}");
 }
 
 #[tokio::test]

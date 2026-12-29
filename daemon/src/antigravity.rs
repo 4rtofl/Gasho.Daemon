@@ -49,6 +49,7 @@ use crate::log;
 use crate::managed::random_uuid;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, asks_about_each};
+use crate::orchestration::limits::{CODEX_ACP_SPENT, Hit, antigravity_hit};
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -594,6 +595,8 @@ struct Session {
     turn: Option<u64>,
     /// What the turn said last, for its Stop.
     last_said: Option<String>,
+    /// The last turn stopped at a usage limit, as codex-acp says with an error.
+    spent: bool,
     pending: indexmap::IndexMap<String, Pending>,
     /// ask_question's calls not ended yet, and the answers given to them: agy ends the call with nothing in its
     /// result, so the result recorded says the question and its answer (as Claude Code's AskUserQuestion does).
@@ -675,6 +678,7 @@ impl Session {
             prompts: 0,
             turn: None,
             last_said: None,
+            spent: false,
             pending: Default::default(),
             asking: Vec::new(),
             answers: HashMap::new(),
@@ -2206,6 +2210,27 @@ impl AgySessions {
         self.lock().sessions.get(id)?.saved.subtask.clone()
     }
 
+    /// The usage limit that the last turn of the session `id` stopped at, as far as its agent told it.
+    pub fn stopped_at_limit(&self, id: &str) -> Option<Hit> {
+        let inner = self.lock();
+        let s = inner.sessions.get(id)?;
+        if self.o.flavor.kind != AgentKind::Antigravity {
+            return s.spent.then(Hit::default);
+        }
+        // Kept with the conversation, so also after gasho-daemon started again.
+        let last = s
+            .saved
+            .entries
+            .last()
+            .filter(|e| e.role == TranscriptEntryRole::Assistant)?;
+        let said = last.blocks.iter().rev().find_map(|b| match b {
+            TranscriptBlock::Text { text } => Some(text),
+            _ => None,
+        })?;
+        let at = last.ts.as_deref().and_then(crate::js::date_parse);
+        antigravity_hit(said, at.unwrap_or_else(now_ms))
+    }
+
     /// Whether the session `id` is a subtask in a mode that may go further than what it is kept to, after its own
     /// could not be set.
     fn unkept(&self, id: &str) -> bool {
@@ -2229,6 +2254,30 @@ impl AgySessions {
     /// Whether the session `id` was started with the browser tools (Tools::browser).
     pub fn has_browser(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.browser)
+    }
+
+    /// Whether the session `id` was started without the screen tools (Tools::no_screen).
+    pub fn has_no_screen(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.no_screen)
+    }
+
+    /// Makes `parent` the session that started those among `ids`, for good.
+    pub async fn set_parent(&self, ids: &[String], parent: &SessionParent) {
+        let any = {
+            let mut inner = self.lock();
+            let mut any = false;
+            for id in ids {
+                if let Some(s) = inner.sessions.get_mut(id) {
+                    s.saved.launched_by = Some(parent.clone());
+                    s.info.launched_by = Some(parent.clone());
+                    any = true;
+                }
+            }
+            any
+        };
+        if any {
+            self.save().await;
+        }
     }
 
     /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
@@ -2350,7 +2399,8 @@ impl AgySessions {
     /// Claude Code's), else to the default one. Returns the session's id, and a warning when a default was left out or the
     /// default model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web only and is
     /// started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
-    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
+    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept). A subtask
+    /// (StartOptions::subtask) has none of `defaults`, which are for the person's own sessions.
     #[allow(clippy::too_many_arguments)]
     pub async fn start(
         self: &Arc<Self>,
@@ -2364,6 +2414,7 @@ impl AgySessions {
         options: &StartOptions,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
+        let defaults = defaults.filter(|_| options.subtask.is_none());
         // An effort level of Claude Code's, or a level of the agent's by its name ("none", Codex's "minimal").
         if let Some(e) = effort
             && e.parse::<EffortLevel>().is_err()
@@ -3339,6 +3390,7 @@ impl AgySessions {
             appended.extend(said);
             s.turn = Some(prompt);
             s.last_said = None;
+            s.spent = false;
             s.touch();
             s.status();
             let named = s.saved.auto_name
@@ -3408,6 +3460,14 @@ impl AgySessions {
                     ended = s.last_said.clone();
                 }
                 Err(e) => {
+                    s.spent = self.o.flavor.kind == AgentKind::Codex
+                        && matches!(
+                            e,
+                            RpcError::Failed {
+                                code: Some(CODEX_ACP_SPENT),
+                                ..
+                            }
+                        );
                     let m = message_of(self.o.flavor, e);
                     appended.extend(s.record(
                         TranscriptEntryRole::System,

@@ -10,19 +10,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use gasho_protocol::{AgentKind, AgentStatus};
+use gasho_protocol::{
+    AgentKind, AgentStatus, OrchestrationCandidate, OrchestrationEffort, OrchestrationLimit, OrchestrationModel,
+    OrchestrationSettings,
+};
 use serde_json::{Value, json};
 
 use super::Daemon;
 use crate::accounts::Agent;
 use crate::antigravity::AgySessions;
 use crate::log;
-use crate::orchestration::profiles::{self, ROLES, Role};
+use crate::model_catalog::default_effort;
+use crate::orchestration::limits::reason_of;
+use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
 
 mod collect;
 pub(super) mod delegate;
+pub(super) mod handoff;
+pub(super) mod limits;
+pub(super) mod reroute;
 
 /// How long a call waits for the agents to say which models they offer: a part of what the shortest call may take
 /// (SHORT_WAIT_SECONDS).
@@ -36,20 +44,46 @@ struct Offer {
     name: String,
     /// Lowest first; none for a model without effort levels.
     efforts: Vec<String>,
+    /// What to ask for when no level is: Claude Code would take the one the person saved for their own sessions. None
+    /// for one not known, and for the other agents, whose subtasks start at their models' own (codex_sessions.rs,
+    /// antigravity.rs).
+    default_effort: Option<String>,
     /// An API connection of Claude Code's: the account that runs it, and no other model.
     account: Option<String>,
 }
 
-/// The models to give work of `role` to among those `offered`, the best first.
-fn candidates<'a>(role: &Role, offered: &'a [Offer]) -> Vec<&'a Offer> {
+impl Offer {
+    fn is(&self, c: &OrchestrationCandidate) -> bool {
+        self.agent == c.agent && self.account == c.account && self.model == c.model
+    }
+}
+
+/// `o`, as the settings and the screens name it.
+fn model_of(o: &Offer) -> OrchestrationModel {
+    OrchestrationModel {
+        agent: o.agent,
+        account: o.account.clone(),
+        model: o.model.clone(),
+    }
+}
+
+/// The models to give work of `role` to among those `offered`, the best first, each with the usage limit that keeps it
+/// from being used now, if one does (`limit_on`).
+fn candidates<'a>(
+    role: &Role,
+    offered: &'a [Offer],
+    limit_on: &dyn Fn(&Offer) -> Option<OrchestrationLimit>,
+) -> Vec<(&'a Offer, Option<OrchestrationLimit>)> {
     role.candidates
         .iter()
-        .filter_map(|(agent, model)| {
-            offered
-                .iter()
-                .find(|o| o.agent == *agent && o.model == *model && o.account.is_none())
-        })
+        .filter_map(|c| offered.iter().find(|o| o.is(c)))
+        .map(|o| (o, limit_on(o)))
         .collect()
+}
+
+/// The effort level that `role` has for `offer` alone, if any: it goes before the role's.
+fn own_effort(role: &Role, offer: &Offer) -> Option<OrchestrationEffort> {
+    role.candidates.iter().find(|c| offer.is(c))?.effort
 }
 
 /// The arguments of a call, as its tool takes them.
@@ -59,25 +93,33 @@ fn arguments<T: serde::de::DeserializeOwned>(req: &Value) -> Result<T, String> {
 }
 
 /// orchestration_roster's answer.
-fn roster(offered: &[Offer]) -> Value {
-    let named = |o: &Offer| json!({ "agent": o.agent, "model": o.model });
-    let roles: Vec<(&str, Vec<&Offer>)> = ROLES.iter().map(|r| (r.name, candidates(r, offered))).collect();
+fn roster(guide: &Guide, offered: &[Offer], limit_on: &dyn Fn(&Offer) -> Option<OrchestrationLimit>) -> Value {
+    let named = |o: &Offer| {
+        let mut m = json!({ "agent": o.agent, "model": o.model });
+        if let Some(a) = &o.account {
+            m["account"] = json!(a);
+        }
+        m
+    };
+    let roles: Vec<_> = guide
+        .roles
+        .iter()
+        .map(|r| (r, candidates(r, offered, limit_on)))
+        .collect();
     let models: Vec<Value> = offered
         .iter()
         .map(|o| {
             let mut m = named(o);
             m["name"] = json!(o.name);
             m["efforts"] = json!(o.efforts);
-            if let Some(a) = &o.account {
-                m["account"] = json!(a);
-            } else if let Some(p) = profiles::profile(o.agent, &o.model) {
+            if let Some(p) = guide.profile(o.agent, o.account.as_deref(), &o.model) {
                 m["tags"] = json!(p.tags);
                 m["note"] = json!(p.note);
             }
             let good_at: Vec<&str> = roles
                 .iter()
-                .filter(|(_, c)| c.contains(&o))
-                .map(|(name, _)| *name)
+                .filter(|(_, c)| c.iter().any(|(c, _)| *c == o))
+                .map(|(r, _)| r.name.as_str())
                 .collect();
             m["roles"] = json!(good_at);
             m
@@ -85,7 +127,24 @@ fn roster(offered: &[Offer]) -> Value {
         .collect();
     let roles: Vec<Value> = roles
         .into_iter()
-        .map(|(name, c)| json!({ "role": name, "candidates": c.into_iter().map(named).collect::<Vec<_>>() }))
+        .map(|(r, offers)| {
+            let candidate = |(o, limit): (&Offer, Option<OrchestrationLimit>)| {
+                let mut c = named(o);
+                if let Some(e) = own_effort(r, o) {
+                    c["effort"] = json!(e);
+                }
+                if let Some(l) = limit {
+                    c["limit"] = json!(reason_of(&l));
+                }
+                c
+            };
+            let candidates: Vec<Value> = offers.into_iter().map(candidate).collect();
+            let mut role = json!({ "role": r.name, "effort": r.effort, "candidates": candidates });
+            if let Some(levels) = &r.recommended {
+                role["recommended"] = json!(levels);
+            }
+            role
+        })
         .collect();
     json!({ "roles": roles, "models": models, "maxTasks": MAX_TASKS })
 }
@@ -99,6 +158,15 @@ fn with_unread(mut answer: Value, unread: Vec<Value>) -> Value {
 }
 
 impl Daemon {
+    /// What the orchestration tools go by from their next call: what the person changed, over what Gasho has.
+    pub(crate) fn guide_by(&self, settings: OrchestrationSettings) {
+        *self.guide.lock().unwrap() = Arc::new(Guide::new(settings));
+    }
+
+    fn guide(&self) -> Arc<Guide> {
+        self.guide.lock().unwrap().clone()
+    }
+
     /// Whether the session `id` was started with the orchestration tools.
     fn orchestrates(&self, id: &str) -> bool {
         self.managed().find(id).is_some_and(|m| m.orchestration)
@@ -114,7 +182,9 @@ impl Daemon {
             Some(me) => match s("tool") {
                 tools::ROSTER => {
                     let unread = self.read_unknown_models().await;
-                    Ok(with_unread(roster(&self.offered()), unread))
+                    let guide = self.guide();
+                    let limit_on = |o: &Offer| self.limit_on(o, guide.limits.worker.0);
+                    Ok(with_unread(roster(&guide, &self.offered(), &limit_on), unread))
                 }
                 tools::DELEGATE => match arguments(req) {
                     Ok(call) => self.delegate(&me, call).await,
@@ -217,6 +287,22 @@ impl Daemon {
         Ok(sessions.models().is_some())
     }
 
+    /// `on` as it is offered, also by the name that Claude Code's sessions say their model as ("Opus 5.5"); when it is
+    /// not offered, as far as it is known.
+    fn offer_for(&self, on: &OrchestrationModel) -> Offer {
+        let offered = self.offered();
+        let of_it =
+            |o: &&Offer| o.agent == on.agent && o.account == on.account && (o.model == on.model || o.name == on.model);
+        offered.iter().find(of_it).cloned().unwrap_or_else(|| Offer {
+            agent: on.agent,
+            name: on.model.clone(),
+            model: on.model.clone(),
+            efforts: Vec::new(),
+            default_effort: None,
+            account: on.account.clone(),
+        })
+    }
+
     /// The models a subtask can be started on now: those that the agents found and logged in here list, with their
     /// default accounts, and the API connections of Claude Code's.
     fn offered(&self) -> Vec<Offer> {
@@ -232,12 +318,18 @@ impl Daemon {
         if let Some(c) = &claude {
             if c.status == AgentStatus::Available {
                 match self.accounts.catalog(&self.accounts.default_id(Agent::Claude)) {
-                    Some(models) => offered.extend(models.into_iter().map(|m| Offer {
-                        agent: AgentKind::Claude,
-                        efforts: m.effort_levels.iter().flatten().map(|e| e.to_string()).collect(),
-                        model: m.value,
-                        name: m.display_name,
-                        account: None,
+                    Some(models) => offered.extend(models.into_iter().map(|m| {
+                        Offer {
+                            agent: AgentKind::Claude,
+                            efforts: m.effort_levels.iter().flatten().map(|e| e.to_string()).collect(),
+                            default_effort: m
+                                .resolved_model
+                                .and_then(|id| default_effort(&id))
+                                .map(|e| e.to_string()),
+                            model: m.value,
+                            name: m.display_name,
+                            account: None,
+                        }
                     })),
                     // Not read yet: the /model picker's, which take any effort level (Claude Code sets one they have).
                     None => offered.extend(
@@ -249,6 +341,7 @@ impl Daemon {
                                 model: m.id.0,
                                 name: m.name,
                                 efforts: EFFORTS.map(String::from).to_vec(),
+                                default_effort: None,
                                 account: None,
                             }),
                     ),
@@ -264,6 +357,7 @@ impl Daemon {
                     model: api.model,
                     name: api.name,
                     efforts: Vec::new(),
+                    default_effort: None,
                     account: Some(a.id),
                 })
             }));
@@ -278,6 +372,7 @@ impl Daemon {
                 model: m.id,
                 name: m.name,
                 efforts: m.efforts,
+                default_effort: None,
                 account: None,
             }));
         }

@@ -18,7 +18,8 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefault, AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int,
-    SessionInfo, SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField, WaitingInput,
+    OrchestrationSettings, SessionInfo, SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField,
+    WaitingInput,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, oneshot};
@@ -288,6 +289,7 @@ fn other_question_open(screen: &str) -> bool {
 }
 
 const UNKNOWN_PROFILE: &str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。";
+const HANDED_ON: &str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。";
 const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
 
 /// Antigravity's, or Qwen Code's.
@@ -546,12 +548,13 @@ impl Daemon {
     }
 
     /// The attachment folders whose files a session's conversation may show (media.get): those of a session started
-    /// from Gasho, by any id it has had, or the one of a Codex session. None for any other session, which has none.
+    /// from Gasho, by any id it has had, or the one of a session of another agent. None for any other session, which has
+    /// none.
     pub(crate) fn attachment_dirs(&self, session_id: &str) -> Vec<PathBuf> {
         if let Some(m) = self.managed().find(session_id) {
             return self.attachments_of_session(m);
         }
-        if self.codex.cwd_of(session_id).is_some() {
+        if self.codex.cwd_of(session_id).is_some() || self.acp_has(session_id) {
             return vec![self.attachments_of(session_id)];
         }
         Vec::new()
@@ -606,6 +609,10 @@ impl Daemon {
             }
             H::AgentDefaults { defaults } => {
                 *self.l().agent_defaults.lock().unwrap() = defaults;
+                return None;
+            }
+            H::OrchestrationSettings { settings } => {
+                self.guide_by(settings);
                 return None;
             }
             H::WorktreeNameResult { request_id, result } => {
@@ -666,6 +673,18 @@ impl Daemon {
                         )
                         .await
                     }),
+                )
+            }
+            H::SessionHandoff {
+                request_id,
+                session_id,
+                handoff,
+                to,
+            } => {
+                let d = self.clone();
+                (
+                    request_id,
+                    Box::pin(async move { d.answer_handoff(&session_id, &handoff, to).await }),
                 )
             }
             H::SessionInput {
@@ -800,6 +819,7 @@ impl Daemon {
     pub fn launch_on_ready(&self) {
         *self.l().launch_defaults.lock().unwrap() = (None, None);
         *self.l().agent_defaults.lock().unwrap() = AgentDefaults::default();
+        self.guide_by(OrchestrationSettings::default());
     }
 
     // ---- starting a session ----
@@ -1095,6 +1115,20 @@ impl Daemon {
             || self.codex_acp.has_browser(id)
     }
 
+    /// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to: one
+    /// that goes on with its work starts with the same.
+    pub(crate) fn start_options_of(&self, id: &str) -> StartOptions {
+        let acp = self.acp_of(id);
+        StartOptions {
+            no_screen: self.managed().find(id).is_some_and(|m| m.no_screen)
+                || self.codex.has_no_screen(id)
+                || acp.is_some_and(|a| a.has_no_screen(id)),
+            tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
+            browser: self.has_browser(id),
+            ..StartOptions::default()
+        }
+    }
+
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
     /// tools while there is a Senju (screen_ready). Never the tables of a reply, the orchestration tools nor the browser
     /// tools: only a start that asks for them gives them (Tools::asked).
@@ -1156,10 +1190,15 @@ impl Daemon {
         }
         // A subtask goes no further than the session that gave it, whatever mode it was last in (resume_args).
         if let Some(sub) = &o.options.subtask {
+            let mut kept = sub.claude_args();
             if let Some(at) = claude_args.iter().position(|a| a == "--permission-mode") {
-                claude_args.drain(at..(at + 2).min(claude_args.len()));
+                let last = claude_args.drain(at..(at + 2).min(claude_args.len()));
+                // One that gives subtasks itself is the person's to let go further: it is opened again as they left it.
+                if sub.commander {
+                    kept.splice(..2, last);
+                }
             }
-            claude_args.extend(sub.claude_args());
+            claude_args.extend(kept);
         }
         // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
         if let Some(at) = claude_args.iter().position(|a| a == "--resume")
@@ -1223,6 +1262,11 @@ impl Daemon {
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
+        // It would go on by itself once its usage limit is reset, beside the session that went on with its work
+        // (daemon/orchestration/reroute.rs).
+        if o.options.subtask.as_ref().is_some_and(|s| !s.commander) {
+            more.insert("autoContinueAtUsageLimit".into(), Value::Bool(false));
+        }
         // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
         // A confined subtask goes on being asked, as the session that gave it could not write there.
         let confined = o.options.subtask.as_ref().is_some_and(|s| s.confined());
@@ -1682,6 +1726,10 @@ impl Daemon {
         files: Vec<InputFile>,
         from: InputFrom,
     ) -> CommandResult {
+        // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+        if from != InputFrom::Screen && self.handed_to(session_id).is_some() {
+            return error(HANDED_ON);
+        }
         if self.codex.has(session_id) {
             return self
                 .input_to_codex(request_id, session_id, text, &switches, &files, from)
@@ -3767,6 +3815,14 @@ impl Daemon {
                 i
             })
             .collect()
+    }
+
+    /// The model that a new session of `agent` starts with when none is chosen, when the person set one in Gasho.
+    pub(crate) fn default_model(&self, agent: AgentKind) -> Option<String> {
+        match agent {
+            AgentKind::Claude => self.l().launch_defaults.lock().unwrap().1.clone().map(|m| m.0),
+            _ => self.agent_default(agent)?.model,
+        }
     }
 
     /// The default model and effort chosen in Gasho for the sessions of Codex, Antigravity or Qwen Code (agent.defaults).

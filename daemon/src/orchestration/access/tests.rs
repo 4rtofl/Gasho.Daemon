@@ -18,6 +18,7 @@ fn subtask(access: Access, isolation: Isolation, foreign: bool) -> Subtask {
         isolation,
         foreign,
         base: None,
+        commander: false,
     }
 }
 
@@ -26,6 +27,7 @@ fn the_modes_of_each_agent_are_put_on_one_scale_and_one_that_cannot_be_told_is_t
     for (mode, access) in [
         (Some("plan"), Access::Read),
         (Some("manual"), Access::Ask),
+        (Some("default"), Access::Ask),
         (Some("dontAsk"), Access::Ask),
         (Some("acceptEdits"), Access::Edit),
         (Some("auto"), Access::Auto),
@@ -69,6 +71,32 @@ fn the_modes_of_each_agent_are_put_on_one_scale_and_one_that_cannot_be_told_is_t
     }
 }
 
+// 4rtofl/Gasho.Daemon#511
+#[test]
+fn the_mode_that_claude_code_noted_last_is_read_from_its_transcript() {
+    let line = |l: Value| format!("{l}\n");
+    let mode = |m: &str| line(json!({ "type": "permission-mode", "permissionMode": m, "sessionId": "s" }));
+    let said = |m: &str| {
+        let message = json!({ "role": "user", "content": "\"permissionMode\":\"auto\"" });
+        line(json!({ "type": "user", "permissionMode": m, "message": message }))
+    };
+    let limit = line(json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit" }));
+    let noted = |lines: &[String]| Access::noted_by_claude(&lines.concat());
+    assert_eq!(
+        noted(&[mode("default"), mode("auto"), limit.clone()]),
+        Some(Access::Auto)
+    );
+    assert_eq!(
+        noted(&[mode("auto"), said("default"), limit.clone()]),
+        Some(Access::Ask)
+    );
+    assert_eq!(noted(&[mode("auto"), mode("a new mode")]), Some(Access::Read));
+    // What a tool was given or a message says is no note.
+    let used = json!({ "type": "tool_use", "name": "x", "input": { "permissionMode": "auto" } });
+    let used = line(json!({ "type": "assistant", "message": { "content": [used] } }));
+    assert_eq!(noted(&[used, limit]), None);
+}
+
 #[test]
 fn a_subtask_of_claude_code_goes_no_further_than_the_mode_of_its_giver_and_reads_no_settings_for_another_agent() {
     let mode = |s: &Subtask| s.claude_args()[1].clone();
@@ -95,6 +123,19 @@ fn a_subtask_of_claude_code_goes_no_further_than_the_mode_of_its_giver_and_reads
     }
     let args = subtask(Access::Edit, Isolation::Worktree, true).claude_args();
     assert!(args.iter().any(|a| a.ends_with(",Edit,Write,NotebookEdit")), "{args:?}");
+}
+
+// 4rtofl/Gasho.Daemon#512
+#[test]
+fn a_claude_code_that_goes_on_with_the_work_of_one_in_plan_mode_plans_too() {
+    let next = |access: Access, foreign: bool| Subtask {
+        commander: true,
+        ..subtask(access, Isolation::Worktree, foreign)
+    };
+    assert_eq!(next(Access::Read, false).claude_args(), ["--permission-mode", "plan"]);
+    assert_eq!(next(Access::Ask, false).claude_args(), ["--permission-mode", "manual"]);
+    // The tools it is held to have none to show a plan with.
+    assert_eq!(next(Access::Read, true).claude_args()[1], "manual");
 }
 
 #[test]

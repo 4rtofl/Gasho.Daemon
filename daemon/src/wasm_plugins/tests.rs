@@ -468,6 +468,14 @@ impl H {
         seen
     }
 
+    /// The view "ok", in an app of `kind` that draws the parts up to `revision`.
+    fn view_in(&self, kind: &str, revision: u32) -> ViewContext {
+        let mut view = self.view("ok");
+        view.app.kind = kind.into();
+        view.app.revision = revision;
+        view
+    }
+
     fn view(&self, id: &str) -> ViewContext {
         ViewContext {
             slot: "session-panel".into(),
@@ -1735,7 +1743,10 @@ async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_
     let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
     let mut other = Box::pin(h.plugins.render("probe", "v2".into(), h.view("ok")));
     let mut pressing = Box::pin(h.plugins.event("r1", "probe", Some("v1".into()), None, &toast));
-    let mut listing = Box::pin(h.plugins.contributions("probe", "worktree-tabs".into(), None, None, 2));
+    let mut listing = Box::pin(
+        h.plugins
+            .contributions("probe", "worktree-tabs".into(), None, None, h.view("").app),
+    );
     // Polled once, each has been asked.
     assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
     assert!(futures_util::FutureExt::now_or_never(&mut other).is_none());
@@ -2444,7 +2455,7 @@ async fn components_for_2_0_to_2_2_run_and_one_for_2_3_is_not_taken() {
         assert_eq!(t.revision, revision, "{api}");
         let t = h
             .plugins
-            .contributions("probe", "none".into(), None, None, 2)
+            .contributions("probe", "none".into(), None, None, h.view("").app)
             .await
             .unwrap();
         assert_eq!((t.revision, &t.tree["nodes"]), (revision, &json!([])), "{api}");
