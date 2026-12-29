@@ -7371,6 +7371,27 @@
             "command"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "update",
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "version"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -13812,6 +13833,10 @@
           "description": "Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.",
           "type": "boolean"
         },
+        "update": {
+          "$ref": "#/definitions/SenjuUpdateInfo",
+          "description": "Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon, which drops a message with a field it does not know and has no use for it."
+        },
         "version": {
           "description": "Its version (x.y.z), and the desktop it runs on, as it told them when it connected.",
           "type": "string"
@@ -13936,6 +13961,9 @@
             "type": {
               "const": "status",
               "type": "string"
+            },
+            "update": {
+              "$ref": "#/definitions/SenjuUpdateInfo"
             }
           },
           "required": [
@@ -13965,8 +13993,124 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "update.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "ok"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "SenjuUpdateInfo": {
+      "additionalProperties": false,
+      "description": "Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.",
+      "properties": {
+        "canUpdate": {
+          "description": "Whether senju.update can be sent.",
+          "type": "boolean"
+        },
+        "failed": {
+          "additionalProperties": false,
+          "description": "The last update, when it failed before the switch; nothing was changed.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "error",
+            "at"
+          ],
+          "type": "object"
+        },
+        "progress": {
+          "additionalProperties": false,
+          "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch).",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "step": {
+              "$ref": "#/definitions/SenjuUpdateStep"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "step",
+            "at"
+          ],
+          "type": "object"
+        },
+        "reason": {
+          "description": "Why it cannot (the way it was installed cannot be updated from Gasho), for people.",
+          "type": "string"
+        },
+        "rolledBack": {
+          "additionalProperties": false,
+          "description": "The last update that went back by itself: the version that did not start, and why.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "at"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "canUpdate"
+      ],
+      "type": "object"
+    },
+    "SenjuUpdateStep": {
+      "description": "A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking that it is what was published), and restarting as it.",
+      "enum": [
+        "install",
+        "restart"
+      ],
+      "type": "string"
     },
     "SentFile": {
       "additionalProperties": false,
