@@ -312,7 +312,7 @@ where
                     let answer = match agent.answer(&method, &params).await {
                         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                         Err((code, message)) => {
-                            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+                            json!({ "jsonrpc": "2.0", "id": id, "error": agent.error(code, &message) })
                         }
                     };
                     agent.send(&answer);
@@ -347,6 +347,19 @@ type Answer = Result<Value, (i64, String)>;
 impl Agent {
     fn send(&self, v: &Value) {
         let _ = self.out.send(format!("{v}\n"));
+    }
+
+    /// Qwen Code 0.30.0 says why a turn failed in `details` only, but for a quota used up.
+    fn error(&self, code: i64, message: &str) -> Value {
+        if !self.qwen || code != -32603 {
+            return json!({ "code": code, "message": message });
+        }
+        let told = if message == limits::QWEN_TEXT {
+            message
+        } else {
+            "Internal error"
+        };
+        json!({ "code": code, "message": told, "data": { "details": message } })
     }
 
     fn update(&self, session: &str, update: Value) {
@@ -864,7 +877,12 @@ impl Agent {
                 Step::Limit(l) => {
                     // The mocks' folder: the store is <home>/agy/sessions (store_in).
                     let home = self.store.dir.ancestors().nth(2);
-                    if home.is_some_and(|h| limits::step(h, limits::AGY, l, now_ms()).is_some()) {
+                    let who = if self.qwen { limits::QWEN } else { limits::AGY };
+                    if home.is_some_and(|h| limits::step(h, who, l, now_ms()).is_some()) {
+                        if self.qwen {
+                            failure = Some(limits::QWEN_TEXT.into());
+                            break;
+                        }
                         declined(&mut turn, &limits::agy_text(limits::RESETS_MS));
                         break;
                     }

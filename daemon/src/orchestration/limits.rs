@@ -247,6 +247,24 @@ pub fn codex_spent(turn: &Value) -> bool {
 /// codex-acp's code for the same, as the error of session/prompt.
 pub const CODEX_ACP_SPENT: i64 = -32003;
 
+/// The usage limit that Qwen Code (0.30.0) stopped at, by its error of session/prompt: it adds `subscriptionQuota` to
+/// `data` for the quota of its own plan, and begins with "Quota exhausted: " when the server of its model says that a
+/// quota is used up until a time. Neither its code tells it (-32603 is that of any failure, 429 also that of too many
+/// requests at a time) nor another error of that server.
+pub fn qwen_hit(message: &str, data: Option<&Value>) -> Option<Hit> {
+    let of_data = |k: &str| data.and_then(|d| d.get(k));
+    if let Some(quota) = of_data("subscriptionQuota") {
+        let resets_at = quota.get("resetAt").and_then(Value::as_i64);
+        return Some(Hit {
+            window: None,
+            resets_at: resets_at.map(|s| s * 1000),
+        });
+    }
+    let details = of_data("details").and_then(Value::as_str);
+    let says_so = |text: &str| text.starts_with("Quota exhausted: ");
+    (says_so(message) || details.is_some_and(says_so)).then(Hit::default)
+}
+
 /// The usage limit that agy says a turn stopped at: it ends the turn without an error, with a line of its own at the end
 /// of what it said (`said`, at `at`): "⚠ Individual quota reached. … Resets in 4h20m47s." It says "Resource has been
 /// exhausted (e.g. check quota)" also while there is quota left.

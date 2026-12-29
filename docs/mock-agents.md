@@ -379,7 +379,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 - gasho-daemon を起動したばかりで、どのエージェントのセッションもまだ動かしていなくても、そのまま送れます。使えるモデルの一覧は、道具が呼ばれたときに gasho-daemon が読みます
 - `/mock:orchestrate-worktree` は、コミットのある git のリポジトリのフォルダーで起動したセッションで送ります。リポジトリでないと、2 つとも起動せず、司令塔がその理由を答えます
-- `/mock:orchestrate-mixed` の 4 つは、使えるエージェントに、Claude Code・Codex・Antigravity・Qwen Code の順で 1 つずつ割り当てます（足りなければ、はじめに戻ります）。4 種とも使えれば「上限で止まる作業」は Antigravity ですが、Antigravity が無いなどで Qwen Code になると、失敗でなく完了になります。Qwen Code が利用枠の上限で止まったことを、gasho-daemon は見分けないためです
+- `/mock:orchestrate-mixed` の 4 つは、使えるエージェントに、Claude Code・Codex・Antigravity・Qwen Code の順で 1 つずつ割り当てます（足りなければ、はじめに戻ります）。4 種とも使えれば「上限で止まる作業」は Antigravity です
 - `/mock:orchestrate-mixed` の「上限で止まる作業」は、使い切った印を 5 分残します（下の「利用枠の上限」）。印のあるあいだにもう一度送ると、同じ利用枠では起動せず、ほかの利用枠では止まらずに終わるので、失敗は見えません。司令塔のモデルが同じ利用枠なら、引き継ぎの確認も出ます（下の「司令塔の引き継ぎ」）
 - オーケストレーションを On にせずに起動したセッションに同じ文を送ると、「このセッションには、オーケストレーションの道具がありません。…」と書いて止まり、セッションは増えません
 - 増えたセッションと worktree は残ります。要らなくなったら、本物のときと同じに、画面から消します
@@ -389,7 +389,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 利用枠のために候補を替える動き（4rtofl/Gasho.Epic#1737）を確かめるシナリオです（4rtofl/Gasho.Daemon#511）。`limit` の歩みは、モックのフォルダーの `limit.json` に、どの利用枠を何 % 使ったかの印を置きます。
 
 - 印は 5 分で消えます（リセットの時刻も 5 分後と言います）。印は 1 つだけで、新しいものが前のものに替わります
-- 印のある利用枠は、使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`、agy の `usage --json`）にも、その % とリセットの時刻で出ます。Claude Code は、Opus の週・Sonnet の週・5 時間（ほかのモデル）のうち、いま動いているモデルのもの、Codex と Antigravity は 5 時間のものです
+- 印のある利用枠は、使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`、agy の `usage --json`）にも、その % とリセットの時刻で出ます。Claude Code は、Opus の週・Sonnet の週・5 時間（ほかのモデル）のうち、いま動いているモデルのもの、Codex と Antigravity は 5 時間のものです。Qwen Code は使用量を持たないので、どこにも出ません
 - 使い切った印があるあいだ、ほかの利用枠のモデルは `limit` の歩みで止まらず、最後まで進みます。引き継いだセッションが、同じ文を受け取っても終われるようにするためです
 
 確かめる手順は、次のとおりです。

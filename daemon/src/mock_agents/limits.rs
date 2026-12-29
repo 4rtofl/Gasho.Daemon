@@ -16,9 +16,12 @@ pub const RESETS_MS: i64 = 5 * 60_000;
 
 pub const CODEX: &str = "codex";
 pub const AGY: &str = "antigravity";
+pub const QWEN: &str = "qwen";
 
 /// What Codex's mock ends a turn with that stops at its limit.
 pub const CODEX_TEXT: &str = "You've hit your usage limit. Try again later.";
+/// The same of Qwen Code's: its own words before those of the server of its model.
+pub const QWEN_TEXT: &str = "Quota exhausted: Your weekly quota has been exceeded. It will reset at a later time.";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,7 +34,7 @@ pub enum Limit {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Mark {
-    /// CODEX, AGY, or one of Claude Code's (Claude::who).
+    /// CODEX, AGY, QWEN, or one of Claude Code's (Claude::who).
     who: String,
     percent: u64,
     resets_at: i64,

@@ -20,7 +20,7 @@ use super::super::Daemon;
 use super::reroute::passed;
 use crate::orchestration::Collect;
 use crate::orchestration::access::Subtask;
-use crate::util::now_ms;
+use crate::util::{clip, now_ms};
 use crate::worktrees::changes_since;
 
 /// How often the sessions are looked at while a call waits.
@@ -35,6 +35,8 @@ const SILENT_MS: i64 = 30_000;
 /// Whether the person stopped it is not told: Codex marks a turn that stopped with its app-server alike.
 const CUT: &str = "ターンが途中で中断され、作業は終わっていません。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください。reply があれば、中断するまでの途中の返答です。";
 const REFUSED: &str = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まりました。作業は終わっていません。やり直す前に、利用者に確かめてください。reply があれば、断られるまでの途中の返答です。";
+/// How much of the error that a turn ended with is told: it may be a whole page that a server answered with.
+pub(super) const MAX_ERROR: usize = 500;
 
 /// How a subtask goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +47,7 @@ pub(super) enum State {
     /// Its turn ended, with this reply.
     Done(String),
     /// Its turn was cut before its end, for this reason, with this reply until then.
-    Cut(&'static str, Option<String>),
+    Cut(String, Option<String>),
     Failed(String),
 }
 
@@ -167,21 +169,24 @@ impl Daemon {
             Ok(said) => said,
             Err(e) => return State::Failed(e),
         };
-        let cut = if self.was_refused(id).await {
-            Some(REFUSED)
-        } else {
-            self.was_turn_cut(id).await.then_some(CUT)
-        };
-        match cut {
-            Some(why) => {
-                let last = said.pop().filter(|m| m.role == "assistant");
-                State::Cut(why, last.map(|m| m.text))
-            }
-            None => {
-                let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
-                state_by(&said, since, now_ms())
-            }
+        let mut until_then = || said.pop().filter(|m| m.role == "assistant").map(|m| m.text);
+        if self.was_refused(id).await {
+            return State::Cut(REFUSED.into(), until_then());
         }
+        if self.was_turn_cut(id).await {
+            return State::Cut(CUT.into(), until_then());
+        }
+        if let Some(error) = self.turn_error(id).await {
+            let why = format!(
+                "ターンがエラーで終わり、作業は終わっていません（エラー：{}）。reply があれば、エラーになるまでの途中の返答です。",
+                clip(&error, MAX_ERROR)
+            );
+            // Claude Code has the error as the last of what it said.
+            let own = |t: String| t.strip_suffix(error.trim()).unwrap_or(&t).trim_end().to_string();
+            return State::Cut(why, until_then().map(own).filter(|t| !t.is_empty()));
+        }
+        let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
+        state_by(&said, since, now_ms())
     }
 
     /// Waits until each of the subtasks asked for has ended, one waits for the person, or the time is up, and says how
