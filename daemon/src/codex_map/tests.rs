@@ -201,6 +201,28 @@ fn blocks(item: &Value, started: bool) -> Vec<Value> {
         .collect()
 }
 
+// 4rtofl/Gasho.Daemon#554: the screens read in it which sessions were started there.
+#[test]
+fn the_answer_of_orchestration_delegate_is_shown_whole_and_what_it_is_given_and_the_other_tools_answers_are_cut() {
+    let answer = crate::orchestration::tests::long_answer();
+    let shown = |tool: &str, answer: &str| {
+        let call = json!({
+            "type": "mcpToolCall", "id": "c1", "server": "gasho", "tool": tool, "status": "completed",
+            "arguments": { "tasks": [{ "prompt": "調".repeat(5000) }] },
+            "result": { "content": [{ "type": "text", "text": answer }] }, "error": null,
+        });
+        let of = |i: usize, key: &str| blocks(&call, false)[i][key].as_str().unwrap().to_string();
+        (of(0, "input"), of(1, "content"))
+    };
+    let (input, content) = shown("orchestration_delegate", &answer);
+    assert_eq!(content, answer);
+    assert!(input.ends_with(" chars)") && input.chars().count() < 2100, "{input}");
+    assert_eq!(shown("orchestration_collect", &answer).1, clip(&answer, 2000));
+    // Not without an end.
+    let (_, endless) = shown("orchestration_delegate", &"あ".repeat(1_000_000));
+    assert!(endless.chars().count() < 50_000);
+}
+
 #[test]
 fn an_mcp_tool_is_named_as_claude_code_names_one_with_its_arguments_and_the_text_it_gave() {
     let call = json!({

@@ -1,4 +1,4 @@
-package gasho:plugin@2.1.0;
+package gasho:plugin@2.2.0;
 
 /// The sessions of this working server, and what a plugin may do with them.
 interface sessions {
@@ -65,6 +65,9 @@ interface sessions {
     set-effort: func(effort: string);
     /// "chat": a conversation that belongs to no folder, with only searching and reading the Web.
     set-profile: func(profile: string);
+    /// The agent is told that Gasho draws tables and charts in its answers, as for the sessions the person starts.
+    @since(version = 2.2.0)
+    set-tables: func(on: bool);
   }
 
   variant launch-error {
@@ -73,8 +76,19 @@ interface sessions {
     needs-trust(list<string>),
   }
 
-  /// Starts a session (needs "session.launch"): its id.
+  /// Starts a session (needs "session.launch"): its id. A model or an effort level that is not set is the one the person
+  /// picked in Gasho's settings, as for the sessions they start themselves.
   launch: async func(options: launch-options) -> result<string, launch-error>;
+
+  @since(version = 2.2.0)
+  record started {
+    id: string,
+    /// What did not work on the way, for the person: a model the agent does not have, say.
+    warning: option<string>,
+  }
+  /// `launch`, which also tells what did not work on the way.
+  @since(version = 2.2.0)
+  start: async func(options: launch-options) -> result<started, launch-error>;
 
   record resumed {
     /// The new session that goes on with the conversation.
@@ -167,6 +181,22 @@ interface worktrees {
 
   /// Removes a worktree with its sessions, as "削除…" of its row in the sidebar does (needs "worktree.remove").
   remove: async func(path: string, options: remove-options) -> result<removed, remove-error>;
+
+  @since(version = 2.2.0)
+  variant remove-unused-error {
+    failed(string),
+    has-changes(changes),
+    /// Not removed because it is used, or was a short while ago: by what, in words for the person.
+    in-use(string),
+  }
+  /// `remove`, only when the worktree is not used, which gasho-daemon looks at right before it removes it: no session in
+  /// it works, waits for an answer, has a message waiting (for it to become idle, or for the time it is to be sent at) or
+  /// a task in the background, waits for something to go on, or did anything in the last `unused-for-ms`. Whether someone
+  /// looks at it does not count: ui-2.contributions tells the plugin that. It is `in-use` too, and nothing is removed,
+  /// while gasho-daemon is not connected to the Gasho server (and right after it connects), and when gasho-daemon could
+  /// not read the list of sessions.
+  @since(version = 2.2.0)
+  remove-unused: async func(path: string, options: remove-options, unused-for-ms: u64) -> result<removed, remove-unused-error>;
 }
 
 /// JSON values the Gasho server keeps for this plugin: the same for its hub part, on every working server and in every

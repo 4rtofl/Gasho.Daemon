@@ -133,7 +133,7 @@ fn the_answer_has_the_image_and_says_what_its_pixels_are() {
 
 #[test]
 fn outside_a_session_gasho_started_a_call_is_an_error_that_says_so() {
-    let a = call_daemon("screen_screenshot", &json!({}), |_| None);
+    let a = call_daemon(super::CALL_OP, "screen_screenshot", &json!({}), |_| None);
     assert_eq!(a["isError"], json!(true));
     assert!(
         a["content"][0]["text"]
@@ -144,7 +144,7 @@ fn outside_a_session_gasho_started_a_call_is_an_error_that_says_so() {
     // gasho-daemon does not answer.
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("none.sock").to_string_lossy().into_owned();
-    let a = call_daemon("screen_screenshot", &json!({}), |k| match k {
+    let a = call_daemon(super::CALL_OP, "screen_screenshot", &json!({}), |k| match k {
         super::KEY_ENV => Some("k".into()),
         _ => Some(socket.clone()),
     });
@@ -173,10 +173,15 @@ fn a_call_goes_to_the_control_socket_with_the_sessions_key() {
         serde_json::from_str::<Value>(&line).unwrap()
     });
     let socket = path.to_string_lossy().into_owned();
-    let a = call_daemon("screen_key", &json!({ "keys": "Return" }), |k| match k {
-        super::KEY_ENV => Some("the-key".into()),
-        _ => Some(socket.clone()),
-    });
+    let a = call_daemon(
+        super::CALL_OP,
+        "screen_key",
+        &json!({ "keys": "Return" }),
+        |k| match k {
+            super::KEY_ENV => Some("the-key".into()),
+            _ => Some(socket.clone()),
+        },
+    );
     assert_eq!(a["content"][0]["text"], json!("ok"));
     assert_eq!(
         served.join().unwrap(),

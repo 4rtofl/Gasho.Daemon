@@ -4039,7 +4039,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+///      "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
 ///    },
 ///    "skills": {
@@ -4163,7 +4163,7 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub scheduled_id: ::std::option::Option<::std::string::String>,
-    ///session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
+    ///session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
         default,
@@ -4829,12 +4829,20 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
+///        "canLaunchAgentModel": {
+///          "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
+///          "type": "boolean"
+///        },
 ///        "canLaunchBrowser": {
 ///          "description": "Takes session.launch's `browser`: the browser tools of a session's agent.",
 ///          "type": "boolean"
 ///        },
 ///        "canLaunchHtml": {
 ///          "description": "Takes session.launch's `html`: the tool of a session's agent that puts HTML in its reply.",
+///          "type": "boolean"
+///        },
+///        "canLaunchOrchestration": {
+///          "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
 ///          "type": "boolean"
 ///        },
 ///        "canLaunchTables": {
@@ -4884,6 +4892,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "canReadAntigravityUsage": {
 ///          "description": "Answers usage.get with agent antigravity: agy is found.",
+///          "type": "boolean"
+///        },
+///        "canReadFileEncodings": {
+///          "description": "Takes file.get's `encoding`.",
 ///          "type": "boolean"
 ///        },
 ///        "canReadGitHubRefs": {
@@ -4962,6 +4974,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "modelsAt": {
 ///          "$ref": "#/definitions/Int"
+///        },
+///        "orchestrationDefaults": {
+///          "description": "What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings.",
+///          "$ref": "#/definitions/OrchestrationDefaults"
 ///        },
 ///        "profiles": {
 ///          "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
@@ -5200,6 +5216,32 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "media": {
+///          "$ref": "#/definitions/MediaPart"
+///        },
+///        "notFound": {
+///          "type": "boolean"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.asset"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "api",
 ///        "plugins",
 ///        "type"
@@ -5308,7 +5350,7 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "$ref": "#/definitions/Int"
 ///        },
 ///        "tree": {
-///          "$ref": "#/definitions/PluginTree"
+///          "$ref": "#/definitions/PluginAnyTree"
 ///        },
 ///        "type": {
 ///          "type": "string",
@@ -5377,6 +5419,58 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "plugin.view.refresh"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "actions",
+///        "instance",
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "actions": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/PluginScreenAction"
+///          }
+///        },
+///        "instance": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.screen"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "plugin",
+///        "summary",
+///        "type"
+///      ],
+///      "properties": {
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "summary": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.operation"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -6547,6 +6641,13 @@ pub enum DaemonToHub {
         can_html: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
+        ///Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.
+        #[serde(
+            rename = "canLaunchAgentModel",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_agent_model: ::std::option::Option<bool>,
         ///Takes session.launch's `browser`: the browser tools of a session's agent.
         #[serde(
             rename = "canLaunchBrowser",
@@ -6561,6 +6662,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_launch_html: ::std::option::Option<bool>,
+        ///Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
+        #[serde(
+            rename = "canLaunchOrchestration",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_orchestration: ::std::option::Option<bool>,
         ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchTables",
@@ -6645,6 +6753,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_read_antigravity_usage: ::std::option::Option<bool>,
+        ///Takes file.get's `encoding`.
+        #[serde(
+            rename = "canReadFileEncodings",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_read_file_encodings: ::std::option::Option<bool>,
         ///Answers github.refs.
         #[serde(
             rename = "canReadGitHubRefs",
@@ -6737,6 +6852,13 @@ pub enum DaemonToHub {
         models: ::std::option::Option<::std::vec::Vec<ModelOption>>,
         #[serde(rename = "modelsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
         models_at: ::std::option::Option<crate::int::Int>,
+        ///What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings.
+        #[serde(
+            rename = "orchestrationDefaults",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        orchestration_defaults: ::std::option::Option<OrchestrationDefaults>,
         ///The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         profiles: ::std::option::Option<::std::vec::Vec<SessionProfile>>,
@@ -6808,6 +6930,17 @@ pub enum DaemonToHub {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
+    #[serde(rename = "plugin.asset")]
+    PluginAsset {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        media: ::std::option::Option<MediaPart>,
+        #[serde(rename = "notFound", default, skip_serializing_if = "::std::option::Option::is_none")]
+        not_found: ::std::option::Option<bool>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
     #[serde(rename = "plugin.status")]
     PluginStatus {
         api: ::std::string::String,
@@ -6855,7 +6988,7 @@ pub enum DaemonToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         revision: ::std::option::Option<crate::int::Int>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-        tree: ::std::option::Option<PluginTree>,
+        tree: ::std::option::Option<PluginAnyTree>,
     },
     #[serde(rename = "plugin.view.result")]
     PluginViewResult {
@@ -6873,6 +7006,23 @@ pub enum DaemonToHub {
     },
     #[serde(rename = "plugin.view.refresh")]
     PluginViewRefresh { plugin: ::std::string::String },
+    #[serde(rename = "plugin.view.screen")]
+    PluginViewScreen {
+        actions: ::std::vec::Vec<PluginScreenAction>,
+        instance: ::std::string::String,
+        plugin: ::std::string::String,
+    },
+    #[serde(rename = "plugin.operation")]
+    PluginOperation {
+        plugin: ::std::string::String,
+        #[serde(
+            rename = "requestId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        request_id: ::std::option::Option<::std::string::String>,
+        summary: ::std::string::String,
+    },
     #[serde(rename = "plugin.shared.set")]
     PluginSharedSet {
         key: ::std::string::String,
@@ -8060,13 +8210,13 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
         value.parse()
     }
 }
-///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.
+///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.",
 ///  "type": "object",
 ///  "required": [
 ///    "mtime",
@@ -8077,6 +8227,10 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///  "properties": {
 ///    "binary": {
 ///      "type": "boolean"
+///    },
+///    "encoding": {
+///      "description": "The encoding `text` was read in (\"Shift_JIS\"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.",
+///      "type": "string"
 ///    },
 ///    "hash": {
 ///      "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
@@ -8116,7 +8270,7 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///      "type": "boolean"
 ///    },
 ///    "writable": {
-///      "description": "gasho-daemon may write it (the file's permissions).",
+///      "description": "gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).",
 ///      "type": "boolean"
 ///    }
 ///  },
@@ -8129,6 +8283,9 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 pub struct FileContent {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub binary: ::std::option::Option<bool>,
+    ///The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub encoding: ::std::option::Option<::std::string::String>,
     ///SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hash: ::std::option::Option<::std::string::String>,
@@ -8143,7 +8300,7 @@ pub struct FileContent {
     pub text: ::std::option::Option<::std::string::String>,
     #[serde(rename = "tooLarge", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub too_large: ::std::option::Option<bool>,
-    ///gasho-daemon may write it (the file's permissions).
+    ///gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).
     pub writable: bool,
 }
 impl ::std::convert::From<&FileContent> for FileContent {
@@ -10394,6 +10551,71 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
         value.parse()
     }
 }
+///An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values as they came (of an enum's, one it does not know is lost as it is read).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values as they came (of an enum's, one it does not know is lost as it is read).",
+///  "type": "object",
+///  "required": [
+///    "canLaunch",
+///    "id",
+///    "models",
+///    "operations",
+///    "status"
+///  ],
+///  "properties": {
+///    "canLaunch": {
+///      "type": "boolean"
+///    },
+///    "id": {
+///      "description": "AgentKind.",
+///      "type": "string"
+///    },
+///    "models": {
+///      "description": "Empty when it does not tell them.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/AgentModel"
+///      }
+///    },
+///    "operations": {
+///      "description": "AgentOperation.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "status": {
+///      "description": "AgentStatus.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HubPartAgent {
+    #[serde(rename = "canLaunch")]
+    pub can_launch: bool,
+    ///AgentKind.
+    pub id: ::std::string::String,
+    ///Empty when it does not tell them.
+    pub models: ::std::vec::Vec<AgentModel>,
+    ///AgentOperation.
+    pub operations: ::std::vec::Vec<::std::string::String>,
+    ///AgentStatus.
+    pub status: ::std::string::String,
+}
+impl ::std::convert::From<&HubPartAgent> for HubPartAgent {
+    fn from(value: &HubPartAgent) -> Self {
+        value.clone()
+    }
+}
 ///A working server, for the hub parts (WIT daemons.working-server).
 ///
 /// <details><summary>JSON schema</summary>
@@ -10409,6 +10631,13 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
 ///    "plugins"
 ///  ],
 ///  "properties": {
+///    "agents": {
+///      "description": "The agents installed there (MachineInfo.agents).",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/HubPartAgent"
+///      }
+///    },
 ///    "id": {
 ///      "type": "string"
 ///    },
@@ -10425,6 +10654,13 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
 ///      "additionalProperties": {
 ///        "type": "string"
 ///      }
+///    },
+///    "profiles": {
+///      "description": "MachineInfo.profiles (strings, as HubPartAgent's).",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -10434,25 +10670,31 @@ impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct HubPartMachine {
+    ///The agents installed there (MachineInfo.agents).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub agents: ::std::option::Option<::std::vec::Vec<HubPartAgent>>,
     pub id: ::std::string::String,
     pub name: ::std::string::String,
     ///Connected now.
     pub online: bool,
     ///The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`).
     pub plugins: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    ///MachineInfo.profiles (strings, as HubPartAgent's).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub profiles: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
     fn from(value: &HubPartMachine) -> Self {
         value.clone()
     }
 }
-///A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.
+///A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind), `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.",
+///  "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind), `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.",
 ///  "type": "object",
 ///  "required": [
 ///    "cwd",
@@ -10462,7 +10704,13 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 ///  ],
 ///  "properties": {
 ///    "agent": {
-///      "$ref": "#/definitions/AgentKind"
+///      "type": "string"
+///    },
+///    "awaiting": {
+///      "type": "string"
+///    },
+///    "background": {
+///      "$ref": "#/definitions/Int"
 ///    },
 ///    "cwd": {
 ///      "type": "string"
@@ -10473,6 +10721,9 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 ///    "github": {
 ///      "$ref": "#/definitions/GitHubRepo"
 ///    },
+///    "lastActivityAt": {
+///      "$ref": "#/definitions/Int"
+///    },
 ///    "machine": {
 ///      "description": "The working server it runs on.",
 ///      "type": "string"
@@ -10480,11 +10731,23 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 ///    "managed": {
 ///      "type": "boolean"
 ///    },
+///    "model": {
+///      "type": "string"
+///    },
 ///    "name": {
 ///      "type": "string"
 ///    },
+///    "pendingInputs": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "previousSessionIds": {
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
 ///    "profile": {
-///      "$ref": "#/definitions/SessionProfile"
+///      "type": "string"
 ///    },
 ///    "repos": {
 ///      "description": "SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.",
@@ -10514,8 +10777,14 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 ///    "sessionId": {
 ///      "type": "string"
 ///    },
+///    "startedAt": {
+///      "$ref": "#/definitions/Int"
+///    },
 ///    "status": {
-///      "$ref": "#/definitions/SessionStatus"
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -10526,7 +10795,11 @@ impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
 #[serde(deny_unknown_fields)]
 pub struct HubPartSession {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub agent: ::std::option::Option<AgentKind>,
+    pub agent: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub awaiting: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub background: ::std::option::Option<crate::int::Int>,
     pub cwd: ::std::string::String,
     #[serde(
         rename = "gitBranch",
@@ -10536,20 +10809,48 @@ pub struct HubPartSession {
     pub git_branch: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub github: ::std::option::Option<GitHubRepo>,
+    #[serde(
+        rename = "lastActivityAt",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_activity_at: ::std::option::Option<crate::int::Int>,
     ///The working server it runs on.
     pub machine: ::std::string::String,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub managed: ::std::option::Option<bool>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub name: ::std::option::Option<::std::string::String>,
+    pub model: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub profile: ::std::option::Option<SessionProfile>,
+    pub name: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "pendingInputs",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub pending_inputs: ::std::option::Option<crate::int::Int>,
+    #[serde(
+        rename = "previousSessionIds",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub previous_session_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
     ///SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repos: ::std::option::Option<::std::vec::Vec<HubPartSessionReposItem>>,
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
-    pub status: SessionStatus,
+    #[serde(
+        rename = "startedAt",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub started_at: ::std::option::Option<crate::int::Int>,
+    pub status: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<::std::string::String>,
 }
 impl ::std::convert::From<&HubPartSession> for HubPartSession {
     fn from(value: &HubPartSession) -> Self {
@@ -10756,6 +11057,23 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "settings",
+///        "type"
+///      ],
+///      "properties": {
+///        "settings": {
+///          "$ref": "#/definitions/OrchestrationSettings"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "orchestration.settings"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "limit",
 ///        "requestId",
 ///        "sessionId",
@@ -10842,6 +11160,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "encoding": {
+///          "type": "string"
+///        },
 ///        "path": {
 ///          "type": "string"
 ///        },
@@ -10894,6 +11215,56 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "length",
+///        "name",
+///        "offset",
+///        "plugin",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "length": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "offset": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.asset.get"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "name",
+///        "type"
+///      ],
+///      "properties": {
+///        "name": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "machine.name"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "cwd",
 ///        "requestId",
 ///        "type"
@@ -10922,6 +11293,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        },
 ///        "name": {
 ///          "type": "string"
+///        },
+///        "orchestration": {
+///          "type": "boolean"
 ///        },
 ///        "profile": {
 ///          "$ref": "#/definitions/SessionProfile"
@@ -11274,6 +11648,34 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "session.fork"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "handoff",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "handoff": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "to": {
+///          "$ref": "#/definitions/OrchestrationModel"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.handoff"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -13452,6 +13854,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "agent.defaults")]
     AgentDefaults { defaults: AgentDefaults },
+    #[serde(rename = "orchestration.settings")]
+    OrchestrationSettings { settings: OrchestrationSettings },
     #[serde(rename = "transcript.get")]
     TranscriptGet {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -13483,6 +13887,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "file.get")]
     FileGet {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        encoding: ::std::option::Option<::std::string::String>,
         path: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
@@ -13499,6 +13905,17 @@ pub enum HubToDaemon {
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
     },
+    #[serde(rename = "plugin.asset.get")]
+    PluginAssetGet {
+        length: crate::int::Int,
+        name: ::std::string::String,
+        offset: crate::int::Int,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "machine.name")]
+    MachineName { name: ::std::string::String },
     #[serde(rename = "session.launch")]
     SessionLaunch {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -13516,6 +13933,8 @@ pub enum HubToDaemon {
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        orchestration: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         profile: ::std::option::Option<SessionProfile>,
         #[serde(rename = "requestId")]
@@ -13648,6 +14067,16 @@ pub enum HubToDaemon {
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.handoff")]
+    SessionHandoff {
+        handoff: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        to: ::std::option::Option<OrchestrationModel>,
     },
     #[serde(rename = "session.remove")]
     SessionRemove {
@@ -14494,6 +14923,13 @@ impl ::std::convert::TryFrom<::std::string::String> for HubToDaemonTo {
 ///          "description": "The component's file on the Gasho server: an absolute path, read once as the part starts.",
 ///          "type": "string"
 ///        },
+///        "permissions": {
+///          "description": "All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message. Strings (PluginPermission), as HubPartAgent's.",
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
 ///        "plugin": {
 ///          "type": "string"
 ///        },
@@ -14831,6 +15267,26 @@ impl ::std::convert::TryFrom<::std::string::String> for HubToDaemonTo {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.setting.result"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -14848,6 +15304,9 @@ pub enum HubToPluginHost {
         data_dir: ::std::string::String,
         ///The component's file on the Gasho server: an absolute path, read once as the part starts.
         path: ::std::string::String,
+        ///All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message. Strings (PluginPermission), as HubPartAgent's.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        permissions: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
         plugin: ::std::string::String,
         ///The values of its settings with scope "hub", defaults included (hub-host.settings).
         settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -14977,6 +15436,13 @@ pub enum HubToPluginHost {
     },
     #[serde(rename = "plugin.shared.result")]
     PluginSharedResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "plugin.setting.result")]
+    PluginSettingResult {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         error: ::std::option::Option<::std::string::String>,
         #[serde(rename = "requestId")]
@@ -15551,6 +16017,946 @@ impl ::std::convert::TryFrom<::std::string::String> for MouseButton {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///A model to give the work of a role to. `effort`: before that of the role.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model to give the work of a role to. `effort`: before that of the role.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationEffort"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationCandidate {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<OrchestrationEffort>,
+    pub model: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
+    fn from(value: &OrchestrationCandidate) -> Self {
+        value.clone()
+    }
+}
+///What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+///  "type": "object",
+///  "required": [
+///    "models",
+///    "roles"
+///  ],
+///  "properties": {
+///    "limits": {
+///      "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///      "type": "object",
+///      "required": [
+///        "commander",
+///        "worker"
+///      ],
+///      "properties": {
+///        "commander": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "worker": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "models": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationProfile"
+///      }
+///    },
+///    "roles": {
+///      "type": "array",
+///      "items": {
+///        "type": "object",
+///        "required": [
+///          "candidates",
+///          "name"
+///        ],
+///        "properties": {
+///          "candidates": {
+///            "type": "array",
+///            "items": {
+///              "$ref": "#/definitions/OrchestrationModel"
+///            }
+///          },
+///          "name": {
+///            "type": "string"
+///          },
+///          "recommended": {
+///            "type": "object",
+///            "required": [
+///              "effort"
+///            ],
+///            "properties": {
+///              "effort": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              },
+///              "hard": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              }
+///            },
+///            "additionalProperties": false
+///          }
+///        },
+///        "additionalProperties": false
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaults {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationDefaultsLimits>,
+    pub models: ::std::vec::Vec<OrchestrationProfile>,
+    pub roles: ::std::vec::Vec<OrchestrationDefaultsRolesItem>,
+}
+impl ::std::convert::From<&OrchestrationDefaults> for OrchestrationDefaults {
+    fn from(value: &OrchestrationDefaults) -> Self {
+        value.clone()
+    }
+}
+///Absent from a gasho-daemon that goes by no usage limit.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///  "type": "object",
+///  "required": [
+///    "commander",
+///    "worker"
+///  ],
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsLimits {
+    pub commander: crate::int::Int,
+    pub worker: crate::int::Int,
+}
+impl ::std::convert::From<&OrchestrationDefaultsLimits> for OrchestrationDefaultsLimits {
+    fn from(value: &OrchestrationDefaultsLimits) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsRolesItem`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "candidates",
+///    "name"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationModel"
+///      }
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "recommended": {
+///      "type": "object",
+///      "required": [
+///        "effort"
+///      ],
+///      "properties": {
+///        "effort": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        },
+///        "hard": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsRolesItem {
+    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    pub name: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub recommended: ::std::option::Option<OrchestrationDefaultsRolesItemRecommended>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsRolesItem> for OrchestrationDefaultsRolesItem {
+    fn from(value: &OrchestrationDefaultsRolesItem) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsRolesItemRecommended`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "effort"
+///  ],
+///  "properties": {
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    },
+///    "hard": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsRolesItemRecommended {
+    pub effort: OrchestrationLevel,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hard: ::std::option::Option<OrchestrationLevel>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsRolesItemRecommended> for OrchestrationDefaultsRolesItemRecommended {
+    fn from(value: &OrchestrationDefaultsRolesItemRecommended) -> Self {
+        value.clone()
+    }
+}
+///The effort level of a subtask that a session with the orchestration tools gives: "recommended" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The effort level of a subtask that a session with the orchestration tools gives: \"recommended\" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.",
+///  "type": "string",
+///  "enum": [
+///    "recommended",
+///    "none",
+///    "low",
+///    "medium",
+///    "high",
+///    "xhigh",
+///    "max"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationEffort {
+    #[serde(rename = "recommended")]
+    Recommended,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationEffort {
+    fn from(value: &OrchestrationEffort) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationEffort {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Recommended => f.write_str("recommended"),
+            Self::None => f.write_str("none"),
+            Self::Low => f.write_str("low"),
+            Self::Medium => f.write_str("medium"),
+            Self::High => f.write_str("high"),
+            Self::Xhigh => f.write_str("xhigh"),
+            Self::Max => f.write_str("max"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationEffort {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "recommended" => Ok(Self::Recommended),
+            "none" => Ok(Self::None),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A level of OrchestrationEffort.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A level of OrchestrationEffort.",
+///  "type": "string",
+///  "enum": [
+///    "none",
+///    "low",
+///    "medium",
+///    "high",
+///    "xhigh",
+///    "max"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLevel {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLevel {
+    fn from(value: &OrchestrationLevel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::None => f.write_str("none"),
+            Self::Low => f.write_str("low"),
+            Self::Medium => f.write_str("medium"),
+            Self::High => f.write_str("high"),
+            Self::Xhigh => f.write_str("xhigh"),
+            Self::Max => f.write_str("max"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "none" => Ok(Self::None),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A usage limit of a plan that a model is under.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A usage limit of a plan that a model is under.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "kind",
+///    "window"
+///  ],
+///  "properties": {
+///    "account": {
+///      "description": "The agent's account whose limit it is (AgentAccount.id).",
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "kind": {
+///      "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///      "type": "string",
+///      "enum": [
+///        "near",
+///        "reached"
+///      ]
+///    },
+///    "percent": {
+///      "description": "The share used, 0 to 100, when it was read.",
+///      "type": "number"
+///    },
+///    "resetsAt": {
+///      "description": "When it can be used again (ms since the epoch), when that is known.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "window": {
+///      "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///      "type": "object",
+///      "properties": {
+///        "minutes": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "name": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimit {
+    ///The agent's account whose limit it is (AgentAccount.id).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    ///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+    pub kind: OrchestrationLimitKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub percent: ::std::option::Option<f64>,
+    ///When it can be used again (ms since the epoch), when that is known.
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub resets_at: ::std::option::Option<crate::int::Int>,
+    pub window: OrchestrationLimitWindow,
+}
+impl ::std::convert::From<&OrchestrationLimit> for OrchestrationLimit {
+    fn from(value: &OrchestrationLimit) -> Self {
+        value.clone()
+    }
+}
+///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///  "type": "string",
+///  "enum": [
+///    "near",
+///    "reached"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLimitKind {
+    #[serde(rename = "near")]
+    Near,
+    #[serde(rename = "reached")]
+    Reached,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLimitKind {
+    fn from(value: &OrchestrationLimitKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLimitKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Near => f.write_str("near"),
+            Self::Reached => f.write_str("reached"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLimitKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "near" => Ok(Self::Near),
+            "reached" => Ok(Self::Reached),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///  "type": "object",
+///  "properties": {
+///    "minutes": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimitWindow {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub minutes: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationLimitWindow> for OrchestrationLimitWindow {
+    fn from(value: &OrchestrationLimitWindow) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimitWindow {
+    fn default() -> Self {
+        Self {
+            minutes: Default::default(),
+            name: Default::default(),
+        }
+    }
+}
+///From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.",
+///  "type": "object",
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationLimits {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub worker: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&OrchestrationLimits> for OrchestrationLimits {
+    fn from(value: &OrchestrationLimits) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimits {
+    fn default() -> Self {
+        Self {
+            commander: Default::default(),
+            worker: Default::default(),
+        }
+    }
+}
+///A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationModel {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    pub model: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationModel> for OrchestrationModel {
+    fn from(value: &OrchestrationModel) -> Self {
+        value.clone()
+    }
+}
+///What a model is good at, as the session that gives subtasks is told of it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a model is good at, as the session that gives subtasks is told of it.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model",
+///    "note",
+///    "tags"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    },
+///    "note": {
+///      "type": "string"
+///    },
+///    "tags": {
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationProfile {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    pub model: ::std::string::String,
+    pub note: ::std::string::String,
+    pub tags: ::std::vec::Vec<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationProfile> for OrchestrationProfile {
+    fn from(value: &OrchestrationProfile) -> Self {
+        value.clone()
+    }
+}
+///A model that a subtask was not given to, or not left with, and the limit that was why.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model that a subtask was not given to, or not left with, and the limit that was why.",
+///  "type": "object",
+///  "required": [
+///    "from",
+///    "limit"
+///  ],
+///  "properties": {
+///    "from": {
+///      "$ref": "#/definitions/OrchestrationModel"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationRerouted {
+    pub from: OrchestrationModel,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&OrchestrationRerouted> for OrchestrationRerouted {
+    fn from(value: &OrchestrationRerouted) -> Self {
+        value.clone()
+    }
+}
+///A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else "recommended".
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+///  "type": "object",
+///  "required": [
+///    "name"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationCandidate"
+///      }
+///    },
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationEffort"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationRole {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub candidates: ::std::option::Option<::std::vec::Vec<OrchestrationCandidate>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<OrchestrationEffort>,
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationRole> for OrchestrationRole {
+    fn from(value: &OrchestrationRole) -> Self {
+        value.clone()
+    }
+}
+///What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.",
+///  "type": "object",
+///  "properties": {
+///    "commander": {
+///      "type": "object",
+///      "required": [
+///        "agent"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "model": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": true
+///    },
+///    "limits": {
+///      "$ref": "#/definitions/OrchestrationLimits"
+///    },
+///    "models": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationProfile"
+///      }
+///    },
+///    "roles": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationRole"
+///      }
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationSettings {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<OrchestrationSettingsCommander>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationLimits>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub models: ::std::option::Option<::std::vec::Vec<OrchestrationProfile>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub roles: ::std::option::Option<::std::vec::Vec<OrchestrationRole>>,
+}
+impl ::std::convert::From<&OrchestrationSettings> for OrchestrationSettings {
+    fn from(value: &OrchestrationSettings) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationSettings {
+    fn default() -> Self {
+        Self {
+            commander: Default::default(),
+            limits: Default::default(),
+            models: Default::default(),
+            roles: Default::default(),
+        }
+    }
+}
+///`OrchestrationSettingsCommander`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "agent"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationSettingsCommander {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationSettingsCommander> for OrchestrationSettingsCommander {
+    fn from(value: &OrchestrationSettingsCommander) -> Self {
+        value.clone()
     }
 }
 ///POST /api/pair
@@ -16165,6 +17571,45 @@ impl ::std::convert::From<&PlanUsageWindow> for PlanUsageWindow {
         value.clone()
     }
 }
+///The tree of plugin.view.tree: its `revision` tells which (1, also when absent: PluginTree; 2: PluginTree2).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The tree of plugin.view.tree: its `revision` tells which (1, also when absent: PluginTree; 2: PluginTree2).",
+///  "anyOf": [
+///    {
+///      "$ref": "#/definitions/PluginTree"
+///    },
+///    {
+///      "$ref": "#/definitions/PluginTree2"
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum PluginAnyTree {
+    Tree(PluginTree),
+    Tree2(PluginTree2),
+}
+impl ::std::convert::From<&Self> for PluginAnyTree {
+    fn from(value: &PluginAnyTree) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<PluginTree> for PluginAnyTree {
+    fn from(value: PluginTree) -> Self {
+        Self::Tree(value)
+    }
+}
+impl ::std::convert::From<PluginTree2> for PluginAnyTree {
+    fn from(value: PluginTree2) -> Self {
+        Self::Tree2(value)
+    }
+}
 ///The app a view shows in (WIT ui-types.app-info).
 ///
 /// <details><summary>JSON schema</summary>
@@ -16180,6 +17625,13 @@ impl ::std::convert::From<&PlanUsageWindow> for PlanUsageWindow {
 ///    "settings"
 ///  ],
 ///  "properties": {
+///    "kept": {
+///      "description": "What the screen action \"keep\" kept on this device for the plugin, by name; absent when there is nothing.",
+///      "type": "object",
+///      "additionalProperties": {
+///        "type": "string"
+///      }
+///    },
 ///    "kind": {
 ///      "description": "\"web\", \"gpui\", …",
 ///      "type": "string"
@@ -16189,13 +17641,21 @@ impl ::std::convert::From<&PlanUsageWindow> for PlanUsageWindow {
 ///      "type": "boolean"
 ///    },
 ///    "revision": {
-///      "description": "The newest revision of the parts it draws (1: interface parts).",
+///      "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind \"web\") to open Gasho Canary.",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "settings": {
 ///      "description": "The values of the plugin's settings with scope \"app\" (the screen's own, scope \"browser\" of plugin API 1).",
 ///      "type": "object",
 ///      "additionalProperties": {}
+///    },
+///    "utcOffset": {
+///      "description": "How many minutes the person's clock is ahead of UTC now (540 in Japan).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "visible": {
+///      "description": "false while the person cannot see the app; absent otherwise.",
+///      "type": "boolean"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -16205,14 +17665,27 @@ impl ::std::convert::From<&PlanUsageWindow> for PlanUsageWindow {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginAppInfo {
+    ///What the screen action "keep" kept on this device for the plugin, by name; absent when there is nothing.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub kept: ::std::option::Option<::std::collections::HashMap<::std::string::String, ::std::string::String>>,
     ///"web", "gpui", …
     pub kind: ::std::string::String,
     ///A narrow screen (a phone).
     pub narrow: bool,
-    ///The newest revision of the parts it draws (1: interface parts).
+    ///The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind "web") to open Gasho Canary.
     pub revision: crate::int::Int,
     ///The values of the plugin's settings with scope "app" (the screen's own, scope "browser" of plugin API 1).
     pub settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///How many minutes the person's clock is ahead of UTC now (540 in Japan).
+    #[serde(
+        rename = "utcOffset",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub utc_offset: ::std::option::Option<crate::int::Int>,
+    ///false while the person cannot see the app; absent otherwise.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub visible: ::std::option::Option<bool>,
 }
 impl ::std::convert::From<&PluginAppInfo> for PluginAppInfo {
     fn from(value: &PluginAppInfo) -> Self {
@@ -16258,6 +17731,70 @@ impl ::std::convert::From<&PluginBadge> for PluginBadge {
         value.clone()
     }
 }
+///`PluginBadge2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "tone"
+///  ],
+///  "properties": {
+///    "color": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "image": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "onRemove": {
+///      "type": "string"
+///    },
+///    "press": {
+///      "$ref": "#/definitions/PluginPress"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone2"
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBadge2 {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub color: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    #[serde(rename = "onRemove", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_remove: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub press: ::std::option::Option<PluginPress>,
+    pub tone: PluginTone2,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginBadge2> for PluginBadge2 {
+    fn from(value: &PluginBadge2) -> Self {
+        value.clone()
+    }
+}
 ///`PluginBoard`
 ///
 /// <details><summary>JSON schema</summary>
@@ -16292,6 +17829,43 @@ pub struct PluginBoard {
 }
 impl ::std::convert::From<&PluginBoard> for PluginBoard {
     fn from(value: &PluginBoard) -> Self {
+        value.clone()
+    }
+}
+///`PluginBoard2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "columns"
+///  ],
+///  "properties": {
+///    "columns": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginBoardColumn2"
+///      }
+///    },
+///    "onMove": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBoard2 {
+    pub columns: ::std::vec::Vec<PluginBoardColumn2>,
+    #[serde(rename = "onMove", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_move: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginBoard2> for PluginBoard2 {
+    fn from(value: &PluginBoard2) -> Self {
         value.clone()
     }
 }
@@ -16334,6 +17908,76 @@ pub struct PluginBoardColumn {
 }
 impl ::std::convert::From<&PluginBoardColumn> for PluginBoardColumn {
     fn from(value: &PluginBoardColumn) -> Self {
+        value.clone()
+    }
+}
+///`PluginBoardColumn2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "cards",
+///    "id",
+///    "title",
+///    "trailing"
+///  ],
+///  "properties": {
+///    "cards": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "count": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "hint": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "trailing": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "width": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBoardColumn2 {
+    pub cards: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub count: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hint: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    pub id: ::std::string::String,
+    pub title: ::std::string::String,
+    pub trailing: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub width: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginBoardColumn2> for PluginBoardColumn2 {
+    fn from(value: &PluginBoardColumn2) -> Self {
         value.clone()
     }
 }
@@ -16394,6 +18038,85 @@ pub struct PluginButton {
 }
 impl ::std::convert::From<&PluginButton> for PluginButton {
     fn from(value: &PluginButton) -> Self {
+        value.clone()
+    }
+}
+///`PluginButton2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "busy",
+///    "disabled",
+///    "label",
+///    "press",
+///    "style"
+///  ],
+///  "properties": {
+///    "badge": {
+///      "type": "string"
+///    },
+///    "busy": {
+///      "type": "boolean"
+///    },
+///    "confirm": {
+///      "$ref": "#/definitions/PluginConfirmation"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "press": {
+///      "$ref": "#/definitions/PluginPress"
+///    },
+///    "pressed": {
+///      "type": "boolean"
+///    },
+///    "shortcut": {
+///      "$ref": "#/definitions/PluginShortcut"
+///    },
+///    "style": {
+///      "$ref": "#/definitions/PluginButtonStyle2"
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginButton2 {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub badge: ::std::option::Option<::std::string::String>,
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub confirm: ::std::option::Option<PluginConfirmation>,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub press: PluginPress,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub pressed: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub shortcut: ::std::option::Option<PluginShortcut>,
+    pub style: PluginButtonStyle2,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginButton2> for PluginButton2 {
+    fn from(value: &PluginButton2) -> Self {
         value.clone()
     }
 }
@@ -16468,6 +18191,82 @@ impl ::std::convert::TryFrom<&::std::string::String> for PluginButtonStyle {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`PluginButtonStyle2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "primary",
+///    "secondary",
+///    "ghost",
+///    "danger"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginButtonStyle2 {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "secondary")]
+    Secondary,
+    #[serde(rename = "ghost")]
+    Ghost,
+    #[serde(rename = "danger")]
+    Danger,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginButtonStyle2 {
+    fn from(value: &PluginButtonStyle2) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginButtonStyle2 {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Primary => f.write_str("primary"),
+            Self::Secondary => f.write_str("secondary"),
+            Self::Ghost => f.write_str("ghost"),
+            Self::Danger => f.write_str("danger"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginButtonStyle2 {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "primary" => Ok(Self::Primary),
+            "secondary" => Ok(Self::Secondary),
+            "ghost" => Ok(Self::Ghost),
+            "danger" => Ok(Self::Danger),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginButtonStyle2 {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginButtonStyle2 {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle2 {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
@@ -16597,6 +18396,125 @@ impl ::std::convert::From<&PluginCallout> for PluginCallout {
         value.clone()
     }
 }
+///`PluginCallout2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "actions",
+///    "children",
+///    "tone"
+///  ],
+///  "properties": {
+///    "actions": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "body": {
+///      "type": "string"
+///    },
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone2"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCallout2 {
+    pub actions: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub body: ::std::option::Option<::std::string::String>,
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<::std::string::String>,
+    pub tone: PluginTone2,
+}
+impl ::std::convert::From<&PluginCallout2> for PluginCallout2 {
+    fn from(value: &PluginCallout2) -> Self {
+        value.clone()
+    }
+}
+///`PluginCard`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "selected",
+///    "tone"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "menu": {
+///      "description": "A `menu` or a `popover`.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "press": {
+///      "$ref": "#/definitions/PluginPress"
+///    },
+///    "selected": {
+///      "type": "boolean"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone2"
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCard {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    ///A `menu` or a `popover`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub menu: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub press: ::std::option::Option<PluginPress>,
+    pub selected: bool,
+    pub tone: PluginTone2,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginCard> for PluginCard {
+    fn from(value: &PluginCard) -> Self {
+        value.clone()
+    }
+}
 ///`PluginCardMove`
 ///
 /// <details><summary>JSON schema</summary>
@@ -16692,6 +18610,65 @@ impl ::std::convert::From<&PluginCheckbox> for PluginCheckbox {
         value.clone()
     }
 }
+///`PluginCheckbox2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "checked",
+///    "disabled",
+///    "label",
+///    "name",
+///    "switch"
+///  ],
+///  "properties": {
+///    "checked": {
+///      "type": "boolean"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "hint": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "switch": {
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCheckbox2 {
+    pub checked: bool,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hint: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub name: ::std::string::String,
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    pub switch: bool,
+}
+impl ::std::convert::From<&PluginCheckbox2> for PluginCheckbox2 {
+    fn from(value: &PluginCheckbox2) -> Self {
+        value.clone()
+    }
+}
 ///`PluginCodeBlock`
 ///
 /// <details><summary>JSON schema</summary>
@@ -16728,6 +18705,71 @@ pub struct PluginCodeBlock {
 }
 impl ::std::convert::From<&PluginCodeBlock> for PluginCodeBlock {
     fn from(value: &PluginCodeBlock) -> Self {
+        value.clone()
+    }
+}
+///`PluginCodeBlock2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "fromEnd",
+///    "text",
+///    "tones"
+///  ],
+///  "properties": {
+///    "fromEnd": {
+///      "type": "boolean"
+///    },
+///    "language": {
+///      "type": "string"
+///    },
+///    "maxLines": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "text": {
+///      "type": "string"
+///    },
+///    "tones": {
+///      "description": "Lines, from 0, and their tones.",
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": [
+///          {
+///            "$ref": "#/definitions/Int"
+///          },
+///          {
+///            "$ref": "#/definitions/PluginTone2"
+///          }
+///        ],
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCodeBlock2 {
+    #[serde(rename = "fromEnd")]
+    pub from_end: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub language: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "maxLines", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_lines: ::std::option::Option<crate::int::Int>,
+    pub text: ::std::string::String,
+    ///Lines, from 0, and their tones.
+    pub tones: ::std::vec::Vec<(crate::int::Int, PluginTone2)>,
+}
+impl ::std::convert::From<&PluginCodeBlock2> for PluginCodeBlock2 {
+    fn from(value: &PluginCodeBlock2) -> Self {
         value.clone()
     }
 }
@@ -16809,6 +18851,100 @@ impl ::std::convert::From<&PluginComponent> for PluginComponent {
         value.clone()
     }
 }
+///`PluginConfirmation`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "text"
+///  ],
+///  "properties": {
+///    "button": {
+///      "type": "string"
+///    },
+///    "detail": {
+///      "type": "string"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginConfirmation {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub button: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub detail: ::std::option::Option<::std::string::String>,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&PluginConfirmation> for PluginConfirmation {
+    fn from(value: &PluginConfirmation) -> Self {
+        value.clone()
+    }
+}
+///`PluginDialog`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "actions",
+///    "children",
+///    "title",
+///    "wide"
+///  ],
+///  "properties": {
+///    "actions": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "onClose": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "wide": {
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginDialog {
+    pub actions: ::std::vec::Vec<crate::int::Int>,
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    #[serde(rename = "onClose", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_close: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+    pub wide: bool,
+}
+impl ::std::convert::From<&PluginDialog> for PluginDialog {
+    fn from(value: &PluginDialog) -> Self {
+        value.clone()
+    }
+}
 ///`PluginDisclosure`
 ///
 /// <details><summary>JSON schema</summary>
@@ -16848,6 +18984,71 @@ pub struct PluginDisclosure {
 }
 impl ::std::convert::From<&PluginDisclosure> for PluginDisclosure {
     fn from(value: &PluginDisclosure) -> Self {
+        value.clone()
+    }
+}
+///`PluginDisclosure2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "open",
+///    "summary",
+///    "trailing"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "image": {
+///      "type": "string"
+///    },
+///    "onToggle": {
+///      "type": "string"
+///    },
+///    "open": {
+///      "type": "boolean"
+///    },
+///    "summary": {
+///      "type": "string"
+///    },
+///    "trailing": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginDisclosure2 {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "onToggle", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_toggle: ::std::option::Option<::std::string::String>,
+    pub open: bool,
+    pub summary: ::std::string::String,
+    pub trailing: ::std::vec::Vec<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginDisclosure2> for PluginDisclosure2 {
+    fn from(value: &PluginDisclosure2) -> Self {
         value.clone()
     }
 }
@@ -16959,13 +19160,60 @@ impl ::std::convert::From<&PluginEmpty> for PluginEmpty {
         value.clone()
     }
 }
-///What the event carries (WIT parts.event-value).
+///`PluginEmpty2`
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What the event carries (WIT parts.event-value).",
+///  "type": "object",
+///  "required": [
+///    "actions",
+///    "title"
+///  ],
+///  "properties": {
+///    "actions": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "body": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "title": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginEmpty2 {
+    pub actions: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub body: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&PluginEmpty2> for PluginEmpty2 {
+    fn from(value: &PluginEmpty2) -> Self {
+        value.clone()
+    }
+}
+///What the event carries (WIT parts.event-value; `texts` and `task`: parts-2.event-value only).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the event carries (WIT parts.event-value; `texts` and `task`: parts-2.event-value only).",
 ///  "anyOf": [
 ///    {
 ///      "type": "object",
@@ -17010,6 +19258,43 @@ impl ::std::convert::From<&PluginEmpty> for PluginEmpty {
 ///        },
 ///        "val": {
 ///          "type": "boolean"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "texts"
+///        },
+///        "val": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "task"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTaskChange"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -17091,6 +19376,10 @@ pub enum PluginEventValue {
     Text(::std::string::String),
     #[serde(rename = "flag")]
     Flag(bool),
+    #[serde(rename = "texts")]
+    Texts(::std::vec::Vec<::std::string::String>),
+    #[serde(rename = "task")]
+    Task(PluginTaskChange),
     #[serde(rename = "form")]
     Form(::std::vec::Vec<(::std::string::String, PluginFieldValue)>),
     #[serde(rename = "move")]
@@ -17106,6 +19395,16 @@ impl ::std::convert::From<&Self> for PluginEventValue {
 impl ::std::convert::From<bool> for PluginEventValue {
     fn from(value: bool) -> Self {
         Self::Flag(value)
+    }
+}
+impl ::std::convert::From<::std::vec::Vec<::std::string::String>> for PluginEventValue {
+    fn from(value: ::std::vec::Vec<::std::string::String>) -> Self {
+        Self::Texts(value)
+    }
+}
+impl ::std::convert::From<PluginTaskChange> for PluginEventValue {
+    fn from(value: PluginTaskChange) -> Self {
+        Self::Task(value)
     }
 }
 impl ::std::convert::From<::std::vec::Vec<(::std::string::String, PluginFieldValue)>> for PluginEventValue {
@@ -17181,6 +19480,198 @@ pub struct PluginField {
 impl ::std::convert::From<&PluginField> for PluginField {
     fn from(value: &PluginField) -> Self {
         value.clone()
+    }
+}
+///`PluginField2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "autofocus",
+///    "disabled",
+///    "keepDraft",
+///    "kind",
+///    "label",
+///    "name",
+///    "value"
+///  ],
+///  "properties": {
+///    "autofocus": {
+///      "type": "boolean"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "error": {
+///      "type": "string"
+///    },
+///    "hint": {
+///      "type": "string"
+///    },
+///    "keepDraft": {
+///      "type": "boolean"
+///    },
+///    "kind": {
+///      "type": "string",
+///      "enum": [
+///        "text",
+///        "multiline",
+///        "number",
+///        "search",
+///        "date"
+///      ]
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "max": {
+///      "type": "number"
+///    },
+///    "maxLength": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "min": {
+///      "type": "number"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "onEdit": {
+///      "type": "string"
+///    },
+///    "placeholder": {
+///      "type": "string"
+///    },
+///    "value": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginField2 {
+    pub autofocus: bool,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hint: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "keepDraft")]
+    pub keep_draft: bool,
+    pub kind: PluginField2Kind,
+    pub label: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max: ::std::option::Option<f64>,
+    #[serde(
+        rename = "maxLength",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub max_length: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub min: ::std::option::Option<f64>,
+    pub name: ::std::string::String,
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "onEdit", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_edit: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub placeholder: ::std::option::Option<::std::string::String>,
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&PluginField2> for PluginField2 {
+    fn from(value: &PluginField2) -> Self {
+        value.clone()
+    }
+}
+///`PluginField2Kind`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "text",
+///    "multiline",
+///    "number",
+///    "search",
+///    "date"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginField2Kind {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "multiline")]
+    Multiline,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "search")]
+    Search,
+    #[serde(rename = "date")]
+    Date,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginField2Kind {
+    fn from(value: &PluginField2Kind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginField2Kind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Text => f.write_str("text"),
+            Self::Multiline => f.write_str("multiline"),
+            Self::Number => f.write_str("number"),
+            Self::Search => f.write_str("search"),
+            Self::Date => f.write_str("date"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginField2Kind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "text" => Ok(Self::Text),
+            "multiline" => Ok(Self::Multiline),
+            "number" => Ok(Self::Number),
+            "search" => Ok(Self::Search),
+            "date" => Ok(Self::Date),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginField2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginField2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginField2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`PluginFieldKind`
@@ -17259,13 +19750,13 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginFieldKind {
         value.parse()
     }
 }
-///The value of a field of a form (WIT parts.field-value).
+///The value of a field of a form (WIT parts.field-value, parts-2.field-value).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The value of a field of a form (WIT parts.field-value).",
+///  "description": "The value of a field of a form (WIT parts.field-value, parts-2.field-value).",
 ///  "anyOf": [
 ///    {
 ///      "type": "object",
@@ -17366,6 +19857,151 @@ impl ::std::convert::From<&PluginForm> for PluginForm {
         value.clone()
     }
 }
+///`PluginForm2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "busy",
+///    "children",
+///    "disabled",
+///    "reset",
+///    "submitOn",
+///    "submits",
+///    "trailing"
+///  ],
+///  "properties": {
+///    "busy": {
+///      "type": "boolean"
+///    },
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "reset": {
+///      "type": "boolean"
+///    },
+///    "submitOn": {
+///      "type": "string",
+///      "enum": [
+///        "button",
+///        "enter",
+///        "mod-enter"
+///      ]
+///    },
+///    "submits": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginSubmit"
+///      }
+///    },
+///    "trailing": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginForm2 {
+    pub busy: bool,
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    pub disabled: bool,
+    pub reset: bool,
+    #[serde(rename = "submitOn")]
+    pub submit_on: PluginForm2SubmitOn,
+    pub submits: ::std::vec::Vec<PluginSubmit>,
+    pub trailing: ::std::vec::Vec<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginForm2> for PluginForm2 {
+    fn from(value: &PluginForm2) -> Self {
+        value.clone()
+    }
+}
+///`PluginForm2SubmitOn`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "button",
+///    "enter",
+///    "mod-enter"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginForm2SubmitOn {
+    #[serde(rename = "button")]
+    Button,
+    #[serde(rename = "enter")]
+    Enter,
+    #[serde(rename = "mod-enter")]
+    ModEnter,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginForm2SubmitOn {
+    fn from(value: &PluginForm2SubmitOn) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginForm2SubmitOn {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Button => f.write_str("button"),
+            Self::Enter => f.write_str("enter"),
+            Self::ModEnter => f.write_str("mod-enter"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginForm2SubmitOn {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "button" => Ok(Self::Button),
+            "enter" => Ok(Self::Enter),
+            "mod-enter" => Ok(Self::ModEnter),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginForm2SubmitOn {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginForm2SubmitOn {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginForm2SubmitOn {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`PluginGroup`
 ///
 /// <details><summary>JSON schema</summary>
@@ -17420,6 +20056,84 @@ pub struct PluginGroup {
 }
 impl ::std::convert::From<&PluginGroup> for PluginGroup {
     fn from(value: &PluginGroup) -> Self {
+        value.clone()
+    }
+}
+///`PluginGroup2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "collapsed",
+///    "id",
+///    "title"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "collapsed": {
+///      "type": "boolean"
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "launch": {
+///      "description": "In the sidebar's lists: the worktree whose folder the \"＋\" of the heading starts a session in. No \"＋\" without it, nor where the app does not know the worktree or its working server cannot start a session.",
+///      "$ref": "#/definitions/PluginWorktreeRef"
+///    },
+///    "onDrop": {
+///      "type": "string"
+///    },
+///    "subtitle": {
+///      "description": "Dimmer, after the title.",
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "tooltip": {
+///      "description": "Shown when the heading is pointed at.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginGroup2 {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    pub id: ::std::string::String,
+    ///In the sidebar's lists: the worktree whose folder the "＋" of the heading starts a session in. No "＋" without it, nor where the app does not know the worktree or its working server cannot start a session.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub launch: ::std::option::Option<PluginWorktreeRef>,
+    #[serde(rename = "onDrop", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_drop: ::std::option::Option<::std::string::String>,
+    ///Dimmer, after the title.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtitle: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+    ///Shown when the heading is pointed at.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginGroup2> for PluginGroup2 {
+    fn from(value: &PluginGroup2) -> Self {
         value.clone()
     }
 }
@@ -17510,7 +20224,7 @@ impl ::std::convert::From<&PluginGroup> for PluginGroup {
 ///          "$ref": "#/definitions/Int"
 ///        },
 ///        "tree": {
-///          "$ref": "#/definitions/PluginTree"
+///          "$ref": "#/definitions/PluginAnyTree"
 ///        },
 ///        "type": {
 ///          "type": "string",
@@ -17586,6 +20300,34 @@ impl ::std::convert::From<&PluginGroup> for PluginGroup {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "actions",
+///        "instance",
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "actions": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/PluginScreenAction"
+///          }
+///        },
+///        "instance": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.screen"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "key",
 ///        "plugin",
 ///        "requestId",
@@ -17613,6 +20355,33 @@ impl ::std::convert::From<&PluginGroup> for PluginGroup {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "key",
+///        "plugin",
+///        "requestId",
+///        "type",
+///        "value"
+///      ],
+///      "properties": {
+///        "key": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.setting.set"
+///        },
+///        "value": {}
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "machine",
 ///        "method",
 ///        "plugin",
@@ -17632,6 +20401,12 @@ impl ::std::convert::From<&PluginGroup> for PluginGroup {
 ///        },
 ///        "requestId": {
 ///          "type": "string"
+///        },
+///        "summary": {
+///          "type": "string"
+///        },
+///        "timeoutMs": {
+///          "$ref": "#/definitions/Int"
 ///        },
 ///        "type": {
 ///          "type": "string",
@@ -17678,7 +20453,7 @@ pub enum PluginHostToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         revision: ::std::option::Option<crate::int::Int>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-        tree: ::std::option::Option<PluginTree>,
+        tree: ::std::option::Option<PluginAnyTree>,
     },
     #[serde(rename = "plugin.view.result")]
     PluginViewResult {
@@ -17696,8 +20471,22 @@ pub enum PluginHostToHub {
     },
     #[serde(rename = "plugin.view.refresh")]
     PluginViewRefresh { plugin: ::std::string::String },
+    #[serde(rename = "plugin.view.screen")]
+    PluginViewScreen {
+        actions: ::std::vec::Vec<PluginScreenAction>,
+        instance: ::std::string::String,
+        plugin: ::std::string::String,
+    },
     #[serde(rename = "plugin.shared.set")]
     PluginSharedSet {
+        key: ::std::string::String,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        value: ::serde_json::Value,
+    },
+    #[serde(rename = "plugin.setting.set")]
+    PluginSettingSet {
         key: ::std::string::String,
         plugin: ::std::string::String,
         #[serde(rename = "requestId")]
@@ -17717,6 +20506,14 @@ pub enum PluginHostToHub {
         plugin: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        summary: ::std::option::Option<::std::string::String>,
+        #[serde(
+            rename = "timeoutMs",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        timeout_ms: ::std::option::Option<crate::int::Int>,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -17724,6 +20521,46 @@ pub enum PluginHostToHub {
 }
 impl ::std::convert::From<&Self> for PluginHostToHub {
     fn from(value: &PluginHostToHub) -> Self {
+        value.clone()
+    }
+}
+///One of Gasho's icons, by name (WIT parts-2.icon lists them). `label`: its tooltip.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "One of Gasho's icons, by name (WIT parts-2.icon lists them). `label`: its tooltip.",
+///  "type": "object",
+///  "required": [
+///    "name",
+///    "tone"
+///  ],
+///  "properties": {
+///    "label": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone2"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginIcon {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    pub name: ::std::string::String,
+    pub tone: PluginTone2,
+}
+impl ::std::convert::From<&PluginIcon> for PluginIcon {
+    fn from(value: &PluginIcon) -> Self {
         value.clone()
     }
 }
@@ -17766,6 +20603,57 @@ impl ::std::convert::From<&PluginImage> for PluginImage {
         value.clone()
     }
 }
+///`PluginImage2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "alt",
+///    "round",
+///    "src"
+///  ],
+///  "properties": {
+///    "alt": {
+///      "type": "string"
+///    },
+///    "maxWidth": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "press": {
+///      "$ref": "#/definitions/PluginPress"
+///    },
+///    "round": {
+///      "type": "boolean"
+///    },
+///    "src": {
+///      "description": "An https URL, a data: URL of PNG, JPEG, GIF or WebP, or `gasho-asset:<working server's id>/<SHA-256>` (plugin.asset.get).",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginImage2 {
+    pub alt: ::std::string::String,
+    #[serde(rename = "maxWidth", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_width: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub press: ::std::option::Option<PluginPress>,
+    pub round: bool,
+    ///An https URL, a data: URL of PNG, JPEG, GIF or WebP, or `gasho-asset:<working server's id>/<SHA-256>` (plugin.asset.get).
+    pub src: ::std::string::String,
+}
+impl ::std::convert::From<&PluginImage2> for PluginImage2 {
+    fn from(value: &PluginImage2) -> Self {
+        value.clone()
+    }
+}
 ///`PluginLink`
 ///
 /// <details><summary>JSON schema</summary>
@@ -17797,6 +20685,114 @@ pub struct PluginLink {
 }
 impl ::std::convert::From<&PluginLink> for PluginLink {
     fn from(value: &PluginLink) -> Self {
+        value.clone()
+    }
+}
+///`PluginLink2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "press"
+///  ],
+///  "properties": {
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "press": {
+///      "$ref": "#/definitions/PluginPress"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginLink2 {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub press: PluginPress,
+}
+impl ::std::convert::From<&PluginLink2> for PluginLink2 {
+    fn from(value: &PluginLink2) -> Self {
+        value.clone()
+    }
+}
+///`PluginMarkdown`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "images",
+///    "links",
+///    "text"
+///  ],
+///  "properties": {
+///    "images": {
+///      "description": "The URL of an image in the text, and what shows there (as PluginImage2 `src`).",
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": {
+///          "type": "string"
+///        },
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    },
+///    "links": {
+///      "description": "The URL of a link in the text, and what a press does.",
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": [
+///          {
+///            "type": "string"
+///          },
+///          {
+///            "$ref": "#/definitions/PluginPress"
+///          }
+///        ],
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    },
+///    "onTask": {
+///      "type": "string"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMarkdown {
+    ///The URL of an image in the text, and what shows there (as PluginImage2 `src`).
+    pub images: ::std::vec::Vec<[::std::string::String; 2usize]>,
+    ///The URL of a link in the text, and what a press does.
+    pub links: ::std::vec::Vec<(::std::string::String, PluginPress)>,
+    #[serde(rename = "onTask", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_task: ::std::option::Option<::std::string::String>,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&PluginMarkdown> for PluginMarkdown {
+    fn from(value: &PluginMarkdown) -> Self {
         value.clone()
     }
 }
@@ -17840,6 +20836,165 @@ pub struct PluginMenu {
 impl ::std::convert::From<&PluginMenu> for PluginMenu {
     fn from(value: &PluginMenu) -> Self {
         value.clone()
+    }
+}
+///`PluginMenu2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "disabled",
+///    "entries",
+///    "label",
+///    "style"
+///  ],
+///  "properties": {
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "entries": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginMenuEntry"
+///      }
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "style": {
+///      "$ref": "#/definitions/PluginButtonStyle2"
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMenu2 {
+    pub disabled: bool,
+    pub entries: ::std::vec::Vec<PluginMenuEntry>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub style: PluginButtonStyle2,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginMenu2> for PluginMenu2 {
+    fn from(value: &PluginMenu2) -> Self {
+        value.clone()
+    }
+}
+///`PluginMenuEntry`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "item"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginMenuItem2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "heading"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "text"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginMenuText"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "divider"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginMenuEntry {
+    #[serde(rename = "item")]
+    Item(PluginMenuItem2),
+    #[serde(rename = "heading")]
+    Heading(::std::string::String),
+    #[serde(rename = "text")]
+    Text(PluginMenuText),
+    #[serde(rename = "divider")]
+    Divider,
+}
+impl ::std::convert::From<&Self> for PluginMenuEntry {
+    fn from(value: &PluginMenuEntry) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<PluginMenuItem2> for PluginMenuEntry {
+    fn from(value: PluginMenuItem2) -> Self {
+        Self::Item(value)
+    }
+}
+impl ::std::convert::From<PluginMenuText> for PluginMenuEntry {
+    fn from(value: PluginMenuText) -> Self {
+        Self::Text(value)
     }
 }
 ///`PluginMenuItem`
@@ -17891,6 +21046,104 @@ impl ::std::convert::From<&PluginMenuItem> for PluginMenuItem {
         value.clone()
     }
 }
+///`PluginMenuItem2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "danger",
+///    "disabled",
+///    "label",
+///    "press"
+///  ],
+///  "properties": {
+///    "checked": {
+///      "type": "boolean"
+///    },
+///    "confirm": {
+///      "$ref": "#/definitions/PluginConfirmation"
+///    },
+///    "danger": {
+///      "type": "boolean"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "hint": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "press": {
+///      "$ref": "#/definitions/PluginPress"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMenuItem2 {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub checked: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub confirm: ::std::option::Option<PluginConfirmation>,
+    pub danger: bool,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hint: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub press: PluginPress,
+}
+impl ::std::convert::From<&PluginMenuItem2> for PluginMenuItem2 {
+    fn from(value: &PluginMenuItem2) -> Self {
+        value.clone()
+    }
+}
+///`PluginMenuText`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "text",
+///    "tone"
+///  ],
+///  "properties": {
+///    "text": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone2"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMenuText {
+    pub text: ::std::string::String,
+    pub tone: PluginTone2,
+}
+impl ::std::convert::From<&PluginMenuText> for PluginMenuText {
+    fn from(value: &PluginMenuText) -> Self {
+        value.clone()
+    }
+}
 ///`PluginMessageInput`
 ///
 /// <details><summary>JSON schema</summary>
@@ -17922,6 +21175,55 @@ pub struct PluginMessageInput {
 }
 impl ::std::convert::From<&PluginMessageInput> for PluginMessageInput {
     fn from(value: &PluginMessageInput) -> Self {
+        value.clone()
+    }
+}
+///`PluginMessageInput2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "autofocus",
+///    "pickers",
+///    "session"
+///  ],
+///  "properties": {
+///    "autofocus": {
+///      "type": "boolean"
+///    },
+///    "onSent": {
+///      "type": "string"
+///    },
+///    "pickers": {
+///      "type": "boolean"
+///    },
+///    "placeholder": {
+///      "type": "string"
+///    },
+///    "session": {
+///      "$ref": "#/definitions/PluginSessionRef"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMessageInput2 {
+    pub autofocus: bool,
+    #[serde(rename = "onSent", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_sent: ::std::option::Option<::std::string::String>,
+    pub pickers: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub placeholder: ::std::option::Option<::std::string::String>,
+    pub session: PluginSessionRef,
+}
+impl ::std::convert::From<&PluginMessageInput2> for PluginMessageInput2 {
+    fn from(value: &PluginMessageInput2) -> Self {
         value.clone()
     }
 }
@@ -17958,6 +21260,57 @@ pub struct PluginNode {
 }
 impl ::std::convert::From<&PluginNode> for PluginNode {
     fn from(value: &PluginNode) -> Self {
+        value.clone()
+    }
+}
+///`PluginNode2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "part"
+///  ],
+///  "properties": {
+///    "hints": {
+///      "description": "Details of its looks (a name and a value), absent when there are none: the screen leaves out those it does not know.",
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": {
+///          "type": "string"
+///        },
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    },
+///    "key": {
+///      "description": "Keeps what the person typed, whether a disclosure is open and where it scrolled, across renders.",
+///      "type": "string"
+///    },
+///    "part": {
+///      "$ref": "#/definitions/PluginPart2"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginNode2 {
+    ///Details of its looks (a name and a value), absent when there are none: the screen leaves out those it does not know.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hints: ::std::option::Option<::std::vec::Vec<[::std::string::String; 2usize]>>,
+    ///Keeps what the person typed, whether a disclosure is open and where it scrolled, across renders.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub key: ::std::option::Option<::std::string::String>,
+    pub part: PluginPart2,
+}
+impl ::std::convert::From<&PluginNode2> for PluginNode2 {
+    fn from(value: &PluginNode2) -> Self {
         value.clone()
     }
 }
@@ -18762,6 +22115,966 @@ impl ::std::convert::From<PluginWorktreeRef> for PluginPart {
         Self::WorktreeItem(value)
     }
 }
+///A part of revision 2 (WIT parts-2.part).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A part of revision 2 (WIT parts-2.part).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "stack"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginStack"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "split"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSplit"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "scroll"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginScrollArea2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "section"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSection2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "card"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCard"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "divider"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "text"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginText2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "markdown"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginMarkdown"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "code"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCodeBlock2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "diff"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "image"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginImage2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "badge"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginBadge2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "icon"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginIcon"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "time"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTime2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "progress"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginProgress2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "empty"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginEmpty2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "callout"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCallout2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "button"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginButton2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "link"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginLink2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "menu"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginMenu2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "picker"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginPicker"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "popover"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginPopover"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "tabs"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTabs2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "disclosure"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginDisclosure2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "dialog"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginDialog"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "form"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginForm2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "field"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginField2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "select"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSelect2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "checkbox"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCheckbox2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "rows"
+///        },
+///        "val": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/Int"
+///          }
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "row"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginRow2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "table"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTable"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "board"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginBoard2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "terminal"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTerminal"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "transcript"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "message-input"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginMessageInput2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "group"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginGroup2"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "session-item"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "worktree-item"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginWorktreeRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "worktree-tab"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginWorktreeTab"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginPart2 {
+    #[serde(rename = "stack")]
+    Stack(PluginStack),
+    #[serde(rename = "split")]
+    Split(PluginSplit),
+    #[serde(rename = "scroll")]
+    Scroll(PluginScrollArea2),
+    #[serde(rename = "section")]
+    Section(PluginSection2),
+    #[serde(rename = "card")]
+    Card(PluginCard),
+    #[serde(rename = "divider")]
+    Divider,
+    #[serde(rename = "text")]
+    Text(PluginText2),
+    #[serde(rename = "markdown")]
+    Markdown(PluginMarkdown),
+    #[serde(rename = "code")]
+    Code(PluginCodeBlock2),
+    #[serde(rename = "diff")]
+    Diff(::std::string::String),
+    #[serde(rename = "image")]
+    Image(PluginImage2),
+    #[serde(rename = "badge")]
+    Badge(PluginBadge2),
+    #[serde(rename = "icon")]
+    Icon(PluginIcon),
+    #[serde(rename = "time")]
+    Time(PluginTime2),
+    #[serde(rename = "progress")]
+    Progress(PluginProgress2),
+    #[serde(rename = "empty")]
+    Empty(PluginEmpty2),
+    #[serde(rename = "callout")]
+    Callout(PluginCallout2),
+    #[serde(rename = "button")]
+    Button(PluginButton2),
+    #[serde(rename = "link")]
+    Link(PluginLink2),
+    #[serde(rename = "menu")]
+    Menu(PluginMenu2),
+    #[serde(rename = "picker")]
+    Picker(PluginPicker),
+    #[serde(rename = "popover")]
+    Popover(PluginPopover),
+    #[serde(rename = "tabs")]
+    Tabs(PluginTabs2),
+    #[serde(rename = "disclosure")]
+    Disclosure(PluginDisclosure2),
+    #[serde(rename = "dialog")]
+    Dialog(PluginDialog),
+    #[serde(rename = "form")]
+    Form(PluginForm2),
+    #[serde(rename = "field")]
+    Field(PluginField2),
+    #[serde(rename = "select")]
+    Select(PluginSelect2),
+    #[serde(rename = "checkbox")]
+    Checkbox(PluginCheckbox2),
+    #[serde(rename = "rows")]
+    Rows(::std::vec::Vec<crate::int::Int>),
+    #[serde(rename = "row")]
+    Row(PluginRow2),
+    #[serde(rename = "table")]
+    Table(PluginTable),
+    #[serde(rename = "board")]
+    Board(PluginBoard2),
+    #[serde(rename = "terminal")]
+    Terminal(PluginTerminal),
+    #[serde(rename = "transcript")]
+    Transcript(PluginSessionRef),
+    #[serde(rename = "message-input")]
+    MessageInput(PluginMessageInput2),
+    #[serde(rename = "group")]
+    Group(PluginGroup2),
+    #[serde(rename = "session-item")]
+    SessionItem(PluginSessionRef),
+    #[serde(rename = "worktree-item")]
+    WorktreeItem(PluginWorktreeRef),
+    #[serde(rename = "worktree-tab")]
+    WorktreeTab(PluginWorktreeTab),
+}
+impl ::std::convert::From<&Self> for PluginPart2 {
+    fn from(value: &PluginPart2) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<PluginStack> for PluginPart2 {
+    fn from(value: PluginStack) -> Self {
+        Self::Stack(value)
+    }
+}
+impl ::std::convert::From<PluginSplit> for PluginPart2 {
+    fn from(value: PluginSplit) -> Self {
+        Self::Split(value)
+    }
+}
+impl ::std::convert::From<PluginScrollArea2> for PluginPart2 {
+    fn from(value: PluginScrollArea2) -> Self {
+        Self::Scroll(value)
+    }
+}
+impl ::std::convert::From<PluginSection2> for PluginPart2 {
+    fn from(value: PluginSection2) -> Self {
+        Self::Section(value)
+    }
+}
+impl ::std::convert::From<PluginCard> for PluginPart2 {
+    fn from(value: PluginCard) -> Self {
+        Self::Card(value)
+    }
+}
+impl ::std::convert::From<PluginText2> for PluginPart2 {
+    fn from(value: PluginText2) -> Self {
+        Self::Text(value)
+    }
+}
+impl ::std::convert::From<PluginMarkdown> for PluginPart2 {
+    fn from(value: PluginMarkdown) -> Self {
+        Self::Markdown(value)
+    }
+}
+impl ::std::convert::From<PluginCodeBlock2> for PluginPart2 {
+    fn from(value: PluginCodeBlock2) -> Self {
+        Self::Code(value)
+    }
+}
+impl ::std::convert::From<PluginImage2> for PluginPart2 {
+    fn from(value: PluginImage2) -> Self {
+        Self::Image(value)
+    }
+}
+impl ::std::convert::From<PluginBadge2> for PluginPart2 {
+    fn from(value: PluginBadge2) -> Self {
+        Self::Badge(value)
+    }
+}
+impl ::std::convert::From<PluginIcon> for PluginPart2 {
+    fn from(value: PluginIcon) -> Self {
+        Self::Icon(value)
+    }
+}
+impl ::std::convert::From<PluginTime2> for PluginPart2 {
+    fn from(value: PluginTime2) -> Self {
+        Self::Time(value)
+    }
+}
+impl ::std::convert::From<PluginProgress2> for PluginPart2 {
+    fn from(value: PluginProgress2) -> Self {
+        Self::Progress(value)
+    }
+}
+impl ::std::convert::From<PluginEmpty2> for PluginPart2 {
+    fn from(value: PluginEmpty2) -> Self {
+        Self::Empty(value)
+    }
+}
+impl ::std::convert::From<PluginCallout2> for PluginPart2 {
+    fn from(value: PluginCallout2) -> Self {
+        Self::Callout(value)
+    }
+}
+impl ::std::convert::From<PluginButton2> for PluginPart2 {
+    fn from(value: PluginButton2) -> Self {
+        Self::Button(value)
+    }
+}
+impl ::std::convert::From<PluginLink2> for PluginPart2 {
+    fn from(value: PluginLink2) -> Self {
+        Self::Link(value)
+    }
+}
+impl ::std::convert::From<PluginMenu2> for PluginPart2 {
+    fn from(value: PluginMenu2) -> Self {
+        Self::Menu(value)
+    }
+}
+impl ::std::convert::From<PluginPicker> for PluginPart2 {
+    fn from(value: PluginPicker) -> Self {
+        Self::Picker(value)
+    }
+}
+impl ::std::convert::From<PluginPopover> for PluginPart2 {
+    fn from(value: PluginPopover) -> Self {
+        Self::Popover(value)
+    }
+}
+impl ::std::convert::From<PluginTabs2> for PluginPart2 {
+    fn from(value: PluginTabs2) -> Self {
+        Self::Tabs(value)
+    }
+}
+impl ::std::convert::From<PluginDisclosure2> for PluginPart2 {
+    fn from(value: PluginDisclosure2) -> Self {
+        Self::Disclosure(value)
+    }
+}
+impl ::std::convert::From<PluginDialog> for PluginPart2 {
+    fn from(value: PluginDialog) -> Self {
+        Self::Dialog(value)
+    }
+}
+impl ::std::convert::From<PluginForm2> for PluginPart2 {
+    fn from(value: PluginForm2) -> Self {
+        Self::Form(value)
+    }
+}
+impl ::std::convert::From<PluginField2> for PluginPart2 {
+    fn from(value: PluginField2) -> Self {
+        Self::Field(value)
+    }
+}
+impl ::std::convert::From<PluginSelect2> for PluginPart2 {
+    fn from(value: PluginSelect2) -> Self {
+        Self::Select(value)
+    }
+}
+impl ::std::convert::From<PluginCheckbox2> for PluginPart2 {
+    fn from(value: PluginCheckbox2) -> Self {
+        Self::Checkbox(value)
+    }
+}
+impl ::std::convert::From<::std::vec::Vec<crate::int::Int>> for PluginPart2 {
+    fn from(value: ::std::vec::Vec<crate::int::Int>) -> Self {
+        Self::Rows(value)
+    }
+}
+impl ::std::convert::From<PluginRow2> for PluginPart2 {
+    fn from(value: PluginRow2) -> Self {
+        Self::Row(value)
+    }
+}
+impl ::std::convert::From<PluginTable> for PluginPart2 {
+    fn from(value: PluginTable) -> Self {
+        Self::Table(value)
+    }
+}
+impl ::std::convert::From<PluginBoard2> for PluginPart2 {
+    fn from(value: PluginBoard2) -> Self {
+        Self::Board(value)
+    }
+}
+impl ::std::convert::From<PluginTerminal> for PluginPart2 {
+    fn from(value: PluginTerminal) -> Self {
+        Self::Terminal(value)
+    }
+}
+impl ::std::convert::From<PluginMessageInput2> for PluginPart2 {
+    fn from(value: PluginMessageInput2) -> Self {
+        Self::MessageInput(value)
+    }
+}
+impl ::std::convert::From<PluginGroup2> for PluginPart2 {
+    fn from(value: PluginGroup2) -> Self {
+        Self::Group(value)
+    }
+}
+impl ::std::convert::From<PluginWorktreeRef> for PluginPart2 {
+    fn from(value: PluginWorktreeRef) -> Self {
+        Self::WorktreeItem(value)
+    }
+}
+impl ::std::convert::From<PluginWorktreeTab> for PluginPart2 {
+    fn from(value: PluginWorktreeTab) -> Self {
+        Self::WorktreeTab(value)
+    }
+}
 ///A part of a plugin of plugin API 2: where its component runs, and which views it can draw.
 ///
 /// <details><summary>JSON schema</summary>
@@ -18951,6 +23264,372 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginPermission {
         value.parse()
     }
 }
+///`PluginPicker`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "busy",
+///    "disabled",
+///    "label",
+///    "more",
+///    "multiple",
+///    "onPick",
+///    "options",
+///    "style"
+///  ],
+///  "properties": {
+///    "busy": {
+///      "type": "boolean"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "error": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "more": {
+///      "type": "boolean"
+///    },
+///    "multiple": {
+///      "type": "boolean"
+///    },
+///    "onCreate": {
+///      "type": "string"
+///    },
+///    "onOpen": {
+///      "type": "string"
+///    },
+///    "onPick": {
+///      "type": "string"
+///    },
+///    "onSearch": {
+///      "type": "string"
+///    },
+///    "options": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginPickerOption"
+///      }
+///    },
+///    "placeholder": {
+///      "type": "string"
+///    },
+///    "style": {
+///      "$ref": "#/definitions/PluginButtonStyle2"
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginPicker {
+    pub busy: bool,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub more: bool,
+    pub multiple: bool,
+    #[serde(rename = "onCreate", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_create: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "onOpen", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_open: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "onPick")]
+    pub on_pick: ::std::string::String,
+    #[serde(rename = "onSearch", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_search: ::std::option::Option<::std::string::String>,
+    pub options: ::std::vec::Vec<PluginPickerOption>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub placeholder: ::std::option::Option<::std::string::String>,
+    pub style: PluginButtonStyle2,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginPicker> for PluginPicker {
+    fn from(value: &PluginPicker) -> Self {
+        value.clone()
+    }
+}
+///`PluginPickerOption`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "checked",
+///    "disabled",
+///    "label",
+///    "value"
+///  ],
+///  "properties": {
+///    "checked": {
+///      "type": "boolean"
+///    },
+///    "color": {
+///      "type": "string"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "group": {
+///      "type": "string"
+///    },
+///    "hint": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "image": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "value": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginPickerOption {
+    pub checked: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub color: ::std::option::Option<::std::string::String>,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub group: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hint: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&PluginPickerOption> for PluginPickerOption {
+    fn from(value: &PluginPickerOption) -> Self {
+        value.clone()
+    }
+}
+///A page or a panel of the plugin, by its id.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A page or a panel of the plugin, by its id.",
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "params"
+///  ],
+///  "properties": {
+///    "id": {
+///      "type": "string"
+///    },
+///    "params": {
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": {
+///          "type": "string"
+///        },
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginPlace {
+    pub id: ::std::string::String,
+    pub params: ::std::vec::Vec<[::std::string::String; 2usize]>,
+}
+impl ::std::convert::From<&PluginPlace> for PluginPlace {
+    fn from(value: &PluginPlace) -> Self {
+        value.clone()
+    }
+}
+///`PluginPopover`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "disabled",
+///    "label",
+///    "stayOpen",
+///    "style"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "onOpen": {
+///      "type": "string"
+///    },
+///    "stayOpen": {
+///      "type": "boolean"
+///    },
+///    "style": {
+///      "$ref": "#/definitions/PluginButtonStyle2"
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginPopover {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    #[serde(rename = "onOpen", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_open: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "stayOpen")]
+    pub stay_open: bool,
+    pub style: PluginButtonStyle2,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginPopover> for PluginPopover {
+    fn from(value: &PluginPopover) -> Self {
+        value.clone()
+    }
+}
+///What a press does (WIT parts-2.press).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a press does (WIT parts-2.press).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "action"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "open"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTarget"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "copy"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginPress {
+    #[serde(rename = "action")]
+    Action(::std::string::String),
+    #[serde(rename = "open")]
+    Open(PluginTarget),
+    #[serde(rename = "copy")]
+    Copy(::std::string::String),
+}
+impl ::std::convert::From<&Self> for PluginPress {
+    fn from(value: &PluginPress) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<PluginTarget> for PluginPress {
+    fn from(value: PluginTarget) -> Self {
+        Self::Open(value)
+    }
+}
 ///`PluginProgress`
 ///
 /// <details><summary>JSON schema</summary>
@@ -18990,6 +23669,46 @@ impl ::std::default::Default for PluginProgress {
             label: Default::default(),
             value: Default::default(),
         }
+    }
+}
+///`PluginProgress2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "tone"
+///  ],
+///  "properties": {
+///    "label": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone2"
+///    },
+///    "value": {
+///      "description": "From 0 to 1; a spinner when absent.",
+///      "type": "number"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginProgress2 {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    pub tone: PluginTone2,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub value: ::std::option::Option<f64>,
+}
+impl ::std::convert::From<&PluginProgress2> for PluginProgress2 {
+    fn from(value: &PluginProgress2) -> Self {
+        value.clone()
     }
 }
 ///`PluginRow`
@@ -19049,13 +23768,103 @@ impl ::std::convert::From<&PluginRow> for PluginRow {
         value.clone()
     }
 }
-///What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order.
+///`PluginRow2`
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order.",
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "meta",
+///    "selected",
+///    "title",
+///    "trailing",
+///    "wrap"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "menu": {
+///      "description": "A `menu` or a `popover`.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "meta": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "press": {
+///      "$ref": "#/definitions/PluginPress"
+///    },
+///    "selected": {
+///      "type": "boolean"
+///    },
+///    "subtitle": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    },
+///    "trailing": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "wrap": {
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRow2 {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    ///A `menu` or a `popover`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub menu: ::std::option::Option<crate::int::Int>,
+    pub meta: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub press: ::std::option::Option<PluginPress>,
+    pub selected: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtitle: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+    pub trailing: ::std::vec::Vec<crate::int::Int>,
+    pub wrap: bool,
+}
+impl ::std::convert::From<&PluginRow2> for PluginRow2 {
+    fn from(value: &PluginRow2) -> Self {
+        value.clone()
+    }
+}
+///What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order; also when the view is gone by then, but one that goes elsewhere (open-*, replace-*, close-panel) only while the person did not.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order; also when the view is gone by then, but one that goes elsewhere (open-*, replace-*, close-panel) only while the person did not.",
 ///  "anyOf": [
 ///    {
 ///      "type": "object",
@@ -19245,6 +24054,223 @@ impl ::std::convert::From<&PluginRow> for PluginRow {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "panel",
+///        "params",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "panel": {
+///          "type": "string"
+///        },
+///        "params": {
+///          "type": "object",
+///          "additionalProperties": {
+///            "type": "string"
+///          }
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "open-session-panel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "params",
+///        "type"
+///      ],
+///      "properties": {
+///        "page": {
+///          "type": "string"
+///        },
+///        "params": {
+///          "type": "object",
+///          "additionalProperties": {
+///            "type": "string"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "replace-page"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "params",
+///        "path",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "params": {
+///          "type": "object",
+///          "additionalProperties": {
+///            "type": "string"
+///          }
+///        },
+///        "path": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "replace-worktree-view"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "name",
+///        "type"
+///      ],
+///      "properties": {
+///        "name": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "open-gasho"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "name",
+///        "type"
+///      ],
+///      "properties": {
+///        "name": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "keep"
+///        },
+///        "value": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "message",
+///        "tone",
+///        "type"
+///      ],
+///      "properties": {
+///        "action": {
+///          "type": "object",
+///          "required": [
+///            "action",
+///            "label"
+///          ],
+///          "properties": {
+///            "action": {
+///              "type": "string"
+///            },
+///            "label": {
+///              "type": "string"
+///            }
+///          },
+///          "additionalProperties": false
+///        },
+///        "detail": {
+///          "type": "string"
+///        },
+///        "message": {
+///          "type": "string"
+///        },
+///        "tone": {
+///          "type": "string",
+///          "enum": [
+///            "info",
+///            "success",
+///            "warning",
+///            "error"
+///          ]
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "notify"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "end-terminal"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "sessionId",
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "send-input"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -19289,6 +24315,56 @@ pub enum PluginScreenAction {
     Toast { message: ::std::string::String },
     #[serde(rename = "copy-text")]
     CopyText { text: ::std::string::String },
+    #[serde(rename = "open-session-panel")]
+    OpenSessionPanel {
+        machine: ::std::string::String,
+        panel: ::std::string::String,
+        params: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "replace-page")]
+    ReplacePage {
+        page: ::std::string::String,
+        params: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    },
+    #[serde(rename = "replace-worktree-view")]
+    ReplaceWorktreeView {
+        machine: ::std::string::String,
+        params: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+        path: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "open-gasho")]
+    OpenGasho { name: ::std::string::String },
+    #[serde(rename = "keep")]
+    Keep {
+        name: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        value: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "notify")]
+    Notify {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        action: ::std::option::Option<PluginScreenActionAction>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        detail: ::std::option::Option<::std::string::String>,
+        message: ::std::string::String,
+        tone: PluginScreenActionTone,
+    },
+    #[serde(rename = "end-terminal")]
+    EndTerminal {
+        machine: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "send-input")]
+    SendInput {
+        machine: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        text: ::std::string::String,
+    },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -19296,6 +24372,116 @@ pub enum PluginScreenAction {
 impl ::std::convert::From<&Self> for PluginScreenAction {
     fn from(value: &PluginScreenAction) -> Self {
         value.clone()
+    }
+}
+///`PluginScreenActionAction`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "action",
+///    "label"
+///  ],
+///  "properties": {
+///    "action": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginScreenActionAction {
+    pub action: ::std::string::String,
+    pub label: ::std::string::String,
+}
+impl ::std::convert::From<&PluginScreenActionAction> for PluginScreenActionAction {
+    fn from(value: &PluginScreenActionAction) -> Self {
+        value.clone()
+    }
+}
+///`PluginScreenActionTone`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "info",
+///    "success",
+///    "warning",
+///    "error"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginScreenActionTone {
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "success")]
+    Success,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginScreenActionTone {
+    fn from(value: &PluginScreenActionTone) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginScreenActionTone {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Info => f.write_str("info"),
+            Self::Success => f.write_str("success"),
+            Self::Warning => f.write_str("warning"),
+            Self::Error => f.write_str("error"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginScreenActionTone {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "info" => Ok(Self::Info),
+            "success" => Ok(Self::Success),
+            "warning" => Ok(Self::Warning),
+            "error" => Ok(Self::Error),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginScreenActionTone {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginScreenActionTone {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginScreenActionTone {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`PluginScrollArea`
@@ -19333,6 +24519,50 @@ pub struct PluginScrollArea {
 }
 impl ::std::convert::From<&PluginScrollArea> for PluginScrollArea {
     fn from(value: &PluginScrollArea) -> Self {
+        value.clone()
+    }
+}
+///`PluginScrollArea2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "child",
+///    "followEnd"
+///  ],
+///  "properties": {
+///    "child": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "followEnd": {
+///      "type": "boolean"
+///    },
+///    "maxHeight": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginScrollArea2 {
+    pub child: crate::int::Int,
+    #[serde(rename = "followEnd")]
+    pub follow_end: bool,
+    #[serde(
+        rename = "maxHeight",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub max_height: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginScrollArea2> for PluginScrollArea2 {
+    fn from(value: &PluginScrollArea2) -> Self {
         value.clone()
     }
 }
@@ -19378,6 +24608,56 @@ pub struct PluginSection {
 }
 impl ::std::convert::From<&PluginSection> for PluginSection {
     fn from(value: &PluginSection) -> Self {
+        value.clone()
+    }
+}
+///`PluginSection2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "title",
+///    "trailing"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "trailing": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSection2 {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    pub title: ::std::string::String,
+    pub trailing: ::std::vec::Vec<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginSection2> for PluginSection2 {
+    fn from(value: &PluginSection2) -> Self {
         value.clone()
     }
 }
@@ -19433,6 +24713,73 @@ impl ::std::convert::From<&PluginSelect> for PluginSelect {
         value.clone()
     }
 }
+///`PluginSelect2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "disabled",
+///    "label",
+///    "name",
+///    "options",
+///    "value"
+///  ],
+///  "properties": {
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "error": {
+///      "type": "string"
+///    },
+///    "hint": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "options": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginSelectOption2"
+///      }
+///    },
+///    "value": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSelect2 {
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hint: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub name: ::std::string::String,
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    pub options: ::std::vec::Vec<PluginSelectOption2>,
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&PluginSelect2> for PluginSelect2 {
+    fn from(value: &PluginSelect2) -> Self {
+        value.clone()
+    }
+}
 ///`PluginSelectOption`
 ///
 /// <details><summary>JSON schema</summary>
@@ -19464,6 +24811,102 @@ pub struct PluginSelectOption {
 }
 impl ::std::convert::From<&PluginSelectOption> for PluginSelectOption {
     fn from(value: &PluginSelectOption) -> Self {
+        value.clone()
+    }
+}
+///`PluginSelectOption2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "disabled",
+///    "label",
+///    "value"
+///  ],
+///  "properties": {
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "group": {
+///      "type": "string"
+///    },
+///    "hint": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "value": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSelectOption2 {
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub group: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hint: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&PluginSelectOption2> for PluginSelectOption2 {
+    fn from(value: &PluginSelectOption2) -> Self {
+        value.clone()
+    }
+}
+///`PluginSessionPlace`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "panel",
+///    "params",
+///    "session"
+///  ],
+///  "properties": {
+///    "panel": {
+///      "type": "string"
+///    },
+///    "params": {
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": {
+///          "type": "string"
+///        },
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    },
+///    "session": {
+///      "$ref": "#/definitions/PluginSessionRef"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSessionPlace {
+    pub panel: ::std::string::String,
+    pub params: ::std::vec::Vec<[::std::string::String; 2usize]>,
+    pub session: PluginSessionRef,
+}
+impl ::std::convert::From<&PluginSessionPlace> for PluginSessionPlace {
+    fn from(value: &PluginSessionPlace) -> Self {
         value.clone()
     }
 }
@@ -19501,6 +24944,186 @@ pub struct PluginSessionRef {
 impl ::std::convert::From<&PluginSessionRef> for PluginSessionRef {
     fn from(value: &PluginSessionRef) -> Self {
         value.clone()
+    }
+}
+///`PluginShortcut`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "holdMs",
+///    "key"
+///  ],
+///  "properties": {
+///    "holdMs": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "key": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginShortcut {
+    #[serde(rename = "holdMs")]
+    pub hold_ms: crate::int::Int,
+    pub key: ::std::string::String,
+}
+impl ::std::convert::From<&PluginShortcut> for PluginShortcut {
+    fn from(value: &PluginShortcut) -> Self {
+        value.clone()
+    }
+}
+///`PluginSplit`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "main",
+///    "narrow",
+///    "side",
+///    "sideFirst"
+///  ],
+///  "properties": {
+///    "main": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "mainWidth": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "narrow": {
+///      "type": "string",
+///      "enum": [
+///        "side-above",
+///        "side-below",
+///        "main-only",
+///        "side-only"
+///      ]
+///    },
+///    "side": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "sideFirst": {
+///      "type": "boolean"
+///    },
+///    "sideWidth": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSplit {
+    pub main: crate::int::Int,
+    #[serde(
+        rename = "mainWidth",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub main_width: ::std::option::Option<crate::int::Int>,
+    pub narrow: PluginSplitNarrow,
+    pub side: crate::int::Int,
+    #[serde(rename = "sideFirst")]
+    pub side_first: bool,
+    #[serde(
+        rename = "sideWidth",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub side_width: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginSplit> for PluginSplit {
+    fn from(value: &PluginSplit) -> Self {
+        value.clone()
+    }
+}
+///`PluginSplitNarrow`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "side-above",
+///    "side-below",
+///    "main-only",
+///    "side-only"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginSplitNarrow {
+    #[serde(rename = "side-above")]
+    SideAbove,
+    #[serde(rename = "side-below")]
+    SideBelow,
+    #[serde(rename = "main-only")]
+    MainOnly,
+    #[serde(rename = "side-only")]
+    SideOnly,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginSplitNarrow {
+    fn from(value: &PluginSplitNarrow) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginSplitNarrow {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::SideAbove => f.write_str("side-above"),
+            Self::SideBelow => f.write_str("side-below"),
+            Self::MainOnly => f.write_str("main-only"),
+            Self::SideOnly => f.write_str("side-only"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginSplitNarrow {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "side-above" => Ok(Self::SideAbove),
+            "side-below" => Ok(Self::SideBelow),
+            "main-only" => Ok(Self::MainOnly),
+            "side-only" => Ok(Self::SideOnly),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginSplitNarrow {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginSplitNarrow {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginSplitNarrow {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`PluginStack`
@@ -19831,6 +25454,60 @@ impl ::std::convert::From<&PluginStopNotification> for PluginStopNotification {
         value.clone()
     }
 }
+///`PluginSubmit`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "action",
+///    "disabled",
+///    "label",
+///    "style"
+///  ],
+///  "properties": {
+///    "action": {
+///      "type": "string"
+///    },
+///    "confirm": {
+///      "$ref": "#/definitions/PluginConfirmation"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "style": {
+///      "$ref": "#/definitions/PluginButtonStyle2"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSubmit {
+    pub action: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub confirm: ::std::option::Option<PluginConfirmation>,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub style: PluginButtonStyle2,
+}
+impl ::std::convert::From<&PluginSubmit> for PluginSubmit {
+    fn from(value: &PluginSubmit) -> Self {
+        value.clone()
+    }
+}
 ///`PluginTab`
 ///
 /// <details><summary>JSON schema</summary>
@@ -19872,6 +25549,55 @@ pub struct PluginTab {
 }
 impl ::std::convert::From<&PluginTab> for PluginTab {
     fn from(value: &PluginTab) -> Self {
+        value.clone()
+    }
+}
+///`PluginTab2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "label"
+///  ],
+///  "properties": {
+///    "badge": {
+///      "type": "string"
+///    },
+///    "child": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTab2 {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub badge: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub child: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    pub id: ::std::string::String,
+    pub label: ::std::string::String,
+}
+impl ::std::convert::From<&PluginTab2> for PluginTab2 {
+    fn from(value: &PluginTab2) -> Self {
         value.clone()
     }
 }
@@ -19960,6 +25686,288 @@ impl ::std::convert::From<&PluginTabs> for PluginTabs {
         value.clone()
     }
 }
+///`PluginTabs2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "selected",
+///    "tabs"
+///  ],
+///  "properties": {
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "selected": {
+///      "type": "string"
+///    },
+///    "tabs": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginTab2"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTabs2 {
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    pub selected: ::std::string::String,
+    pub tabs: ::std::vec::Vec<PluginTab2>,
+}
+impl ::std::convert::From<&PluginTabs2> for PluginTabs2 {
+    fn from(value: &PluginTabs2) -> Self {
+        value.clone()
+    }
+}
+///Somewhere to go (WIT parts-2.target).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Somewhere to go (WIT parts-2.target).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "page"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginPlace"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "panel"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginPlace"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "session-panel"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionPlace"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "worktree-view"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginWorktreePlace"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "session"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "url"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "gasho"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginTarget {
+    #[serde(rename = "page")]
+    Page(PluginPlace),
+    #[serde(rename = "panel")]
+    Panel(PluginPlace),
+    #[serde(rename = "session-panel")]
+    SessionPanel(PluginSessionPlace),
+    #[serde(rename = "worktree-view")]
+    WorktreeView(PluginWorktreePlace),
+    #[serde(rename = "session")]
+    Session(PluginSessionRef),
+    #[serde(rename = "url")]
+    Url(::std::string::String),
+    #[serde(rename = "gasho")]
+    Gasho(::std::string::String),
+}
+impl ::std::convert::From<&Self> for PluginTarget {
+    fn from(value: &PluginTarget) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<PluginSessionPlace> for PluginTarget {
+    fn from(value: PluginSessionPlace) -> Self {
+        Self::SessionPanel(value)
+    }
+}
+impl ::std::convert::From<PluginWorktreePlace> for PluginTarget {
+    fn from(value: PluginWorktreePlace) -> Self {
+        Self::WorktreeView(value)
+    }
+}
+impl ::std::convert::From<PluginSessionRef> for PluginTarget {
+    fn from(value: PluginSessionRef) -> Self {
+        Self::Session(value)
+    }
+}
+///An item of a task list that the person checked or unchecked (WIT parts-2.task-change).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An item of a task list that the person checked or unchecked (WIT parts-2.task-change).",
+///  "type": "object",
+///  "required": [
+///    "checked",
+///    "index"
+///  ],
+///  "properties": {
+///    "checked": {
+///      "type": "boolean"
+///    },
+///    "index": {
+///      "description": "Which item of the text's task lists, from 0.",
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTaskChange {
+    pub checked: bool,
+    ///Which item of the text's task lists, from 0.
+    pub index: crate::int::Int,
+}
+impl ::std::convert::From<&PluginTaskChange> for PluginTaskChange {
+    fn from(value: &PluginTaskChange) -> Self {
+        value.clone()
+    }
+}
+///`PluginTerminal`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "session"
+///  ],
+///  "properties": {
+///    "onExit": {
+///      "type": "string"
+///    },
+///    "session": {
+///      "$ref": "#/definitions/PluginSessionRef"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTerminal {
+    #[serde(rename = "onExit", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_exit: ::std::option::Option<::std::string::String>,
+    pub session: PluginSessionRef,
+}
+impl ::std::convert::From<&PluginTerminal> for PluginTerminal {
+    fn from(value: &PluginTerminal) -> Self {
+        value.clone()
+    }
+}
 ///`PluginText`
 ///
 /// <details><summary>JSON schema</summary>
@@ -20014,6 +26022,149 @@ pub struct PluginText {
 impl ::std::convert::From<&PluginText> for PluginText {
     fn from(value: &PluginText) -> Self {
         value.clone()
+    }
+}
+///`PluginText2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "selectable",
+///    "style",
+///    "text",
+///    "tone"
+///  ],
+///  "properties": {
+///    "maxLines": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "selectable": {
+///      "type": "boolean"
+///    },
+///    "style": {
+///      "type": "string",
+///      "enum": [
+///        "normal",
+///        "muted",
+///        "strong",
+///        "small",
+///        "heading",
+///        "mono"
+///      ]
+///    },
+///    "text": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone2"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginText2 {
+    #[serde(rename = "maxLines", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_lines: ::std::option::Option<crate::int::Int>,
+    pub selectable: bool,
+    pub style: PluginText2Style,
+    pub text: ::std::string::String,
+    pub tone: PluginTone2,
+}
+impl ::std::convert::From<&PluginText2> for PluginText2 {
+    fn from(value: &PluginText2) -> Self {
+        value.clone()
+    }
+}
+///`PluginText2Style`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "normal",
+///    "muted",
+///    "strong",
+///    "small",
+///    "heading",
+///    "mono"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginText2Style {
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "muted")]
+    Muted,
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "small")]
+    Small,
+    #[serde(rename = "heading")]
+    Heading,
+    #[serde(rename = "mono")]
+    Mono,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginText2Style {
+    fn from(value: &PluginText2Style) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginText2Style {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Normal => f.write_str("normal"),
+            Self::Muted => f.write_str("muted"),
+            Self::Strong => f.write_str("strong"),
+            Self::Small => f.write_str("small"),
+            Self::Heading => f.write_str("heading"),
+            Self::Mono => f.write_str("mono"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginText2Style {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "normal" => Ok(Self::Normal),
+            "muted" => Ok(Self::Muted),
+            "strong" => Ok(Self::Strong),
+            "small" => Ok(Self::Small),
+            "heading" => Ok(Self::Heading),
+            "mono" => Ok(Self::Mono),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginText2Style {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginText2Style {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginText2Style {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`PluginTextStyle`
@@ -20135,6 +26286,134 @@ pub struct PluginTime {
 impl ::std::convert::From<&PluginTime> for PluginTime {
     fn from(value: &PluginTime) -> Self {
         value.clone()
+    }
+}
+///`PluginTime2`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "format"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "format": {
+///      "type": "string",
+///      "enum": [
+///        "relative",
+///        "date",
+///        "date-time",
+///        "time-of-day",
+///        "remaining",
+///        "elapsed"
+///      ]
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTime2 {
+    pub at: crate::int::Int,
+    pub format: PluginTime2Format,
+}
+impl ::std::convert::From<&PluginTime2> for PluginTime2 {
+    fn from(value: &PluginTime2) -> Self {
+        value.clone()
+    }
+}
+///`PluginTime2Format`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "relative",
+///    "date",
+///    "date-time",
+///    "time-of-day",
+///    "remaining",
+///    "elapsed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginTime2Format {
+    #[serde(rename = "relative")]
+    Relative,
+    #[serde(rename = "date")]
+    Date,
+    #[serde(rename = "date-time")]
+    DateTime,
+    #[serde(rename = "time-of-day")]
+    TimeOfDay,
+    #[serde(rename = "remaining")]
+    Remaining,
+    #[serde(rename = "elapsed")]
+    Elapsed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginTime2Format {
+    fn from(value: &PluginTime2Format) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginTime2Format {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Relative => f.write_str("relative"),
+            Self::Date => f.write_str("date"),
+            Self::DateTime => f.write_str("date-time"),
+            Self::TimeOfDay => f.write_str("time-of-day"),
+            Self::Remaining => f.write_str("remaining"),
+            Self::Elapsed => f.write_str("elapsed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginTime2Format {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "relative" => Ok(Self::Relative),
+            "date" => Ok(Self::Date),
+            "date-time" => Ok(Self::DateTime),
+            "time-of-day" => Ok(Self::TimeOfDay),
+            "remaining" => Ok(Self::Remaining),
+            "elapsed" => Ok(Self::Elapsed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginTime2Format {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginTime2Format {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginTime2Format {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`PluginTimeFormat`
@@ -20294,6 +26573,93 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginTone {
         value.parse()
     }
 }
+///PluginTone, and "merged": the purple of a merged pull request.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "PluginTone, and \"merged\": the purple of a merged pull request.",
+///  "type": "string",
+///  "enum": [
+///    "neutral",
+///    "accent",
+///    "success",
+///    "warning",
+///    "danger",
+///    "merged"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginTone2 {
+    #[serde(rename = "neutral")]
+    Neutral,
+    #[serde(rename = "accent")]
+    Accent,
+    #[serde(rename = "success")]
+    Success,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "danger")]
+    Danger,
+    #[serde(rename = "merged")]
+    Merged,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginTone2 {
+    fn from(value: &PluginTone2) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginTone2 {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Neutral => f.write_str("neutral"),
+            Self::Accent => f.write_str("accent"),
+            Self::Success => f.write_str("success"),
+            Self::Warning => f.write_str("warning"),
+            Self::Danger => f.write_str("danger"),
+            Self::Merged => f.write_str("merged"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginTone2 {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "neutral" => Ok(Self::Neutral),
+            "accent" => Ok(Self::Accent),
+            "success" => Ok(Self::Success),
+            "warning" => Ok(Self::Warning),
+            "danger" => Ok(Self::Danger),
+            "merged" => Ok(Self::Merged),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginTone2 {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginTone2 {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginTone2 {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///A view's tree (WIT parts.tree), and the other values of WIT in this section, as JSON in jco's shape: a variant is `{ "tag": <case>, "val": <its value> }` (a case with no value: `{ "tag": <case> }`), a record's fields are in camelCase, an enum is WIT's kebab-case string, an option is its value or the field left out, a tuple is an array. The last node is the root; a part names the nodes it holds by their index, only nodes before it, and a node is held at most once. gasho-daemon sends none that breaks this, or that is larger than it takes (docs/wasm-plugins.md).
 ///
 /// <details><summary>JSON schema</summary>
@@ -20324,6 +26690,53 @@ pub struct PluginTree {
 }
 impl ::std::convert::From<&PluginTree> for PluginTree {
     fn from(value: &PluginTree) -> Self {
+        value.clone()
+    }
+}
+///A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes, 64 deep, and 4 MiB of JSON. With no nodes, there is nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes, 64 deep, and 4 MiB of JSON. With no nodes, there is nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a `menu` or a `popover`.",
+///  "type": "object",
+///  "required": [
+///    "fill",
+///    "nodes"
+///  ],
+///  "properties": {
+///    "fill": {
+///      "description": "The view is as high as its place, which does not scroll.",
+///      "type": "boolean"
+///    },
+///    "header": {
+///      "description": "The head of the page or the panel, in place of its label (PluginContribution `label`).",
+///      "$ref": "#/definitions/PluginViewHeader"
+///    },
+///    "nodes": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginNode2"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTree2 {
+    ///The view is as high as its place, which does not scroll.
+    pub fill: bool,
+    ///The head of the page or the panel, in place of its label (PluginContribution `label`).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub header: ::std::option::Option<PluginViewHeader>,
+    pub nodes: ::std::vec::Vec<PluginNode2>,
+}
+impl ::std::convert::From<&PluginTree2> for PluginTree2 {
+    fn from(value: &PluginTree2) -> Self {
         value.clone()
     }
 }
@@ -20407,6 +26820,13 @@ impl ::std::convert::From<&PluginUiEvent> for PluginUiEvent {
 ///      },
 ///      "additionalProperties": false
 ///    },
+///    "drafts": {
+///      "description": "The keys of the fields with `keepDraft` in this view that this device has a draft of, the newest first, at most 100; absent when there are none (plugin API 2.2, as PluginAppInfo `utcOffset`).",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
 ///    "filePath": {
 ///      "description": "The file a file viewer shows: an absolute path on the working server.",
 ///      "type": "string"
@@ -20460,6 +26880,9 @@ pub struct PluginViewContext {
     pub app: PluginAppInfo,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub attachment: ::std::option::Option<PluginViewContextAttachment>,
+    ///The keys of the fields with `keepDraft` in this view that this device has a draft of, the newest first, at most 100; absent when there are none (plugin API 2.2, as PluginAppInfo `utcOffset`).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub drafts: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///The file a file viewer shows: an absolute path on the working server.
     #[serde(rename = "filePath", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub file_path: ::std::option::Option<::std::string::String>,
@@ -20556,6 +26979,105 @@ impl ::std::convert::From<&PluginViewContextAttachment> for PluginViewContextAtt
         value.clone()
     }
 }
+///`PluginViewHeader`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "actions",
+///    "title"
+///  ],
+///  "properties": {
+///    "actions": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "back": {
+///      "$ref": "#/definitions/PluginTarget"
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "subtitle": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginViewHeader {
+    pub actions: ::std::vec::Vec<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub back: ::std::option::Option<PluginTarget>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtitle: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&PluginViewHeader> for PluginViewHeader {
+    fn from(value: &PluginViewHeader) -> Self {
+        value.clone()
+    }
+}
+///`PluginWorktreePlace`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "params",
+///    "view",
+///    "worktree"
+///  ],
+///  "properties": {
+///    "params": {
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": {
+///          "type": "string"
+///        },
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    },
+///    "view": {
+///      "type": "string"
+///    },
+///    "worktree": {
+///      "$ref": "#/definitions/PluginWorktreeRef"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginWorktreePlace {
+    pub params: ::std::vec::Vec<[::std::string::String; 2usize]>,
+    pub view: ::std::string::String,
+    pub worktree: PluginWorktreeRef,
+}
+impl ::std::convert::From<&PluginWorktreePlace> for PluginWorktreePlace {
+    fn from(value: &PluginWorktreePlace) -> Self {
+        value.clone()
+    }
+}
 ///`PluginWorktreeRef`
 ///
 /// <details><summary>JSON schema</summary>
@@ -20587,6 +27109,68 @@ pub struct PluginWorktreeRef {
 }
 impl ::std::convert::From<&PluginWorktreeRef> for PluginWorktreeRef {
     fn from(value: &PluginWorktreeRef) -> Self {
+        value.clone()
+    }
+}
+///`PluginWorktreeTab`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "params",
+///    "view"
+///  ],
+///  "properties": {
+///    "badge": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "$ref": "#/definitions/PluginIcon"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "params": {
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": {
+///          "type": "string"
+///        },
+///        "maxItems": 2,
+///        "minItems": 2
+///      }
+///    },
+///    "tooltip": {
+///      "type": "string"
+///    },
+///    "view": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginWorktreeTab {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub badge: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<PluginIcon>,
+    pub label: ::std::string::String,
+    pub params: ::std::vec::Vec<[::std::string::String; 2usize]>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tooltip: ::std::option::Option<::std::string::String>,
+    pub view: ::std::string::String,
+}
+impl ::std::convert::From<&PluginWorktreeTab> for PluginWorktreeTab {
+    fn from(value: &PluginWorktreeTab) -> Self {
         value.clone()
     }
 }
@@ -22839,6 +29423,53 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
         value.clone()
     }
 }
+///Whether to hand the work of a session on to another model, as it is under `limit`.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Whether to hand the work of a session on to another model, as it is under `limit`.",
+///  "type": "object",
+///  "required": [
+///    "candidates",
+///    "id",
+///    "limit"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "description": "The models that can take the work on now, the one to suggest first; none may be left.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationModel"
+///      }
+///    },
+///    "id": {
+///      "description": "Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.",
+///      "type": "string"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHandoff {
+    ///The models that can take the work on now, the one to suggest first; none may be left.
+    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    ///Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.
+    pub id: ::std::string::String,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
+    fn from(value: &SessionHandoff) -> Self {
+        value.clone()
+    }
+}
 ///`SessionInfo`
 ///
 /// <details><summary>JSON schema</summary>
@@ -22920,6 +29551,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///    },
 ///    "github": {
 ///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "handoff": {
+///      "description": "A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.",
+///      "$ref": "#/definitions/SessionHandoff"
 ///    },
 ///    "hibernation": {
 ///      "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
@@ -23010,6 +29645,13 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///        "$ref": "#/definitions/SessionRepo"
 ///      }
 ///    },
+///    "rerouted": {
+///      "description": "A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationRerouted"
+///      }
+///    },
 ///    "resumeError": {
 ///      "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
 ///      "type": "string"
@@ -23030,6 +29672,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///    },
 ///    "status": {
 ///      "$ref": "#/definitions/SessionStatus"
+///    },
+///    "subtask": {
+///      "description": "The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.",
+///      "$ref": "#/definitions/SessionSubtask"
 ///    },
 ///    "terminal": {
 ///      "description": "The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.",
@@ -23148,6 +29794,9 @@ pub struct SessionInfo {
     pub git_branch: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub github: ::std::option::Option<GitHubRepo>,
+    ///A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub handoff: ::std::option::Option<SessionHandoff>,
     ///Sessions started from Gasho that nobody used for a while: "hibernated" while their Claude Code does not run (their conversation can still be read, and `status` stays "idle"), "resuming" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hibernation: ::std::option::Option<SessionInfoHibernation>,
@@ -23227,6 +29876,9 @@ pub struct SessionInfo {
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repos: ::std::option::Option<::std::vec::Vec<SessionRepo>>,
+    ///A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub rerouted: ::std::option::Option<::std::vec::Vec<OrchestrationRerouted>>,
     ///Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.
     #[serde(
         rename = "resumeError",
@@ -23251,6 +29903,9 @@ pub struct SessionInfo {
     )]
     pub started_at: ::std::option::Option<crate::int::Int>,
     pub status: SessionStatus,
+    ///The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtask: ::std::option::Option<SessionSubtask>,
     ///The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub terminal: ::std::option::Option<::std::string::String>,
@@ -23649,6 +30304,128 @@ impl ::std::convert::TryFrom<&::std::string::String> for SessionStatus {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for SessionStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What a session is as that of a subtask (SessionInfo.subtask).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a session is as that of a subtask (SessionInfo.subtask).",
+///  "type": "object",
+///  "required": [
+///    "firstSessionId"
+///  ],
+///  "properties": {
+///    "firstSessionId": {
+///      "description": "The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.",
+///      "type": "string"
+///    },
+///    "outcome": {
+///      "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///      "type": "string",
+///      "enum": [
+///        "done",
+///        "failed"
+///      ]
+///    },
+///    "replacedBy": {
+///      "description": "The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSubtask {
+    ///The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.
+    #[serde(rename = "firstSessionId")]
+    pub first_session_id: ::std::string::String,
+    ///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub outcome: ::std::option::Option<SessionSubtaskOutcome>,
+    ///The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.
+    #[serde(
+        rename = "replacedBy",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub replaced_by: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SessionSubtask> for SessionSubtask {
+    fn from(value: &SessionSubtask) -> Self {
+        value.clone()
+    }
+}
+///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///  "type": "string",
+///  "enum": [
+///    "done",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SessionSubtaskOutcome {
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SessionSubtaskOutcome {
+    fn from(value: &SessionSubtaskOutcome) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SessionSubtaskOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Done => f.write_str("done"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionSubtaskOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "done" => Ok(Self::Done),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionSubtaskOutcome {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()

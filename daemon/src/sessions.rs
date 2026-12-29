@@ -12,6 +12,7 @@ use std::time::Duration;
 use gasho_protocol::{Int, RcMode, SessionStatus};
 use serde_json::Value;
 
+use crate::managed::is_alive;
 use crate::util::{Run, run, str_of, tmp_dir};
 
 /// A row of `claude agents --json`. The numbers the protocol has as integers are rounded, and left out when they are
@@ -128,6 +129,7 @@ pub fn may_change_state(e: &notify::Result<notify::Event>) -> bool {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RegistryInfo {
     pub session_id: Option<String>,
+    pub cwd: Option<String>,
     pub bridge_session_id: Option<String>,
     pub entrypoint: Option<String>,
     /// "busy", "waiting", "idle", or "shell" (Claude's turn has ended and only shells and monitors run on).
@@ -147,6 +149,7 @@ pub fn registry_of(text: &str) -> Option<RegistryInfo> {
     let s = |k: &str| str_of(d.get(k)).map(str::to_string);
     Some(RegistryInfo {
         session_id: s("sessionId"),
+        cwd: s("cwd"),
         bridge_session_id: s("bridgeSessionId"),
         entrypoint: s("entrypoint"),
         status: s("status"),
@@ -162,6 +165,29 @@ pub async fn read_registry(claude_dir: &Path, pid: Int) -> Option<RegistryInfo> 
         .await
         .ok()?;
     registry_of(&text)
+}
+
+/// What the files of ~/.claude/sessions say of the processes that run, each by its PID: also of a session that
+/// `claude agents` leaves out. A process that was given the PID of one that ended counts as it.
+pub async fn read_running(claude_dir: &Path) -> std::io::Result<Vec<(i64, RegistryInfo)>> {
+    let mut files = match tokio::fs::read_dir(claude_dir.join("sessions")).await {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut running = Vec::new();
+    while let Some(f) = files.next_entry().await? {
+        let pid: Option<i64> = f
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_suffix(".json")?.parse().ok());
+        if let Some(pid) = pid.filter(|p| *p > 0 && is_alive(*p))
+            && let Some(info) = read_registry(claude_dir, Int(pid)).await
+        {
+            running.push((pid, info));
+        }
+    }
+    Ok(running)
 }
 
 /// Gasho's state of a session: the one Claude Code wrote last in its file, else the list's. "shell" is idle: Claude

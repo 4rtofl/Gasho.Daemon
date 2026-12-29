@@ -21,7 +21,9 @@ mod browser;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
+mod orchestration;
 pub(crate) mod pins;
+pub(crate) mod plugin_work;
 mod reactions;
 mod reads;
 mod reply_html;
@@ -30,6 +32,7 @@ pub(crate) mod scheduled;
 pub(crate) mod screen;
 mod session_run;
 mod sessions_sent;
+pub(crate) mod starting;
 mod stopped;
 mod stopping;
 mod trial;
@@ -63,6 +66,7 @@ use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
 use crate::managed::is_alive;
+use crate::orchestration::profiles::Guide;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
@@ -72,6 +76,7 @@ use crate::sessions::{
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
+use crate::wasm_plugins::VIEW_WAIT;
 use conversation::{Reading, claude_state, registry_state};
 
 /// The sessions one read of the states or of the screens is for: None for all of them.
@@ -189,7 +194,7 @@ pub struct State {
     repos: Cache<Option<Vec<SessionRepo>>>,
     worktrees: Cache<Option<SessionWorktree>>,
     pub can_launch: bool,
-    claude: Option<ClaudeInfo>,
+    pub(crate) claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     antigravity: Option<AgentInfo>,
     qwen: Option<AgentInfo>,
@@ -227,6 +232,9 @@ pub struct State {
     pub(crate) unlisted: HashMap<String, (u32, Instant)>,
     /// How many rows `claude agents` printed last.
     listed: usize,
+    /// Whether the last refresh to end had read them, or there is no Claude Code here to have any: else what is tracked
+    /// is older, or nothing yet.
+    pub(crate) listed_last: bool,
     /// The callers waiting for the first refresh to end (see first_refresh).
     first_refresh_waiters: Vec<oneshot::Sender<()>>,
 }
@@ -295,6 +303,20 @@ pub struct Daemon {
     pub(crate) automations: automations::Automations,
     /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs).
     pub(crate) screen: screen::ScreenTools,
+    /// The subtasks being started for the sessions that give them (orchestration/delegate.rs).
+    subtasks: orchestration::delegate::Subtasks,
+    /// What the subtasks' sessions were given, and what is done about those that stopped at a usage limit
+    /// (orchestration/reroute.rs).
+    reroutes: orchestration::reroute::Reroutes,
+    /// What the person is asked about the sessions that give subtasks and are under a usage limit
+    /// (orchestration/handoff.rs).
+    handoffs: orchestration::handoff::Handoffs,
+    /// What is known of the usage limits of the agents' plans (orchestration/limits.rs).
+    limits: orchestration::limits::KnownLimits,
+    /// What the orchestration tools go by (orchestration/profiles.rs).
+    guide: Mutex<Arc<Guide>>,
+    /// Itself, for what starts work of its own from a borrow of it (orchestration/mark.rs).
+    me: Arc<std::sync::OnceLock<std::sync::Weak<Daemon>>>,
 }
 
 /// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
@@ -362,6 +384,9 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
+        rerouted: None,
+        subtask: None,
+        handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         started_at: None,
@@ -540,6 +565,12 @@ impl Daemon {
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
+            subtasks: orchestration::delegate::Subtasks::default(),
+            reroutes: orchestration::reroute::Reroutes::new(&cfg_state_dir),
+            handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
+            limits: orchestration::limits::KnownLimits::default(),
+            guide: Mutex::default(),
+            me: me.clone(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -785,21 +816,19 @@ impl Daemon {
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
-    /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too, and the copies of sessions being asked (ask_copy.rs). The agents
-    /// that run in relays (acp_relay.rs) do not.
+    /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
+    /// asked (ask_copy.rs) and the sessions' browsers (browser.rs) stop too. The app-servers of Codex and the agents that
+    /// run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
+        // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
         // Together: launchd kills what has not ended 20 s after it was asked to.
         tokio::join!(
-            self.codex.stop_all(),
             self.browsers.stop_all(),
-            self.reply_htmls.stop_all()
-        );
-        // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
-        tokio::join!(
+            self.reply_htmls.stop_all(),
+            self.codex.detach_all(),
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
             self.codex_acp.detach_all()
@@ -909,6 +938,8 @@ impl Daemon {
         // Said again by this connection's Gasho server, if it relays them (hub.features).
         if let Some(w) = self.plugins.component_host() {
             w.relays_hub_calls(false);
+            let hub = self.hub.clone();
+            w.connected(move || hub.connected_for().is_some_and(|t| t >= VIEW_WAIT));
         }
     }
 
@@ -928,12 +959,13 @@ impl Daemon {
         text("cwd").is_some_and(|cwd| self.runs_for_plugin(cwd, text("session_id").unwrap_or_default()))
     }
 
-    fn on_hook(self: &Arc<Self>, payload: &Value) {
+    pub(crate) fn on_hook(self: &Arc<Self>, payload: &Value) {
         if self.is_from_plugin(payload) {
             return;
         }
         self.hook_seen(payload);
         self.note_transcript_path(payload);
+        self.note_permission_mode(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
@@ -942,7 +974,12 @@ impl Daemon {
             self.turn_started(&ev.session_id);
             self.forget_stopped_turn(&ev.session_id);
         }
+        if ev.event == "StopFailure" {
+            self.subtask_stopped(&ev.session_id);
+            self.commander_ended(&ev.session_id, true);
+        }
         if ev.event == "Stop" {
+            self.commander_ended(&ev.session_id, false);
             self.title_turn(&ev.session_id, payload);
             self.automation_turn_ended(&ev.session_id, payload);
             self.browsers.turn_over(&ev.session_id);
@@ -1260,8 +1297,12 @@ impl Daemon {
                 self.count_tokens(None).await;
                 self.emit_sessions();
                 self.refreshed();
+                self.state.lock().unwrap().listed_last = true;
             }
-            Err(e) => log!("refresh failed {e}"),
+            Err(e) => {
+                self.state.lock().unwrap().listed_last = !machine::found(&self.cfg.claude_bin);
+                log!("refresh failed {e}");
+            }
         }
         if self.launched.following_new_ids.swap(false, Ordering::SeqCst) {
             self.emit_sessions();
@@ -1445,6 +1486,9 @@ impl Daemon {
         sessions.extend(self.codex_view());
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
+        self.with_rerouted(&mut sessions);
+        self.with_subtasks(&mut sessions);
+        self.with_handoff(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
         self.with_browsers(&mut sessions);
@@ -1480,6 +1524,14 @@ impl Daemon {
             return;
         }
         let mut sessions = self.sessions_view(tracked);
+        self.see_subtasks(&sessions);
+        if let Some(w) = self.plugins.components() {
+            w.sessions_now(|| {
+                let json = sessions.iter().filter_map(|i| serde_json::to_value(i).ok());
+                json.map(|v| crate::wasm_plugins::session_of(&self.cfg.machine_id, &v))
+                    .collect()
+            });
+        }
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         if !self.hub.connected() {
@@ -1678,18 +1730,32 @@ impl Daemon {
             None => log!("Codex is not installed"),
         }
         self.emit_capabilities();
+        // Not waited for: the capabilities are sent again once they are read. Not at each refresh, which would start
+        // the app-server of a Codex that does not say them again and again.
+        if self.codex_available() {
+            spawn(self, |d| async move {
+                if let Err(e) = d.read_codex_models().await {
+                    log!("could not read the models of Codex {e}");
+                }
+            });
+        }
+    }
+
+    /// The models Codex offers. While its sessions start over codex-acp, they are codex-acp's, named as the app-server
+    /// names them.
+    fn codex_models(&self) -> Option<Vec<AgentModel>> {
+        if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
+        } else {
+            self.codex.models()
+        }
     }
 
     pub(crate) fn emit_capabilities(&self) {
         if !self.hub.connected() {
             return;
         }
-        // While Codex's sessions start over codex-acp, its models are codex-acp's, named as the app-server names them.
-        let codex_models = if crate::settings::read(&self.cfg.state_dir).codex_acp {
-            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
-        } else {
-            self.codex.models()
-        };
+        let codex_models = self.codex_models();
         let agy_models = self.antigravity.models();
         let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
@@ -1763,12 +1829,16 @@ impl Daemon {
             can_html: Some(true),
             can_launch_html: Some(true),
             can_launch_tables: Some(true),
+            can_launch_agent_model: Some(true),
+            can_launch_orchestration: Some(true),
+            orchestration_defaults: Some(crate::orchestration::profiles::defaults()),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
             can_read_git_hub_refs: Some(true),
+            can_read_file_encodings: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
@@ -1908,6 +1978,7 @@ impl Daemon {
                 result: self.start_update(&version),
             },
             H::SessionLaunch { request_id, .. }
+            | H::SessionHandoff { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
@@ -2004,12 +2075,15 @@ impl Daemon {
             | H::PluginViewContributions { .. }
             | H::PluginViewEvent { .. }
             | H::PluginViewClose { .. }
+            | H::PluginAssetGet { .. }
+            | H::MachineName { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
-            // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
+            // launch.defaults, agent.defaults, orchestration.settings and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
             | H::AgentDefaults { .. }
+            | H::OrchestrationSettings { .. }
             | H::WorktreeNameResult { .. }
             | H::Unrecognized => return,
         };
@@ -2051,6 +2125,8 @@ fn plugin_parts(
         }),
         github: github.clone(),
         attachments: crate::wasm_plugins::Attachments::new(github.clone()),
+        // Not a plugin's id either.
+        assets: crate::wasm_plugins::Assets::new(cfg.plugin_cache_dir.join("_images")),
         changed: {
             let runner = runner.clone();
             Arc::new(move || {

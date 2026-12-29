@@ -174,6 +174,7 @@ async fn what_is_kept_is_32_mb_at_most_the_least_used_let_go_first() {
         Ok(Some(GithubImage {
             media_type: "image/png".into(),
             data: Arc::new(vec![0; IMAGE_BYTES]),
+            sha256: Arc::default(),
         }))
     };
     for url in ["1", "2", "3", "4"] {

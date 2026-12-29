@@ -14,6 +14,7 @@ use gasho_protocol::{
 use serde_json::{Map, Value, json};
 
 use crate::js::{self, string_of, stringify};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_delegate};
 use crate::skills::one_line;
 use crate::util::{clip, input_summary, iso_time, js_len};
 
@@ -248,7 +249,7 @@ fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) 
     )
 }
 
-fn tool_result(item: &Value, content: &str, is_error: bool) -> TranscriptEntry {
+fn tool_result(item: &Value, content: String, is_error: bool) -> TranscriptEntry {
     let ms = match item.get("completedAtMs") {
         None | Some(Value::Null) => item.get("startedAtMs"),
         at => at,
@@ -258,7 +259,7 @@ fn tool_result(item: &Value, content: &str, is_error: bool) -> TranscriptEntry {
         ts_of(ms),
         TranscriptEntryRole::User,
         vec![TranscriptBlock::ToolResult {
-            content: clip(content, MAX_TOOL),
+            content,
             is_error,
             tool_use_id: item.get("id").map(string_of),
         }],
@@ -587,12 +588,17 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
         if started && !call.shown_at_start {
             return Vec::new();
         }
+        let most = if is_delegate(&call.name) {
+            MAX_ANSWER_SHOWN
+        } else {
+            MAX_TOOL
+        };
         let use_ = tool_use(item, call.name, &call.input, Some(clip(&call.summary, MAX_SUMMARY)));
         if in_progress {
             return vec![use_];
         }
         let (content, is_error) = result_of(item);
-        return vec![use_, tool_result(item, &content, is_error)];
+        return vec![use_, tool_result(item, clip(&content, most), is_error)];
     }
     match item.get("type").and_then(Value::as_str) {
         Some("contextCompaction") => {
@@ -665,6 +671,20 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
     }
 }
 
+/// What the id of the entry with the error that a turn ended with ends in, which tells it from what else gasho-daemon
+/// says in a conversation.
+pub const TURN_ERROR: &str = ":error";
+
+/// The error that a turn ended with, when the entry is that.
+pub fn turn_error(e: &TranscriptEntry) -> Option<&str> {
+    match e.blocks.first()? {
+        TranscriptBlock::Text { text, .. } if e.role == TranscriptEntryRole::System && e.uuid.ends_with(TURN_ERROR) => {
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
 /// What a turn's end adds to the conversation: the mark of an interrupted turn, the error of a failed one.
 pub fn entries_of_turn_end(turn: &Value) -> Vec<TranscriptEntry> {
     let ts = turn
@@ -684,7 +704,7 @@ pub fn entries_of_turn_end(turn: &Value) -> Vec<TranscriptEntry> {
         }],
         Some("failed") => match error_message(turn) {
             Some(message) => vec![entry(
-                format!("{id}:error"),
+                format!("{id}{TURN_ERROR}"),
                 ts,
                 TranscriptEntryRole::System,
                 vec![text_block(clip(message, MAX_TEXT))],

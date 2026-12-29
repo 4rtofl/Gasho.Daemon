@@ -29,7 +29,7 @@ gasho-daemon setting off codex-acp
 
 設定は state フォルダー（`~/.config/gasho`）の `settings.json` に残り、gasho-daemon を起動し直しても同じ値です。切り替えは、次に始めるセッションから効きます。動いているセッションは、始めたときの道のまま続きます。
 
-`acp-relay` は、gasho-daemon の起動し直しをまたいでターンを続ける中継の設定です（4rtofl/Gasho.Daemon#350、`docs/acp-relay.md`）。
+`acp-relay` は、gasho-daemon の起動し直しをまたいでターンを続ける中継の設定で、何も設定していない working server では On です（4rtofl/Gasho.Daemon#350、`docs/acp-relay.md`）。codex-acp のセッションも、この中継で動きます。
 
 ## codex-acp での動き
 

@@ -73,6 +73,9 @@ impl Daemon {
             Ok(mode) => mode,
             Err(why) => return error(why),
         };
+        // Between the two, it would show as one that sleeps.
+        let cwd = self.managed().get(&id).map(|m| m.cwd.clone());
+        let _starting = cwd.map(|c| self.launched.starting.begin(&c));
         self.hibernate(&id, mode).await;
         if self.managed().get(&id).is_none_or(|m| m.hibernated.is_none()) {
             return error(NOT_HIBERNATED);

@@ -5,7 +5,7 @@
 // Gasho's MCP server as an agent speaks to it: initialize, the notification after it, tools/list and tools/call.
 use serde_json::{Value, json};
 
-use super::{Tools, answer_line, serve};
+use super::{StartOptions, Tools, answer_line, serve};
 
 /// The server as the sessions started before `--tools` run it: the figures' tools alone.
 const VISUALS: Tools = Tools {
@@ -360,4 +360,45 @@ fn the_tool_for_html_is_served_with_html_alone() {
     assert!(on.claude_tool_names().contains(&"mcp__gasho__html_show".to_string()));
     // Started again: its own, whatever one started now has.
     assert!(on.again(Tools::ALL).html && !Tools::ALL.again(on).html);
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools and their paragraph of the rule, with "orchestration" alone: a session
+// whose start did not ask for them is given what it was given before.
+#[test]
+fn the_orchestration_tools_and_their_rule_are_there_with_orchestration_alone() {
+    let now = Tools {
+        screen: true,
+        ..Tools::ALL
+    };
+    let on = now.asked(&StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    });
+    let off = now.asked(&StartOptions::default());
+    assert_eq!(off, now);
+    assert_eq!(on.words(), format!("{},orchestration", off.words()));
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    let names = |on: Tools| -> Vec<String> {
+        ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(!names(off).iter().any(|n| n.starts_with("orchestration")));
+    let mut with = names(off);
+    with.extend(crate::orchestration::NAMES.map(String::from));
+    assert_eq!(names(on), with);
+    assert!(!off.rule().contains("orchestration"));
+    assert_eq!(on.rule(), format!("{}{}", off.rule(), crate::orchestration::RULE_TEXT));
+    let call = ask_of(
+        off,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "orchestration_roster", "arguments": {} } }),
+    );
+    assert_eq!(call["error"]["code"], -32602);
+
+    // A session that starts again keeps its own, whatever a session started now is given.
+    assert_eq!(on.again(now), on);
+    assert_eq!(off.again(on), off);
 }

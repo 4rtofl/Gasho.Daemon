@@ -841,6 +841,8 @@ impl Daemon {
         if m.hibernated.is_none() {
             return asleep_result(session_id);
         }
+        // Also from when it is no longer shown as coming back until it is listed.
+        let _starting = self.launched.starting.begin(&m.cwd);
         if let Some(h) = self.managed().get_mut(session_id).and_then(|m| m.hibernated.as_mut()) {
             h.resume_error = None;
         }
@@ -870,8 +872,7 @@ impl Daemon {
             resuming: true,
             chrome: m.chrome,
             chat: m.is_chat(),
-            no_screen: m.no_screen,
-            asks: m.asks(),
+            options: m.start_options(),
             account: account.clone(),
             accept: Some({
                 let id = id.clone();
@@ -1115,6 +1116,7 @@ impl Daemon {
                 "このセッションはフォークできません。フォークできるのは、Gasho が起動したセッションだけです。",
             );
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
         }
@@ -1155,8 +1157,7 @@ impl Daemon {
                     accept: Some(Arc::new(move |s: &str| s != source_id)),
                     resuming: true,
                     account: Some(account.clone()),
-                    no_screen: source.no_screen,
-                    asks: source.asks(),
+                    options: source.start_options(),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1227,10 +1228,7 @@ impl Daemon {
             copy.profile.clone_from(&source.profile);
             copy.reads_attachments = started.reads_attachments;
             copy.account = Some(account);
-            copy.no_screen = source.no_screen;
-            copy.tables = source.tables;
-            copy.browser = source.browser;
-            copy.html = source.html;
+            copy.set_start_options(source.start_options());
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {
@@ -1355,6 +1353,7 @@ impl Daemon {
         let Some(facts) = facts else {
             return error(NO_RECORD);
         };
+        let _starting = self.launched.starting.begin(&facts.cwd);
         if !tokio::fs::metadata(&facts.cwd).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("会話のフォルダーがありません：{}", facts.cwd));
         }

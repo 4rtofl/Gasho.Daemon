@@ -12,6 +12,9 @@ publish = false
 # The data of an image or a part of a video, and the files attached to an input, as base64 (files.ts, media.ts,
 # daemon.ts).
 base64 = "0.22"
+# Tells the encoding of a text that is not UTF-8, and reads it as UTF-8 (files.rs).
+chardetng = "1"
+encoding_rs = "0.8"
 # Unpacks a release downloaded by an update (self_update.rs): its tarball is gzipped.
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

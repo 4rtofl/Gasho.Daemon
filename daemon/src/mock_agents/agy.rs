@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use super::limits;
 use super::login::{self, Account, Cli};
 use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
 use crate::managed::random_uuid;
@@ -182,6 +183,7 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
         );
     };
     let (five, week) = me.used();
+    let marked = super::mock_home().and_then(|h| limits::used(&h, limits::AGY, now));
     let left = |used: u64| 1.0 - used as f64 / 100.0;
     let bucket = |window: &str, used: u64, resets: Option<i64>| {
         let mut b = json!({ "window": window, "remaining_fraction": left(used) });
@@ -199,7 +201,10 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
                 "description": "Models within this group: Gemini 4 (mock)",
                 "buckets": [
                     bucket("weekly", week, Some(now + 43 * HOUR)),
-                    bucket("5h", five, Some(now + 2 * HOUR)),
+                    match marked {
+                        Some((percent, resets)) => bucket("5h", percent, Some(resets)),
+                        None => bucket("5h", five, Some(now + 2 * HOUR)),
+                    },
                 ],
             },
             {
@@ -308,7 +313,7 @@ where
                     let answer = match agent.answer(&method, &params).await {
                         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                         Err((code, message)) => {
-                            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+                            json!({ "jsonrpc": "2.0", "id": id, "error": agent.error(code, &message) })
                         }
                     };
                     agent.send(&answer);
@@ -343,6 +348,19 @@ type Answer = Result<Value, (i64, String)>;
 impl Agent {
     fn send(&self, v: &Value) {
         let _ = self.out.send(format!("{v}\n"));
+    }
+
+    /// Qwen Code 0.30.0 says why a turn failed in `details` only, but for a quota used up.
+    fn error(&self, code: i64, message: &str) -> Value {
+        if !self.qwen || code != -32603 {
+            return json!({ "code": code, "message": message });
+        }
+        let told = if message == limits::QWEN_TEXT {
+            message
+        } else {
+            "Internal error"
+        };
+        json!({ "code": code, "message": told, "data": { "details": message } })
     }
 
     fn update(&self, session: &str, update: Value) {
@@ -666,6 +684,7 @@ impl Agent {
         let mut answer: Option<String> = None;
         // The line of the HTML that was put out last.
         let mut html: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         let declined = |turn: &mut Turn, text: &str| {
             let id = format!("{}-{}", turn.id, turn.events.len());
             self.update(
@@ -683,6 +702,7 @@ impl Agent {
             match step {
                 Step::Text(text) => {
                     let text = scenario::answered(&text, answer.as_deref(), html.as_deref());
+                    let text = giving.told(&text);
                     for piece in scenario::pieces(&text) {
                         self.update(
                             session,
@@ -780,9 +800,9 @@ impl Agent {
                         error: false,
                     });
                 }
-                step @ (Step::Screen { .. } | Step::Html(_)) => {
+                step @ (Step::Call { .. } | Step::Html(_)) => {
                     let (tool, input, may_refuse, pages) = match step {
-                        Step::Screen {
+                        Step::Call {
                             tool,
                             input,
                             may_refuse,
@@ -790,14 +810,15 @@ impl Agent {
                         Step::Html(p) => (HTML_SHOW.to_string(), p.input(), false, Some(p)),
                         _ => unreachable!("one of the two"),
                     };
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let env = self
                         .sessions
                         .lock()
                         .unwrap()
                         .get(session)
-                        .and_then(|s| s.screen.clone())
-                        .filter(|e| e.gives(&tool));
-                    if env.is_none() {
+                        .and_then(|s| s.screen.clone());
+                    if !env.as_ref().is_some_and(|e| e.has(&tool)) {
                         // agy has no such tool: the session was not given it.
                         declined(
                             &mut turn,
@@ -835,7 +856,7 @@ impl Agent {
                             output: said.into(),
                             error: true,
                         });
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
                         break;
                     }
                     let (t, i) = (tool.clone(), input.clone());
@@ -844,6 +865,7 @@ impl Agent {
                     let called = tokio::task::spawn_blocking(call).await.ok().flatten();
                     let Some(called) = called else { break };
                     html = super::html::line_of(&called).or(html);
+                    giving.heard(&tool, &called);
                     let mut done = screen_call(&id, &tool, &input, Some(&called.text()));
                     if called.error() {
                         done["status"] = json!("failed");
@@ -857,7 +879,20 @@ impl Agent {
                         error: called.error(),
                     });
                     if called.error() && !may_refuse {
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
+                        break;
+                    }
+                }
+                Step::Limit(l) => {
+                    // The mocks' folder: the store is <home>/agy/sessions (store_in).
+                    let home = self.store.dir.ancestors().nth(2);
+                    let who = if self.qwen { limits::QWEN } else { limits::AGY };
+                    if home.is_some_and(|h| limits::step(h, who, l, now_ms()).is_some()) {
+                        if self.qwen {
+                            failure = Some(limits::QWEN_TEXT.into());
+                            break;
+                        }
+                        declined(&mut turn, &limits::agy_text(limits::RESETS_MS));
                         break;
                     }
                 }
@@ -1100,10 +1135,18 @@ mod tests {
     fn connected_with(
         respond: impl Fn(&str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
     ) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
+        connected_to(false, respond)
+    }
+
+    /// As connected_with; `qwen`: to the mock as Qwen Code.
+    fn connected_to(
+        qwen: bool,
+        respond: impl Fn(&str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
+    ) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (their_read, their_write) = tokio::io::split(theirs);
-        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into()), false));
+        tokio::spawn(serve(their_read, their_write, store_in(dir.path().join("agy")), qwen));
         let heard: Heard = Arc::default();
         let h = heard.clone();
         let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
@@ -1205,6 +1248,31 @@ mod tests {
         assert!(e.to_string().contains(&scenario::testing::fail_message()), "{e}");
     }
 
+    // 4rtofl/Gasho.Daemon#563: agy ends a turn at a limit without an error.
+    #[tokio::test]
+    async fn as_qwen_code_it_ends_a_turn_with_an_error_that_tells_a_usage_limit_from_another_failure() {
+        let (_dir, rpc, heard) = connected_to(true, |_, _| Value::Null);
+        let s = rpc.request("session/new", json!({ "cwd": "/w" }), T).await.unwrap();
+        for (text, limit) in [("エラー", false), ("上限", true)] {
+            let prompt = json!({ "sessionId": s["sessionId"], "prompt": [{ "type": "text", "text": text }] });
+            let e = rpc.request("session/prompt", prompt, T).await.unwrap_err();
+            let crate::acp_rpc::RpcError::Failed { message, code, data } = &e else {
+                panic!("{e:?}");
+            };
+            assert_eq!(*code, Some(-32603), "{e:?}");
+            // As the real one's are told.
+            let hit = crate::orchestration::limits::qwen_hit(message, data.as_ref());
+            assert_eq!(hit.is_some(), limit, "{e:?}");
+            if !limit {
+                assert_eq!(message, "Internal error");
+                let details = data.as_ref().and_then(|d| d["details"].as_str());
+                assert_eq!(details, Some(scenario::testing::fail_message().as_str()));
+            }
+        }
+        // What it said until then stays.
+        assert!(kinds(&heard).contains(&"agent_message_chunk".to_string()));
+    }
+
     #[tokio::test]
     async fn it_ends_when_its_input_closes_also_while_it_waits_for_an_answer() {
         let dir = tempfile::tempdir().unwrap();
@@ -1239,7 +1307,7 @@ mod tests {
     #[tokio::test]
     async fn the_sample_conversation_is_listed_and_played_back_by_session_load() {
         let (dir, rpc, heard) = connected(true);
-        store_in(dir.path().into())
+        store_in(dir.path().join("agy"))
             .save(&scenario::sample_conversation(
                 "sample-agy",
                 "/w",
@@ -1340,7 +1408,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 19);
+        assert_eq!(names.len(), 1 + 29);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
@@ -1513,7 +1581,7 @@ mod tests {
         }
         .with_screen(d.env.key.clone(), d.env.socket.clone().into());
         let (_dir, rpc, heard) = connected_with(|method, params| match method {
-            "session/request_permission" => match crate::antigravity::gasho_tool_allowed(params) {
+            "session/request_permission" => match crate::antigravity::gasho_tool_allowed("ServerName", params) {
                 Some(o) => json!({ "outcome": { "outcome": "selected", "optionId": o } }),
                 None => json!({ "outcome": { "outcome": "selected", "optionId": "deny" } }),
             },
