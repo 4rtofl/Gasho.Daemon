@@ -43,8 +43,12 @@ pub mod watch;
 // The hosts use these through this crate, at its versions.
 pub use {wasmtime, wasmtime_wasi};
 
-/// The plugin API 2 this crate's WIT is ("2.2"): a host serves this one, and plugins built for it or an older 2.x.
-pub const API: &str = "2.2";
+/// The plugin API 2 a host serves: plugins built for this one or an older 2.x.
+pub const API: &str = "2.3";
+
+/// The version of the WIT package gasho:plugin in `wit/`, which names the interfaces a part exports. Not API's: 2.3 added
+/// only what a plugin's `contributes` may say (4rtofl/Gasho.Epic#1995), and its components are built with 2.2's WIT.
+pub const WIT: &str = "2.2.0";
 
 /// "2.N" as numbers.
 fn parse(v: &str) -> Option<(u32, u32)> {
