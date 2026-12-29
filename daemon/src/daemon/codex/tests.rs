@@ -1770,6 +1770,46 @@ async fn the_app_server_of_an_account_outlives_gasho_daemon_and_the_next_one_sto
     assert_eq!(asked().first().map(String::as_str), Some("stop"));
 }
 
+// 4rtofl/Gasho.Daemon#430: Gasho's MCP server runs on in that app-server, with the key and the socket of its start.
+#[tokio::test]
+async fn the_browser_tools_in_an_app_server_that_outlived_gasho_daemon_are_answered_by_the_next_one() {
+    for asked_for in [true, false] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (work, _asked) = with_work_started_once(&f);
+        let (d, mut sent) = f.daemon();
+        let mut launch = launch_codex(&f.folder.to_string_lossy(), "work", Some(WORK));
+        if let HubToDaemon::SessionLaunch {
+            browser, orchestration, ..
+        } = &mut launch
+        {
+            *browser = Some(asked_for);
+            // So that its server has a key either way.
+            *orchestration = Some(true);
+        }
+        let r = ask(&d, &mut sent, &mut Vec::new(), launch).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let env = work.called("thread/start")[0]["config"]["mcp_servers.gasho"]["env"].clone();
+        d.exit().await;
+        until("left", 5000, || work.clients() == 0).await;
+
+        let (d, _sent) = f.daemon();
+        d.start_codex().await;
+        until("loaded again", 5000, || work.called("thread/resume").len() == 1).await;
+        let again = work.called("thread/resume")[0]["config"]["mcp_servers.gasho"]["env"].clone();
+        assert_eq!(env["GASHO_SCREEN_SOCKET"], again["GASHO_SCREEN_SOCKET"]);
+        // By the key of its start, and by the one it is given as it is loaded again. It is told what is wrong with the
+        // call; no Chromium starts for that.
+        for env in [env, again] {
+            let call = json!({ "op": "screen.call", "key": env["GASHO_SCREEN_KEY"], "tool": "browser_open",
+                "arguments": { "url": "file:///etc/passwd" } });
+            let said = d.on_control(call).await["result"]["content"][0]["text"].to_string();
+            assert!(!said.contains("見分けられません"), "{said}");
+            assert_eq!(said.contains("ブラウザーの道具がありません"), !asked_for, "{said}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_next_gasho_daemon_stops_the_app_server_of_an_account_no_session_runs_with_any_more() {
     let f = Fixture::new();
