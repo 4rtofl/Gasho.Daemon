@@ -169,7 +169,8 @@ jobs:
           - command: test
             run: |
               cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip reply_html::tests::
-              cargo test --workspace --locked -- --test-threads=4 browser::tests:: reply_html::tests::
+              cargo test --workspace --locked browser::tests:: -- --test-threads=4
+              cargo test --workspace --locked reply_html::tests:: -- --test-threads=4
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -245,11 +246,13 @@ jobs:
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE_2_1=$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
-      # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
+      # cores. Those with a real Chromium do compute, and go after the others, which they would hold up; the browser's and
+      # those of the HTML in replies one after the other, as some of the browser's go by how fast the pictures come.
       - name: test
         run: |
           cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip reply_html::tests::
-          cargo test --workspace --locked -- --test-threads=4 browser::tests:: reply_html::tests::
+          cargo test --workspace --locked browser::tests:: -- --test-threads=4
+          cargo test --workspace --locked reply_html::tests:: -- --test-threads=4
       # Node.js only for the scripts: native.ts, next-release.ts, sign.ts, pack.ts and the checks.
       - if: env.PR == 'true'
         uses: actions/setup-node@v4
