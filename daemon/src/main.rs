@@ -588,8 +588,9 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {
             let folder = mock_agents::sample_folder();
+            let delay = std::env::var(mock_agents::DELAY_ENV).ok();
             let program = lasting_program(install, layout);
-            let home = mock_agents::prepare(&mut cfg, &program, &folder).map_err(failed)?;
+            let home = mock_agents::prepare(&mut cfg, &program, &folder, delay.as_deref()).map_err(failed)?;
             log!(
                 "mock agents are on: Claude Code, Codex and Antigravity are mocks in {}; their samples are in {folder}",
                 home.display()

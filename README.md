@@ -190,6 +190,13 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - `orchestration_delegate`：サブタスク（1 回に 8 つまで）ごとに子を起動し、指示文を送って、すぐ返す。`isolation: "read"` は司令塔と同じフォルダー、`"worktree"` は今のコミットから `<リポジトリ>-worktrees/<名前>` に作る worktree とブランチで動く。`folder` に別のフォルダーの絶対パスを渡すと、司令塔のフォルダーの代わりに、そのフォルダーか、そのリポジトリの worktree で動く（#551。渡せる司令塔は下の「別のフォルダー」）。起動できなかったものは、理由つきで返す。Effort は、候補の設定、役割の設定、司令塔の渡した `effort`、役割の推奨の段階、モデルの既定の順に決め、モデルに無い段階は、近い段階にする。答えの `effort` は起動した段階で、利用者が固定した段階で起動したときは、`fixedEffort` にその段階が入る。子には、画面の新しいセッションの既定（`agent.defaults`）も、利用者が Codex の config や Claude Code に保存した段階も使わない。Claude Code は既定の段階を一覧で言わないので、公式の文書の段階（`model_catalog.rs` の `default_effort`）を `--effort` で渡す。API 接続と、その文書に無いモデルには渡せず、利用者が Claude Code に保存した段階があれば、それで動く
 - `orchestration_collect`：子が終わるのを待ち、状態（`done`・`working`・`waiting`・`failed`）と最後の返答を返す。ターンが途中で中断した子（利用者が止めたか、gasho-daemon とエージェントが止まった）は `failed` で、中断するまでの返答があれば `reply` に付ける。Claude Code の子は、記録から中断を見分けず、返答がないまま止まったものとして `failed` にする。利用者が Gasho で許可（または質問への答え）を断り、そのあと返答せずに止まった子も `failed` で、断られたことを理由に書く。`worktree` の子には、変更の要約（コミット、差分、コミットせずに残した変更）も付ける。待つのは長くて 100 秒（codex-acp の Codex では 45 秒）。確認待ちの子があれば、待たずに返す。子は、セッションの記録（`launchedBy` と `subtask`）から引くので、gasho-daemon の再起動のあとも続きを待てる
 
+任された子のセッションには、`SessionInfo` に `subtask` を付け、画面がほかのセッションと見分けられるようにします（4rtofl/Gasho.Epic#1941、#554。`daemon/src/daemon/orchestration/mark.rs`）。`gasho-daemon session launch` で起動したセッションと、子からフォークしたセッションには付きません。
+
+- `firstSessionId`：`orchestration_delegate` が返した子の ID。別の候補に替わっても、続きの子は同じ値を持つ
+- `replacedBy`：利用枠の上限で替わったときの、続けている子の ID。前の子にだけ付く
+- `outcome`：最後のターンの結果（`done`・`failed`）。`orchestration_collect` と同じ判断で、ターンが終わるたびに 1 度だけ求めて `subtasks.json` に持つ。作業中と確認待ちのあいだは付かない。利用者が止めた Claude Code の子は、記録から中断を見分けないので、`failed` が付くまで 30 秒ほどかかる
+- 画面に送る会話の中の道具の結果は 2000 文字で切るが、`orchestration_delegate` の結果だけは、8 つの子の ID と、起動できなかった理由が読めるように、32,000 文字まで送る
+
 利用枠が足りないモデルは飛ばし、次の候補に替えます（4rtofl/Gasho.Epic#1737、#511。`daemon/src/daemon/orchestration/limits.rs` と `reroute.rs`）。替えるのは、役割で任せた子だけです。エージェントとモデルを指定した子は替えず、残り少なければ答えの `limit` に理由を書いて起動し、上限に達していれば起動せずに理由とリセットの時刻を返します。
 
 - 起動の前：候補のモデルにかかる枠（5 時間・週、Claude Code のモデルごとの枠、Antigravity のグループの枠）の使用率が、閾値（`orchestration.settings` の `limits.worker`。既定 90%）以上なら飛ばす。残枠は `usage.get` と同じ読み方で読み、5 分までは覚えている値を使う。読むのを待つのは 10 秒までで、読めない候補は、飛ばさずに使う。API 接続と Qwen Code の残枠は見ない

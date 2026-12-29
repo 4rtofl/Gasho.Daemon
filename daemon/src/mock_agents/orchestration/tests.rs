@@ -4,6 +4,7 @@
 
 use super::testing::{COLLECTED, GIVEN, answers};
 use super::*;
+use crate::mock_agents::scenario::{Step, all};
 use crate::mock_agents::screen::{ScreenEnv, call, no_tools_text, of_server, refused_text};
 use crate::senju::tools::text_answer;
 
@@ -40,6 +41,27 @@ fn a_turn_gives_its_subtasks_to_the_agents_there_are_in_turn_and_waits_for_those
     assert_eq!(turn.input(COLLECT, json!({})), json!({ "sessions": ["s-1", "s-2"] }));
     turn.heard(COLLECT, &called(&collected));
     assert_eq!(turn.told("{subtasks}"), COLLECTED);
+}
+
+// gasho-daemon does not tell that Qwen Code stopped at a usage limit (4rtofl/Gasho.Daemon#554): with every agent there,
+// the subtask that is to fail at one goes to another.
+#[test]
+fn with_every_agent_there_the_work_that_stops_at_a_usage_limit_does_not_go_to_qwen_code() {
+    let models = ["claude", "codex", "antigravity", "qwen"].map(|a| json!({ "agent": a, "model": "m" }));
+    let mut turn = Giving::default();
+    turn.heard(
+        ROSTER,
+        &called(&text_answer(json!({ "models": models }).to_string(), false)),
+    );
+    let steps = &all().get("orchestrate-mixed").unwrap().steps;
+    let given = steps.iter().find_map(|s| match s {
+        Step::Call { tool, input, .. } if tool == DELEGATE => Some(turn.input(tool, input.clone())),
+        _ => None,
+    });
+    let given = given.unwrap();
+    let mut tasks = given["tasks"].as_array().unwrap().iter();
+    let limited = tasks.find(|t| t["name"] == "上限で止まる作業").unwrap();
+    assert_eq!(limited["agent"], "antigravity");
 }
 
 // One still starting has no id to ask for: a collect that named the others would leave it out.

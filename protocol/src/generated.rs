@@ -27847,6 +27847,10 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///    "status": {
 ///      "$ref": "#/definitions/SessionStatus"
 ///    },
+///    "subtask": {
+///      "description": "The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.",
+///      "$ref": "#/definitions/SessionSubtask"
+///    },
 ///    "terminal": {
 ///      "description": "The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.",
 ///      "type": "string"
@@ -28073,6 +28077,9 @@ pub struct SessionInfo {
     )]
     pub started_at: ::std::option::Option<crate::int::Int>,
     pub status: SessionStatus,
+    ///The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtask: ::std::option::Option<SessionSubtask>,
     ///The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub terminal: ::std::option::Option<::std::string::String>,
@@ -28471,6 +28478,128 @@ impl ::std::convert::TryFrom<&::std::string::String> for SessionStatus {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for SessionStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What a session is as that of a subtask (SessionInfo.subtask).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a session is as that of a subtask (SessionInfo.subtask).",
+///  "type": "object",
+///  "required": [
+///    "firstSessionId"
+///  ],
+///  "properties": {
+///    "firstSessionId": {
+///      "description": "The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.",
+///      "type": "string"
+///    },
+///    "outcome": {
+///      "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///      "type": "string",
+///      "enum": [
+///        "done",
+///        "failed"
+///      ]
+///    },
+///    "replacedBy": {
+///      "description": "The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSubtask {
+    ///The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.
+    #[serde(rename = "firstSessionId")]
+    pub first_session_id: ::std::string::String,
+    ///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub outcome: ::std::option::Option<SessionSubtaskOutcome>,
+    ///The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.
+    #[serde(
+        rename = "replacedBy",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub replaced_by: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SessionSubtask> for SessionSubtask {
+    fn from(value: &SessionSubtask) -> Self {
+        value.clone()
+    }
+}
+///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///  "type": "string",
+///  "enum": [
+///    "done",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SessionSubtaskOutcome {
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SessionSubtaskOutcome {
+    fn from(value: &SessionSubtaskOutcome) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SessionSubtaskOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Done => f.write_str("done"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionSubtaskOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "done" => Ok(Self::Done),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionSubtaskOutcome {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()

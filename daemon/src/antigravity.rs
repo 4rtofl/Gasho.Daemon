@@ -50,6 +50,7 @@ use crate::managed::random_uuid;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, asks_about_each};
 use crate::orchestration::limits::{CODEX_ACP_SPENT, Hit, antigravity_hit};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_delegate};
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -1265,8 +1266,8 @@ pub(crate) fn ms_of_iso(s: &str) -> Option<i64> {
     Some((days * 86_400 + h * 3600 + min * 60 - off * 60) * 1000 + (sec * 1000.0).round() as i64)
 }
 
-/// What a tool did, as its result shows: the text agy gave, the files it wrote, or its raw output.
-fn result_text(update: &Value) -> String {
+/// What a tool did, as its result shows: the text agy gave, the files it wrote, or its raw output, `most` of it.
+fn result_text(update: &Value, most: usize) -> String {
     let mut parts = Vec::new();
     for c in update.get("content").and_then(Value::as_array).into_iter().flatten() {
         match str_at(c, "type") {
@@ -1286,7 +1287,7 @@ fn result_text(update: &Value) -> String {
     {
         parts.push(stringify_pretty(raw));
     }
-    clip(&parts.join("\n"), MAX_TOOL)
+    clip(&parts.join("\n"), most)
 }
 
 /// The command a tool's call runs: agy's run_command's CommandLine, or Qwen Code's run_shell_command's command.
@@ -3719,7 +3720,14 @@ impl AgySessions {
                     if ended && s.results.insert(tool.clone()) {
                         appended.extend(s.flush());
                         s.asking.retain(|c| *c != tool);
-                        let mut content = result_text(update);
+                        // The end of a call may not name its tool.
+                        let named = s.replay.as_ref().unwrap_or(&s.saved.entries);
+                        let named = named.iter().rev().flat_map(|e| &e.blocks).find_map(|b| match b {
+                            TranscriptBlock::ToolUse { id, name, .. } if id.as_ref() == Some(&tool) => Some(name),
+                            _ => None,
+                        });
+                        let delegate = named.is_some_and(|name| is_delegate(name));
+                        let mut content = result_text(update, if delegate { MAX_ANSWER_SHOWN } else { MAX_TOOL });
                         if let Some(said) = s.answers.remove(&tool)
                             && content.is_empty()
                         {

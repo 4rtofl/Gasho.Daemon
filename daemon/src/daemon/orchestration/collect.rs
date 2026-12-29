@@ -24,7 +24,7 @@ use crate::util::now_ms;
 use crate::worktrees::changes_since;
 
 /// How often the sessions are looked at while a call waits.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
+pub(super) const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How much of the replies one answer has, in characters: an agent cuts a tool's answer that is longer than what it
 /// takes (Codex at some 10,000 tokens). They share it, but each has at least the second.
 const REPLIES: usize = 12_000;
@@ -156,6 +156,34 @@ impl Daemon {
         is_silent_since(&self.said_in(id, REPLIES).await.unwrap_or_default(), at)
     }
 
+    /// How the session goes whose status says nothing (state_of): how its last turn ended, or that it goes on after a
+    /// usage limit or has yet to begin.
+    pub(super) async fn state_at_end(self: &Arc<Self>, info: &SessionInfo) -> State {
+        let id = &info.session_id;
+        if let Some(s) = self.after_limit(id).await {
+            return s;
+        }
+        let mut said = match self.said_in(id, REPLIES).await {
+            Ok(said) => said,
+            Err(e) => return State::Failed(e),
+        };
+        let cut = if self.was_refused(id).await {
+            Some(REFUSED)
+        } else {
+            self.was_turn_cut(id).await.then_some(CUT)
+        };
+        match cut {
+            Some(why) => {
+                let last = said.pop().filter(|m| m.role == "assistant");
+                State::Cut(why, last.map(|m| m.text))
+            }
+            None => {
+                let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
+                state_by(&said, since, now_ms())
+            }
+        }
+    }
+
     /// Waits until each of the subtasks asked for has ended, one waits for the person, or the time is up, and says how
     /// each goes.
     pub(super) async fn collect(self: &Arc<Self>, me: &str, call: Collect) -> Result<Value, String> {
@@ -187,29 +215,7 @@ impl Daemon {
                     }
                     (None, Some(s)) => s,
                     (None, None) => {
-                        let s = match self.after_limit(id).await {
-                            Some(s) => s,
-                            None => {
-                                let since = info.last_activity_at.or(info.started_at).map_or(0, |t| t.0);
-                                match self.said_in(id, REPLIES).await {
-                                    Ok(mut said) => {
-                                        let cut = if self.was_refused(id).await {
-                                            Some(REFUSED)
-                                        } else {
-                                            self.was_turn_cut(id).await.then_some(CUT)
-                                        };
-                                        match cut {
-                                            Some(why) => {
-                                                let last = said.pop().filter(|m| m.role == "assistant");
-                                                State::Cut(why, last.map(|m| m.text))
-                                            }
-                                            None => state_by(&said, since, now_ms()),
-                                        }
-                                    }
-                                    Err(e) => State::Failed(e),
-                                }
-                            }
-                        };
+                        let s = self.state_at_end(info).await;
                         if s != State::Working {
                             ended.insert(id.clone(), s.clone());
                         }

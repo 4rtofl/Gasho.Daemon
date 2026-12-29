@@ -265,6 +265,7 @@ async fn the_work_goes_on_in_a_new_session_which_is_told_of_it_and_has_its_subta
         collected(&d, &key, ended).await.unwrap()["subtasks"][0]["status"],
         "done"
     );
+    super::ended(&d, given[0]["session"].as_str().unwrap(), "done").await;
     agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
     let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
     let before = f.agy.conversation(&old).unwrap().said;
@@ -295,6 +296,9 @@ async fn the_work_goes_on_in_a_new_session_which_is_told_of_it_and_has_its_subta
     let of_new = HashSet::from([0, 1].map(|i: usize| given[i]["session"].as_str().unwrap().to_string()));
     assert_eq!(ids(&started_by(&d, &new)), of_new);
     assert!(started_by(&d, &old).is_empty());
+    let first = given[0]["session"].as_str().unwrap();
+    assert_eq!(mark(&d, first), json!({ "firstSessionId": first, "outcome": "done" }));
+    assert_eq!(mark(&d, session), json!({ "firstSessionId": session }));
     let r = collected(&d, &new_key, json!({ "waitSeconds": 1 })).await.unwrap();
     let status = |r: &Value, i: usize| {
         let all = r["subtasks"].as_array().unwrap();
