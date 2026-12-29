@@ -1235,6 +1235,56 @@ fn a_subtask_goes_on_in_the_mode_its_giver_noted_last_when_the_screen_of_that_te
     });
 }
 
+// 4rtofl/Gasho.Daemon#551
+#[test]
+fn a_subtask_in_another_folder_that_stops_at_a_usage_limit_goes_on_there_on_the_next_model_of_its_role() {
+    const NEXT: &str = "44444444-2222-3333-4444-777777777777";
+    rt().block_on(async {
+        for isolation in ["read", "worktree"] {
+            let s = setup().await;
+            let other = crate::worktrees::tests::setup();
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            write_transcript(&s, FORK, &[stopped_at_opus()]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "進める", "isolation": isolation, "role": "実装", "folder": other.repo },
+            ] } });
+            let r = s.d.on_control(call).await;
+            assert_eq!(s.term.t().started.len(), 1, "{r}");
+            let folder = s.term.t().started[0].cwd.clone();
+            let repo = other.repo.to_string_lossy().into_owned();
+            if isolation == "read" {
+                assert_eq!(folder, repo);
+            } else {
+                assert!(folder.starts_with(&format!("{repo}-worktrees/")), "{folder}");
+            }
+            let worktrees = other.run(&other.repo, &["worktree", "list"]);
+
+            s.d.refresh_wait().await;
+            *s.term.listed_as.lock().unwrap() = NEXT.into();
+            s.d.subtask_stopped(FORK);
+            until("the next model", || s.term.t().started.len() == 2).await;
+            let next = s.term.t().started[1].clone();
+            assert_eq!(next.cwd, folder);
+            let model = next.args.iter().position(|a| a == "--model").map(|at| next.args[at + 1].as_str());
+            assert_eq!(model, Some("sonnet"), "{:?}", next.args);
+            // The settings of that folder are not the first one's to go by, nor the next one's.
+            for args in [&s.term.t().started[0].args, &next.args] {
+                assert!(args.iter().any(|a| a == "--restricted"), "{args:?}");
+            }
+            assert_eq!(other.run(&other.repo, &["worktree", "list"]), worktrees);
+        }
+    });
+}
+
 #[test]
 fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was_last_in() {
     rt().block_on(async {
@@ -1244,6 +1294,7 @@ fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was
             access: Access::Ask,
             isolation: Isolation::Worktree,
             foreign: true,
+            elsewhere: false,
             base: None,
             commander: false,
         });
@@ -1455,6 +1506,7 @@ fn the_new_session_has_the_subtasks_by_the_time_it_reads_its_first_message() {
             access: Access::Ask,
             isolation: Isolation::Read,
             foreign: false,
+            elsewhere: false,
             base: None,
             commander: false,
         });
@@ -1574,6 +1626,7 @@ fn a_claude_code_that_went_on_with_anothers_work_comes_back_in_the_mode_it_was_l
             access: Access::Ask,
             isolation: Isolation::Worktree,
             foreign: true,
+            elsewhere: false,
             base: None,
             commander: true,
         });

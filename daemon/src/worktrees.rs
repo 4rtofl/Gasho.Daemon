@@ -224,7 +224,7 @@ pub async fn add_worktree(cwd: &Path, name: &str) -> Result<AddedWorktree, Strin
         "--show-superproject-working-tree",
     ];
     let Ok(out) = git(cwd, &asked, QUICK).await else {
-        return Err("このセッションのフォルダーは git のリポジトリではないため、worktree を作れません。".into());
+        return Err("このフォルダーは git のリポジトリではないため、worktree を作れません。".into());
     };
     let mut lines = out.lines();
     let top = PathBuf::from(lines.next().unwrap_or_default());
