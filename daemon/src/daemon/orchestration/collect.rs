@@ -20,7 +20,7 @@ use super::super::Daemon;
 use super::reroute::passed;
 use crate::js;
 use crate::orchestration::access::Subtask;
-use crate::orchestration::{COLLECT, Collect};
+use crate::orchestration::{COLLECT, Collect, WaitFor};
 use crate::util::{clip, now_ms};
 use crate::wasm_plugins::messages::joined;
 use crate::worktrees::changes_since;
@@ -222,8 +222,8 @@ impl Daemon {
         state_by(&said, since, now_ms())
     }
 
-    /// Waits until each of the subtasks asked for has ended, one waits for the person, or the time is up, and says how
-    /// each goes.
+    /// Waits until each of the subtasks asked for has ended (or one, by Collect::wait_for), one waits for the person, or
+    /// the time is up, and says how each goes.
     pub(super) async fn collect(self: &Arc<Self>, me: &str, call: Collect) -> Result<Value, String> {
         if call.reply_from.is_some() && call.sessions.as_ref().is_none_or(|ids| ids.len() != 1) {
             return Err("replyFrom は、sessions に ID を 1 つだけ渡したときに使えます。".into());
@@ -269,9 +269,12 @@ impl Daemon {
             let givers = [Some(me.clone()), self.handoffs.sending(&me)];
             let givers = givers.iter().flatten();
             let starting = call.sessions.is_none() && givers.clone().any(|by| self.subtasks.starting(by));
+            let failed = call.sessions.is_none() && givers.clone().any(|by| self.subtasks.failed(by));
             let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
             let working = starting || states.contains(&State::Working);
-            if waits || !working || Instant::now() >= until {
+            let one_ended = failed || states.iter().any(|s| *s != State::Working);
+            let over = !working || (call.wait_for == WaitFor::Any && one_ended);
+            if waits || over || Instant::now() >= until {
                 let unstarted = match &call.sessions {
                     None => givers.flat_map(|by| self.subtasks.take_unstarted(by)).collect(),
                     Some(_) => Vec::new(),

@@ -1316,11 +1316,11 @@ async fn a_reply_is_read_on_of_one_subtask_at_a_time() {
 }
 
 /// How CHILD and OTHER go, and what CHILD answered, as orchestration_collect tells them; and whether that took as long
-/// as the second that `arguments` have it wait.
+/// as the 2 seconds that `arguments` have it wait.
 async fn both_told(d: &Arc<Daemon>, arguments: Value) -> (Value, bool) {
     let began = std::time::Instant::now();
     let r = collected(d, arguments).await.unwrap();
-    let waited = began.elapsed() >= std::time::Duration::from_secs(1);
+    let waited = began.elapsed() >= std::time::Duration::from_secs(2);
     let of = |id: &str| {
         let mut all = r["subtasks"].as_array().unwrap().iter();
         all.find(|t| t["session"] == id).expect(id).clone()
@@ -1359,9 +1359,9 @@ async fn with_one_that_has_ended_only_a_call_that_waits_for_any_is_answered_at_o
     child_is(&d, OTHER, SessionStatus::Busy);
     let told = json!(["done", "調べました。", "working"]);
     for (arguments, waits) in [
-        (json!({ "waitSeconds": 1, "waitFor": "any" }), false),
-        (json!({ "waitSeconds": 1, "waitFor": "all" }), true),
-        (json!({ "waitSeconds": 1 }), true),
+        (json!({ "waitSeconds": 2, "waitFor": "any" }), false),
+        (json!({ "waitSeconds": 2, "waitFor": "all" }), true),
+        (json!({ "waitSeconds": 2 }), true),
     ] {
         assert_eq!(
             both_told(&d, arguments.clone()).await,
@@ -1382,7 +1382,7 @@ async fn waiting_for_any_the_answer_comes_when_the_time_is_up_with_none_ended_an
         (SessionStatus::Waiting, "waiting", false),
     ] {
         child_is(&d, OTHER, other);
-        let told = both_told(&d, json!({ "waitSeconds": 1, "waitFor": "any" })).await;
+        let told = both_told(&d, json!({ "waitSeconds": 2, "waitFor": "any" })).await;
         assert_eq!(told, (json!(["working", null, status]), waits));
     }
 }
