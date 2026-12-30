@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::*;
-use crate::send::{Opening, Runs};
+use crate::send::{Opening, RefusedSend};
 use crate::tree::{Color, pitch};
 
 /// What a Send may say that starts a piece of work: nouns before して or する, and verbs before て.
@@ -424,9 +424,9 @@ impl<'a> Checker<'a, '_> {
             );
         }
         if let Some(text) = el.value("text")
-            && let Some(runs) = self.runs(text)
+            && let Some(why) = self.refused(text)
         {
-            let (message, hint) = runs.problem();
+            let (message, hint) = why.problem();
             self.error("D21", text.span, message, hint);
         }
         if !starts(el)
@@ -443,8 +443,8 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    /// What would run the text `e` makes, by what is written of it.
-    fn runs(&self, e: &'a Expr) -> Option<Runs> {
+    /// Why the text `e` makes would not be sent, by what is written of it.
+    fn refused(&self, e: &'a Expr) -> Option<RefusedSend> {
         let openings = self.openings(e, &Openings::from([Opening::Blank]), 0, &mut HashMap::new());
         openings.into_iter().find_map(Opening::end)
     }

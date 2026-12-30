@@ -21,6 +21,7 @@
 //! - `send`: what a card may not send.
 //! - `reach`: what changes with what.
 //! - `state`: the person's values.
+//! - `stop`: why a calculation stops.
 //! - `program`: a checked text, run with the person's values and what the app knows now.
 //! - `words`: the tree in words.
 #![forbid(unsafe_code)]
@@ -37,6 +38,7 @@ mod program;
 mod reach;
 mod send;
 mod state;
+mod stop;
 mod syntax;
 mod ticket;
 pub mod tree;
@@ -46,9 +48,10 @@ mod words;
 
 pub use diagnostic::{Checked, Diagnostic, Level};
 pub use format::{Format, Piece, Style, format_number};
-pub use program::{Figure, Github, Kind, Live, Now, Program, Session, Stopped, check};
-pub use send::refused_send;
+pub use program::{Figure, Github, Kind, Live, Now, Program, Session, check};
+pub use send::{RefusedSend, refused_send};
 pub use state::{Refused, State};
+pub use stop::{StopReason, Stopped};
 pub use ticket::ticket;
 pub use tree::Tree;
 pub use value::{Scalar, Value};

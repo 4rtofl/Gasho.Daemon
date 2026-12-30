@@ -7,11 +7,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::catalog::Group;
-use crate::eval::{Evaluator, Halt, Run, long_unit};
+use crate::eval::{Evaluator, long_unit};
 use crate::format::{self, Format, Piece, format_number};
 use crate::limits;
-use crate::send::{self, Runs};
+use crate::send::{self, RefusedSend};
 use crate::state::State;
+use crate::stop::{Halt, Run, StopReason};
 use crate::syntax::{Body as LambdaBody, Child, Element, Expr, ExprKind, Span};
 use crate::tree::*;
 use crate::types::is_path;
@@ -47,7 +48,7 @@ pub(crate) struct Drawn<'a> {
     pub settles: Vec<Settle>,
     pub omissions: Vec<Omission>,
     /// The texts of the Sends that something would run.
-    pub commands: Vec<(Span, Runs)>,
+    pub commands: Vec<(Span, RefusedSend)>,
     pub outsides: Vec<Outside<'a>>,
     /// The drawings and the scenes that are held to TALL.
     pub talls: Vec<&'a Element>,
@@ -143,11 +144,8 @@ impl<'a> Builder<'_, 'a> {
     fn say(&mut self, bytes: usize, span: Span) -> Run<()> {
         self.text = self.text.saturating_add(bytes);
         if self.text > limits::TEXT {
-            let message = format!(
-                "画面に出す文字が多すぎます（合わせて {} KB まで）。",
-                limits::TEXT / 1024
-            );
-            return Halt::new(span, message, "長い文をくり返さず、1 か所に 1 度だけ書きます");
+            let most_kb = limits::TEXT / 1024;
+            return Halt::new(span, StopReason::Text { most_kb });
         }
         Ok(())
     }
@@ -335,8 +333,7 @@ impl<'a> Builder<'_, 'a> {
 
     fn put(&mut self, part: Part, key: Option<Arc<str>>, span: Span) -> Run<NodeId> {
         if self.nodes.len() >= limits::NODES {
-            let message = format!("部品が多すぎます（{} 個まで）。", limits::NODES);
-            return Halt::new(span, message, "くり返しを減らすか、DataTable や Canvas にまとめます");
+            return Halt::new(span, StopReason::Parts { most: limits::NODES });
         }
         self.say(key.as_ref().map_or(0, |k| k.len()), span)?;
         let key = key.filter(|k| self.keys.insert(k.clone()));
@@ -419,8 +416,8 @@ impl<'a> Builder<'_, 'a> {
         };
         self.part_calls += 1;
         if self.part_calls > limits::PART_CALLS {
-            let message = format!("部品を返す関数を使いすぎています（{} 回まで）。", limits::PART_CALLS);
-            return Halt::new(e.span, message, "くり返しを減らすか、関数の中で <Each> を使います");
+            let most = limits::PART_CALLS;
+            return Halt::new(e.span, StopReason::PartCalls { most });
         }
         let mark = self.ev.mark();
         self.ev.enter(lambda, call)?;
@@ -631,8 +628,7 @@ impl<'a> Builder<'_, 'a> {
             "Send" => {
                 self.sends += 1;
                 if self.sends > limits::SENDS {
-                    let message = format!("会話に送るボタンは {} つまでです。", limits::SENDS);
-                    return Halt::new(el.span, message, "くり返しの外に出し、選んだものを text に入れます");
+                    return Halt::new(el.span, StopReason::Sends { most: limits::SENDS });
                 }
                 *key = Some(if self.sends == 1 {
                     "#send".into()
@@ -640,10 +636,10 @@ impl<'a> Builder<'_, 'a> {
                     format!("#send-{}", self.sends).into()
                 });
                 let text: Arc<str> = send::trimmed(&self.needed_text(el, "text")?).into();
-                if let Some(runs) = send::runs(&text) {
+                if let Some(why) = send::refused_send(&text) {
                     self.drawn
                         .commands
-                        .push((el.value("text").map_or(el.span, |e| e.span), runs));
+                        .push((el.value("text").map_or(el.span, |e| e.span), why));
                 }
                 let when = el.value("when").is_none() || self.flag(el, "when")?;
                 Part::Send(Send {
@@ -730,9 +726,7 @@ impl<'a> Builder<'_, 'a> {
         let max = self.number(el, "max")?.unwrap_or(1.0).max(min);
         // Held in silence, the input would show another value than what is calculated with.
         if min.abs().max(max.abs()) > limits::RANGE {
-            let most = format::plain(limits::RANGE);
-            let message = format!("範囲が大きすぎます（-{most}〜{most} まで）。");
-            return Halt::new(el.span, message, "min・max を小さくするか、万・億の単位で数えます");
+            return Halt::new(el.span, StopReason::Bounds { most: limits::RANGE });
         }
         let first = self.state.slots()[bound.slot].first.as_number();
         if !self.state.is_set(bound.slot) && first.is_some_and(|n| n < min || n > max) {
@@ -760,9 +754,7 @@ impl<'a> Builder<'_, 'a> {
         // Those with options share what is chosen; others would each hold the value to their own.
         let shared = matches!(&*el.name, "Select" | "Segment" | "Choice" | "Checklist");
         if !shared && !self.inputs.insert(bound.slot) {
-            let message = format!("「{name}」に 2 つの部品がつながっています。");
-            let hint = "くり返しの外に 1 つだけ置くか、部品ごとに別の state を用意します";
-            return Halt::of("T10", el.span, message, hint);
+            return Halt::new(el.span, StopReason::SharedInput { name });
         }
         Ok(match &*el.name {
             "Slider" => {
@@ -920,12 +912,7 @@ impl<'a> Builder<'_, 'a> {
     fn count_shape(&mut self, span: Span) -> Run<()> {
         self.shapes += 1;
         if self.shapes > limits::SHAPES {
-            let message = format!("絵の形が多すぎます（{} 個まで）。", limits::SHAPES);
-            return Halt::new(
-                span,
-                message,
-                "くり返しを減らすか、Path の points で 1 つの形にまとめます",
-            );
+            return Halt::new(span, StopReason::Shapes { most: limits::SHAPES });
         }
         Ok(())
     }
@@ -1320,8 +1307,7 @@ impl<'a> Builder<'_, 'a> {
 
 fn too_long<T>(span: Span) -> Run<T> {
     let (notes, seconds) = (limits::NOTES, limits::SOUND_SECONDS);
-    let message = format!("音が長すぎます（{notes} 音、{seconds} 秒まで）。");
-    Halt::new(span, message, "短い形を作って loop でくり返します")
+    Halt::new(span, StopReason::Sound { notes, seconds })
 }
 
 pub(crate) fn left_out(count: usize) -> Arc<str> {
