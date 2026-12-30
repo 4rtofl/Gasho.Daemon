@@ -3055,7 +3055,9 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
     for (method, params) in [
         ("turn/started", json!({ "turn": { "id": "turn-2" } })),
         ("item/completed", json!({ "item": user("u2", "続けて") })),
-        ("item/completed", json!({ "item": agent("m2", "調べおわりました。") })),
+        // Not of its reply (4rtofl/Gasho.Daemon#571).
+        ("item/completed", json!({ "item": agent("m2", "続きを調べます。") })),
+        ("item/completed", json!({ "item": agent("m3", "調べおわりました。") })),
         (
             "turn/completed",
             json!({ "turn": { "id": "turn-2", "status": "completed", "items": [] } }),
