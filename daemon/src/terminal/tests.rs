@@ -294,8 +294,7 @@ fn fake_systemd_run(dir: &Path) -> (PathBuf, PathBuf) {
     let bin = dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let file = bin.join("systemd-run");
-    std::fs::write(&file, FAKE_SYSTEMD_RUN).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&file, FAKE_SYSTEMD_RUN);
     (bin, dir.join("systemd-run.log"))
 }
 
@@ -385,8 +384,7 @@ fn a_host_that_does_not_answer_in_time_is_ended_with_the_start_that_gave_it_up()
             "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho $$ > '{}'\nexec sleep 60\n",
             pid_file.display()
         );
-        std::fs::write(&host, script).unwrap();
-        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&host, &script);
         let t = Terminals::new(dir.path(), own_clean_env(), host, false);
         let e = t
             .start_terminal(shell("gasho-mute-0012", "exec cat"))

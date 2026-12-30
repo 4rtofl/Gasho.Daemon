@@ -350,6 +350,23 @@ async fn run_fills_the_placeholders_with_nothing_runs_a_paused_one_and_refuses_a
     )
     .await;
     assert_eq!(r["error"], super::WORKTREE_NOT_RUN);
+    let w = d
+        .on_automation_control(
+            "automation.add",
+            &json!({ "automation": { "name": "答える", "trigger": { "type": "session", "in": dir.path().to_string_lossy() },
+                "folder": { "type": "worktree" }, "prompt": "{session}" } }),
+        )
+        .await;
+    let (r, _) = ask(
+        &d,
+        &mut sent,
+        HubToDaemon::AutomationRun {
+            request_id: "s".into(),
+            id: w["automation"]["id"].as_str().unwrap().into(),
+        },
+    )
+    .await;
+    assert_eq!(r["error"], super::STOPPED_NOT_RUN);
     let (r, _) = ask(
         &d,
         &mut sent,

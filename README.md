@@ -15,7 +15,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 
 | フォルダー | 中身 |
 |---|---|
-| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100）、GitHub の出来事で起動する自動処理と `automation`（#157）、AI を呼ばずに会話の画面を確かめる、エージェントのモック（`GASHO_MOCK_AGENTS=1`、`mock-agent`、#197）、返答の中の図のための MCP のサーバー（`mcp`、#201）、API 接続のアカウントと `account`（#213）、Antigravity のアカウントと画面からの API 接続の登録（#231）、セッションのタブの固定（`pinned-sessions.json`、#238）、時刻を決めて送るメッセージの予約と `session send --at`・`session scheduled`・`session unschedule`（`scheduled-messages.json`、#303） |
+| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100）、GitHub の出来事で起動する自動処理と `automation`（#157）、AI を呼ばずに会話の画面を確かめる、エージェントのモック（`GASHO_MOCK_AGENTS=1`、`mock-agent`、#197）、返答の中の図のための MCP のサーバー（`mcp`、#201）、API 接続のアカウントと `account`（#213）、Antigravity のアカウントと画面からの API 接続の登録（#231）、セッションのタブの固定（`pinned-sessions.json`、#238）、時刻を決めて送るメッセージの予約と `session send --at`・`session scheduled`・`session unschedule`（`scheduled-messages.json`、#303）、セッションが質問で止まったとき・ターンを終えたときに起動する自動処理と、CLI から質問に答える `session answer`（#371） |
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`）、チャットの Read を添付だけに絞る hook（`chat-read-hook`） |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
@@ -113,13 +113,14 @@ secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step �
 - SIGTERM・Ctrl+C で止まったときは、失敗ではないので `starts` を 0 に戻す（次の起動でもう一度試す）。シグナルは、`starts` を数える前から受ける
 - 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、同じ state のフォルダーの gasho-daemon がすでに動いている、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
 
-`current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。
+`current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。そのあと、この置き換えを持つ版（下の「hook の受け口」）に更新すると、起動したときに relay の hook に戻ります。
 
 ### hook の受け口（4rtofl/Gasho.Epic#1425）
 
 Claude Code の hook と status line の報告は、state のフォルダーの Unix socket `hooks-<番号>.sock`（番号は `GASHO_HOOK_PORT`、既定は 7741）で受けます。フォルダーは 0700、socket は 0600 で、持ち主だけが使えます。中を流れるのは、これまでと同じ HTTP です（`hooks.rs`）。
 
-- `hooks relay <url>`（`~/.claude/settings.json` の hook）は、URL の番号から socket を決めてつなぐ。Gasho が始めたセッションでは、環境変数 `GASHO_HOOK_SOCKET` の socket につなぐ。設定の書き方は変わらないので、`hooks install` のやり直しは要らない（前の形の HTTP の hook だけは、やり直しが要る）
+- `hooks relay <url>`（`~/.claude/settings.json` の hook）は、URL の番号から socket を決めてつなぐ。Gasho が始めたセッションでは、環境変数 `GASHO_HOOK_SOCKET` の socket につなぐ。設定の書き方は変わらないので、`hooks install` のやり直しは要らない
+- 前の形の HTTP の hook（`"type": "http"`）は `127.0.0.1` の番号に送るので、質問のほかは届かない。gasho-daemon は、起動して socket を開いたあと、`~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）に自分の番号の HTTP の hook があれば、`hooks install` と同じ形に置き換え、置き換える前の写し（`settings.json.gasho-backup-<時刻>`）のパスをログに出す（`hooks.rs` の `replace_http_hooks`、4rtofl/Gasho.Epic#1555）。無ければ何も書かない。読めない・書けないときも起動は続け、わけをログに出す。`hooks install --settings` で入れた別のファイルは置き換えないので、`hooks install --settings <ファイル>` をやり直す
 - `question-hook`・`statusline-relay` も同じ socket につなぐ。`question-hook` は、送った質問への答えだけを Claude Code に渡す
 - socket につながらないときは、何も出力せずに終わる。`127.0.0.1` の番号には送らない
 - `127.0.0.1` の番号では、前の版の gasho-daemon で始めたセッションの質問と status line だけを受ける。ほかのプログラムがその番号を使っていても gasho-daemon は起動し、ログと `doctor` に出す
@@ -147,6 +148,19 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 `version` は通るのに `run` で試しのファイルを読む前に落ちる版は、service に起動され続けて（systemd は StartLimit で止まる）、前の版に戻りません。`run` の最初の部分を変えるときは、この前提を崩さないでください。
 
+### IntegratedBrowser（#429）
+
+セッションごとに画面なしの Chromium を動かし、アプリのパネルにページの画面を送り、マウスとキーを届けます（4rtofl/Gasho.Epic#1554）。capabilities に `canBrowser: true` を言います。Chromium の探し方・データの置き場・開かないアドレスは [docs/browser.md](docs/browser.md) にあります。
+
+### 起動するときのモデル（#499）
+
+`session.launch` の `model` と `gasho-daemon session launch --model` で、始めるモデルを選べます（4rtofl/Gasho.Epic#1735）。
+
+- Claude Code は `claude --model` に渡し、Claude Code が確かめる。Codex・Antigravity・Qwen Code は、そのエージェントのモデルの ID を受け、起動するアカウントで選べるモデルの一覧と照らす。無いモデルと、一覧を読めないときは、起動せずに理由を返す（既定のモデルが一覧に無いときは、今までどおり、使わずに起動して `warning` に書く）
+- 一覧は、起動のたびにエージェントから読む：Codex は app-server の `model/list`（codex-acp では `session/options`）、Antigravity と Qwen Code は `session/new` の答えの `configOptions`。この 2 つは、会話を開くまで一覧を言わないので、無いモデルのときは、開いた会話を閉じてプロセスを終わらせ、セッションには残さない
+- capabilities に `canLaunchAgentModel: true` を、`daemon.status` の `launchOptions` に `agentModel` を言う。画面と CLI は、それを言う gasho-daemon にだけ、Claude Code のほかのモデルを送る
+- 画面からの `model` が Claude Code の別名（`opus` など）でエージェントがほかのものなら、今までどおり使わずに起動する（前からのプラグインが、どのエージェントにも同じ `model` を付けることがあるため）
+
 ### 返答の中の図の MCP のサーバー（#201）
 
 Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の MCP のサーバー `gasho-daemon mcp`（stdio）をつなぎ、決まりの文に段落（`visuals.rs` の `RULE_TEXT`）を足します。エージェントは、返答の文中に `gasho-ui` のコードブロック（中身は JSON）を置き、Gasho の画面がそれを図にします。
@@ -167,6 +181,73 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - 断るもの（道具の誤り、`isError`）：`steps` が配列でない・空、`title` が空か無い、知らない `status`、`in_progress` が 2 つ以上。理由を、項目の場所（`steps[1].status` など）つきで返す
 - 状態は持たない。画面（Gasho.Web）は、会話の記録にある `set_steps` の呼び出しの入力から工程を組み立てる。記録での名前は、Claude Code と Codex が `mcp__gasho__set_steps`（Codex は `mcpToolCall` を gasho-daemon がこの名前にする）、Antigravity は agy が付ける名前のまま（本物では確かめていない。モックは `mcp_gasho_set_steps`）
 - Claude Code に `CLAUDE_CODE_ENABLE_TODO_TOOLS` は付けない（Claude Code の TaskCreate と 2 重にしない）
+
+### ほかのエージェントとモデルに任せる道具 orchestration_*（#500）
+
+セッションが、作業の一部をほかのエージェントやモデルのセッション（子）に並列で任せる道具です（4rtofl/Gasho.Epic#1735）。画面からの `session.launch` が `orchestration: true` を付けたセッション（と、その作業を引き継いだセッション）にだけ、同じ MCP のサーバーを `--tools …,orchestration` でつなぎ、決まりの文に段落（`orchestration.rs` の `RULE_TEXT`）を足します。capabilities に `canLaunchOrchestration: true` を言います。渡したかどうかはセッションの記録に持ち、休止からの再開・開き直し・フォークでも同じにします。`gasho-daemon session launch` と自動処理が起動するセッション、チャット、Qwen Code のセッションには渡しません。
+
+- `orchestration_roster`：いま使えるモデル（未導入・未ログインのエージェントのものは入らない）と、その特徴・Effort・役割、役割ごとの候補を返す。モデルの一覧をまだ読んでいないエージェント（gasho-daemon を入れてから一度も動かしていないなど）には、その場で聞く。Antigravity と Qwen Code は、会話を開くまで一覧を言わないので、何も送らない会話を gasho-daemon 自身のフォルダーで 1 つ開いて閉じる。30 秒で読めなかったものは、理由とともに `unread` に入れる。`orchestration_delegate` も同じように読み、同じ `unread` を返す。特徴と候補の既定は `orchestration/profiles.rs` の表にあり、特徴は各社の公式の説明にあるものだけを書く。役割は、実装を伴う作業の流れの 5 つ（コード調査・設計・設計レビュー・実装・コードレビュー）と、UI・フロントエンド、軽量作業。役割には `effort`（`recommended` か、利用者が固定した段階）が付く。流れの 5 つには、`recommended` のときに使う段階（`recommended.effort`）と、実装には難しい作業のときの段階（`recommended.hard`）も付く。候補だけに決めた段階があれば、その候補にも `effort` が付く
+- `orchestration_delegate`：サブタスク（1 回に 8 つまで）ごとに子を起動し、指示文を送って、すぐ返す。`isolation: "read"` は司令塔と同じフォルダー、`"worktree"` は今のコミットから `<リポジトリ>-worktrees/<名前>` に作る worktree とブランチで動く。`folder` に別のフォルダーの絶対パスを渡すと、司令塔のフォルダーの代わりに、そのフォルダーか、そのリポジトリの worktree で動く（#551。渡せる司令塔は下の「別のフォルダー」）。起動できなかったものは、理由つきで返す。Effort は、候補の設定、役割の設定、司令塔の渡した `effort`、役割の推奨の段階、モデルの既定の順に決め、モデルに無い段階は、近い段階にする。答えの `effort` は起動した段階で、利用者が固定した段階で起動したときは、`fixedEffort` にその段階が入る。子には、画面の新しいセッションの既定（`agent.defaults`）も、利用者が Codex の config や Claude Code に保存した段階も使わない。Claude Code は既定の段階を一覧で言わないので、公式の文書の段階（`model_catalog.rs` の `default_effort`）を `--effort` で渡す。API 接続と、その文書に無いモデルには渡せず、利用者が Claude Code に保存した段階があれば、それで動く
+- `orchestration_collect`：子が終わるのを待ち、状態（`done`・`working`・`waiting`・`failed`）と最後の返答を返す。ターンが途中で中断した子（利用者が止めたか、gasho-daemon とエージェントが止まった）は `failed` で、中断するまでの返答があれば `reply` に付ける。Claude Code の子は、記録から中断を見分けず、返答がないまま止まったものとして `failed` にする。利用者が Gasho で許可（または質問への答え）を断り、そのあと返答せずに止まった子も `failed` で、断られたことを理由に書く。ターンがエラーで終わった子も `failed` で、エージェントが言ったエラーを理由に書き、エラーになるまでの返答があれば `reply` に付ける（#563）。続きのターンが正常に終われば `done` になる。`worktree` の子には、変更の要約（コミット、差分、コミットせずに残した変更）も付ける。待つのは長くて 100 秒（codex-acp の Codex では 45 秒）。確認待ちの子があれば、待たずに返す。子は、セッションの記録（`launchedBy` と `subtask`）から引くので、gasho-daemon の再起動のあとも続きを待てる
+
+任された子のセッションには、`SessionInfo` に `subtask` を付け、画面がほかのセッションと見分けられるようにします（4rtofl/Gasho.Epic#1941、#554。`daemon/src/daemon/orchestration/mark.rs`）。`gasho-daemon session launch` で起動したセッションと、子からフォークしたセッションには付きません。
+
+- `firstSessionId`：`orchestration_delegate` が返した子の ID。別の候補に替わっても、続きの子は同じ値を持つ
+- `replacedBy`：利用枠の上限で替わったときの、続けている子の ID。前の子にだけ付く
+- `outcome`：最後のターンの結果（`done`・`failed`）。`orchestration_collect` と同じ判断で、ターンが終わるたびに 1 度だけ求めて `subtasks.json` に持つ。作業中と確認待ちのあいだは付かない。利用者が止めた Claude Code の子は、記録から中断を見分けないので、`failed` が付くまで 30 秒ほどかかる
+- 画面に送る会話の中の道具の結果は 2000 文字で切るが、`orchestration_delegate` の結果だけは、8 つの子の ID と、起動できなかった理由が読めるように、32,000 文字まで送る
+
+利用枠が足りないモデルは飛ばし、次の候補に替えます（4rtofl/Gasho.Epic#1737、#511。`daemon/src/daemon/orchestration/limits.rs` と `reroute.rs`）。替えるのは、役割で任せた子だけです。エージェントとモデルを指定した子は替えず、残り少なければ答えの `limit` に理由を書いて起動し、上限に達していれば起動せずに理由とリセットの時刻を返します。
+
+- 起動の前：候補のモデルにかかる枠（5 時間・週、Claude Code のモデルごとの枠、Antigravity のグループの枠）の使用率が、閾値（`orchestration.settings` の `limits.worker`。既定 90%）以上なら飛ばす。残枠は `usage.get` と同じ読み方で読み、5 分までは覚えている値を使う。読むのを待つのは 10 秒までで、読めない候補は、飛ばさずに使う。API 接続と Qwen Code の残枠は見ない
+- 途中：子のターンが利用枠の上限で止まると、次の候補の新しいセッションが、同じ指示文で続きをする。`worktree` の子は、同じ worktree とブランチで、前の子が残した変更があることを指示文の前に書く。候補ごとに 1 回までで、止まってから 10 分を過ぎたものは替えない。止まったセッションは残し、`orchestration_collect` は新しいほうだけを返す（前の ID で聞かれても、新しいほうを返す）
+- 上限かどうかは、エージェントが上限のときだけ言うことで決め、混雑などのほかのエラーでは替えない。Qwen Code は、`session/prompt` のエラーに、自分のプランの枠切れ（`data` の `subscriptionQuota`）があるか、モデルのサーバーが言うリセットつきの枠切れ（`Quota exhausted: ` で始まる文）のときだけ、上限とする。429 は、混雑でも枠切れでも同じ文なので、上限とせず `failed` にする（#563）
+- 上限に達したモデルは、リセットの時刻まで使わない。時刻が分からないときは 1 時間。Qwen Code は残枠を持たないので、次に任せるときも、はじめの候補から試す
+- 使える候補が無ければ、起動せずに、いちばん早くリセットされる候補の時刻と、それぞれの理由を返す
+- 替えた先の子も、司令塔（と、前の子）より広くは動かさない。広くなる候補は飛ばす
+- 替えたことは、道具の答えと `SessionInfo` の `rerouted` に、古い順に入る。任せた内容は、state フォルダーの `subtasks.json` に持つ
+- 閾値の既定は、`capabilities` の `orchestrationDefaults.limits` で言う
+
+司令塔（オーケストレーションの道具のあるセッション）の利用枠が足りないときは、確認してから、作業を新しい司令塔に引き継ぎます（#512。`daemon/src/daemon/orchestration/handoff.rs` と `daemon/src/orchestration/handoff.rs`）。確認なしでは切り替えません。
+
+- 確認：ターンが上限で止まるか、ターンの終わりに枠の使用率が閾値（`orchestration.settings` の `limits.commander`。既定 95%）以上だと、`SessionInfo` の `handoff` に、枠と、引き継ぎ先の候補が入る。候補は、利用者が決めた既定の司令塔、役割「設計」「実装」の候補の順で、上限に近いもの、Qwen Code（道具を渡せない）、前の司令塔より広く動けるものは入らない
+- 「切り替えない」（`to` の無い `session.handoff`）：確認を消し、同じ枠がリセットされるまで、同じ理由では聞かない。残りわずかで断ったあと上限に達したら、もう一度聞く。リセットの時刻が分からないときは 1 時間
+- 引き継ぐ（`to` のある `session.handoff`）：同じフォルダーで、選んだモデルのセッションを、オーケストレーションの道具つきで起動し、はじめの文で、当初の目的・工程（`set_steps` の最後の一覧）・サブタスクの一覧（状態とブランチ）・直近のやりとりを伝える。上限に達したエージェントには要約を書かせられないので、文は、会話の記録と gasho-daemon の記録から作る
+- 文は、前の司令塔を止め、止まってから送る（止まらなければ、引き継がずに理由を返す）。送り始めたときから、新しい司令塔の `orchestration_collect` に、前の司令塔のサブタスクが出る。文を送れてから、サブタスクの `launchedBy` を新しい司令塔に書き換える（セッションの記録に保存するので、再起動のあとも同じ）。済まなければ、理由を返し、サブタスクの親も確認もそのまま残る
+- 新しい司令塔は、前の司令塔の権限までで起動する。別のエージェントで、前の司令塔が自動で進める設定でなければ、サブタスクと同じ制限を付ける。前の司令塔のセッションと会話は残す
+- 記録は、state フォルダーの `handoffs.json` に持つ
+
+上限で止まったことは、次の印だけで見分けます。一時的な 429、過負荷、印の無いエラーは、上限として扱わず、失敗として返します。
+
+| エージェント | 上限とみなす印 | 上限とみなさないもの |
+|---|---|---|
+| Claude Code | 会話の記録の最後の行が `isApiErrorMessage` で、`apiError` が `usage_limit_reached`（2.1.337〜2.1.354 の実際の記録）か、`error` が `rate_limit` で文が「You've hit your … limit」（公式の文書）。枠とリセットの時刻は `apiErrorParams.rate_limit_info` から読む | 「not your usage limit」や「Request rejected (429)」の `rate_limit`、`server_error` |
+| Codex | ターンの `error.codexErrorInfo` が `usageLimitExceeded`・`apiKeySpendLimitExceeded`・`projectSpendLimitExceeded`・`organizationSpendLimitExceeded`（app-server の型）。codex-acp では、`session/prompt` のエラーのコード `-32003`（同じ 4 つ） | `rateLimitExceeded`・`serverOverloaded` |
+| Antigravity | ターンの最後の行が「⚠」で始まり「quota reached」を含む（agy 1.6.4 の実際の返答。エラーにはならない）。リセットは「Resets in 4h20m47s」から読む | 「Resource has been exhausted (e.g. check quota).」（枠が残っていても出る） |
+
+利用者が変えた特徴・役割・候補・Effort は、Gasho サーバーが `orchestration.settings` で送ります（4rtofl/Gasho.Epic#1736。形は Gasho.Hub の `docs/orchestration.md`）。gasho-daemon は、それを `orchestration/profiles.rs` の表に重ね（`Guide`）、次の呼び出しから使います。`welcome` のたびに忘れ、送られてこなければ表のままで動きます。特徴はモデルごと、役割は書いた項目ごとに置き換えます。組込の役割の推奨の段階は、候補だけを変えても残ります。表に無い名前の役割は足し、`candidates` が無ければ、使える候補の無い役割として扱います。型に無い項目と、知らない Effort は読み飛ばします。読めない設定は、無いものとして扱います。表の中身は、`capabilities` の `orchestrationDefaults` で言います。
+
+呼び出しは、画面の道具と同じく control socket（`orchestration.call`）を通り、セッションを鍵で見分けます。エージェントの承認なしで呼べるので、権限は引数に無く、gasho-daemon が司令塔から決めます。起動するフォルダーも、司令塔が確認なしに触れる範囲でだけ選べます。子には、オーケストレーションの道具も画面の道具も渡しません。
+
+子が利用者に聞かずに進める範囲は、司令塔より広くしません（`orchestration/access.rs`）。各エージェントのモードを 4 段にそろえ、分からないものは「変えない」とみなします。Claude Code のモードは画面から読み、画面に出ていないとき（利用枠の上限で止まったときなど）は、会話の記録にある最後のモード（`permissionMode`）と、最後に受けた hook の `permission_mode` のうち、狭いほうを使います。子は、起動・再開・フォークのたびに、同じ段か、それより狭いモードになります。
+
+| 司令塔の段 | 司令塔のモード | `worktree` の子のモード |
+|---|---|---|
+| 変えない | Claude Code の plan、Codex の read-only、Antigravity の plan | 任せられない |
+| 変更のたびに聞く | Claude Code の manual・dontAsk、Codex の approval `untrusted`、Antigravity の default | Claude Code は manual、Codex は read-only のサンドボックスで承認を求める、Antigravity と Qwen Code は default |
+| フォルダーの中は聞かない | Claude Code の acceptEdits、Codex の workspace-write、Antigravity の accept-edits | Claude Code は acceptEdits、Codex は workspace-write（ネットワークなし）、Antigravity は accept-edits、Qwen Code は auto-edit |
+| 安全なコマンドも聞かない | Claude Code の auto・bypassPermissions、Codex の danger-full-access、Antigravity の auto | Claude Code・Antigravity・Qwen Code は auto、Codex は workspace-write |
+
+- `read` の子は、Claude Code では書き込みの道具を外し、Codex では read-only のサンドボックスで承認を求めずに動かす。Claude Code の Bash からの書き込みは、auto のときは指示文だけで止めている。Antigravity と Qwen Code には書き込みを拒むモードが無いので、変更のたびに利用者に聞く default と指示文にする
+- `worktree` の子にコミットまで頼むのは、auto で動いている Claude Code だけ。ほかの子は、最後のコミットが利用者の確認で止まるか、止まらないことを確かめられていないので、コミットせずに変更を残して終えるよう頼む。worktree の git のデータは元のリポジトリの `.git` にあり、Codex のサンドボックスでは書き込めず、Antigravity のサンドボックスからは見えない。書き込める範囲を `.git` まで広げることはしない
+- 司令塔と違うエージェントの子は、利用者がそのエージェントに前もって許可したものを使えない（司令塔が上の 3 段までのとき）。Claude Code は `--restricted` で設定を読まずに起動し、Codex は利用者の MCP サーバーとアプリを外す。外せない許可（Codex の `rules`、Antigravity と Qwen Code の許可の一覧、フォルダーにあるそのエージェントの設定、設定 codex-acp）があれば、起動せずに理由を返す
+
+別のフォルダー（`folder`）は、symlink と `..` を解いた本当のパスで見分けます。司令塔と同じフォルダーなら、省いたときと同じです。
+
+- 渡せるのは、フォルダーの外も利用者に聞かずに触れる司令塔だけ：Claude Code の auto・bypassPermissions と、Codex の danger-full-access。ほかの設定の司令塔、Antigravity の司令塔（auto でもフォルダーの外は聞く）、別のエージェントの作業を制限つきで引き継いだ司令塔には、起動せずに理由を返す。司令塔のフォルダーの中のフォルダー（submodule など）も、別のフォルダーとして扱う
+- 利用者がまだ信頼していないフォルダーを、信頼済みにしない。Claude Code の信頼の確認には答えず、起動しないで理由を返す（作った worktree は消す）。Codex には、そのスレッドだけの設定で、フォルダーとその上のフォルダーを `trust_level = "untrusted"` と伝える（伝えないと、Codex は書き込むフォルダーを信頼済みと保存する）
+- そのフォルダーの設定で動かさない。Claude Code は、司令塔が Claude Code でも `--restricted` で起動する。Codex は、上の `untrusted` で `.codex` の設定・hook・rules を読まない。Qwen Code は、フォルダーに `.qwen/settings.json` があれば任せない。Antigravity（信頼していないフォルダーの扱いを確かめていない）と、設定 codex-acp の Codex（スレッドの設定を渡せない）には任せない。役割で任せた作業は、任せられない候補を飛ばす
+- 利用枠の上限で次の候補に替わった子も、同じフォルダーと制限で続ける。そのときの司令塔が上の範囲に無ければ、替えない
 
 ### Claude Code の会話の記録での Stop の hook の止め（4rtofl/Gasho.Epic#469）
 

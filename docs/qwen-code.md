@@ -87,7 +87,7 @@ Qwen Code は、ターンのあとに、次の入力の候補（follow-up sugges
 
 ## Antigravity との違い
 
-- Gasho のルール（worktree の手順、図、工程）は、起動の引数 `--append-system-prompt` で渡します
+- Gasho のルール（worktree の手順、ほかのリポジトリの Issue・PR の番号の書き方、図、工程）は、起動の引数 `--append-system-prompt` で渡します
 - 「今後も許可」はありません。「許可」か「拒否」で答えます
 - チャットとしては起動できません。アカウントの切り替えもありません
 - 会話は Qwen Code が持ち（`~/.qwen/`）、gasho-daemon は state のフォルダーの `qwen-sessions.json` に、Gasho で開いたセッションを覚えます

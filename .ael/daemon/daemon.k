@@ -34,6 +34,36 @@ ael.Invariant("credentials_left_to_the_clis") {
     scope = [ref.component("accounts"), ref.component("daemon_core")]
 }
 
+ael.Invariant("browser_opens_only_the_web") {
+    title = "ブラウザーは http と https だけを開く"
+    category = "security"
+    statement = "IntegratedBrowser のタブは、直に頼まれても、リンク・転送・別窓・ページ自身の移動でも、http と https のほかのアドレスのページを見せない。"
+    description = "別のプログラムを開くリンク（mailto: など）も、working server のプログラムを開かない（docs/browser.md、4rtofl/Gasho.Epic#1554）。"
+    scope = [ref.component("integrated_browser")]
+}
+
+ael.Invariant("browser_is_reached_by_its_daemon_alone") {
+    title = "ブラウザーは gasho-daemon だけが操作できる"
+    category = "security"
+    statement = "IntegratedBrowser の Chromium は待ち受けるポートを開けず、gasho-daemon が持つパイプからだけ操作できる。gasho-daemon が終わると残らない。"
+    scope = [ref.component("integrated_browser")]
+}
+
+ael.Invariant("browser_checks_its_download") {
+    title = "Chromium は落としたものを確かめる"
+    category = "security"
+    statement = "取ってきた Chromium は、gasho-daemon に書いた大きさと SHA-256 に合わなければ、展開も起動もしない。利用者が頼むまで取ってこない。"
+    scope = [ref.component("integrated_browser")]
+}
+
+ael.Invariant("copies_leave_nothing") {
+    title = "写しに聞いた跡を残さない"
+    category = "safety"
+    statement = "写しに聞いても、元のセッションは止まらず、その記録も変わらない。写しの会話・記録へのリンク・写しのフォルダーは、答えたあとも、失敗・時間切れ・取りやめのあとも片付ける。片付ける前に gasho-daemon が終わったときは、次に動き始めたときに片付ける。"
+    description = "写しは、プラグインの sessions.ask-copy が、セッションの fork に 1 回だけ質問するもの（daemon/src/daemon/ask_copy.rs、4rtofl/Gasho.Daemon#461）。動き始めに片付けるのは、写しが作る形のものだけにする。"
+    scope = [ref.component("daemon_core")]
+}
+
 # ---- 境界 ----
 
 ael.Interface("acp_relay_socket") {
@@ -49,7 +79,7 @@ ael.Component("daemon_core") {
     parent = ref.component("daemon")
     consumes = [ref.interface("gasho_messages")]
     satisfies = [ref.requirement("connect_to_gasho")]
-    preserves = [ref.invariant("credentials_left_to_the_clis")]
+    preserves = [ref.invariant("credentials_left_to_the_clis"), ref.invariant("copies_leave_nothing")]
     uses = [
         ref.component("protocol")
         ref.component("claude_sessions")
@@ -59,6 +89,7 @@ ael.Component("daemon_core") {
         ref.component("plugins_automations")
         ref.component("workspace_tools")
         ref.component("agent_tools")
+        ref.component("integrated_browser")
         ref.component("daemon_foundation")
         ref.component("wasm_host")
         ael.Use(ref.component("mock_agents")) {purpose = "GASHO_MOCK_AGENTS=1 か --mock-agents のときだけ、本物のエージェントの代わりにモックを用意する。"}
@@ -309,11 +340,40 @@ ael.Component("agent_tools") {
 impl.Bind(ref.component("agent_tools")) {
     owns = [
         impl.glob("daemon/src/mcp.rs")
+        impl.glob("daemon/src/orchestration.rs")
+        impl.glob("daemon/src/orchestration/**")
         impl.glob("daemon/src/visuals.rs")
         impl.glob("daemon/src/visuals/**")
         impl.glob("daemon/src/steps.rs")
         impl.glob("daemon/src/senju.rs")
         impl.glob("daemon/src/senju/**")
+    ]
+}
+
+ael.Component("integrated_browser") {
+    title = "セッションごとのブラウザー"
+    statement = "セッションごとに画面なしの Chromium を動かし、タブを持ち、ページの画面を送って、マウスとキーを届ける。"
+    parent = ref.component("daemon")
+    satisfies = [ref.requirement("browse_pages")]
+    preserves = [
+        ref.invariant("browser_opens_only_the_web")
+        ref.invariant("browser_is_reached_by_its_daemon_alone")
+        ref.invariant("browser_checks_its_download")
+    ]
+    uses = [
+        ref.component("protocol")
+        ael.Use(ref.component("distribution")) {purpose = "Chromium を落として大きさと SHA-256 を確かめるのに、リリースを落とす関数を使う。"}
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("integrated_browser")) {
+    owns = [
+        impl.glob("daemon/src/browser.rs")
+        impl.glob("daemon/src/browser/**")
     ]
 }
 
@@ -406,5 +466,53 @@ impl.Bind(ref.invariant("state_kept_to_its_owner")) {
 impl.Bind(ref.invariant("credentials_left_to_the_clis")) {
     unverified = [
         impl.Gap {reason = "gasho-daemon が認証情報のファイルを読まない・写さない・送らないことを確かめる試験は無い。読むコードを足しても、落ちる試験は無い。"}
+    ]
+}
+
+impl.Bind(ref.invariant("browser_opens_only_the_web")) {
+    verified_by = [
+        impl.symbol("only_http_and_https_are_opened", "daemon/src/browser/address/tests.rs", "http・https のほかのアドレスと、略した書き方を断ることを確かめる。")
+        impl.symbol("addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_for", "daemon/src/browser/tests.rs", "本物の Chromium で、file:・chrome:・blob: が、直・リンク・転送・別窓・iframe のどれでも開かないことを確かめる。")
+        impl.symbol("a_page_that_goes_to_a_mail_address_opens_no_program", "daemon/src/browser/tests.rs", "ページのスクリプトが mailto: に移ったとき、Linux では何もしない xdg-open が動き、macOS では Chromium が断ることを確かめる。")
+        impl.symbol("the_setting_keeps_chromium_from_opening_a_mail_program", "daemon/src/browser/tests.rs", "macOS で書く設定で、本物の Chromium が mailto: のプログラムを開かなくなることを、Linux で確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "mailto: のほかのスキームが working server のプログラムを開かないことを確かめる試験は無い。Chromium は確かめの窓を出し、答える人がいないので開かない。管理者が決めた Chrome のポリシーのある Mac で mailto: の設定が効かないことも、試験では見ていない。"}
+    ]
+}
+
+impl.Bind(ref.invariant("browser_is_reached_by_its_daemon_alone")) {
+    verified_by = [
+        impl.symbol("a_chromium_listens_on_no_port", "daemon/src/browser/tests.rs", "動いている Chromium のプロセスに、待ち受けている TCP のソケットが無いことを確かめる。")
+        impl.symbol("a_session_that_is_over_takes_its_chromium_and_its_data_with_it", "daemon/src/browser/tests.rs", "セッションを消したときと gasho-daemon を止めたときに、Chromium のプロセスが残らないことを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "gasho-daemon が強制終了したときに、パイプが閉じて Chromium が終わることを確かめる試験は無い。"}
+    ]
+}
+
+impl.Bind(ref.invariant("browser_checks_its_download")) {
+    verified_by = [
+        impl.symbol("a_chromium_that_does_not_match_its_hash_is_not_put_in_place", "daemon/src/browser/chromium/tests.rs", "SHA-256 と大きさの違うものを置かないことを確かめる。")
+        impl.symbol("a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches", "daemon/src/browser/tests.rs", "頼むまで取ってこないことと、SHA-256 の違うものを動かさないことを確かめる。")
+    ]
+}
+
+impl.Bind(ref.invariant("copies_leave_nothing")) {
+    verified_by = [
+        impl.symbol("claude_code_forks_the_session_from_a_link_to_its_transcript_without_tools_or_a_saved_session", "daemon/src/daemon/ask_copy/tests.rs", "Claude Code の写しが、会話を保存しない引数で動き、答えたあとに写しのフォルダーと記録へのリンクが消え、元の記録が変わらないことを確かめる。")
+        impl.symbol("codex_forks_the_session_by_its_id_ephemeral_in_a_read_only_sandbox_and_without_tools", "daemon/src/daemon/ask_copy/tests.rs", "Codex の写しが、会話を残さない --ephemeral で動き、答えたあとに写しのフォルダーが消えることを確かめる。")
+        impl.symbol("antigravity_forks_the_session_over_acp_refuses_every_permission_and_goes_on", "daemon/src/daemon/ask_copy/tests.rs", "Antigravity の写しが答えたあとに、fork した会話を消し、写しのフォルダーも消えることを確かめる。")
+        impl.symbol("claude_code_says_why_it_gave_no_answer_and_leaves_nothing", "daemon/src/daemon/ask_copy/tests.rs", "Claude Code が答えずに失敗したあとも、何も残らないことを確かめる。")
+        impl.symbol("antigravity_says_why_it_gave_no_answer_and_leaves_nothing", "daemon/src/daemon/ask_copy/tests.rs", "Antigravity が答えずに失敗したあとも、何も残らないことを確かめる。")
+        impl.symbol("nothing_is_left_when_the_time_is_up", "daemon/src/daemon/ask_copy/tests.rs", "時間切れのあとに、プロセスも含めて何も残らないことを、Claude Code と Antigravity で確かめる。")
+        impl.symbol("nothing_is_left_when_it_is_stopped_or_no_longer_waited_for", "daemon/src/daemon/ask_copy/tests.rs", "取りやめたとき、答えを待つものがいなくなったとき、gasho-daemon が終わるときに、何も残らないことを確かめる。")
+        impl.symbol("what_a_gasho_daemon_that_ended_in_the_middle_left_is_removed_by_the_next", "daemon/src/daemon/ask_copy/tests.rs", "途中で終わった gasho-daemon が残したものを次の gasho-daemon が片付け、まだ動いている gasho-daemon の写しには触らないことを確かめる。")
+        impl.symbol("the_clean_up_at_the_start_removes_only_what_has_the_shape_of_a_copys", "daemon/src/daemon/ask_copy/tests.rs", "動き始めの片付けが、写しの形のものだけを消し、セッションの記録と会話を消さないことを確かめる。")
+        impl.symbol("a_copy_is_no_session_and_the_session_keeps_its_own_transcript", "daemon/src/daemon/ask_copy/tests.rs", "写しがセッションとして扱われず、写しのリンクが元の記録と取り違えられず、片付けのあとも元の記録が変わらないことを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "試験は claude・codex・agy を偽物にしている。本物の Claude Code・Codex・Antigravity が、写しの会話を別の場所に残すように変わっても、試験は落ちない。"}
+        impl.Gap {reason = "元のセッションが動いているところでは試していない。写しに聞くと元のセッションが止まるようになっても、試験は落ちない。"}
     ]
 }

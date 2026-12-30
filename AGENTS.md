@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # エージェントへの決まり
 
-Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 10 のリポジトリで、リポジトリ名のほかは同じ文面にしています。
+Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 11 のリポジトリで、リポジトリ名のほかは同じ文面にしています。
 
 貢献の決まりは [Gasho.Epic の CONTRIBUTING.md](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md) に、このリポジトリの必須のチェックと手元で確かめるコマンドは [CONTRIBUTING.md](CONTRIBUTING.md) にあり、エージェントもそれに従います。ここには、エージェントが作業の中で必ず守ることを抜き出します。
 
@@ -39,21 +39,25 @@ games=$(gh api repos/4rtofl/Gasho.Epic/issues/<親の番号>/parent -q .number 2
 
 ## ビルドと試験
 
-- Gasho.Daemon・Gasho.GPUI・Gasho.Senju・Gasho.Installer（Rust）、Gasho.Mobile（Gradle・Xcode）、Gasho.iOS（Rust・Xcode）では、ビルドと試験（`cargo build`・`cargo clippy`・`cargo test`、`./gradlew` のテストとビルド、`xcodebuild`）を手元で流しません。手元で流すのは、そのリポジトリの CONTRIBUTING.md の「手元で確かめる」にある軽い確かめ（`cargo fmt --all --check`・`reuse lint` など）だけです。ほかは PR の CI に任せ、落ちたら `gh run view <run> --log-failed` で読んで直します。Gasho.Epic の submodule の中でも同じです
+- Gasho.Daemon・Gasho.GPUI・Gasho.Senju・Gasho.Installer（Rust）、Gasho.Mobile（Gradle・Xcode）、Gasho.iOS（Rust・Xcode）、Gasho.Android（Rust・Gradle）では、ビルドと試験（`cargo build`・`cargo clippy`・`cargo test`、`./gradlew` のテストとビルド、`xcodebuild`）を手元で流しません。手元で流すのは、そのリポジトリの CONTRIBUTING.md の「手元で確かめる」にある軽い確かめ（`cargo fmt --all --check`・`reuse lint` など）だけです。ほかは PR の CI に任せ、落ちたら `gh run view <run> --log-failed` で読んで直します。Gasho.Epic の submodule の中でも同じです
 - 完了の条件ごとの試験は、実装より先のコミットに書きます。手元で試験を流すリポジトリでは、実装の前に流して、落ちることを確かめます。上の項目で手元で試験を流さないリポジトリでは、落ちることの確かめは求めません
 - 試す前にマージされたくないときは、Draft の PR で CI を回します。sub PR の自動マージは Draft を対象にしません
 - できたバイナリが要るとき（画面を撮る、動きを確かめる）は、手元でビルドせず、そのリポジトリの CONTRIBUTING.md の手順で GitHub Actions にビルドさせ、Artifact を `gh run download` で受け取ります
 - 利用者が手元でのビルドを頼んだときと、GitHub Actions が使えないときだけ、手元でビルドします
 
-## UI/UX の Epic の PR を見張る
+## 承認を待つ Epic の PR を見張る
 
-- 親の Issue に `ui-ux` があり、Gasho.Epic の Epic の PR（`epic/<親の番号>`）に `review:ui-ux` が付いたら、sub PR がすべてマージされたあとも作業を終えず、監視のタスクで Approve を待ちます。待つのは、親の Issue を立てた人以外の Org の人の Approve が付き、`epic-acceptance` が通るまでです
+- Gasho.Epic の Epic の PR（`epic/<親の番号>`）に `review:human` が付いたら、sub PR をすべて出し終えたあとも作業を終えず、監視のタスクで Approve を待ちます。待つのは、Gasho.Epic の `.github/CODEOWNERS` の `*` の行の人の Approve が今の中身に付き、`epic-acceptance` が通るまでです。ほかの人の Approve では通りません
 - Approve が付いたら、続けて、Epic の PR がマージされたか（`state` が `MERGED`）を監視のタスクで確かめます
 - マージされずに止まったとき（必須のチェックが落ちた、`hold` が付いた、PR が閉じられた、Approve が外れた）は、理由を調べて利用者に知らせます
 - 待つあいだは、通知や監視のタスクで待ち、短い間隔で問い合わせ続けません
-- sub-issue がすべて Gasho.GPUI・Gasho.Installer・Gasho.Senju のどれかにある親は、Approve を待たずに進む扱い（[Gasho.Epic#677](https://github.com/4rtofl/Gasho.Epic/issues/677)・[Gasho.Epic#1065](https://github.com/4rtofl/Gasho.Epic/issues/1065)・[Gasho.Epic#1112](https://github.com/4rtofl/Gasho.Epic/issues/1112)）なので、マージの確認だけをします
+- 監視のタスクでは、`gh event listen` で待ちます。PR のレビュー・マージ・CI の終わりが届くまで待つコマンドで、sub PR の CI やマージを待つときも同じです。届く出来事に中身は無く、つなぐ前と切れているあいだの出来事は届かないので、つないだ直後と出来事が届くたびに、下の `gh pr view` で今の状態を読みます。ラベル（`hold` など）の付け外しは出来事にならないので、`--timeout` で区切って読み直します。購読は 24 時間で切れ、アカウントごとに数の上限があるので、待ち終えたら `gh event subscription list` で見て、その PR の購読を `gh event subscription delete <ID>` で消します
+- `gh event listen` は preview で、gh 2.105.0 以上と、GitHub Event Streams が有効なアカウントが要ります。使えないとき（`gh event` が無い、アカウントで断られる）は、`gh pr view` を間隔を空けて流す監視のタスクで待ちます
+- 親の Issue が `bump:patch` で、`review:human` が付かないときは、Approve を待たずに進むので、マージの確認だけをします
 
 ```sh
+gh event listen --resource https://github.com/4rtofl/Gasho.Epic/pull/<番号> --timeout 30m \
+  --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.check_suite.status.changed.v1
 gh pr view <番号> -R 4rtofl/Gasho.Epic --json state,reviewDecision,labels,statusCheckRollup
 ```
 

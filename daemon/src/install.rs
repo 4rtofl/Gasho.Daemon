@@ -505,7 +505,6 @@ mod tests {
 
     #[test]
     fn the_copy_launchd_starts_runs_as_it_is_only_when_it_is_of_the_version_current_links_to() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let l = layout_in(dir.path());
         // Nothing installed yet (no `current`): as it is.
@@ -513,8 +512,7 @@ mod tests {
         let program = |v: &str| {
             let b = binary_in(&version_dir(&l, v));
             std::fs::create_dir_all(b.parent().unwrap()).unwrap();
-            std::fs::write(&b, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::util::write_program(&b, "#!/bin/sh\n");
             std::fs::canonicalize(&b).unwrap()
         };
         let (before, after) = (program("1.1.0"), program("1.2.0"));
@@ -549,9 +547,7 @@ mod tests {
         std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
         std::fs::write(&cli, "").unwrap();
         let node = dir.path().join("node");
-        std::fs::write(&node, "#!/bin/sh\necho node \"$@\"\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&node, "#!/bin/sh\necho node \"$@\"\n");
         let run = || {
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", SERVICE_SCRIPT, "gasho-daemon"])
@@ -564,8 +560,10 @@ mod tests {
         };
         assert_eq!(run(), format!("node {} run\n", cli.display()));
         let binary = binary_in(&current);
-        std::fs::write(&binary, "#!/bin/sh\necho binary \"$@\"\n").unwrap();
+        crate::util::write_program(&binary, "#!/bin/sh\necho binary \"$@\"\n");
         // Not runnable: still cli.js.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(run().starts_with("node "));
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(run(), "binary run\n");

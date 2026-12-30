@@ -228,6 +228,25 @@ export interface SessionInfo {
    */
   launchedBy?: SessionParent;
   /**
+   * A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session
+   * and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.
+   */
+  rerouted?: OrchestrationRerouted[];
+  /**
+   * The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens
+   * show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the
+   * session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when
+   * gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's),
+   * and from a gasho-daemon before it was added.
+   */
+  subtask?: SessionSubtask;
+  /**
+   * A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is
+   * asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is
+   * answered, or the limit is reset.
+   */
+  handoff?: SessionHandoff;
+  /**
    * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
    * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
    * a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may
@@ -261,6 +280,8 @@ export interface SessionInfo {
    * and from a gasho-daemon before it was added.
    */
   screenGrants?: ScreenGrant[];
+  /** The session's browser (IntegratedBrowser), while it runs. Absent from a gasho-daemon before it was added. */
+  browser?: SessionBrowser;
   /**
    * The automation whose conversation this session is (Automation.chatSessionId; a Reaction's, 4rtofl/Gasho.Epic#823):
    * the screens show it in the Reactions, not on the home nor among the worktrees. It stays with the session when it
@@ -298,6 +319,23 @@ export interface SessionParent {
   sessionId: string;
   /** The parent's folder when it started the session. */
   cwd: string;
+}
+
+/** What a session is as that of a subtask (SessionInfo.subtask). */
+export interface SessionSubtask {
+  /**
+   * The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after
+   * a usage limit, has the same.
+   */
+  firstSessionId: string;
+  /** The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then. */
+  replacedBy?: string;
+  /**
+   * How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for
+   * the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is
+   * there.
+   */
+  outcome?: "done" | "failed";
 }
 
 /** What a session waits for before it goes on by itself (SessionInfo.awaiting). */
@@ -853,6 +891,139 @@ export interface AgentDefault {
 export type AgentDefaults = Partial<Record<AgentKind, AgentDefault>>;
 
 /**
+ * The effort level of a subtask that a session with the orchestration tools gives: "recommended" leaves it to that
+ * session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not
+ * have is set as the nearest it has.
+ */
+export type OrchestrationEffort = "recommended" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** A level of OrchestrationEffort. */
+export type OrchestrationLevel = Exclude<OrchestrationEffort, "recommended">;
+
+/**
+ * A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with
+ * another account than the agent's default, as an API connection's does.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationModel {
+  agent: AgentKind;
+  account?: string;
+  model: string;
+}
+
+/**
+ * What a model is good at, as the session that gives subtasks is told of it.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationProfile extends OrchestrationModel {
+  tags: string[];
+  note: string;
+}
+
+/**
+ * A model to give the work of a role to. `effort`: before that of the role.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationCandidate extends OrchestrationModel {
+  effort?: OrchestrationEffort;
+}
+
+/**
+ * A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given
+ * replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs
+ * `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else
+ * the role's, else "recommended".
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationRole {
+  name: string;
+  effort?: OrchestrationEffort;
+  candidates?: OrchestrationCandidate[];
+}
+
+/**
+ * From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a
+ * subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session
+ * is to take over from the one that gives the subtasks.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationLimits {
+  worker?: Int;
+  commander?: Int;
+}
+
+/**
+ * What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is
+ * absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session
+ * with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces
+ * what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold,
+ * is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationSettings {
+  /** @additionalProperties true */
+  commander?: { agent: AgentKind; account?: string; model?: string };
+  models?: OrchestrationProfile[];
+  roles?: OrchestrationRole[];
+  limits?: OrchestrationLimits;
+}
+
+/**
+ * What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended":
+ * `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is
+ * told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+ */
+export interface OrchestrationDefaults {
+  models: OrchestrationProfile[];
+  roles: {
+    name: string;
+    recommended?: { effort: OrchestrationLevel; hard?: OrchestrationLevel };
+    candidates: OrchestrationModel[];
+  }[];
+  /** Absent from a gasho-daemon that goes by no usage limit. */
+  limits?: { worker: Int; commander: Int };
+}
+
+/** A usage limit of a plan that a model is under. */
+export interface OrchestrationLimit {
+  agent: AgentKind;
+  /** The agent's account whose limit it is (AgentAccount.id). */
+  account?: string;
+  /**
+   * `minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group
+   * of models that it is the limit of, as the agent names it; absent for one of all of them.
+   */
+  window: { minutes?: Int; name?: string };
+  /** near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it. */
+  kind: "near" | "reached";
+  /** The share used, 0 to 100, when it was read. */
+  percent?: number;
+  /** When it can be used again (ms since the epoch), when that is known. */
+  resetsAt?: Int;
+}
+
+/** A model that a subtask was not given to, or not left with, and the limit that was why. */
+export interface OrchestrationRerouted {
+  from: OrchestrationModel;
+  limit: OrchestrationLimit;
+}
+
+/** Whether to hand the work of a session on to another model, as it is under `limit`. */
+export interface SessionHandoff {
+  /** Names it in session.handoff: the same one for as long as the session is under the same limit in the same way. */
+  id: string;
+  limit: OrchestrationLimit;
+  /** The models that can take the work on now, the one to suggest first; none may be left. */
+  candidates: OrchestrationModel[];
+}
+
+/**
  * An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token
  * nor what the agent's login files hold.
  */
@@ -1033,6 +1204,24 @@ export interface MachineInfo {
    * an older gasho-daemon refuses a session.launch that carries it.
    */
   canLaunchTables?: boolean;
+  /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
+  canBrowser?: boolean;
+  /**
+   * Whether gasho-daemon takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's
+   * `model` (4rtofl/Gasho.Daemon#499). Send one only when it is true: an older gasho-daemon starts the session without
+   * it.
+   */
+  canLaunchAgentModel?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). Send it only when it is true:
+   * an older gasho-daemon refuses a session.launch that carries it.
+   */
+  canLaunchOrchestration?: boolean;
+  /**
+   * What gasho-daemon itself knows of the models and the roles of the orchestration. One that says it goes by
+   * ServerInfo.orchestration; an older one does not.
+   */
+  orchestrationDefaults?: OrchestrationDefaults;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -1120,6 +1309,11 @@ export interface MachineInfo {
    * Absent until its gasho-daemon tells them, and from an older one.
    */
   scheduledMessages?: ScheduledMessage[];
+  /**
+   * Whether gasho-daemon takes file.get's `encoding` (4rtofl/Gasho.Epic#1273). Absent from an older one, which drops
+   * a file.get with it.
+   */
+  canReadFileEncodings?: boolean;
 }
 
 /**
@@ -1150,8 +1344,9 @@ export interface ScheduledMessage {
 export type ScheduledMessageState = "waiting" | "failed";
 
 /**
- * What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the
- * repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose text has this in it, as written.
+ * What starts an automation's session: an event on GitHub, a time, or a session that stopped (Gasho.Hub's
+ * docs/automations.md). `repo`: the repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose
+ * text has this in it, as written.
  */
 export type AutomationTrigger =
   /** A review submitted on a pull request. `state`: of this verdict only. */
@@ -1167,8 +1362,19 @@ export type AutomationTrigger =
    */
   | { type: "reviewRequest"; repo: string; reviewer?: string; author?: string }
   /** Every day at `at` ("HH:MM", the working server's local time), or on the days `days` only. */
-  | { type: "schedule"; at: string; days?: AutomationDay[] };
+  | { type: "schedule"; at: string; days?: AutomationDay[] }
+  /**
+   * A session of Claude Code that gasho-daemon started stopped, in the folder `in` (an absolute path) or one below it.
+   * `state`: this way only. `body`: whose question's text, or last reply, has this in it. Neither a permission request
+   * nor a session started by an automation, or of an automation's conversation, is such an event.
+   */
+  | { type: "session"; in: string; state?: AutomationSessionState; body?: string };
 
+/**
+ * How a session stopped. question: it asks a question that can be answered from Gasho, and waits for the answer.
+ * ended: its turn ended, without a word that it goes on later by itself (SessionInfo.awaiting).
+ */
+export type AutomationSessionState = "question" | "ended";
 export type AutomationReviewState = "approved" | "changes_requested" | "commented";
 export type AutomationChecksConclusion = "success" | "failure";
 export type AutomationCommentOn = "issue" | "pr";
@@ -1176,7 +1382,8 @@ export type AutomationDay = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat
 
 /**
  * Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of
- * the repositories registered with the working server (MachineInfo.repos); or the folder `path`.
+ * the repositories registered with the working server (MachineInfo.repos), or, for a session that stopped, the folder
+ * of that session; or the folder `path`.
  */
 export type AutomationFolder = { type: "worktree" } | { type: "path"; path: string };
 
@@ -1205,8 +1412,9 @@ export interface Automation {
   /** Absent while it is a draft (only then). */
   folder?: AutomationFolder;
   /**
-   * The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing
-   * when it is run from a screen, automation.run). Absent while it is a draft (only then).
+   * The text sent: {number}, {repo}, {branch}, {url}, {author} and {title}, or for a session that stopped {session}
+   * (its id), {cwd} and {title}, are filled in with the event's (with nothing when it is run from a screen,
+   * automation.run). Absent while it is a draft (only then).
    */
   prompt?: string;
   /** true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not. */
@@ -1231,19 +1439,27 @@ export interface Automation {
 }
 
 /** manual: run from a screen (automation.run), shown as such ("今すぐ動かした"); its event has `at` only. */
-export type AutomationEventKind = "review" | "checks" | "comment" | "schedule" | "reviewRequest" | "manual";
+export type AutomationEventKind =
+  | "review"
+  | "checks"
+  | "comment"
+  | "schedule"
+  | "reviewRequest"
+  | "session"
+  | "manual";
 
 /** The event that ran an automation. */
 export interface AutomationEvent {
   kind: AutomationEventKind;
   /**
    * When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's
-   * request.
+   * request, a session's question or the end of its turn.
    */
   at: Int;
   repo?: string;
   /** The pull request's (or the issue's, for a comment). */
   number?: Int;
+  /** The pull request's (or the issue's); the name of the session that stopped (session). */
   title?: string;
   /** The review's, comment's or pull request's page on GitHub. */
   url?: string;
@@ -1251,15 +1467,21 @@ export interface AutomationEvent {
   author?: string;
   /** Of whom a review was requested (reviewRequest). */
   reviewer?: string;
-  /** A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion). */
+  /**
+   * A review's verdict (AutomationReviewState), how the checks ended (AutomationChecksConclusion), or how the session
+   * stopped (AutomationSessionState).
+   */
   state?: string;
   /** The pull request's branch. */
   branch?: string;
+  /** The session that stopped, and the folder it was started in (session). */
+  sessionId?: string;
+  cwd?: string;
 }
 
 /**
- * Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of
- * sessions started was reached, or the launch failed (`error`).
+ * Why an automation did not start a session: no worktree has the pull request's branch checked out or the folder of the
+ * session that stopped is gone, the day's limit of sessions started was reached, or the launch failed (`error`).
  */
 export type AutomationSkip = "noWorktree" | "dailyLimit" | "launchFailed";
 
@@ -1384,6 +1606,11 @@ export interface ServerInfo {
   /** The plugin API it serves (plugins written for the same major, up to this minor, load). */
   pluginApi?: string;
   /**
+   * The plugin API 2 it relays the views of ("2.2"): a screen sends what came with 2.2 (PluginAppInfo `utcOffset`,
+   * `visible` and `kept`, PluginViewContext `drafts`) only when it is 2.2 or later. Absent: up to 2.1.
+   */
+  wasmApi?: string;
+  /**
    * The build of the screen it serves (web/build.json). A page whose own build differs is out of date: it reloads, or
    * says so while something is being written in it.
    */
@@ -1406,6 +1633,11 @@ export interface ServerInfo {
    * the same for every browser. Absent from an older Gasho server, which keeps none.
    */
   agentDefaults?: AgentDefaults;
+  /**
+   * What the person changed of the orchestration (`{}`: nothing). Absent from an older Gasho server, which keeps none.
+   * Changed with orchestration.set.
+   */
+  orchestration?: OrchestrationSettings;
   /**
    * The headings the sidebar's worktrees are put under (MachineInfo.worktreeHeadings), in their order, the same for
    * every browser. At first "in-progress" and "in-review"; empty when all were removed. Absent from an older Gasho server.
@@ -1555,7 +1787,7 @@ export interface FileStamp {
 /**
  * A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's
  * data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than
- * UTF-8), or too large to send.
+ * UTF-8, unless file.get had an `encoding`), or too large to send.
  */
 export interface FileContent {
   /** As asked for: from the session's folder, "/"-separated. */
@@ -1566,10 +1798,15 @@ export interface FileContent {
   hash?: string;
   /** The text as it is in the file, with its line endings and byte order mark. */
   text?: string;
+  /**
+   * The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always
+   * told in UTF-8. Only a file read as the UTF-8 it is may be written.
+   */
+  encoding?: string;
   image?: { mime: string; data: string };
   binary?: boolean;
   tooLarge?: boolean;
-  /** gasho-daemon may write it (the file's permissions). */
+  /** gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8). */
   writable: boolean;
 }
 
@@ -1815,7 +2052,19 @@ export type PluginPermission =
    * Runs the commands gasho-plugin.json `wasm.commands` names (the `process` interface of a daemon part of plugin API
    * 2). Only in `wasm.permissions`, which a Gasho server that knows no plugin API 2 does not read.
    */
-  | "process";
+  | "process"
+  /**
+   * Plugin API 2.1 (4rtofl/Gasho.Epic#1673), only in `wasm.permissions` as "process" is. What gh reads and the images
+   * attached on GitHub, and what gh changes: a plugin of plugin API 2.0 uses gh without them.
+   */
+  | "github.read"
+  | "github.write"
+  /** Reads the files of the git repositories of the working server. */
+  | "files.read"
+  /** Reads what the person and the agent said in a session. */
+  | "session.read"
+  /** Puts a question to a copy of a session. */
+  | "session.ask";
 
 /** A method of a plugin's daemon part, which its web part can call. */
 export interface PluginMethodSpec {
@@ -1906,7 +2155,14 @@ export interface PluginWasmSpec {
    * "pagePanel", "homeTile", "settings" (the hub part's). An app reads it without running any code. A page with a
    * `label` is an item of the sidebar. The hub part's contributions to Gasho's own lists (ui.contributions) are asked
    * for only where `contributes` names them: "sessionCategories", "worktreeGroupings", "sidebarBadges" (WIT's
-   * "session-categories", "worktree-groupings", "sidebar-badges"), each with one item whose `id` is the place's.
+   * "session-categories", "worktree-groupings", "sidebar-badges"), each with one item whose `id` is the place's. So are the daemon part's, with
+   * an `api` of 2.2 or later: "sessionHeader" ("session-header": the header over a conversation) and "worktreeTabs"
+   * ("worktree-tabs": the row of a worktree's tabs).
+   *
+   * With an `api` of 2.3 or later: "sessionPanelGroups", groups of the session panels' buttons in the header, which an
+   * app draws itself. An item has an `id`, a `label` (required), and may have an `icon`, a `title` and an `order`; a
+   * "sessionPanel" item goes in one with `group`. A group's id is shared by all plugins, so the panels of several go in
+   * one group; of several items with the same id, the one of the plugin first by name is used.
    */
   contributes?: Record<string, PluginContribution[]>;
 }
@@ -1933,6 +2189,34 @@ export interface PluginContribution {
    * hideSessionTabs of plugin API 1).
    */
   hideSessionTabs?: boolean;
+  // Those that follow: with an `api` of 2.2 or later only.
+  /**
+   * A session panel: the order of its button in the header, or in its group, the lowest first (500 when absent). A group
+   * of session panels: the order of its button in the header (the lowest `order` of its panels shown when absent).
+   */
+  order?: Int;
+  /** A session panel or a group of them: the tooltip of its button. */
+  title?: string;
+  /** A session panel, only in some sessions: "github", those of a repository on GitHub. */
+  when?: "github";
+  /** A session panel: its button only in the sessions of these agents (AgentKind; "claude" for one without `agent`). */
+  agents?: string[];
+  /** A session panel: the id of another one of the plugin's, which this one's button is marked as open for too. */
+  opens?: string;
+  /** A page as wide and as high as the screen has room for, without margins. */
+  layout?: "full";
+  /** A home tile: the id of the tile of the home screen it comes after. */
+  after?: string;
+  /** A home tile: its size. */
+  size?: "stat" | "small" | "medium" | "large";
+  /** A home tile of twice the height. */
+  tall?: boolean;
+  // With an `api` of 2.3 or later only.
+  /**
+   * A session panel: the id of the group ("sessionPanelGroups", this plugin's or another's) its button goes in. Its
+   * button is on its own when no plugin has that group, or when no other panel of the group is shown.
+   */
+  group?: string;
 }
 
 /** A component of a plugin (plugin API 2), as the Gasho server keeps and serves it. */
@@ -2157,20 +2441,34 @@ export interface PluginComponentFetch {
 // plugin.view.contributions), through the Gasho server, which does not read it; both are answered with
 // plugin.view.tree. What the person does goes back as plugin.view.event, answered with plugin.view.result. The part
 // asks for a view to be drawn again with plugin.view.invalidate, and for its contributions to be read again with
-// plugin.view.refresh. Limits (docs/wasm-plugins.md): a tree of at most 10000 nodes and 1 MiB of JSON; the part's code
-// runs at most 5 s for render and contributions and 60 s for an event's handler, cut there by gasho-daemon, which
-// answers within 10 s (render, contributions) and 61 s (an event), with an error when the part has not.
+// plugin.view.refresh. A component that exports ui (plugin API 2.0, 2.1) gives trees of revision 1 (WIT parts,
+// PluginTree), one that exports ui-2 (2.2) trees of revision 2 (WIT parts-2, PluginTree2).
+// Limits (docs/wasm-plugins.md): a tree of at most 10000 nodes, 64 deep, and 4 MiB of JSON; an event of 256 KiB; the
+// part's code runs at most 5 s for render and contributions and 60 s for an event's handler, cut there by gasho-daemon,
+// which answers within 10 s (render, contributions) and 61 s (an event), with an error when the part has not.
 
 /** The app a view shows in (WIT ui-types.app-info). */
 export interface PluginAppInfo {
   /** "web", "gpui", … */
   kind: string;
-  /** The newest revision of the parts it draws (1: interface parts). */
+  /**
+   * The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an
+   * error that says what to do: to update Gasho, or in Gasho.Web (kind "web") to open Gasho Canary.
+   */
   revision: Int;
   /** A narrow screen (a phone). */
   narrow: boolean;
   /** The values of the plugin's settings with scope "app" (the screen's own, scope "browser" of plugin API 1). */
   settings: Record<string, unknown>;
+  // Those that follow, and PluginViewContext `drafts`: plugin API 2.2. The screen says them only when ServerInfo.wasmApi is
+  // 2.2 or later, and the Gasho server leaves them out for a gasho-daemon (MachineInfo.wasmApi) or a gasho-plugin-host
+  // (hello `api`) that serves an older one, which would drop the whole message.
+  /** How many minutes the person's clock is ahead of UTC now (540 in Japan). */
+  utcOffset?: Int;
+  /** false while the person cannot see the app; absent otherwise. */
+  visible?: boolean;
+  /** What the screen action "keep" kept on this device for the plugin, by name; absent when there is nothing. */
+  kept?: Record<string, string>;
 }
 
 /** Where a view shows, and for what (WIT ui-types.view-context). */
@@ -2199,6 +2497,11 @@ export interface PluginViewContext {
   /** The file a file viewer shows: an absolute path on the working server. */
   filePath?: string;
   attachment?: { name: string; url: string; mediaType?: string };
+  /**
+   * The keys of the fields with `keepDraft` in this view that this device has a draft of, the newest first, at most 100;
+   * absent when there are none (plugin API 2.2, as PluginAppInfo `utcOffset`).
+   */
+  drafts?: string[];
   app: PluginAppInfo;
 }
 
@@ -2466,7 +2769,515 @@ export type PluginPart =
   | { tag: "session-item"; val: PluginSessionRef }
   | { tag: "worktree-item"; val: PluginWorktreeRef };
 
-/** The value of a field of a form (WIT parts.field-value). */
+// ---- the parts of revision 2 (WIT interface parts-2, plugin API 2.2) ----
+// The JSON follows the same rules as revision 1's (PluginTree). Types of the same shape in both are not written twice:
+// PluginStack, PluginTable, PluginSessionRef, PluginWorktreeRef, PluginFieldValue, PluginCardMove, PluginDropped.
+
+/**
+ * A view's tree of revision 2 (WIT parts-2.tree). At most 10000 nodes, 64 deep, and 4 MiB of JSON. With no nodes, there is
+ * nothing to show now: the screen leaves out the place of the view too (a page or a panel shows its head). What
+ * `header.actions` names is held there, as what a part names is held by the part. `card.menu` and `row.menu` name a
+ * `menu` or a `popover`.
+ */
+export interface PluginTree2 {
+  nodes: PluginNode2[];
+  /** The head of the page or the panel, in place of its label (PluginContribution `label`). */
+  header?: PluginViewHeader;
+  /** The view is as high as its place, which does not scroll. */
+  fill: boolean;
+}
+
+export interface PluginNode2 {
+  part: PluginPart2;
+  /** Keeps what the person typed, whether a disclosure is open and where it scrolled, across renders. */
+  key?: string;
+  /** Details of its looks (a name and a value), absent when there are none: the screen leaves out those it does not know. */
+  hints?: [string, string][];
+}
+
+export interface PluginViewHeader {
+  title: string;
+  subtitle?: string;
+  icon?: PluginIcon;
+  back?: PluginTarget;
+  actions: Int[];
+}
+
+/** PluginTone, and "merged": the purple of a merged pull request. */
+export type PluginTone2 = "neutral" | "accent" | "success" | "warning" | "danger" | "merged";
+
+/** One of Gasho's icons, by name (WIT parts-2.icon lists them). `label`: its tooltip. */
+export interface PluginIcon {
+  name: string;
+  tone: PluginTone2;
+  label?: string;
+}
+
+/** A page or a panel of the plugin, by its id. */
+export interface PluginPlace {
+  id: string;
+  params: [string, string][];
+}
+
+export interface PluginSessionPlace {
+  session: PluginSessionRef;
+  panel: string;
+  params: [string, string][];
+}
+
+export interface PluginWorktreePlace {
+  worktree: PluginWorktreeRef;
+  view: string;
+  params: [string, string][];
+}
+
+/** Somewhere to go (WIT parts-2.target). */
+export type PluginTarget =
+  | { tag: "page"; val: PluginPlace }
+  | { tag: "panel"; val: PluginPlace }
+  | { tag: "session-panel"; val: PluginSessionPlace }
+  | { tag: "worktree-view"; val: PluginWorktreePlace }
+  | { tag: "session"; val: PluginSessionRef }
+  /** An https or http URL. */
+  | { tag: "url"; val: string }
+  /** A screen of Gasho's own: "home", "settings", "plugins". One the screen does not know opens "settings". */
+  | { tag: "gasho"; val: string };
+
+/** What a press does (WIT parts-2.press). */
+export type PluginPress =
+  /** Sends plugin.view.event with this action. */
+  | { tag: "action"; val: string }
+  | { tag: "open"; val: PluginTarget }
+  | { tag: "copy"; val: string };
+
+export interface PluginConfirmation {
+  text: string;
+  detail?: string;
+  button?: string;
+}
+
+export type PluginButtonStyle2 = "primary" | "secondary" | "ghost" | "danger";
+
+export interface PluginSplit {
+  main: Int;
+  side: Int;
+  sideFirst: boolean;
+  sideWidth?: Int;
+  mainWidth?: Int;
+  narrow: "side-above" | "side-below" | "main-only" | "side-only";
+}
+
+export interface PluginScrollArea2 {
+  maxHeight?: Int;
+  followEnd: boolean;
+  child: Int;
+}
+
+export interface PluginSection2 {
+  title: string;
+  icon?: PluginIcon;
+  trailing: Int[];
+  children: Int[];
+}
+
+export interface PluginCard {
+  tone: PluginTone2;
+  press?: PluginPress;
+  /** A `menu` or a `popover`. */
+  menu?: Int;
+  selected: boolean;
+  tooltip?: string;
+  children: Int[];
+}
+
+export interface PluginText2 {
+  text: string;
+  style: "normal" | "muted" | "strong" | "small" | "heading" | "mono";
+  tone: PluginTone2;
+  maxLines?: Int;
+  selectable: boolean;
+}
+
+export interface PluginMarkdown {
+  text: string;
+  /** The URL of an image in the text, and what shows there (as PluginImage2 `src`). */
+  images: [string, string][];
+  /** The URL of a link in the text, and what a press does. */
+  links: [string, PluginPress][];
+  onTask?: string;
+}
+
+export interface PluginCodeBlock2 {
+  text: string;
+  language?: string;
+  maxLines?: Int;
+  fromEnd: boolean;
+  /** Lines, from 0, and their tones. */
+  tones: [Int, PluginTone2][];
+}
+
+export interface PluginImage2 {
+  /** An https URL, a data: URL of PNG, JPEG, GIF or WebP, or `gasho-asset:<working server's id>/<SHA-256>` (plugin.asset.get). */
+  src: string;
+  alt: string;
+  maxWidth?: Int;
+  round: boolean;
+  press?: PluginPress;
+}
+
+export interface PluginBadge2 {
+  label: string;
+  tone: PluginTone2;
+  icon?: string;
+  image?: string;
+  color?: string;
+  tooltip?: string;
+  press?: PluginPress;
+  onRemove?: string;
+}
+
+export interface PluginTime2 {
+  at: Int;
+  format: "relative" | "date" | "date-time" | "time-of-day" | "remaining" | "elapsed";
+}
+
+export interface PluginProgress2 {
+  label?: string;
+  /** From 0 to 1; a spinner when absent. */
+  value?: number;
+  tone: PluginTone2;
+}
+
+export interface PluginEmpty2 {
+  title: string;
+  body?: string;
+  icon?: PluginIcon;
+  actions: Int[];
+}
+
+export interface PluginCallout2 {
+  tone: PluginTone2;
+  icon?: PluginIcon;
+  title?: string;
+  body?: string;
+  children: Int[];
+  actions: Int[];
+}
+
+export interface PluginShortcut {
+  key: string;
+  holdMs: Int;
+}
+
+export interface PluginButton2 {
+  label: string;
+  press: PluginPress;
+  style: PluginButtonStyle2;
+  icon?: string;
+  tooltip?: string;
+  badge?: string;
+  pressed?: boolean;
+  busy: boolean;
+  disabled: boolean;
+  confirm?: PluginConfirmation;
+  shortcut?: PluginShortcut;
+}
+
+export interface PluginLink2 {
+  label: string;
+  icon?: string;
+  press: PluginPress;
+}
+
+export interface PluginMenuItem2 {
+  label: string;
+  press: PluginPress;
+  icon?: string;
+  hint?: string;
+  checked?: boolean;
+  danger: boolean;
+  disabled: boolean;
+  confirm?: PluginConfirmation;
+}
+
+export interface PluginMenuText {
+  text: string;
+  tone: PluginTone2;
+}
+
+export type PluginMenuEntry =
+  | { tag: "item"; val: PluginMenuItem2 }
+  | { tag: "heading"; val: string }
+  | { tag: "text"; val: PluginMenuText }
+  | { tag: "divider" };
+
+export interface PluginMenu2 {
+  label: string;
+  icon?: string;
+  style: PluginButtonStyle2;
+  tooltip?: string;
+  disabled: boolean;
+  entries: PluginMenuEntry[];
+}
+
+export interface PluginPickerOption {
+  value: string;
+  label: string;
+  hint?: string;
+  group?: string;
+  icon?: string;
+  image?: string;
+  color?: string;
+  checked: boolean;
+  disabled: boolean;
+}
+
+export interface PluginPicker {
+  label: string;
+  icon?: string;
+  style: PluginButtonStyle2;
+  tooltip?: string;
+  disabled: boolean;
+  placeholder?: string;
+  options: PluginPickerOption[];
+  multiple: boolean;
+  onPick: string;
+  onSearch?: string;
+  onOpen?: string;
+  onCreate?: string;
+  busy: boolean;
+  more: boolean;
+  error?: string;
+}
+
+export interface PluginPopover {
+  label: string;
+  icon?: string;
+  style: PluginButtonStyle2;
+  tooltip?: string;
+  disabled: boolean;
+  onOpen?: string;
+  stayOpen: boolean;
+  children: Int[];
+}
+
+export interface PluginTab2 {
+  id: string;
+  label: string;
+  icon?: PluginIcon;
+  badge?: string;
+  child?: Int;
+}
+
+export interface PluginTabs2 {
+  tabs: PluginTab2[];
+  selected: string;
+  onChange?: string;
+}
+
+export interface PluginDisclosure2 {
+  summary: string;
+  icon?: PluginIcon;
+  image?: string;
+  trailing: Int[];
+  open: boolean;
+  onToggle?: string;
+  children: Int[];
+}
+
+export interface PluginDialog {
+  title: string;
+  wide: boolean;
+  children: Int[];
+  actions: Int[];
+  onClose?: string;
+}
+
+export interface PluginSubmit {
+  label: string;
+  action: string;
+  style: PluginButtonStyle2;
+  icon?: string;
+  disabled: boolean;
+  confirm?: PluginConfirmation;
+}
+
+export interface PluginForm2 {
+  children: Int[];
+  submits: PluginSubmit[];
+  trailing: Int[];
+  submitOn: "button" | "enter" | "mod-enter";
+  disabled: boolean;
+  busy: boolean;
+  reset: boolean;
+}
+
+export interface PluginField2 {
+  name: string;
+  label: string;
+  kind: "text" | "multiline" | "number" | "search" | "date";
+  value: string;
+  placeholder?: string;
+  hint?: string;
+  error?: string;
+  maxLength?: Int;
+  min?: number;
+  max?: number;
+  disabled: boolean;
+  autofocus: boolean;
+  keepDraft: boolean;
+  onChange?: string;
+  onEdit?: string;
+}
+
+export interface PluginSelectOption2 {
+  value: string;
+  label: string;
+  hint?: string;
+  group?: string;
+  disabled: boolean;
+}
+
+export interface PluginSelect2 {
+  name: string;
+  label: string;
+  options: PluginSelectOption2[];
+  value: string;
+  hint?: string;
+  error?: string;
+  disabled: boolean;
+  onChange?: string;
+}
+
+export interface PluginCheckbox2 {
+  name: string;
+  label: string;
+  checked: boolean;
+  switch: boolean;
+  hint?: string;
+  disabled: boolean;
+  onChange?: string;
+}
+
+export interface PluginRow2 {
+  icon?: PluginIcon;
+  title: string;
+  wrap: boolean;
+  subtitle?: string;
+  meta: Int[];
+  trailing: Int[];
+  children: Int[];
+  press?: PluginPress;
+  /** A `menu` or a `popover`. */
+  menu?: Int;
+  selected: boolean;
+  tooltip?: string;
+}
+
+export interface PluginBoardColumn2 {
+  id: string;
+  title: string;
+  icon?: PluginIcon;
+  hint?: string;
+  trailing: Int[];
+  cards: Int[];
+  count?: Int;
+  width?: Int;
+}
+
+export interface PluginBoard2 {
+  columns: PluginBoardColumn2[];
+  onMove?: string;
+}
+
+export interface PluginTerminal {
+  session: PluginSessionRef;
+  onExit?: string;
+}
+
+export interface PluginMessageInput2 {
+  session: PluginSessionRef;
+  placeholder?: string;
+  pickers: boolean;
+  autofocus: boolean;
+  onSent?: string;
+}
+
+export interface PluginGroup2 {
+  id: string;
+  title: string;
+  /** Dimmer, after the title. */
+  subtitle?: string;
+  /** Shown when the heading is pointed at. */
+  tooltip?: string;
+  icon?: PluginIcon;
+  collapsed: boolean;
+  children: Int[];
+  onDrop?: string;
+  /**
+   * In the sidebar's lists: the worktree whose folder the "＋" of the heading starts a session in. No "＋" without it, nor
+   * where the app does not know the worktree or its working server cannot start a session.
+   */
+  launch?: PluginWorktreeRef;
+}
+
+export interface PluginWorktreeTab {
+  view: string;
+  params: [string, string][];
+  label: string;
+  icon?: PluginIcon;
+  badge?: string;
+  tooltip?: string;
+}
+
+/** A part of revision 2 (WIT parts-2.part). */
+export type PluginPart2 =
+  | { tag: "stack"; val: PluginStack }
+  | { tag: "split"; val: PluginSplit }
+  | { tag: "scroll"; val: PluginScrollArea2 }
+  | { tag: "section"; val: PluginSection2 }
+  | { tag: "card"; val: PluginCard }
+  | { tag: "divider" }
+  | { tag: "text"; val: PluginText2 }
+  | { tag: "markdown"; val: PluginMarkdown }
+  | { tag: "code"; val: PluginCodeBlock2 }
+  /** A unified diff. */
+  | { tag: "diff"; val: string }
+  | { tag: "image"; val: PluginImage2 }
+  | { tag: "badge"; val: PluginBadge2 }
+  | { tag: "icon"; val: PluginIcon }
+  | { tag: "time"; val: PluginTime2 }
+  | { tag: "progress"; val: PluginProgress2 }
+  | { tag: "empty"; val: PluginEmpty2 }
+  | { tag: "callout"; val: PluginCallout2 }
+  | { tag: "button"; val: PluginButton2 }
+  | { tag: "link"; val: PluginLink2 }
+  | { tag: "menu"; val: PluginMenu2 }
+  | { tag: "picker"; val: PluginPicker }
+  | { tag: "popover"; val: PluginPopover }
+  | { tag: "tabs"; val: PluginTabs2 }
+  | { tag: "disclosure"; val: PluginDisclosure2 }
+  | { tag: "dialog"; val: PluginDialog }
+  | { tag: "form"; val: PluginForm2 }
+  | { tag: "field"; val: PluginField2 }
+  | { tag: "select"; val: PluginSelect2 }
+  | { tag: "checkbox"; val: PluginCheckbox2 }
+  | { tag: "rows"; val: Int[] }
+  | { tag: "row"; val: PluginRow2 }
+  | { tag: "table"; val: PluginTable }
+  | { tag: "board"; val: PluginBoard2 }
+  | { tag: "terminal"; val: PluginTerminal }
+  | { tag: "transcript"; val: PluginSessionRef }
+  | { tag: "message-input"; val: PluginMessageInput2 }
+  | { tag: "group"; val: PluginGroup2 }
+  | { tag: "session-item"; val: PluginSessionRef }
+  | { tag: "worktree-item"; val: PluginWorktreeRef }
+  | { tag: "worktree-tab"; val: PluginWorktreeTab };
+
+/** The tree of plugin.view.tree: its `revision` tells which (1, also when absent: PluginTree; 2: PluginTree2). */
+export type PluginAnyTree = PluginTree | PluginTree2;
+
+/** The value of a field of a form (WIT parts.field-value, parts-2.field-value). */
 export type PluginFieldValue = { tag: "text"; val: string } | { tag: "flag"; val: boolean };
 
 export interface PluginCardMove {
@@ -2476,11 +3287,20 @@ export interface PluginCardMove {
   index: Int;
 }
 
-/** What the event carries (WIT parts.event-value). */
+/** An item of a task list that the person checked or unchecked (WIT parts-2.task-change). */
+export interface PluginTaskChange {
+  /** Which item of the text's task lists, from 0. */
+  index: Int;
+  checked: boolean;
+}
+
+/** What the event carries (WIT parts.event-value; `texts` and `task`: parts-2.event-value only). */
 export type PluginEventValue =
   | { tag: "none" }
   | { tag: "text"; val: string }
   | { tag: "flag"; val: boolean }
+  | { tag: "texts"; val: string[] }
+  | { tag: "task"; val: PluginTaskChange }
   /** The fields of a form, by name, in their order. */
   | { tag: "form"; val: [string, PluginFieldValue][] }
   | { tag: "move"; val: PluginCardMove }
@@ -2498,7 +3318,10 @@ export interface PluginUiEvent {
   value: PluginEventValue;
 }
 
-/** What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order. */
+/**
+ * What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order; also when
+ * the view is gone by then, but one that goes elsewhere (open-*, replace-*, close-panel) only while the person did not.
+ */
 export type PluginScreenAction =
   | { type: "open-page"; page: string; params: Record<string, string> }
   | { type: "open-panel"; panel: string; params: Record<string, string> }
@@ -2509,7 +3332,25 @@ export type PluginScreenAction =
   | { type: "open-worktree-view"; machine: string; path: string; view: string; params: Record<string, string> }
   | { type: "open-url"; url: string }
   | { type: "toast"; message: string }
-  | { type: "copy-text"; text: string };
+  | { type: "copy-text"; text: string }
+  // Plugin API 2.2.
+  | { type: "open-session-panel"; machine: string; sessionId: string; panel: string; params: Record<string, string> }
+  /** In place of the open page, or worktree view, with no new history entry. */
+  | { type: "replace-page"; page: string; params: Record<string, string> }
+  | { type: "replace-worktree-view"; machine: string; path: string; view: string; params: Record<string, string> }
+  /** "home", "settings" (the plugin's), "plugins". One the screen does not know opens "settings". */
+  | { type: "open-gasho"; name: string }
+  /**
+   * Keeps a text on this device for the plugin (PluginAppInfo `kept`), 16 KiB for all of a plugin's; without `value`,
+   * forgets it. The screen then has the plugin's open views drawn again.
+   */
+  | { type: "keep"; name: string; value?: string }
+  /** `action`: a button, which sends its action to the view the notice came from. */
+  | { type: "notify"; message: string; tone: "info" | "success" | "warning" | "error"; detail?: string; action?: { label: string; action: string } }
+  /** Ends the shell of the session's terminal (asked only by a plugin with the permission "terminal"). */
+  | { type: "end-terminal"; machine: string; sessionId: string }
+  /** Sends a message to the session as the person's own (asked only by a plugin with the permission "session.input"). */
+  | { type: "send-input"; machine: string; sessionId: string; text: string };
 
 /**
  * What a plugin's daemon part told the plugin's web parts about one working server (ctx.emit, useEvent; plugin API
@@ -2677,6 +3518,12 @@ export interface HubPartStart {
   settings: Record<string, unknown>;
   /** Its shared values (PluginInfo.shared), by key (the `shared` interface). */
   shared: Record<string, unknown>;
+  /**
+   * All its permissions, as DaemonPluginWasm.permissions: screen.end-terminal and send-input need theirs (plugin API
+   * 2.2). Absent: none. Only for a gasho-plugin-host whose hello `api` is 2.2 or later: an older one drops the message.
+   * Strings (PluginPermission), as HubPartAgent's.
+   */
+  permissions?: string[];
 }
 
 /** A working server, for the hub parts (WIT daemons.working-server). */
@@ -2687,23 +3534,58 @@ export interface HubPartMachine {
   online: boolean;
   /** The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`). */
   plugins: Record<string, string>;
+  // Sent only to a gasho-plugin-host that serves plugin API 2.2 (hello `api`).
+  /** The agents installed there (MachineInfo.agents). */
+  agents?: HubPartAgent[];
+  /** MachineInfo.profiles (strings, as HubPartAgent's). */
+  profiles?: string[];
 }
 
-/** A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. */
+/**
+ * An agent of a working server, for the hub parts (WIT daemons.agent): from its AgentInfo. What gets new values over
+ * time is a string, not the enum: a working server may be newer than gasho-plugin-host, which gives the parts the values
+ * as they came (of an enum's, one it does not know is lost as it is read).
+ */
+export interface HubPartAgent {
+  /** AgentKind. */
+  id: string;
+  /** AgentStatus. */
+  status: string;
+  canLaunch: boolean;
+  /** AgentOperation. */
+  operations: string[];
+  /** Empty when it does not tell them. */
+  models: AgentModel[];
+}
+
+/**
+ * A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. `agent` (AgentKind),
+ * `profile` (SessionProfile) and `status` (SessionStatus) are strings, as HubPartAgent's.
+ */
 export interface HubPartSession {
   /** The working server it runs on. */
   machine: string;
   sessionId: string;
-  agent?: AgentKind;
+  agent?: string;
   cwd: string;
   name?: string;
   managed?: boolean;
-  profile?: SessionProfile;
-  status: SessionStatus;
+  profile?: string;
+  status: string;
   github?: GitHubRepo;
   gitBranch?: string;
   /** SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent. */
   repos?: { path: string; dir?: string; github?: GitHubRepo; branch?: string }[];
+  // Sent only to a gasho-plugin-host that serves plugin API 2.2 (hello `api`): SessionInfo's of the same names, but
+  // `background` is how many there are, and `awaiting` is SessionAwaiting.for.
+  title?: string;
+  startedAt?: Int;
+  lastActivityAt?: Int;
+  pendingInputs?: Int;
+  background?: Int;
+  awaiting?: string;
+  previousSessionIds?: string[];
+  model?: string;
 }
 
 /** A worktree of a working server, for the hub parts (WIT types.worktree). */
@@ -2725,7 +3607,7 @@ export type HubToPluginHost =
    * Runs the plugin's hub part: lifecycle.init, then lifecycle.run, and plugin.status says it runs. Sent again with
    * another `sha256` (a new version), the new one starts beside the one that runs and takes the calls once it runs; the
    * old one gets the calls' answers it owes for at most 130 s, then lifecycle.stop. Sent again with the same `sha256`,
-   * only what changed of `version`, `settings` and `shared` is taken (as plugin.settings and plugin.shared).
+   * only what changed of `version`, `permissions`, `settings` and `shared` is taken (as plugin.settings and plugin.shared).
    */
   | ({ type: "plugin.start" } & HubPartStart)
   /** Stops the plugin's hub part (lifecycle.stop, at most 5 s): disabled or removed. */
@@ -2774,7 +3656,9 @@ export type HubToPluginHost =
   /** The answer to daemons.call: what the daemon part's method returned, or why it failed (for the person). */
   | { type: "daemons.result"; requestId: string; result?: unknown; error?: string }
   /** The answer to plugin.shared.set: `error` when it was not kept. */
-  | { type: "plugin.shared.result"; requestId: string; error?: string };
+  | { type: "plugin.shared.result"; requestId: string; error?: string }
+  /** The answer to plugin.setting.set: `error` when it was not kept (for the person). */
+  | { type: "plugin.setting.result"; requestId: string; error?: string };
 
 /** gasho-plugin-host -> gasho-hub. */
 export type PluginHostToHub =
@@ -2789,18 +3673,310 @@ export type PluginHostToHub =
   /** The answer to plugin.request: what the method returned, or why it failed (for the person). */
   | { type: "plugin.response"; requestId: string; result?: unknown; error?: string }
   /** As DaemonToHub's. */
-  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginTree; error?: string }
+  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginAnyTree; error?: string }
   | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
   | { type: "plugin.view.invalidate"; plugin: string; instance: string }
   | { type: "plugin.view.refresh"; plugin: string }
+  | { type: "plugin.view.screen"; plugin: string; instance: string; actions: PluginScreenAction[] }
   | { type: "plugin.shared.set"; requestId: string; plugin: string; key: string; value: unknown }
+  /**
+   * Sets one of the plugin's settings with scope "hub" (hub-host.set-setting, plugin API 2.2), checked and kept as one set
+   * on the settings screen (plugin.setting): answered with plugin.setting.result, and plugin.settings follows.
+   */
+  | { type: "plugin.setting.set"; requestId: string; plugin: string; key: string; value: unknown }
   /**
    * Calls a method of the plugin's daemon part on the working server `machine` (daemons.call): gasho-hub sends it as
    * plugin.request with the caller "hub" (with the method's `write` and `timeoutMs` of gasho-plugin.json `methods`), and
    * answers with daemons.result; with an error when the working server is not connected or the plugin is not enabled
    * there. gasho-plugin-host waits for it at most 130 s.
+   * With daemons.call-with (plugin API 2.2): `summary`, what the operations log records for a `write` method, and
+   * `timeoutMs`, how long to wait, up to the method's own time.
    */
-  | { type: "daemons.call"; requestId: string; plugin: string; machine: string; method: string; params?: unknown };
+  | {
+      type: "daemons.call";
+      requestId: string;
+      plugin: string;
+      machine: string;
+      method: string;
+      params?: unknown;
+      summary?: string;
+      timeoutMs?: Int;
+    };
+
+/*
+ * IntegratedBrowser (4rtofl/Gasho.Epic#1554): the Chromium without a window that gasho-daemon runs for a session, shown
+ * in an app's panel. Gasho.Hub's docs/browser.md says how the messages go; these types are its.
+ */
+
+/** A rectangle in the page's coordinates: CSS px from the top left of the viewport (what is seen, scrolled or not). */
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type BrowserModifier = "alt" | "ctrl" | "meta" | "shift";
+
+/** x, y, dx, dy: the page's coordinates (CSS px of the viewport), never pixels of the image. */
+export type BrowserInput =
+  | {
+      type: "mouse";
+      action: "move" | "down" | "up" | "leave";
+      x: number;
+      y: number;
+      /** Always there for down and up. */
+      button?: MouseButton;
+      clicks?: Int;
+      modifiers?: BrowserModifier[];
+    }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number; modifiers?: BrowserModifier[] }
+  | {
+      type: "key";
+      action: "down" | "up";
+      /** KeyboardEvent.key and KeyboardEvent.code. */
+      key: string;
+      code: string;
+      /** What it types (down only). */
+      text?: string;
+      repeat?: boolean;
+      modifiers?: BrowserModifier[];
+    }
+  /** Commits text (an IME's, a paste), in place of what is being composed. */
+  | { type: "text"; text: string }
+  /** What an IME is composing, whole; "" gives it up. Offsets in UTF-16 units of `text`. */
+  | { type: "compose"; text: string; selectionStart: Int; selectionEnd: Int };
+
+export type BrowserStatus = "starting" | "ready" | "missing" | "installing" | "failed";
+
+export type BrowserPageErrorKind = "refused" | "dns" | "timeout" | "tls" | "blocked" | "crashed" | "failed";
+
+export interface BrowserTab {
+  id: string;
+  /** "": an empty tab, which the app draws. */
+  url: string;
+  title: string;
+  loading?: boolean;
+  canBack?: boolean;
+  canForward?: boolean;
+  /** Errors in the Console since the page was opened. */
+  errors: Int;
+  /** Why the page is not shown. */
+  error?: { kind: BrowserPageErrorKind; text: string };
+}
+
+/** The agent is operating the tab (acting), or waits as the person took over (held). */
+export interface BrowserAgent {
+  tab: string;
+  state: BrowserAgentState;
+}
+export type BrowserAgentState = "acting" | "held";
+
+/** Bytes of Chromium fetched so far. */
+export interface BrowserInstall {
+  received: Int;
+  total?: Int;
+}
+
+/** An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0. */
+export interface BrowserSelectOption {
+  /** What the page shows for it; never its value. */
+  label: string;
+  /** The name of its <optgroup>. */
+  group?: string;
+  disabled?: true;
+}
+
+/** The list of a <select>, which the app draws: it is not in the frames. */
+export interface BrowserSelectList {
+  /** The <select>. */
+  rect: BrowserRect;
+  options: BrowserSelectOption[];
+  /** The numbers of the options selected now. */
+  selected: Int[];
+  /** Any number of them may be selected. */
+  multiple?: true;
+  /** There are more options than these. */
+  truncated?: true;
+}
+
+export interface BrowserElement {
+  /** The tag and its first class ("button.btn"). */
+  label: string;
+  /** The accessible role and name; never a field's value. */
+  role?: string;
+  name?: string;
+  /** CSS selectors: one, or one for each iframe or shadow host on the way in, from the outermost. */
+  selector: string[];
+  rect: BrowserRect;
+  /** The address of its tab. */
+  url: string;
+}
+
+/** An element whose rectangle the app wants with every frame. */
+export interface BrowserMark {
+  id: string;
+  url: string;
+  selector: string[];
+}
+
+export interface BrowserMarkRect {
+  id: string;
+  /** Absent: it is not in the page now. */
+  rect?: BrowserRect;
+}
+
+export interface BrowserConsoleEntry {
+  level: "error" | "warning" | "info";
+  text: string;
+  /** Where it came from ("items.tsx:24"). */
+  source?: string;
+  at: Int;
+}
+
+/** A TCP port a process of the person's listens on, on the working server. */
+export interface BrowserPort {
+  port: Int;
+  /** The process's name ("vite"), without its arguments. */
+  process?: string;
+}
+
+export type BrowserCursorAction =
+  | "move"
+  | "click"
+  | "type"
+  | "key"
+  | "scroll"
+  | "navigate"
+  | "read"
+  | "console"
+  | "screenshot";
+
+export type BrowserRefusalReason =
+  | "invalid"
+  | "offline"
+  | "unsupported"
+  | "limit"
+  | "timeout"
+  | "noSession"
+  | "failed";
+
+/** SessionInfo.browser: the session has a browser. */
+export interface SessionBrowser {
+  tabs: Int;
+  agent?: BrowserAgentState;
+}
+
+/** The messages of a view that the Gasho server passes on as they are (an app's, once checked). */
+export type BrowserViewCommand =
+  | { type: "browser.close"; view: string }
+  | { type: "browser.show"; view: string; shown: boolean }
+  | { type: "browser.resize"; view: string; width: Int; height: Int; scale: number }
+  | { type: "browser.tab.add"; view: string; url?: string }
+  | { type: "browser.tab.close"; view: string; tab: string }
+  | { type: "browser.tab.select"; view: string; tab: string }
+  | { type: "browser.navigate"; view: string; tab: string; url: string }
+  | { type: "browser.history"; view: string; tab: string; action: "back" | "forward" | "reload" | "stop" }
+  | { type: "browser.input"; view: string; tab: string; input: BrowserInput }
+  /** Every frame up to `seq` was taken. */
+  | { type: "browser.frame.ack"; view: string; seq: Int }
+  | { type: "browser.element.get"; view: string; requestId: string; tab: string; x: number; y: number }
+  | { type: "browser.element.reveal"; view: string; tab: string; selector: string[] }
+  | { type: "browser.marks.set"; view: string; tab: string; marks: BrowserMark[] }
+  | { type: "browser.console.get"; view: string; requestId: string; tab: string }
+  | { type: "browser.selection.get"; view: string; requestId: string; tab: string }
+  /** The options chosen, all of them; without `selected`, the list was given up. */
+  | { type: "browser.select.choose"; view: string; tab: string; id: string; selected?: Int[] }
+  | { type: "browser.ports.get"; view: string; requestId: string }
+  /** The cookies and data of the session's browser, no other's. */
+  | { type: "browser.data.clear"; view: string; requestId: string }
+  | { type: "browser.control"; view: string; to: "user" | "agent" }
+  | { type: "browser.install"; view: string };
+
+/** A message refused; the view goes on. `message`: its type. */
+export interface BrowserRefused {
+  type: "browser.refused";
+  view?: string;
+  message: string;
+  requestId?: string;
+  seq?: Int;
+  error: string;
+}
+
+/** What gasho-daemon tells of a view, which the Gasho server passes on to the app that opened it. */
+export type BrowserViewEvent =
+  | {
+      type: "browser.state";
+      view: string;
+      status: BrowserStatus;
+      tabs: BrowserTab[];
+      /** The tab this view shows. */
+      tab?: string;
+      agent?: BrowserAgent;
+      install?: BrowserInstall;
+      error?: string;
+    }
+  | {
+      type: "browser.frame";
+      view: string;
+      tab: string;
+      seq: Int;
+      mime: "image/jpeg" | "image/webp" | "image/png";
+      /** The size of the image, in its pixels. */
+      width: Int;
+      height: Int;
+      /** The size of the viewport it shows, in CSS px: what every coordinate is in. */
+      cssWidth: number;
+      cssHeight: number;
+      marks?: BrowserMarkRect[];
+      /** The image, base64. */
+      data: string;
+    }
+  | {
+      type: "browser.element";
+      view: string;
+      requestId: string;
+      tab: string;
+      element?: BrowserElement;
+      error?: string;
+    }
+  | {
+      type: "browser.console";
+      view: string;
+      requestId: string;
+      tab: string;
+      entries: BrowserConsoleEntry[];
+      error?: string;
+    }
+  | {
+      type: "browser.selection";
+      view: string;
+      requestId: string;
+      tab: string;
+      /** "": nothing is selected, or in a password field. */
+      text: string;
+      /** More was selected: `text` is its start. */
+      truncated?: true;
+      error?: string;
+    }
+  | { type: "browser.ports"; view: string; requestId: string; ports: BrowserPort[]; error?: string }
+  | { type: "browser.data.cleared"; view: string; requestId: string; error?: string }
+  | {
+      type: "browser.cursor";
+      view: string;
+      tab: string;
+      action: BrowserCursorAction;
+      /** How long until it is done, in ms. */
+      inMs: Int;
+      x?: number;
+      y?: number;
+      name?: string;
+    }
+  | { type: "browser.focus"; view: string; tab: string; editable: boolean; rect?: BrowserRect }
+  /** The list of a <select> opened, by this view's input; without `list`, it closed. */
+  | { type: "browser.select"; view: string; tab: string; id: string; list?: BrowserSelectList }
+  | { type: "browser.closed"; view: string; error: string }
+  | BrowserRefused;
 
 // gasho-daemon -> gasho-hub
 export type DaemonToHub =
@@ -2862,6 +4038,19 @@ export type DaemonToHub =
        * carries it (it knows no such field), so it is sent only to one that says this.
        */
       canLaunchTables?: boolean;
+      /**
+       * Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model`
+       * (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the
+       * session without it.
+       */
+      canLaunchAgentModel?: boolean;
+      /**
+       * Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch
+       * that carries it (it knows no such field), so it is sent only to one that says this.
+       */
+      canLaunchOrchestration?: boolean;
+      /** What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings. */
+      orchestrationDefaults?: OrchestrationDefaults;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /** Answers github.refs. */
@@ -2907,6 +4096,10 @@ export type DaemonToHub =
       canReactions?: true;
       /** Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages. */
       canScheduleMessages?: boolean;
+      /** Takes file.get's `encoding`. */
+      canReadFileEncodings?: boolean;
+      /** Answers browser.open and the messages of its views (IntegratedBrowser). */
+      canBrowser?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -2930,6 +4123,8 @@ export type DaemonToHub =
   | { type: "file"; requestId: string; sessionId: string; path: string; file?: FileContent; error?: string }
   /** The part of a file that media.get asked for, or why it cannot be read (`notFound`: neither the session nor the file is there). */
   | { type: "media"; requestId: string; media?: MediaPart; error?: string; notFound?: boolean }
+  /** The answer to plugin.asset.get, as media's. */
+  | { type: "plugin.asset"; requestId: string; media?: MediaPart; error?: string; notFound?: boolean }
   /**
    * The plugin API this gasho-daemon runs plugins for ("1.0"), and its plugins' daemon parts. Sent when they change.
    * `wasmApi`: the plugin API 2 whose components it runs (MachineInfo.wasmApi); absent with GASHO_PLUGINS=none.
@@ -2945,16 +4140,30 @@ export type DaemonToHub =
   | { type: "plugin.event"; plugin: string; topic: string; data?: unknown; retain?: boolean }
   /**
    * The tree plugin.view.render or plugin.view.contributions asked for, with the revision of its parts (1: interface
-   * parts); or why there is none (for the person). The contributions of a place where the plugin adds nothing are a
-   * tree with no nodes.
+   * parts, 2: parts-2); or why there is none (for the person). The contributions of a place where the plugin adds
+   * nothing are a tree with no nodes. A view of revision 2 may be one too (PluginTree2).
    */
-  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginTree; error?: string }
+  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginAnyTree; error?: string }
   /** How plugin.view.event was handled: what to do on the screen (`screen`, in order), or why it failed. */
   | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
   /** The view `instance` of the plugin is to be drawn again (ui-host.invalidate): the screen showing it asks again. */
   | { type: "plugin.view.invalidate"; plugin: string; instance: string }
   /** The plugin's contributions are to be read again, in every app (ui-host.refresh). */
   | { type: "plugin.view.refresh"; plugin: string }
+  /**
+   * What the plugin asked of the screen that shows the view `instance` after its handler had answered (ui-host.screen-of,
+   * plugin API 2.2): the Gasho server gives it to that screen only. Within the limits of plugin.view.result's `screen`.
+   */
+  | { type: "plugin.view.screen"; plugin: string; instance: string; actions: PluginScreenAction[] }
+  /**
+   * What the plugin's daemon part did, for the operations log (plugin API 2.2): every github.write and
+   * write-noted that came of what the person did in a view or a contribution, and write-noted in a "write" method (whose
+   * call the Gasho server records itself). Also when it failed. And every session it started, opened again, woke, sent a
+   * message to or removed, and every worktree it removed, outside a "write" method, once that was done. `requestId`: of
+   * the plugin.view.event or plugin.request it came of, whose screen the log names; absent for what the part did by
+   * itself.
+   */
+  | { type: "plugin.operation"; plugin: string; summary: string; requestId?: string }
   /** Keeps a JSON value of the plugin on the Gasho server (the `shared` interface): answered with plugin.shared.result. */
   | { type: "plugin.shared.set"; requestId: string; plugin: string; key: string; value: unknown }
   /**
@@ -3017,7 +4226,10 @@ export type DaemonToHub =
       device: string;
       command: ScreenCommand;
       permissionId?: string;
-    };
+    }
+  /** The answer to browser.open: the view is open (browser.state follows), or why not. */
+  | { type: "browser.opened"; view: string; error?: string; reason?: BrowserRefusalReason }
+  | BrowserViewEvent;
 
 // gasho-hub -> gasho-daemon
 export type HubToDaemon =
@@ -3045,17 +4257,37 @@ export type HubToDaemon =
    * field it does not know, and ignores a type it does not know.
    */
   | { type: "agent.defaults"; defaults: AgentDefaults }
+  /**
+   * What the person changed of the orchestration (ServerInfo.orchestration): the orchestration tools go by it from their
+   * next call. Sent after welcome when something is changed, and whenever it changes (`{}`: nothing is any more).
+   * gasho-daemon forgets it at each welcome, and goes by its own (OrchestrationDefaults) when it cannot read it; an
+   * older one ignores this.
+   */
+  | { type: "orchestration.settings"; settings: OrchestrationSettings }
   /** `turns`: the page carries all the turns of the conversation (TranscriptPage.turns). */
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
-  | { type: "file.get"; requestId: string; sessionId: string; path: string }
+  /** `encoding`: sent only to a gasho-daemon that says canReadFileEncodings (it is the browser's). */
+  | { type: "file.get"; requestId: string; sessionId: string; path: string; encoding?: string }
   /**
    * Part of a file that Claude sent to the person in a session (a "files" block's `path`): `length` bytes from
    * `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the files that the session's
    * conversation sent. The Gasho server asks for them part by part as a browser reads them (GET /media/…).
    */
   | { type: "media.get"; requestId: string; sessionId: string; path: string; offset: Int; length: Int }
+  /**
+   * Part of an image that the plugin's daemon part shows from this working server (github.attachment.src, plugin API 2.2):
+   * `name` is its SHA-256 (64 lowercase hex digits), the end of `gasho-asset:<working server's id>/<SHA-256>`; `offset` and
+   * `length` as media.get's. PNG, JPEG, GIF and WebP only. The Gasho server asks for it as a browser reads it (GET
+   * /plugin-assets/<working server's id>/<plugin's id>/<SHA-256>), and only a gasho-daemon that serves plugin API 2.2.
+   */
+  | { type: "plugin.asset.get"; requestId: string; plugin: string; name: string; offset: Int; length: Int }
+  /**
+   * The name this working server is registered by, for its plugins' daemon parts (host.machine, plugin API 2): sent once
+   * connected, and when the person changes it. An older gasho-daemon ignores it, and gives them its host name.
+   */
+  | { type: "machine.name"; name: string }
   | ({ requestId: string } & SessionCommand)
   /** The plugins with a daemon part: sent once connected, and whenever they change. */
   | { type: "plugins"; plugins: DaemonPluginEntry[] }
@@ -3069,7 +4301,8 @@ export type HubToDaemon =
   /**
    * A view of a plugin's component (plugin API 2), drawn: answered with plugin.view.tree. `instance`: the view's id (up
    * to 100 characters), which the Gasho server makes unique among the screens. A render of an instance gasho-daemon does
-   * not have makes the view with `view` (also after it reconnected); later ones draw it again.
+   * not have makes the view with `view` (also after it reconnected); later ones draw it again. When `view` is not what the
+   * last one gave (compared as JSON values), a view of plugin API 2.2 is told first (ui-2.view.update).
    */
   | { type: "plugin.view.render"; requestId: string; plugin: string; instance: string; view: PluginViewContext }
   /**
@@ -3125,10 +4358,36 @@ export type HubToDaemon =
    * The Senjus (registered devices of the kind "senju"), with their state and policy: sent after welcome to a
    * gasho-daemon that says canSenju, and whenever one changes. An older gasho-daemon ignores it.
    */
-  | { type: "senju"; devices: SenjuInfo[] };
+  | { type: "senju"; devices: SenjuInfo[] }
+  /**
+   * Opens a view (an id the Gasho server made) of the session's browser, starting it if it does not run; `url` opens a
+   * tab there, or selects the one that has it. Sent to a gasho-daemon that says canBrowser. Answered with
+   * browser.opened.
+   */
+  | {
+      type: "browser.open";
+      view: string;
+      sessionId: string;
+      width: Int;
+      height: Int;
+      scale: number;
+      url?: string;
+    }
+  | BrowserViewCommand
+  | BrowserRefused;
 
 // gasho-hub -> browser
 export type HubToClient =
+  /** The answer to browser.open: `view` when it opened, else why not. */
+  | {
+      type: "browser.opened";
+      requestId: string;
+      machine: string;
+      view?: string;
+      error?: string;
+      reason?: BrowserRefusalReason;
+    }
+  | BrowserViewEvent
   | {
       type: "snapshot";
       machines: MachineInfo[];
@@ -3208,13 +4467,17 @@ export type HubToClient =
   /** An event of a plugin's daemon part on a working server (useEvent), to every browser. */
   | { type: "plugin.event"; event: PluginEvent }
   /** The answers to plugin.view.render and plugin.view.contributions (plugin.view.tree), and to plugin.view.event. */
-  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginTree; error?: string }
+  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginAnyTree; error?: string }
   | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
   /**
    * The view `instance` (the screen's id) of a plugin's part on `machine` to be drawn again: to the screen showing it.
-   * Without `machine`: a view of the plugin's hub part.
+   * Without `machine`: a view of the plugin's hub part. `anew`: the part that draws does not have the view
+   * (gasho-daemon connected again, the part started again, or another version took its place): once the tree drawn anew
+   * is there, the screen tells the part again the values it shows. Only the Gasho server says it.
    */
-  | { type: "plugin.view.invalidate"; plugin: string; machine?: string; instance: string }
+  | { type: "plugin.view.invalidate"; plugin: string; machine?: string; instance: string; anew?: true }
+  /** What a plugin asked of the screen after its handler had answered: to the screen showing the view `instance` (its id). */
+  | { type: "plugin.view.screen"; plugin: string; machine?: string; instance: string; actions: PluginScreenAction[] }
   /**
    * A plugin's contributions to be read again (plugin.view.contributions), to every screen; `machine`: its daemon part's,
    * absent: its hub part's.
@@ -3235,6 +4498,18 @@ export type HubToClient =
 
 // browser -> gasho-hub
 export type ClientToHub =
+  /** Opens a view of the session's browser (MachineInfo.canBrowser). Answered with browser.opened. */
+  | {
+      type: "browser.open";
+      requestId: string;
+      machine: string;
+      sessionId: string;
+      width: Int;
+      height: Int;
+      scale: number;
+      url?: string;
+    }
+  | BrowserViewCommand
   | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
@@ -3243,8 +4518,13 @@ export type ClientToHub =
    * folder, "/"-separated, without "." or ".." ("" for the folder itself, "src/lib").
    */
   | { type: "dir.get"; machine: string; sessionId: string; path: string }
-  /** A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. */
-  | { type: "file.get"; machine: string; sessionId: string; path: string }
+  /**
+   * A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. `encoding`
+   * (canReadFileEncodings): the encoding to read a text in, "UTF-8", "Shift_JIS", "EUC-JP", "UTF-16LE" or "UTF-16BE";
+   * or "auto", to have gasho-daemon tell which of them it is in. The answer names the one it was read in
+   * (FileContent.encoding). Absent: a text in another encoding than UTF-8 is told to be binary.
+   */
+  | { type: "file.get"; machine: string; sessionId: string; path: string; encoding?: string }
   | { type: "notification.read"; ids: string[] }
   /** Looks up the latest published versions now (answered with latest). */
   | { type: "latest.check" }
@@ -3275,6 +4555,12 @@ export type ClientToHub =
    * defaultEffort.set.
    */
   | { type: "agentDefault.set"; requestId: string; agent: AgentKind; field: "model" | "effort"; value?: string }
+  /**
+   * Replaces what the person changed of the orchestration as a whole (ServerInfo.orchestration; `{}`: back to what
+   * gasho-daemon has). Answered with server.result; every browser gets the new server, and every gasho-daemon
+   * orchestration.settings.
+   */
+  | { type: "orchestration.set"; requestId: string; settings: OrchestrationSettings }
   /**
    * Names a worktree of a working server, for every browser (MachineInfo.worktreeNames), or takes its name away (no
    * `name`, or only spaces): it shows its branch again. Answered with server.result. Also while the working server is offline.
@@ -3430,7 +4716,9 @@ export type SessionCommand =
    * (ServerInfo.defaultEffort) to a launch of Claude Code without one. A model that does not have it starts with one it
    * has, or none. `model`: likewise (`--model`, ServerInfo.defaultModel); "default" passes nothing. A launch from the
    * control socket gets them from launch.defaults. Codex and Antigravity start with their defaults of agent.defaults
-   * (Antigravity: `effort` is one of Claude Code's levels, set as the nearest thinking level its model has).
+   * (Antigravity: `effort` is one of Claude Code's levels, set as the nearest thinking level its model has). `model`
+   * with Codex, Antigravity or Qwen Code: the id of a model the agent offers (AgentModel.id), only to a gasho-daemon
+   * that says canLaunchAgentModel; one the agent does not offer starts nothing, and the result says why.
    */
   /**
    * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon
@@ -3440,7 +4728,11 @@ export type SessionCommand =
    * reply (data-table in visual_guide and visual_check, and the rule's paragraph telling its agent to write a table
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
-   * canLaunchTables: an older one refuses a session.launch with it.
+   * canLaunchTables: an older one refuses a session.launch with it. `orchestration`: the session may give parts of
+   * its work to the other agents and models of the working server (the orchestration_* tools of Gasho's MCP server, and
+   * the rule on them), kept with the session as `tables` is; for Claude Code, Codex and Antigravity. Absent, it is not
+   * given them (4rtofl/Gasho.Daemon#500). Only to a gasho-daemon that says canLaunchOrchestration: an older one refuses
+   * a session.launch with it.
    */
   | {
       type: "session.launch";
@@ -3453,6 +4745,7 @@ export type SessionCommand =
       profile?: SessionProfile;
       account?: string;
       tables?: boolean;
+      orchestration?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
@@ -3538,6 +4831,13 @@ export type SessionCommand =
    */
   | { type: "session.fork"; sessionId: string; name?: string; account?: string }
   /**
+   * The person's answer to a session's `handoff` (its id): `to`, one of its candidates, starts a new session with the
+   * orchestration tools on that model in the same folder, tells it where the work is, and gives it the subtasks
+   * (`launchedBy`). The session itself stays, stopped. Without `to`, it goes on as it is, and the person is not asked
+   * again for the same reason until the limit is reset. When the new session does not start, nothing changes.
+   */
+  | { type: "session.handoff"; sessionId: string; handoff: string; to?: OrchestrationModel }
+  /**
    * Ends a session started from Gasho (its Claude Code, then its terminal) and removes it from Gasho. Its
    * conversation stays on the working server: `claude --resume` lists it. `via`: sent by a plugin (its id), for the
    * operations log.
@@ -3598,7 +4898,7 @@ export type SessionCommand =
    * Writes a text file inside the session's folder (`path` as in file.get), as UTF-8, up to 1 MB (gasho-daemon 0.11.0
    * and later). `baseHash`: the file's hash when it was read; if the file is no longer that, nothing is written and
    * the result says so (`conflict`). Without it, the file is overwritten. `create`: makes a new file instead, in a
-   * folder that is there; nothing that is already there is overwritten.
+   * folder that is there; nothing that is already there is overwritten. A file that is not a UTF-8 text is refused.
    */
   | { type: "file.write"; sessionId: string; path: string; content: string; baseHash?: string; create?: boolean }
   /**
@@ -3725,9 +5025,9 @@ export interface CommandResult {
   ok: boolean;
   error?: string;
   /**
-   * session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of
-   * the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become
-   * idle; session.rename: whether `/rename` does.
+   * session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create,
+   * automation.chat: the session of the automation's conversation; automation.run: the session started. session.input:
+   * whether the input waits for the session to become idle; session.rename: whether `/rename` does.
    */
   sessionId?: string;
   queued?: boolean;

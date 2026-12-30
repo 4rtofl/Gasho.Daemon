@@ -42,6 +42,7 @@ use gasho_protocol::{
     AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, CatalogModel, Int,
     MachineAccounts,
 };
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -55,6 +56,7 @@ mod again;
 mod api;
 mod codex_acp;
 mod guard;
+mod memory;
 mod pty;
 mod stdio_rpc;
 #[cfg(test)]
@@ -63,6 +65,7 @@ mod tests;
 pub use api::{ApiConn, OTHER_LOGINS, is_api_env, key_of};
 pub use codex_acp::{CodexAcpStart, codex_acp_state_of};
 pub use guard::{redacted, too_wide};
+pub use memory::MEMORY_SETTING;
 use pty::PtyChild;
 use stdio_rpc::StdioRpc;
 
@@ -116,7 +119,7 @@ const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
 const CODEX_OWN: [&str; 2] = ["auth.json", "app-server-control"];
 /// Where agy keeps its login and state, under HOME.
-const AGY_DIR: &str = ".gemini/antigravity-cli";
+pub(crate) const AGY_DIR: &str = ".gemini/antigravity-cli";
 /// What agy's processes of an account keep apart from "home", at each level of its HOME: the home folder but .gemini,
 /// ~/.gemini but antigravity-cli, and of that its login and cache/.
 const AGY_LEVELS: [(&str, &[&str]); 3] = [
@@ -133,8 +136,8 @@ pub(crate) const CLAUDE_ASKS: &str = "Paste code";
 
 /// Where Accounts::api_conversations is kept, in the state folder.
 const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
-/// The empty folder, in the state folder, where Claude Code is asked for the models it offers (model_catalog.rs).
-const CATALOG_DIR: &str = "model-catalog";
+/// The empty folder, in the state folder, where an agent is asked for the models it offers (model_catalog.rs).
+pub const CATALOG_DIR: &str = "model-catalog";
 /// How long the models Claude Code offers an account are kept before they are asked again.
 const CATALOG_MAX_AGE_MS: i64 = 24 * 3_600_000;
 /// After an account's models could not be read, how long until they are asked again.
@@ -780,7 +783,7 @@ impl Accounts {
     }
 
     /// The folder of an account: that of "home", or its own.
-    fn home_dir(&self, agent: Agent) -> PathBuf {
+    pub(crate) fn home_dir(&self, agent: Agent) -> PathBuf {
         match agent {
             Agent::Claude => self.o.claude_home.clone(),
             Agent::Codex => self
@@ -860,6 +863,14 @@ impl Accounts {
             }
         }
         self.env(agent, id)
+    }
+
+    /// The memory folder to give a session of Claude Code's account `id` started in `cwd` with `env` (memory.rs). None
+    /// for "home", whose sessions find theirs by themselves.
+    pub fn claude_memory_dir(&self, id: &str, cwd: &Path, env: &IndexMap<String, String>) -> Option<String> {
+        (id != HOME)
+            .then(|| memory::memory_dir(&self.home_dir(Agent::Claude), cwd, env))
+            .flatten()
     }
 
     /// Gives the folder `dir` of an account of Claude Code the answers "home" has to its first start. One that cannot be

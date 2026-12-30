@@ -17,8 +17,9 @@ use std::time::Duration;
 
 use base64::Engine;
 use gasho_protocol::{
-    AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int, SessionInfo,
-    SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField, WaitingInput,
+    AgentDefault, AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int,
+    OrchestrationSettings, SessionInfo, SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField,
+    WaitingInput,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, oneshot};
@@ -31,18 +32,20 @@ use crate::claude_tmp::{
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
 use crate::daemon::busy::SwitchError;
+use crate::daemon::plugin_work::STARTING;
 use crate::git::worktree_of;
 use crate::log;
 use crate::managed::{
     ManagedSession, ManagedSessions, QueuedInput, is_alive, is_rename, random_uuid, read_saved, refused_command,
     rename_command, safe_file_name, session_name, shell_input_problem, signal, terminal_name,
 };
+use crate::mcp::StartOptions;
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
-    prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds, prompt_in_shell_mode,
-    prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown, screen_lines, status_line,
-    switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
+    home_trust_question, idle_resume_question, mcp_question_open, model_picker_options, notice_key,
+    permission_prompt_re, prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds,
+    prompt_in_shell_mode, prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown,
+    screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
@@ -69,6 +72,8 @@ pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
 /// removed.
 const CLAUDE_END_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_INPUT: usize = 20_000;
+/// Why an input longer than MAX_INPUT is refused.
+pub(crate) const TOO_LONG: &str = "入力が長すぎます。20,000 文字までにしてください。";
 /// How long the prompt box may take to let go of a text after Enter (see type_input).
 pub const ENTER_WAIT: Duration = Duration::from_secs(8);
 /// When it did not, how long to wait before looking at the box again.
@@ -96,21 +101,17 @@ const DIALOG_OPEN: &str = "dialog open";
 const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
 /// Said with an input typed after Claude Code's question about resuming the conversation was answered (see flush_in).
-const RESUMED_FOR_INPUT: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が会話を再開するか尋ねました。会話はそのまま再開しています。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
+const RESUMED_FOR_INPUT: &str = "次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。";
 
 /// Said when Claude Code's question about resuming the conversation keeps an input waiting, and gasho-daemon could not
 /// answer it.
-fn resume_unanswered(terminal: &str) -> String {
-    format!(
-        "Claude Code が端末で会話を再開するか尋ねていて、Gasho からは答えられませんでした。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んで Enter を押してください（Ctrl+] で抜けます）。入力は待たせてあり、答えたあとに送ります。"
-    )
-}
+const RESUME_UNANSWERED: &str = "会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。";
 
 /// What a session waits for while Claude Code's question about resuming the conversation holds back its waiting input,
 /// in a form gasho-daemon cannot answer (see launched_view).
 fn resume_waiting_for(terminal: &str) -> String {
     format!(
-        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
+        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} でターミナルにつなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
     )
 }
 
@@ -181,6 +182,8 @@ pub struct Launched {
     pub pins: crate::daemon::pins::Pins,
     /// The messages sent to a session at a time (daemon/scheduled.rs), kept beside managed.json.
     pub scheduled: crate::daemon::scheduled::Scheduled,
+    /// The folders a session is starting in (daemon/starting.rs).
+    pub(crate) starting: crate::daemon::starting::Starting,
 }
 
 impl Launched {
@@ -221,6 +224,7 @@ impl Launched {
             enter_wait: ENTER_WAIT,
             end_wait: REMOVE_WAIT,
             asleep: crate::asleep::Asleep::default(),
+            starting: Default::default(),
         }
     }
 }
@@ -284,8 +288,21 @@ fn other_question_open(screen: &str) -> bool {
         || at_bottom(screen, permission_prompt_re(), 15)
 }
 
+const UNKNOWN_PROFILE: &str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。";
+const HANDED_ON: &str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。";
+const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
+
+/// Antigravity's, or Qwen Code's.
+fn flavor_of(kind: AgentKind) -> &'static crate::antigravity::Flavor {
+    if kind == AgentKind::Qwen {
+        &crate::antigravity::QWEN
+    } else {
+        &crate::antigravity::ANTIGRAVITY
+    }
+}
+
 /// The word a protocol enum is written as ("high", "opus").
-fn word<T: serde::Serialize>(v: &T) -> Option<String> {
+pub(crate) fn word<T: serde::Serialize>(v: &T) -> Option<String> {
     serde_json::to_value(v).ok()?.as_str().map(String::from)
 }
 
@@ -354,10 +371,8 @@ pub struct ClaudeStart {
     pub accept: Option<Accept>,
     /// The account of Claude Code it runs with (accounts.rs); the default when None.
     pub account: Option<String>,
-    /// Never with the screen tools (`--no-screen`; ManagedSession::no_screen).
-    pub no_screen: bool,
-    /// With the tables of a reply (session.launch's `tables`; ManagedSession::tables).
-    pub tables: bool,
+    /// What else it is given (ManagedSession::start_options).
+    pub options: StartOptions,
 }
 
 async fn sleep(d: Duration) {
@@ -533,12 +548,13 @@ impl Daemon {
     }
 
     /// The attachment folders whose files a session's conversation may show (media.get): those of a session started
-    /// from Gasho, by any id it has had, or the one of a Codex session. None for any other session, which has none.
+    /// from Gasho, by any id it has had, or the one of a session of another agent. None for any other session, which has
+    /// none.
     pub(crate) fn attachment_dirs(&self, session_id: &str) -> Vec<PathBuf> {
         if let Some(m) = self.managed().find(session_id) {
             return self.attachments_of_session(m);
         }
-        if self.codex.cwd_of(session_id).is_some() {
+        if self.codex.cwd_of(session_id).is_some() || self.acp_has(session_id) {
             return vec![self.attachments_of(session_id)];
         }
         Vec::new()
@@ -595,6 +611,10 @@ impl Daemon {
                 *self.l().agent_defaults.lock().unwrap() = defaults;
                 return None;
             }
+            H::OrchestrationSettings { settings } => {
+                self.guide_by(settings);
+                return None;
+            }
             H::WorktreeNameResult { request_id, result } => {
                 if let Some(tx) = self.l().namings.lock().unwrap().remove(&request_id) {
                     let _ = tx.send(result);
@@ -612,14 +632,26 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                orchestration,
             } => {
                 let d = self.clone();
+                let options = StartOptions {
+                    tables: tables == Some(true),
+                    orchestration: orchestration == Some(true),
+                    ..StartOptions::default()
+                };
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
                 let effort = effort
                     .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
                     .as_ref()
                     .and_then(word);
-                let model = launch_model(model);
+                let model = if matches!(agent, None | Some(AgentKind::Claude)) {
+                    launch_model(model)
+                } else {
+                    // One of the agent's own models. An alias of Claude Code's names none of them, and is left as it was
+                    // before a launch took them (canLaunchAgentModel): a plugin may send one with any agent.
+                    model.filter(|m| crate::model_catalog::alias(m).is_none()).map(|m| m.0)
+                };
                 (
                     request_id,
                     Box::pin(async move {
@@ -634,12 +666,23 @@ impl Daemon {
                             None,
                             profile,
                             account.as_deref(),
-                            false,
-                            tables == Some(true),
+                            options,
                             None,
                         )
                         .await
                     }),
+                )
+            }
+            H::SessionHandoff {
+                request_id,
+                session_id,
+                handoff,
+                to,
+            } => {
+                let d = self.clone();
+                (
+                    request_id,
+                    Box::pin(async move { d.answer_handoff(&session_id, &handoff, to).await }),
                 )
             }
             H::SessionInput {
@@ -774,6 +817,7 @@ impl Daemon {
     pub fn launch_on_ready(&self) {
         *self.l().launch_defaults.lock().unwrap() = (None, None);
         *self.l().agent_defaults.lock().unwrap() = AgentDefaults::default();
+        self.guide_by(OrchestrationSettings::default());
     }
 
     // ---- starting a session ----
@@ -803,19 +847,100 @@ impl Daemon {
             launched_by,
             None,
             None,
-            false,
-            false,
+            StartOptions::default(),
             None,
         )
         .await
     }
 
+    /// Whether a session started with `profile` in `cwd` is a chat (chat.rs): also one in a chat's folder.
+    fn is_chat_start(&self, profile: Option<SessionProfile>, cwd: &str) -> bool {
+        profile.is_some()
+            || self
+                .l()
+                .chat_folders
+                .contains(&crate::util::resolve(Path::new(cwd)).to_string_lossy())
+    }
+
+    /// The effort level and the model picked in Gasho for Claude Code's sessions (launch.defaults).
+    pub(crate) fn launch_defaults(&self) -> (Option<EffortLevel>, Option<SessionModel>) {
+        self.l().launch_defaults.lock().unwrap().clone()
+    }
+
+    /// A session of Codex, Antigravity or Qwen Code (`kind`), on `model` and at `effort` if given (nothing starts with a
+    /// `model` it does not offer), else on the `defaults` that it offers. The rest is as launch_with_profile takes it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn launch_agent(
+        self: &Arc<Self>,
+        kind: AgentKind,
+        cwd: &str,
+        name: Option<&str>,
+        effort: Option<&str>,
+        model: Option<&str>,
+        defaults: Option<AgentDefault>,
+        launched_by: Option<&str>,
+        profile: Option<SessionProfile>,
+        account: Option<&str>,
+        mut options: StartOptions,
+    ) -> CommandResult {
+        if profile == Some(SessionProfile::Unrecognized) {
+            return error(UNKNOWN_PROFILE);
+        }
+        let _starting = self.l().starting.begin(cwd);
+        options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        let account = match self.account_to_start(Some(kind), account, None) {
+            Ok(a) => a,
+            Err(e) => return error(e),
+        };
+        let chat = self.is_chat_start(profile, cwd);
+        if options.orchestration && (chat || kind == AgentKind::Qwen) {
+            return error(if chat {
+                CHAT_NO_ORCHESTRATION
+            } else {
+                "Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。"
+            });
+        }
+        let defaults = defaults.as_ref();
+        if kind == AgentKind::Codex {
+            return self
+                .launch_codex(
+                    cwd,
+                    name,
+                    effort,
+                    model,
+                    defaults,
+                    launched_by,
+                    chat,
+                    &options,
+                    Some(account),
+                )
+                .await;
+        }
+        // Qwen Code has no accounts (account_to_start refuses one asked for).
+        let account = (kind == AgentKind::Antigravity).then_some(account);
+        self.launch_antigravity(
+            flavor_of(kind),
+            cwd,
+            name,
+            effort,
+            model,
+            defaults,
+            launched_by,
+            chat,
+            &options,
+            account,
+        )
+        .await
+    }
+
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
+    /// its model. `model`: Claude Code's as its --model takes it (an alias such as sonnet, or a model's name), another
+    /// agent's by the id it lists it under: with one it does not list, nothing starts.
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
-    /// `tables`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`); one
-    /// launched from a session that has them (`launched_by`) has them too. Kept with the session.
+    /// `options`: what else it is given, kept with the session. One launched from a session with the tables of a reply
+    /// (`launched_by`) has them too; the orchestration tools are only given when asked for, not to a chat, and not to
+    /// Qwen Code, whose sessions are given no tool that gasho-daemon answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -830,64 +955,51 @@ impl Daemon {
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
         account: Option<&str>,
-        no_screen: bool,
-        tables: bool,
+        mut options: StartOptions,
         reaction: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
-            return error("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。");
+            return error(UNKNOWN_PROFILE);
         }
-        let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
-        let account = match self.account_to_start(agent, account, None) {
-            Ok(a) => a,
-            Err(e) => return error(e),
-        };
-        let chat = profile.is_some()
-            || self
-                .l()
-                .chat_folders
-                .contains(&crate::util::resolve(Path::new(cwd)).to_string_lossy());
-        if chat && chrome {
-            return error("チャットのセッションは、Claude in Chrome つきでは起動できません。");
-        }
-        if agent == Some(AgentKind::Codex) {
+        if let Some(kind @ (AgentKind::Codex | AgentKind::Antigravity | AgentKind::Qwen)) = agent {
             return if chrome {
-                error(CODEX_NO_CHROME)
+                error(match kind {
+                    AgentKind::Codex => CODEX_NO_CHROME.to_string(),
+                    _ => format!(
+                        "{} のセッションは、Claude in Chrome つきでは起動できません。",
+                        flavor_of(kind).name
+                    ),
+                })
             } else {
-                let defaults = self.l().agent_defaults.lock().unwrap().codex.clone();
-                self.launch_codex(
+                let defaults = self.agent_default(kind);
+                self.launch_agent(
+                    kind,
                     cwd,
                     name,
                     effort,
-                    defaults.as_ref(),
+                    model,
+                    defaults,
                     launched_by,
-                    chat,
-                    no_screen,
-                    tables,
-                    Some(account),
+                    profile,
+                    account,
+                    options,
                 )
                 .await
             };
         }
-        if agent == Some(AgentKind::Antigravity) || agent == Some(AgentKind::Qwen) {
-            let flavor = if agent == Some(AgentKind::Qwen) {
-                &crate::antigravity::QWEN
-            } else {
-                &crate::antigravity::ANTIGRAVITY
-            };
-            return if chrome {
-                error(format!(
-                    "{} のセッションは、Claude in Chrome つきでは起動できません。",
-                    flavor.name
-                ))
-            } else {
-                // Claude Code's models are not agy's (nor Qwen Code's): a launch's `model` is left, as Codex's is.
-                // Qwen Code has no accounts (account_to_start refuses one asked for).
-                let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
-                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, no_screen, tables, account)
-                    .await
-            };
+        let _starting = self.l().starting.begin(cwd);
+        options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        let account = match self.account_to_start(agent, account, None) {
+            Ok(a) => a,
+            Err(e) => return error(e),
+        };
+        let chat = self.is_chat_start(profile, cwd);
+        if chat && chrome {
+            return error("チャットのセッションは、Claude in Chrome つきでは起動できません。");
+        }
+        if options.orchestration && chat {
+            return error(CHAT_NO_ORCHESTRATION);
         }
         // An agent this version does not know is not started as Claude Code.
         if agent == Some(AgentKind::Unrecognized) {
@@ -929,8 +1041,7 @@ impl Daemon {
                     chrome,
                     chat,
                     account: Some(account.clone()),
-                    no_screen,
-                    tables,
+                    options: options.clone(),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -952,8 +1063,7 @@ impl Daemon {
         m.chrome = chrome;
         m.launched_by = parent;
         m.account = Some(account);
-        m.no_screen = no_screen;
-        m.tables = tables;
+        m.set_start_options(options);
         m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
@@ -992,9 +1102,22 @@ impl Daemon {
             || self.qwen.has_tables(id)
     }
 
+    /// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to: one
+    /// that goes on with its work starts with the same.
+    pub(crate) fn start_options_of(&self, id: &str) -> StartOptions {
+        let acp = self.acp_of(id);
+        StartOptions {
+            no_screen: self.managed().find(id).is_some_and(|m| m.no_screen)
+                || self.codex.has_no_screen(id)
+                || acp.is_some_and(|a| a.has_no_screen(id)),
+            tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
+            ..StartOptions::default()
+        }
+    }
+
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply: only a start that asks for them gives
-    /// them (Tools::table).
+    /// tools while there is a Senju (screen_ready). Never the tables of a reply nor the orchestration tools: only a start
+    /// that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1051,6 +1174,18 @@ impl Daemon {
         if o.chrome {
             claude_args.push("--chrome".into());
         }
+        // A subtask goes no further than the session that gave it, whatever mode it was last in (resume_args).
+        if let Some(sub) = &o.options.subtask {
+            let mut kept = sub.claude_args();
+            if let Some(at) = claude_args.iter().position(|a| a == "--permission-mode") {
+                let last = claude_args.drain(at..(at + 2).min(claude_args.len()));
+                // One that gives subtasks itself is the person's to let go further: it is opened again as they left it.
+                if sub.commander {
+                    kept.splice(..2, last);
+                }
+            }
+            claude_args.extend(kept);
+        }
         // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
         if let Some(at) = claude_args.iter().position(|a| a == "--resume")
             && let Some(id) = claude_args.get(at + 1)
@@ -1094,7 +1229,9 @@ impl Daemon {
             .clone();
         // Its status line reports the context window and the plan's usage limits to gasho-daemon. Work in a worktree
         // goes to a session of its own there, which Gasho shows.
-        let user = user_status_line(Path::new(dir), &self.cfg.claude_dir);
+        // A subtask of another agent's session runs none of the folder's commands (Subtask::claude_args).
+        let user = user_status_line(Path::new(dir), &self.cfg.claude_dir)
+            .filter(|_| !o.options.subtask.as_ref().is_some_and(|s| s.foreign));
         let mut more = Map::new();
         // A chat reads the files attached to it, which its hook alone holds it to: the person's `disableAllHooks` would
         // leave every file to Read.
@@ -1111,6 +1248,17 @@ impl Daemon {
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
+        // It would go on by itself once its usage limit is reset, beside the session that went on with its work
+        // (daemon/orchestration/reroute.rs).
+        if o.options.subtask.as_ref().is_some_and(|s| !s.commander) {
+            more.insert("autoContinueAtUsageLimit".into(), Value::Bool(false));
+        }
+        // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
+        // A confined subtask goes on being asked, as the session that gave it could not write there.
+        let confined = o.options.subtask.as_ref().is_some_and(|s| s.confined());
+        if !confined && let Some(memory) = self.accounts.claude_memory_dir(&account, Path::new(dir), &env) {
+            more.insert(crate::accounts::MEMORY_SETTING.into(), Value::String(memory));
+        }
         let (status_args, status_env) = status_line_launch(
             &hook_socket,
             self.cfg.hook_secret.as_deref(),
@@ -1124,13 +1272,13 @@ impl Daemon {
         args.extend(claude_args.iter().cloned());
         args.extend(status_args);
         // Gasho's MCP server and the rule on its tools: the session keeps them. The screen tools are given as they are
-        // now (unless it was started without them), and not to a chat nor a Reaction's conversation; their key is made
-        // for this start, and bound to the session once its id is known.
+        // now (unless it was started without them), and neither they nor the orchestration tools to a chat or a
+        // Reaction's conversation; their key is made for this start, and bound to the session once its id is known.
         let reaction = if o.chat { None } else { self.reaction_rule(dir) };
-        let mut tools = self.mcp_tools();
-        tools.table = o.tables;
-        if o.no_screen || o.chat || reaction.is_some() {
+        let mut tools = self.mcp_tools().asked(&o.options);
+        if o.chat || reaction.is_some() {
             tools = tools.without_screen();
+            tools.orchestration = false;
         }
         // Bound once started: a fork resumes another session's conversation under an id of its own.
         let keys: &dyn crate::session_args::ScreenKeys = &**self;
@@ -1223,13 +1371,29 @@ impl Daemon {
             // their words above it, so only a dialog that has the keys counts.
             let screen = terminals.screen(terminal).await.map(|s| s.plain).unwrap_or_default();
             let question = trust_question(&screen);
-            if question.is_some() || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15)) {
+            // Its "Yes, …" trusts more than the folder asked about.
+            let home = if question.is_none() {
+                home_trust_question(&screen)
+            } else {
+                None
+            };
+            if question.is_some()
+                || home.is_some()
+                || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15))
+            {
                 if !o.trust {
                     terminals.kill(terminal).await;
                     return Err(StartFailed {
                         error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
-                        needs_trust: Some(question.map(|q| q.warnings).unwrap_or_default()),
+                        needs_trust: Some(question.or(home).map(|q| q.warnings).unwrap_or_default()),
                     });
+                }
+                if home.is_some() {
+                    terminals.kill(terminal).await;
+                    log!("\"{rc_name}\": did not trust {dir}, as Claude Code asked to trust the home folder with it");
+                    return Err(fail(
+                        "Claude Code が、このリポジトリと一緒にホームのフォルダーも信頼するかを尋ねました。頼まれたフォルダーより広く信頼することになるので、答えずに終わりました。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
+                    ));
                 }
                 if question.is_none() || self.answer_trust(terminal).await.is_err() {
                     terminals.kill(terminal).await;
@@ -1381,8 +1545,9 @@ impl Daemon {
     }
 
     /// Answers Claude Code's question whether to trust the folder with "Yes, I trust this folder" (and its repository,
-    /// for a folder in a git repository): the cursor is moved there one key at a time, reading the screen after each,
-    /// and Enter is pressed only once it is there, and only once. Fails when the question does not take the answer.
+    /// for a folder in a git repository) or "Yes, I trust this repository" (from 2.1.358): the cursor is moved there one
+    /// key at a time, reading the screen after each, and Enter is pressed only once it is there, and only once. Fails
+    /// when the question does not take the answer.
     async fn answer_trust(&self, terminal: &str) -> Result<(), String> {
         let t = &self.l().terminals;
         let step = Duration::from_millis(200);
@@ -1414,7 +1579,7 @@ impl Daemon {
             )
             .await;
         }
-        Err("the cursor did not reach \"Yes, I trust this folder\"".into())
+        Err("the cursor did not reach \"Yes, I trust this …\"".into())
     }
 
     /// Answers Claude Code's question about resuming an old, long conversation so that the conversation goes on as it
@@ -1546,6 +1711,10 @@ impl Daemon {
         files: Vec<InputFile>,
         from: InputFrom,
     ) -> CommandResult {
+        // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+        if from != InputFrom::Screen && self.handed_to(session_id).is_some() {
+            return error(HANDED_ON);
+        }
         if self.codex.has(session_id) {
             return self
                 .input_to_codex(request_id, session_id, text, &switches, &files, from)
@@ -1579,7 +1748,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
         // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
@@ -1588,7 +1757,7 @@ impl Daemon {
         let shell = (!message_only)
             .then(|| shell_input_problem(body, files.len()))
             .flatten();
-        if let Some(refused) = refused_command(body).or(shell) {
+        if let Some(refused) = refused_command(body).or(shell.map(String::from)) {
             return error(refused);
         }
         // A hibernated chat starts again with Read, as a chat started now does.
@@ -1934,7 +2103,7 @@ impl Daemon {
                     let waiting = self.managed().waiting(&id).first().and_then(|i| i.id.clone());
                     return Ok(Some(InputOutcome {
                         id: waiting,
-                        warnings: vec![resume_unanswered(terminal)],
+                        warnings: vec![RESUME_UNANSWERED.into()],
                         ..InputOutcome::default()
                     }));
                 }
@@ -2204,14 +2373,13 @@ impl Daemon {
                             Some(true) => {
                                 log!("{name}: closed the panel that {command} opened");
                                 self.l().command_typed.lock().unwrap().remove(terminal);
-                                out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面は、Gasho では操作できないので閉じました。"
-                                ));
+                                out.warnings
+                                    .push(format!("{command} の画面は Gasho から操作できないので、閉じました。"));
                             }
                             Some(false) => {
                                 log!("{name}: could not close the panel that {command} opened");
                                 out.warnings.push(format!(
-                                    "{command} が Claude Code の端末に開いた画面を閉じられませんでした。working server で gasho-daemon attach を使い、端末で閉じてください。"
+                                    "{command} の画面を閉じられませんでした。ターミナルで閉じてください。"
                                 ));
                             }
                             None => {}
@@ -2746,6 +2914,7 @@ impl Daemon {
         let r = self.remove_session(session_id).await;
         if r.ok {
             self.l().pins.set(session_id, false);
+            self.browsers.remove(session_id).await;
         }
         r
     }
@@ -2963,6 +3132,7 @@ impl Daemon {
                 continue;
             }
             self.l().pins.rekey(&from, &to);
+            self.browsers.rekey(&from, &to);
             self.l().scheduled.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {
@@ -3185,16 +3355,41 @@ impl Daemon {
         force: bool,
         pushed: &[String],
     ) -> CommandResult {
+        // It is removed though it is used.
+        self.remove_worktree_if(path, branch, force, pushed, None)
+            .await
+            .unwrap_or_else(error)
+    }
+
+    /// `remove_worktree`; with `unused_for`, only when nothing uses the worktree (worktree_in_use): by what (Err),
+    /// otherwise, with nothing ended nor removed.
+    pub(crate) async fn remove_worktree_if(
+        self: &Arc<Self>,
+        path: &str,
+        branch: Option<&str>,
+        force: bool,
+        pushed: &[String],
+        unused_for: Option<Duration>,
+    ) -> Result<CommandResult, String> {
         let w = match removable_worktree(path).await {
             Ok(w) => w,
-            Err(e) => return error(e),
+            Err(e) => return Ok(error(e)),
         };
+        let used = || async {
+            match unused_for {
+                Some(d) => self.worktree_in_use(Path::new(&w.path), d).await,
+                None => None,
+            }
+        };
+        if let Some(why) = used().await {
+            return Err(why);
+        }
         if let Some(b) = branch
             && Some(b) != w.branch.as_deref()
         {
-            return error(format!(
+            return Ok(error(format!(
                 "ブランチ {b} は、この worktree が checkout しているブランチではありません。"
-            ));
+            )));
         }
         let check = || async {
             if force {
@@ -3209,7 +3404,15 @@ impl Daemon {
             }
         };
         if let Some(refused) = check().await {
-            return refused;
+            return Ok(refused);
+        }
+        // Looked at again right before the sessions are ended: counting the changes took a while. One left out of the
+        // list meanwhile would be taken as ended below.
+        if unused_for.is_some() {
+            self.refresh_wait().await;
+        }
+        if let Some(why) = used().await {
+            return Err(why);
         }
         let top = Path::new(&w.path);
         let own: Vec<String> = self
@@ -3249,7 +3452,10 @@ impl Daemon {
             ended.extend(r.ended.clone().unwrap_or_default());
             if !r.ok || r.warning.is_some() {
                 let why = r.error.or(r.warning).unwrap_or_default();
-                return with_ended(error(format!("{why} worktree は削除していません。")), &ended);
+                return Ok(with_ended(
+                    error(format!("{why} worktree は削除していません。")),
+                    &ended,
+                ));
             }
         }
         let mut failed = Vec::new();
@@ -3261,20 +3467,28 @@ impl Daemon {
             }
         }
         if !failed.is_empty() {
-            return with_ended(
+            return Ok(with_ended(
                 error(format!(
                     "終了できないセッションがあるため、worktree は削除していません：{}",
                     failed.join("、")
                 )),
                 &ended,
-            );
+            ));
         }
         if let Some(late) = check().await {
-            return with_ended(late, &ended);
+            return Ok(with_ended(late, &ended));
+        }
+        // One began to start while the others were ended.
+        if unused_for.is_some() && self.l().starting.inside(top) {
+            if ended.is_empty() {
+                return Err(STARTING.into());
+            }
+            let why = format!("{STARTING} worktree は削除していません。");
+            return Ok(with_ended(error(why), &ended));
         }
         let warning = match remove_worktree(&w, force, branch.is_some()).await {
             Ok(w) => w,
-            Err(e) => return with_ended(error(e), &ended),
+            Err(e) => return Ok(with_ended(error(e), &ended)),
         };
         log!(
             "removed worktree {}{}{}{}",
@@ -3305,11 +3519,11 @@ impl Daemon {
         self.refresh_repos().await;
         let d = self.clone();
         tokio::spawn(async move { d.refresh_folders().await });
-        CommandResult {
+        Ok(CommandResult {
             ended: Some(ended),
             warning,
             ..result(true)
-        }
+        })
     }
 
     /// Asks the Gasho server, which keeps the names of worktrees, to name the one whose top folder is `top` (or to
@@ -3352,7 +3566,7 @@ impl Daemon {
             "session.launch" => {
                 let cwd = s("cwd").unwrap_or_default();
                 log!("session.launch in {cwd} from the control socket");
-                let (default_effort, default_model) = self.l().launch_defaults.lock().unwrap().clone();
+                let (default_effort, default_model) = self.launch_defaults();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("antigravity") => Some(AgentKind::Antigravity),
@@ -3367,7 +3581,13 @@ impl Daemon {
                         .as_ref()
                         .and_then(word)
                 });
-                let model = s("model").or_else(|| default_model.as_ref().and_then(word));
+                // So is its default model.
+                let model = s("model").or_else(|| {
+                    default_model
+                        .filter(|_| matches!(agent, None | Some(AgentKind::Claude)))
+                        .as_ref()
+                        .and_then(word)
+                });
                 answer(
                     self.launch_with_profile(
                         &cwd,
@@ -3380,8 +3600,13 @@ impl Daemon {
                         s("launchedBy").as_deref(),
                         None,
                         s("account").as_deref(),
-                        flag("noScreen"),
-                        flag("tables"),
+                        // Not the orchestration tools: only the person's screen gives them (session.launch from the
+                        // Gasho server), not a session that starts another.
+                        StartOptions {
+                            no_screen: flag("noScreen"),
+                            tables: flag("tables"),
+                            ..StartOptions::default()
+                        },
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
                         // the requests of `gasho-daemon session launch`.
                         s("reactionId").as_deref(),
@@ -3424,6 +3649,18 @@ impl Daemon {
                     Err(e) => failure(&e),
                 }
             }
+            "session.answer" => {
+                let id = s("sessionId").unwrap_or_default();
+                let answers: Option<Vec<String>> = req
+                    .get("answers")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect());
+                if answers.is_some() {
+                    log!("session.answer of {id} from the control socket");
+                }
+                self.answer_from_control(&request_id, &id, s("id").as_deref(), answers.as_deref())
+                    .await
+            }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
             // `gasho-daemon session send --at`, as from a screen.
             "schedule.create" => answer(self.schedule_create(
@@ -3449,6 +3686,7 @@ impl Daemon {
             }
             "daemon.status" => self.control_status(),
             crate::senju::tools::CALL_OP => self.screen_call(&req).await,
+            crate::orchestration::CALL_OP => self.orchestration_call(&req).await,
             "daemon.update" => {
                 let version = s("version").unwrap_or_default();
                 log!("daemon.update to {version} from the control socket");
@@ -3564,13 +3802,21 @@ impl Daemon {
             .collect()
     }
 
-    /// The default model and effort chosen in Gasho for Antigravity's or Qwen Code's sessions (agent.defaults).
-    pub(crate) fn agent_default(&self, kind: AgentKind) -> Option<gasho_protocol::AgentDefault> {
+    /// The model that a new session of `agent` starts with when none is chosen, when the person set one in Gasho.
+    pub(crate) fn default_model(&self, agent: AgentKind) -> Option<String> {
+        match agent {
+            AgentKind::Claude => self.l().launch_defaults.lock().unwrap().1.clone().map(|m| m.0),
+            _ => self.agent_default(agent)?.model,
+        }
+    }
+
+    /// The default model and effort chosen in Gasho for the sessions of Codex, Antigravity or Qwen Code (agent.defaults).
+    pub(crate) fn agent_default(&self, kind: AgentKind) -> Option<AgentDefault> {
         let d = self.l().agent_defaults.lock().unwrap();
-        if kind == AgentKind::Qwen {
-            d.qwen.clone()
-        } else {
-            d.antigravity.clone()
+        match kind {
+            AgentKind::Codex => d.codex.clone(),
+            AgentKind::Qwen => d.qwen.clone(),
+            _ => d.antigravity.clone(),
         }
     }
 
@@ -3796,7 +4042,7 @@ impl Daemon {
 /// The value of `--model` a session asked to start with a model (session.launch's `model`, launch.defaults') starts
 /// with: one of the /model picker's five or another of Claude Code's (4rtofl/Gasho.Epic#1159), as `--model` takes it.
 /// None for "default" (Claude Code's own), and for a value `--model` could not take.
-fn launch_model(model: Option<SessionModel>) -> Option<String> {
+pub(crate) fn launch_model(model: Option<SessionModel>) -> Option<String> {
     model
         .map(|m| m.0)
         .filter(|m| m != "default" && crate::model_catalog::is_value(m))

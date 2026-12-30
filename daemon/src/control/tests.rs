@@ -192,6 +192,11 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "tables": "yes" })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
+    // The orchestration tools are given from the person's screen alone (4rtofl/Gasho.Daemon#500).
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "orchestration": true })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
     assert_eq!(
         parse_request(&json!({ "op": "session.list", "x": 1 })),
         Ok(json!({ "op": "session.list" }))
@@ -219,6 +224,19 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
             .unwrap_err()
             .contains("then must be a string")
     );
+    // gasho-daemon session answer: read (no answers), or answered.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.answer", "sessionId": "s", "decision": "always" })),
+        Ok(json!({ "op": "session.answer", "sessionId": "s" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.answer", "sessionId": "s", "id": "q1", "answers": ["A 案", "明日"] })),
+        Ok(json!({ "op": "session.answer", "sessionId": "s", "id": "q1", "answers": ["A 案", "明日"] }))
+    );
+    for wrong in [json!([]), json!("A 案"), json!([1])] {
+        let r = parse_request(&json!({ "op": "session.answer", "sessionId": "s", "answers": wrong }));
+        assert!(r.unwrap_err().contains("answers must be"), "{wrong}");
+    }
     assert!(parse_request(&Value::Null).unwrap_err().contains("unknown op"));
     // gasho-daemon automation.
     assert_eq!(
@@ -306,24 +324,20 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         let req = json!({ "op": "session.launch", "cwd": "/a", "agent": agent, "effort": effort });
         assert!(parse_request(&req).unwrap_err().contains(error), "{req}");
     }
-    // A model is Claude Code's, which checks it itself; the other agents have models of their own.
-    assert_eq!(
-        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "agent": "claude", "model": "claude-sonnet-5-5" })),
-        Ok(json!({ "op": "session.launch", "cwd": "/a", "agent": "claude", "model": "claude-sonnet-5-5" }))
-    );
+    // A model is one of the agent's (4rtofl/Gasho.Daemon#499), which the launch checks.
+    for (agent, model) in [
+        ("claude", "claude-sonnet-5-5"),
+        ("codex", "gpt-5.5"),
+        ("antigravity", "gemini-4-neon"),
+        ("qwen", "qwen3.5-plus(openai)"),
+    ] {
+        let req = json!({ "op": "session.launch", "cwd": "/a", "agent": agent, "model": model });
+        assert_eq!(parse_request(&req), Ok(req));
+    }
     for (agent, model, error) in [
         (json!(null), json!(""), "model must not be empty"),
         (json!(null), json!(3), "model must be a string"),
-        (
-            json!("codex"),
-            json!("gpt-5.5"),
-            "model is for Claude Code only, not codex",
-        ),
-        (
-            json!("qwen"),
-            json!("sonnet"),
-            "model is for Claude Code only, not qwen",
-        ),
+        (json!("codex"), json!(""), "model must not be empty"),
     ] {
         let mut req = json!({ "op": "session.launch", "cwd": "/a", "model": model });
         if !agent.is_null() {
@@ -395,6 +409,8 @@ impl FakeDaemon {
             "daemon.status" => json!({ "ok": true, "version": "1.12.0", "launchOptions": ["effort"] }),
             "session.wait" if req["sessionId"] == SID => json!({ "ok": true }),
             "session.wait" => json!({ "ok": false, "error": "not a session that Gasho started" }),
+            "session.answer" if req.get("answers").is_some() => json!({ "ok": true, "id": "q1" }),
+            "session.answer" => json!({ "ok": true, "id": "q1", "questions": [{ "question": "どの案？" }] }),
             op => json!({ "ok": false, "error": format!("unexpected {op}") }),
         }
     }
@@ -518,6 +534,64 @@ fn the_caller_is_claude_codes_session_or_else_the_thread_of_codex_that_runs_the_
         Some("thread-1")
     );
     assert_eq!(caller_session_id(env(&[])), None);
+}
+
+#[test]
+fn answer_prints_a_sessions_question_or_sends_its_answers_in_order() {
+    rt().block_on(async {
+        let f = FakeDaemon::new("impl-79", true);
+        *f.session.borrow_mut() = Some(json!({ "sessionId": SID, "name": "impl-79" }));
+        let p = printed();
+        let io = against(f, p);
+        session_command(&args(&["answer", "impl-79"]), &io).await.unwrap();
+        assert_eq!(
+            out_json(p, 0),
+            json!({ "sessionId": SID, "name": "impl-79", "id": "q1", "questions": [{ "question": "どの案？" }] })
+        );
+        session_command(
+            &args(&[
+                "answer",
+                SID,
+                "--id",
+                "q1",
+                "--answer",
+                "A 案",
+                "--answer",
+                "自由に書いた文",
+            ]),
+            &io,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *f.calls.borrow().last().unwrap(),
+            json!({ "op": "session.answer", "sessionId": SID, "id": "q1", "answers": ["A 案", "自由に書いた文"] })
+        );
+        assert_eq!(
+            out_json(p, 1),
+            json!({ "sessionId": SID, "name": "impl-79", "id": "q1", "answered": true })
+        );
+
+        // An answer that is not said to be one is not left out in silence.
+        let asked = f.calls.borrow().len();
+        for (a, error) in [
+            (vec!["answer"], "needs the session's name or id"),
+            (vec!["answer", "impl-79", "A 案"], "does not take A 案"),
+            (
+                vec!["answer", "impl-79", "--answers", "A 案"],
+                "does not take --answers",
+            ),
+            (vec!["answer", "impl-79", "--answer"], "--answer needs a value"),
+            (
+                vec!["answer", "impl-79", "--id", "--answer", "A 案"],
+                "--id needs a value",
+            ),
+        ] {
+            let e = session_command(&args(&a), &io).await.unwrap_err();
+            assert!(e.contains(error), "{a:?}: {e}");
+        }
+        assert_eq!(f.calls.borrow().len(), asked);
+    });
 }
 
 #[test]
@@ -1275,6 +1349,53 @@ fn launch_with_a_model_asks_a_daemon_that_knows_it_and_sends_it() {
                         .unwrap_err();
                     assert!(e.contains("--model needs a value"), "{e}");
                     assert_eq!(calls.borrow().len(), before);
+                }
+            }
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#499: a gasho-daemon that knows --model for Claude Code only would refuse it, or start the session
+// without it: one that does not say it takes it for the other agents is not asked.
+#[test]
+fn launch_of_another_agent_with_a_model_asks_a_daemon_that_takes_it_for_every_agent() {
+    rt().block_on(async {
+        for agent in ["codex", "antigravity", "qwen"] {
+            for known in [false, true] {
+                let mut options = json!(["effort", "antigravity", "account", "qwen", "model", "noScreen", "tables"]);
+                if known {
+                    options.as_array_mut().unwrap().push(json!("agentModel"));
+                }
+                let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+                let status: &'static Value =
+                    Box::leak(Box::new(json!({ "ok": true, "version": "1.120.0", "launchOptions": options })));
+                let p = printed();
+                let io = cli(
+                    move |req| {
+                        calls.borrow_mut().push(req.clone());
+                        let answer = match req["op"].as_str().unwrap() {
+                            "daemon.status" => status.clone(),
+                            "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                            _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": agent }] }),
+                        };
+                        boxed(std::future::ready(Ok(answer)))
+                    },
+                    p,
+                );
+                let r = session_command(&args(&["launch", "--cwd", "/x", "--agent", agent, "--model", "m-1"]), &io).await;
+                if known {
+                    r.unwrap();
+                    assert_eq!(
+                        calls.borrow()[1],
+                        json!({ "op": "session.launch", "cwd": "/x", "agent": agent, "model": "m-1" })
+                    );
+                } else {
+                    let e = r.unwrap_err();
+                    assert!(
+                        e.contains(&format!("does not know --model with --agent {agent}")) && e.contains("nothing was started"),
+                        "{e}"
+                    );
+                    assert_eq!(calls.borrow().len(), 1);
                 }
             }
         }

@@ -7,12 +7,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use gasho_protocol::{AutomationSkip, GitHubRepo, HubToDaemon, Int, RegisteredRepo, RepoWorktree};
+use gasho_protocol::{
+    AutomationEventKind, AutomationSkip, GitHubRepo, HubToDaemon, Int, RegisteredRepo, RepoWorktree, SessionStatus,
+};
 use serde_json::{Value, json};
 
-use super::super::Daemon;
 use super::super::trial::tests::{last_of, make};
+use super::super::{Daemon, new_session_for_tests};
 use crate::automations::DAILY_LIMIT;
+use crate::hooks::Hold;
+use crate::managed::ManagedSession;
+use crate::transcript::Question;
 use crate::util::{iso_time, now_ms};
 
 type Sent = tokio::sync::mpsc::UnboundedReceiver<String>;
@@ -22,15 +27,13 @@ type Sent = tokio::sync::mpsc::UnboundedReceiver<String>;
 fn daemon(dir: &Path) -> (Arc<Daemon>, Sent) {
     let gh = dir.join("gh");
     if !gh.exists() {
-        std::fs::write(
+        crate::util::write_program(
             &gh,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$@\" >> '{0}/gh-calls'\ncat '{0}/answer.json'\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         answer(dir, json!({}));
     }
     let (d, sent) = make(dir);
@@ -549,6 +552,410 @@ fn the_session_of_a_run_is_launched_marked_as_the_automations() {
         json!({ "op": "session.launch", "cwd": "/w/1", "name": "triage #12", "reactionId": "a1" })
     );
     assert_eq!(super::launch_request("a1", "/w/1", "review", true)["chrome"], true);
+}
+
+// ---- the sessions that stopped (--on session; 4rtofl/Gasho.Epic#1251) ----
+
+/// A session Gasho started in the folder `cwd`, which is made. Its Claude Code is this process (see claude_is).
+fn session(d: &Daemon, id: &str, cwd: &Path) {
+    std::fs::create_dir_all(cwd).unwrap();
+    let cwd = cwd.to_string_lossy();
+    let pid = i64::from(std::process::id());
+    d.managed().add(ManagedSession::new(
+        id,
+        &format!("t-{id}"),
+        pid,
+        &cwd,
+        &format!("{id} の題"),
+    ));
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert(id.into(), new_session_for_tests(id, &cwd));
+}
+
+/// The state of the sessions, as Claude Code's file of this process has it.
+fn claude_is(d: &Daemon, status: &str) {
+    let dir = d.cfg.claude_dir.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid = std::process::id();
+    std::fs::write(
+        dir.join(format!("{pid}.json")),
+        json!({ "pid": pid, "status": status }).to_string(),
+    )
+    .unwrap();
+}
+
+fn hook(d: &Arc<Daemon>, id: &str, event: &str, more: Value) {
+    let mut payload = json!({ "hook_event_name": event, "session_id": id, "cwd": "/w" });
+    for (k, v) in more.as_object().unwrap() {
+        payload[k] = v.clone();
+    }
+    d.on_hook(&payload);
+}
+
+/// The next stop is told from the last one by its time (ms).
+fn a_moment() {
+    std::thread::sleep(std::time::Duration::from_millis(2));
+}
+
+/// The person (or a notification) has the session go on.
+fn goes_on(d: &Arc<Daemon>, id: &str) {
+    a_moment();
+    hook(d, id, "UserPromptSubmit", json!({ "prompt": "続けて" }));
+}
+
+fn ends(d: &Arc<Daemon>, id: &str, reply: &str) {
+    hook(d, id, "Stop", json!({ "last_assistant_message": reply }));
+}
+
+fn question(text: &str) -> Value {
+    json!({ "questions": [{ "question": text, "header": "進め方",
+        "options": [{ "label": "A 案" }, { "label": "B 案" }], "multiSelect": false }] })
+}
+
+/// The hook of a dialog of Claude Code's, held until it is answered.
+fn asks_with(d: &Arc<Daemon>, id: &str, tool: &str, input: Value) -> Hold {
+    let payload =
+        json!({ "hook_event_name": "PermissionRequest", "session_id": id, "tool_name": tool, "tool_input": input });
+    d.hold_hook(&payload).unwrap()
+}
+
+fn asks(d: &Arc<Daemon>, id: &str, text: &str) -> Hold {
+    asks_with(d, id, "AskUserQuestion", question(text))
+}
+
+/// The person answers the question in the terminal.
+fn answered(d: &Arc<Daemon>, id: &str, text: &str) {
+    a_moment();
+    hook(
+        d,
+        id,
+        "PostToolUse",
+        json!({ "tool_name": "AskUserQuestion", "tool_input": question(text) }),
+    );
+}
+
+/// Claude's question as the session's transcript has it, with no hook held: as after a restart of gasho-daemon.
+fn asks_in_transcript(d: &Daemon, id: &str, call: &str, text: &str) {
+    a_moment();
+    d.busy.asked.lock().unwrap().entry(id.into()).or_default().question = Some(Question {
+        tool_use_id: call.into(),
+        input: question(text).as_object().unwrap().clone(),
+        at: Some(now_ms()),
+    });
+    d.state.lock().unwrap().tracked.get_mut(id).unwrap().status = SessionStatus::Waiting;
+}
+
+/// An automation of the sessions in `root` that stop so (either way when None), in their folder.
+fn on_stop(root: &Path, state: Option<&str>) -> Value {
+    let mut trigger = json!({ "type": "session", "in": root.to_string_lossy() });
+    if let Some(state) = state {
+        trigger["state"] = json!(state);
+    }
+    json!({ "name": format!("answer-{}", state.unwrap_or("any")), "trigger": trigger,
+        "folder": { "type": "worktree" }, "prompt": "{session}（{title}）が {cwd} で止まった" })
+}
+
+#[tokio::test]
+async fn a_session_that_asks_a_question_starts_a_session_in_its_folder_once_for_each_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, mut sent) = daemon(dir.path());
+    let work = dir.path().join("work");
+    let folder = work.join("issue-1");
+    let cwd = folder.to_string_lossy().into_owned();
+    session(&d, "w1", &folder);
+    add(&d, on_stop(&work, Some("question"))).await;
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty());
+
+    let _first = asks(&d, "w1", "どちらの案で進めますか？");
+    d.look_at_stops().await;
+    assert_eq!(
+        started(&d),
+        [(
+            cwd.clone(),
+            "answer-question".to_string(),
+            format!("w1（w1 の題）が {cwd} で止まった")
+        )]
+    );
+    let e = runs(&d)[0].event.clone();
+    assert_eq!(e.kind, AutomationEventKind::Session);
+    assert_eq!(
+        (
+            e.state.as_deref(),
+            e.title.as_deref(),
+            e.session_id.as_deref(),
+            e.cwd.as_deref()
+        ),
+        (Some("question"), Some("w1 の題"), Some("w1"), Some(cwd.as_str()))
+    );
+    assert_eq!(last_of(&mut sent, "automationRun")["run"]["event"]["sessionId"], "w1");
+
+    // The same question seen again: nothing more. The next one, though it asks the same: once more.
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 1);
+    answered(&d, "w1", "どちらの案で進めますか？");
+    let _second = asks(&d, "w1", "どちらの案で進めますか？");
+    d.look_at_stops().await;
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 2);
+
+    // gasho-daemon starts again while it is asked: its hook is gone, and the transcript has it.
+    let (d, _) = daemon(dir.path());
+    session(&d, "w1", &folder);
+    d.look_at_stops().await;
+    asks_in_transcript(&d, "w1", "toolu_2", "どちらの案で進めますか？");
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty());
+    asks_in_transcript(&d, "w1", "toolu_3", "どちらの案で進めますか？");
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_whose_last_reply_has_the_words_starts_a_session_once_and_one_without_them_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    let work = dir.path().join("work");
+    session(&d, "w1", &work.join("issue-1"));
+    claude_is(&d, "idle");
+    let mut a = on_stop(&work, Some("ended"));
+    a["trigger"]["body"] = json!("❓");
+    add(&d, a).await;
+
+    ends(&d, "w1", "✅ 完了: 直した");
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+
+    goes_on(&d, "w1");
+    ends(&d, "w1", "❓ 確認: どちらにしますか\n\nA 案と B 案があります。");
+    d.look_at_stops().await;
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 1);
+    assert_eq!(runs(&d)[0].event.state.as_deref(), Some("ended"));
+
+    // The next turn: nothing while it runs, once more when it ends so.
+    goes_on(&d, "w1");
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 1);
+    ends(&d, "w1", "❓ 確認: いつ出しますか");
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 2);
+
+    // gasho-daemon starts again: the turn is done with.
+    let (d, _) = daemon(dir.path());
+    session(&d, "w1", &work.join("issue-1"));
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_that_a_hook_has_go_on_starts_a_session_once_when_claude_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    session(&d, "w1", &dir.path().join("work"));
+    let mut a = on_stop(dir.path(), Some("ended"));
+    a["trigger"]["body"] = json!("❓");
+    add(&d, a).await;
+    // A Stop hook of the person's sends Claude back to work.
+    claude_is(&d, "busy");
+    ends(&d, "w1", "❓ Which one?");
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty());
+    let last = json!({ "last_assistant_message": "❓ 確認: どちらにしますか", "stop_hook_active": true });
+    hook(&d, "w1", "Stop", last.clone());
+    claude_is(&d, "idle");
+    d.look_at_stops().await;
+    // The same end told again, by the person's own hooks.
+    hook(&d, "w1", "Stop", last);
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_ended_to_go_on_later_by_itself_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    session(&d, "w1", &dir.path().join("work"));
+    claude_is(&d, "idle");
+    add(&d, on_stop(dir.path(), Some("ended"))).await;
+    let wait = json!({ "op": "session.wait", "sessionId": "w1", "for": "CI の結果", "then": "落ちたら直す" });
+    assert_eq!(d.on_control(wait).await["ok"], true);
+    ends(&d, "w1", "⏳ 途中: CI を待っています");
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+    // What it waited for has come, and it is done.
+    goes_on(&d, "w1");
+    ends(&d, "w1", "✅ 完了: 直した");
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_that_stops_outside_the_automations_folder_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    let work = dir.path().join("work");
+    session(&d, "in", &work);
+    session(&d, "beside", &dir.path().join("work-2"));
+    session(&d, "above", dir.path());
+    claude_is(&d, "idle");
+    add(&d, on_stop(&work, None)).await;
+    let _held = [asks(&d, "beside", "どちら？"), asks(&d, "above", "どちら？")];
+    d.look_at_stops().await;
+    for id in ["beside", "above"] {
+        answered(&d, id, "どちら？");
+        ends(&d, id, "❓ 確認");
+    }
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+    ends(&d, "in", "❓ 確認");
+    d.look_at_stops().await;
+    assert_eq!(started(&d).len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_answered_or_gone_on_before_the_start_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    session(&d, "w1", &dir.path().join("work"));
+    claude_is(&d, "idle");
+    add(&d, on_stop(dir.path(), None)).await;
+    // Before the look.
+    let _held = asks(&d, "w1", "どちら？");
+    answered(&d, "w1", "どちら？");
+    d.look_at_stops().await;
+    ends(&d, "w1", "❓ 確認");
+    goes_on(&d, "w1");
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+
+    // Between the look and the start.
+    let _held = asks(&d, "w1", "いつ？");
+    let due = d.stopped_sessions(now_ms());
+    assert_eq!(due.len(), 1);
+    answered(&d, "w1", "いつ？");
+    for x in due {
+        d.run_automation(x).await;
+    }
+    ends(&d, "w1", "❓ 確認");
+    let due = d.stopped_sessions(now_ms());
+    assert_eq!(due.len(), 1);
+    goes_on(&d, "w1");
+    for x in due {
+        d.run_automation(x).await;
+    }
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+}
+
+#[tokio::test]
+async fn the_sessions_of_the_automations_start_nothing_when_they_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    let a = add(&d, on_stop(dir.path(), None)).await;
+    let id = a["id"].as_str().unwrap().to_string();
+    // One an automation started, and the one of an automation's conversation.
+    session(&d, "ran", &dir.path().join("work"));
+    d.managed().get_mut("ran").unwrap().reaction_id = Some(id.clone());
+    session(&d, "chat", &d.cfg.reactions_dir.join(&id));
+    claude_is(&d, "idle");
+    let _held = [asks(&d, "ran", "どちら？"), asks(&d, "chat", "どちら？")];
+    d.look_at_stops().await;
+    for id in ["ran", "chat"] {
+        answered(&d, id, "どちら？");
+        ends(&d, id, "❓ 確認");
+    }
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+}
+
+#[tokio::test]
+async fn a_permission_and_a_plan_to_approve_start_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    session(&d, "w1", &dir.path().join("work"));
+    claude_is(&d, "waiting");
+    d.state.lock().unwrap().tracked.get_mut("w1").unwrap().status = SessionStatus::Waiting;
+    add(&d, on_stop(dir.path(), Some("question"))).await;
+    let _held = [
+        asks_with(&d, "w1", "Bash", json!({ "command": "rm -rf x" })),
+        asks_with(&d, "w1", "ExitPlanMode", json!({ "plan": "# 計画\n1. 直す" })),
+    ];
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+}
+
+#[tokio::test]
+async fn a_stopped_sessions_folder_that_is_gone_lets_the_stop_pass_with_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    let folder = dir.path().join("work").join("issue-1");
+    session(&d, "w1", &folder);
+    add(&d, on_stop(&dir.path().join("work"), Some("question"))).await;
+    std::fs::remove_dir_all(&folder).unwrap();
+    let _held = asks(&d, "w1", "どちら？");
+    d.look_at_stops().await;
+    assert!(started(&d).is_empty());
+    let r = &runs(&d)[0];
+    assert_eq!(r.skipped, Some(AutomationSkip::NoWorktree));
+    assert!(r.error.as_deref().unwrap().contains(&*folder.to_string_lossy()));
+}
+
+#[tokio::test]
+async fn an_automation_of_the_sessions_that_stop_needs_a_folder_that_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    let mut without = on_stop(dir.path(), None);
+    without["trigger"].as_object_mut().unwrap().remove("in");
+    for wrong in [without, on_stop(&dir.path().join("nowhere"), None)] {
+        let r = d
+            .on_automation_control("automation.add", &json!({ "automation": wrong }))
+            .await;
+        assert_eq!(r["ok"], false, "{wrong}");
+    }
+    assert!(d.store().automations.is_empty());
+}
+
+// The samples of the mocks (mock_agents/reactions.rs), as gasho-daemon has them once it has started with the mocks.
+#[tokio::test]
+async fn the_mocks_samples_of_a_stop_reach_the_screens_and_run_when_a_mocks_session_asks_a_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("sample");
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::mock_agents::reactions::put_sample_reactions(dir.path(), &folder.to_string_lossy()).unwrap();
+    let (d, mut sent) = daemon(dir.path());
+    d.emit_automations();
+    let told = last_of(&mut sent, "automations")["automations"].clone();
+    let of_stops: Vec<&Value> = told
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["trigger"]["type"] == "session")
+        .collect();
+    let states: Vec<&Value> = of_stops.iter().map(|a| &a["trigger"]["state"]).collect();
+    assert_eq!(states, ["question", "ended"]);
+    assert_eq!(of_stops[1]["trigger"]["body"], "❓");
+    d.on_automation_message(HubToDaemon::AutomationRuns {
+        request_id: "r".into(),
+        id: None,
+        limit: None,
+    });
+    let kept = last_of(&mut sent, "command.result")["result"]["automationRuns"].clone();
+    assert!(
+        kept.as_array().unwrap().iter().any(|r| r["event"]["kind"] == "session"),
+        "{kept}"
+    );
+
+    session(&d, "m1", &folder);
+    let _held = asks(&d, "m1", "どの形でまとめますか？");
+    d.look_at_stops().await;
+    let run = last_of(&mut sent, "automationRun")["run"].clone();
+    assert_eq!(
+        (&run["automationId"], &run["event"]["kind"], &run["event"]["state"]),
+        (&of_stops[0]["id"], &json!("session"), &json!("question"))
+    );
 }
 
 // 4rtofl/Gasho.Epic#1424

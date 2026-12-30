@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::process::Child;
 use tokio::sync::{Notify, mpsc};
 
 use crate::acp_rpc::{AcpRpc, Answer, Handler, Reading};
@@ -60,6 +61,8 @@ const START_WAIT: Duration = Duration::from_secs(10);
 const ATTACH_WAIT: Duration = Duration::from_secs(10);
 /// How long the agent may take to end once its input is closed, before it is killed.
 const END_WAIT: Duration = Duration::from_secs(3);
+/// How long a relay told to close may take to end, its agent with it (END_WAIT), before both are killed.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// How long what is to be sent to the gasho-daemon attached may take once the agent has ended.
 const LAST_WAIT: Duration = Duration::from_secs(1);
 
@@ -608,8 +611,8 @@ pub fn main(args: &[String]) -> i32 {
 // ---- gasho-daemon's side ----
 
 /// Starts a relay of these settings (written beside its socket): a process of its own, in tests the relay in this
-/// process. Resolves once it is started; the relay is waited for after.
-pub type Launch = Arc<dyn Fn(RelayConfig) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+/// process (None). Resolves once it is started; the relay is waited for after.
+pub type Launch = Arc<dyn Fn(RelayConfig) -> BoxFuture<'static, Result<Option<Child>, String>> + Send + Sync>;
 
 /// `command` as it runs in a systemd user scope of its own named so (SessionTerminal::in_own_scope).
 pub type Scope = Arc<dyn Fn(String, Vec<String>) -> BoxFuture<'static, Vec<String>> + Send + Sync>;
@@ -646,8 +649,8 @@ pub fn process_launch(program: PathBuf, env: IndexMap<String, String>, scope: Sc
                     Ok(())
                 });
             }
-            // Not waited for: the relay runs on, and tokio reaps it when it ends.
-            cmd.spawn().map(drop).map_err(|e| e.to_string())
+            // Once dropped, it is not waited for: the relay runs on, and tokio reaps it when it ends.
+            cmd.spawn().map(Some).map_err(|e| e.to_string())
         })
     })
 }
@@ -742,22 +745,27 @@ impl Relays {
         cfg.env = command.env.into_iter().collect();
         let text = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
         crate::terminal::write_private(&cfg.file(), &format!("{text}\n")).map_err(|e| e.to_string())?;
-        if let Err(e) = (self.launch)(cfg.clone()).await {
-            remove_files(&cfg);
-            return Err(format!("中継を起動できませんでした：{e}"));
-        }
+        let relay = match (self.launch)(cfg.clone()).await {
+            Ok(relay) => relay,
+            Err(e) => {
+                remove_files(&cfg);
+                return Err(format!("中継を起動できませんでした：{e}"));
+            }
+        };
         let deadline = tokio::time::Instant::now() + START_WAIT;
         loop {
             if let Ok(stream) = UnixStream::connect(&cfg.socket).await {
                 // A relay this gasho-daemon starts is of its own version.
-                let a = attach_over(agent, stream, handler.clone(), false)
-                    .await
-                    .map_err(|e| match e {
-                        AttachError::Failed(e) => e,
-                        _ => "中継が答えませんでした。".into(),
-                    })?;
-                a.reading.go();
-                return Ok((name, a.rpc));
+                let e = match attach_over(agent, stream, handler.clone(), false).await {
+                    Ok(a) => {
+                        a.reading.go();
+                        return Ok((name, a.rpc));
+                    }
+                    Err(AttachError::Failed(e)) => e,
+                    Err(_) => "中継が答えませんでした。".into(),
+                };
+                self.give_up(&cfg, relay).await;
+                return Err(e);
             }
             if tokio::time::Instant::now() >= deadline {
                 break;
@@ -768,8 +776,7 @@ impl Relays {
         let text = std::fs::read_to_string(cfg.log()).unwrap_or_default();
         let lines: Vec<&str> = text.trim().split('\n').collect();
         let tail = lines[lines.len().saturating_sub(5)..].join("\n");
-        self.stop(&name).await;
-        remove_files(&cfg);
+        self.give_up(&cfg, relay).await;
         Err(format!(
             "中継が起動しませんでした{}",
             if tail.is_empty() {
@@ -778,6 +785,24 @@ impl Relays {
                 format!("：\n{tail}")
             }
         ))
+    }
+
+    /// Ends a relay just started that is not used, and its agent, which gasho-daemon runs as its own child instead:
+    /// told to close, and killed when it does not end by that.
+    async fn give_up(&self, cfg: &RelayConfig, relay: Option<Child>) {
+        self.stop(&cfg.name).await;
+        if let Some(mut relay) = relay
+            && tokio::time::timeout(CLOSE_WAIT, relay.wait()).await.is_err()
+        {
+            log!("the relay {} did not close; killing it and its agent", cfg.name);
+            if let Some(pid) = relay.id().and_then(|pid| i32::try_from(pid).ok()) {
+                // SAFETY: kill(2) only sends a signal. To the relay's process group, which its agent is in: the relay
+                // leads a session of its own (process_launch), and is not reaped yet, so the number is still its.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+            }
+            let _ = relay.wait().await;
+        }
+        remove_files(cfg);
     }
 
     /// Attaches again to the relay `name`.

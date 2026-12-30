@@ -46,7 +46,8 @@ function run(step: string[]): string[] {
 
 const COMPONENT = "name: the tests' components";
 const isComponent = (step: string[]) => step.some((l) => l.trim().replace(/^- /, "") === COMPONENT);
-const isTest = (step: string[]) => step.some((l) => /run: cargo test --workspace --locked/.test(l));
+// On the line of its run:, or on one of its own under `run: |`.
+const isTest = (step: string[]) => step.some((l) => /^\s*(- )?(run: )?cargo test --workspace --locked/.test(l));
 
 test("the release builds the tests' components, and gives them to the tests, before it runs them", () => {
   const release = steps(job(read(".github/workflows/release.yml"), "release"));
@@ -59,8 +60,11 @@ test("the release builds the tests' components, and gives them to the tests, bef
   const body = run(release[component]);
   assert.ok(body.some((l) => l.includes("--target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml")));
   assert.ok(body.some((l) => /^echo "GASHO_WASM_PROBE=.*" >>"\$GITHUB_ENV"$/.test(l)));
+  assert.ok(body.some((l) => /^echo "GASHO_WASM_PROBE_2_0=.*" >>"\$GITHUB_ENV"$/.test(l)));
+  assert.ok(body.some((l) => /^echo "GASHO_WASM_PROBE_2_1=.*" >>"\$GITHUB_ENV"$/.test(l)));
   assert.ok(body.some((l) => l.includes("--target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml")));
   assert.ok(body.some((l) => /^echo "GASHO_HUB_PROBE=.*" >>"\$GITHUB_ENV"$/.test(l)));
+  assert.ok(body.some((l) => /^echo "GASHO_HUB_PROBE_2_1=.*" >>"\$GITHUB_ENV"$/.test(l)));
 });
 
 test("the release builds the tests' components when it runs the tests, and as CI builds them", () => {

@@ -27,6 +27,7 @@ mod asleep;
 mod attach;
 mod automation_cli;
 mod automations;
+mod browser;
 mod chat;
 mod claude_tmp;
 mod codex;
@@ -64,6 +65,7 @@ mod media;
 mod mock_agents;
 mod model_catalog;
 mod models;
+mod orchestration;
 mod permissions;
 mod plan_usage;
 mod plugin_host;
@@ -181,6 +183,10 @@ fn state_dir() -> PathBuf {
     credentials_path().parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
+/// The runtime of the daemon and of the commands: one thread, on which every process is started. On macOS, std opens a
+/// pipe and only then marks it close-on-exec: a process that another thread started in between would have the pipe too,
+/// and what reads it would wait until that process ends (4rtofl/Gasho.Epic#1682). So no process is started on another
+/// thread (spawn_blocking, std::thread) either.
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -454,7 +460,7 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
                 wait_listening(std::time::Duration::from_secs(15), false).await;
             } else {
                 println!(
-                    "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7740 --code <code>"
+                    "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7742 --code <code>"
                 );
             }
         }
@@ -582,8 +588,9 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {
             let folder = mock_agents::sample_folder();
+            let delay = std::env::var(mock_agents::DELAY_ENV).ok();
             let program = lasting_program(install, layout);
-            let home = mock_agents::prepare(&mut cfg, &program, &folder).map_err(failed)?;
+            let home = mock_agents::prepare(&mut cfg, &program, &folder, delay.as_deref()).map_err(failed)?;
             log!(
                 "mock agents are on: Claude Code, Codex and Antigravity are mocks in {}; their samples are in {folder}",
                 home.display()
@@ -671,7 +678,8 @@ fn main() -> ExitCode {
     if let Some(file) = env_file_path()
         && let Err(e) = env_file::load(&file)
     {
-        eprintln!("could not read {}: {e}", file.display());
+        // Not eprintln!, which panics when it cannot be written (util::print_log): the service comes here at each start.
+        let _ = writeln!(std::io::stderr(), "could not read {}: {e}", file.display());
     }
     // For `install` and `register`; no command hands it on to what it starts.
     let env_code = config::take_code();

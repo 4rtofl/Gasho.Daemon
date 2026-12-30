@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
+use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int, OrchestrationSettings};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
@@ -20,8 +20,15 @@ use crate::log;
 
 /// Close code the Gasho server uses for unknown or revoked registrations.
 const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
-/// Hook events kept while disconnected, at most.
+/// Hook events kept while disconnected, at most; and messages of what conversations gained before the first connection,
+/// which are together no larger than one message may be (MAX_MESSAGE).
 const MAX_QUEUED: usize = 500;
+/// The most a message may be, as JSON, in bytes: the Gasho server closes the connection for one of more than 16 MB. Above
+/// the 15 MB an answer of a daemon.js may be (MAX_RESULT_BYTES of the plugin SDK), with room for what goes around it.
+const MAX_MESSAGE: usize = (16 << 20) - (64 << 10);
+/// What goes in place of an answer larger than that, for the person: in the words of the plugin SDK, whose own check
+/// comes first.
+pub const ANSWER_TOO_LARGE: &str = "答えが大きすぎます（JSON にして 15MB まで）。";
 /// How long a connection may take to open: what takes the TCP connection may never answer.
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
 /// How long a connection may bring nothing before it is taken to be gone. The Gasho server pings every 30 seconds and
@@ -37,12 +44,21 @@ pub enum HubEvent {
     Rejected(String),
 }
 
-/// Sends to the Gasho server. Hook events are kept while disconnected; other messages are rebuilt on reconnect.
+/// Messages, each with its size as JSON.
+type Measured = VecDeque<(DaemonToHub, usize)>;
+
+/// Sends to the Gasho server. Hook events are kept while disconnected, and what conversations gained until the first
+/// connection (`send_gained`); other messages are rebuilt on reconnect.
 #[derive(Clone)]
 pub struct Hub {
     ready: Arc<AtomicBool>,
+    /// When the Gasho server last welcomed gasho-daemon.
+    since: Arc<Mutex<Option<Instant>>>,
     out: mpsc::UnboundedSender<String>,
     queue: Arc<Mutex<VecDeque<DaemonToHub>>>,
+    /// What conversations gained before the first connection; None once it has been sent. Apart from the hook events,
+    /// which the many rows of a long turn would push out.
+    gained: Arc<Mutex<Option<Measured>>>,
     /// The bytes sent and not yet written to the connection: the terminals' output waits while it is much
     /// (shells.rs).
     pending: Arc<AtomicUsize>,
@@ -59,6 +75,22 @@ impl Hub {
 
     pub fn connected(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
+    }
+
+    /// How long it has been connected; None when it is not.
+    pub fn connected_for(&self) -> Option<Duration> {
+        // In this order: `since` is set before `ready`. It is None only in the tests, for one that was always there.
+        self.connected()
+            .then(|| self.since.lock().unwrap().map_or(Duration::MAX, |at| at.elapsed()))
+    }
+
+    #[cfg(test)]
+    pub fn set_connected_for_tests(&self, since: Option<Duration>) {
+        *self.since.lock().unwrap() = since.map(|d| Instant::now() - d);
+        if since.is_none() {
+            *self.gained.lock().unwrap() = Some(VecDeque::new());
+        }
+        self.ready.store(since.is_some(), Ordering::SeqCst);
     }
 
     /// The command.result of the command with `request_id`, once it is answered (Hub::send).
@@ -84,6 +116,19 @@ impl Hub {
         };
         if self.connected() {
             match serde_json::to_string(&m) {
+                Ok(text) if text.len() > MAX_MESSAGE => {
+                    let (kind, len) = (kind_of(&text), text.len());
+                    let instead = error_in_place_of(m);
+                    let what = if instead.is_some() {
+                        "an error goes instead"
+                    } else {
+                        "it is dropped"
+                    };
+                    log!("hub: a message ({kind}) of {len} bytes is too large for the Gasho server: {what}");
+                    if let Some(e) = instead {
+                        self.send(e);
+                    }
+                }
                 Ok(text) => {
                     let len = text.len();
                     if self.out.send(text).is_ok() {
@@ -100,11 +145,133 @@ impl Hub {
             }
         }
     }
+
+    /// Sends what a conversation gained (transcript.append, transcript.turn). As gasho-daemon starts it learns what
+    /// was said while it was away, before it is connected for the first time: that is kept until then, as a browser
+    /// that has the conversation open does not read it again.
+    pub fn send_gained(&self, m: DaemonToHub) {
+        let mut gained = self.gained.lock().unwrap();
+        if let Some(kept) = gained.as_mut() {
+            let len = serde_json::to_string(&m).map_or(0, |text| text.len());
+            kept.push_back((m, len));
+            while kept.len() > MAX_QUEUED || kept.iter().map(|(_, len)| len).sum::<usize>() > MAX_MESSAGE {
+                kept.pop_front();
+            }
+        } else {
+            self.send(m);
+        }
+    }
+}
+
+/// The type of a message, from its JSON (which starts with it).
+fn kind_of(text: &str) -> &str {
+    text.strip_prefix(r#"{"type":""#)
+        .and_then(|t| t.split('"').next())
+        .unwrap_or("?")
+}
+
+/// The same answer as an error (ANSWER_TOO_LARGE), as the Gasho server and the screens take it; none for what answers
+/// nothing.
+fn error_in_place_of(m: DaemonToHub) -> Option<DaemonToHub> {
+    use DaemonToHub as D;
+    let error = Some(ANSWER_TOO_LARGE.to_string());
+    Some(match m {
+        D::PluginResponse { request_id, .. } => D::PluginResponse {
+            error,
+            request_id,
+            result: None,
+        },
+        D::PluginViewTree { request_id, .. } => D::PluginViewTree {
+            error,
+            request_id,
+            revision: None,
+            tree: None,
+        },
+        D::PluginViewResult { request_id, .. } => D::PluginViewResult {
+            error,
+            request_id,
+            screen: None,
+        },
+        D::CommandResult { request_id, .. } => D::CommandResult {
+            request_id,
+            result: serde_json::from_value(serde_json::json!({ "ok": false, "error": ANSWER_TOO_LARGE })).ok()?,
+        },
+        D::TranscriptPage {
+            request_id, session_id, ..
+        } => D::TranscriptPage {
+            entries: Vec::new(),
+            error,
+            request_id,
+            session_id,
+            start: Int(0),
+            total: Int(0),
+            turns: None,
+        },
+        D::GitGraph {
+            repo,
+            request_id,
+            session_id,
+            ..
+        } => D::GitGraph {
+            error,
+            graph: None,
+            repo,
+            request_id,
+            session_id,
+        },
+        D::Dir {
+            path,
+            request_id,
+            session_id,
+            ..
+        } => D::Dir {
+            dir: None,
+            error,
+            path,
+            request_id,
+            session_id,
+        },
+        D::File {
+            path,
+            request_id,
+            session_id,
+            ..
+        } => D::File {
+            error,
+            file: None,
+            path,
+            request_id,
+            session_id,
+        },
+        D::Media { request_id, .. } => D::Media {
+            error,
+            media: None,
+            not_found: None,
+            request_id,
+        },
+        D::Usage { account, agent, .. } => D::Usage {
+            account,
+            agent,
+            antigravity: None,
+            codex: None,
+            error,
+            usage: None,
+        },
+        _ => return None,
+    })
 }
 
 impl Hub {
-    /// Sends the hook events kept while disconnected (once the messages that are rebuilt have gone).
+    /// Sends what conversations gained before the first connection, then the hook events kept while disconnected (once
+    /// the messages that are rebuilt have gone).
     pub fn flush_queued(&self) {
+        {
+            // Held until all have gone: what a conversation gains meanwhile goes after them.
+            let mut gained = self.gained.lock().unwrap();
+            for (m, _) in gained.take().into_iter().flatten() {
+                self.send(m);
+            }
+        }
         let queued: Vec<_> = self.queue.lock().unwrap().drain(..).collect();
         for m in queued {
             self.send(m);
@@ -112,7 +279,8 @@ impl Hub {
     }
 }
 
-/// The connection, made before it connects: what is sent meanwhile is dropped, hook events kept.
+/// The connection, made before it connects: what is sent meanwhile is dropped, but hook events and what conversations
+/// gained (`Hub::send_gained`).
 pub struct Connector {
     hub: Hub,
     out: mpsc::UnboundedReceiver<String>,
@@ -122,8 +290,10 @@ pub fn new() -> (Hub, Connector) {
     let (out_tx, out) = mpsc::unbounded_channel::<String>();
     let hub = Hub {
         ready: Arc::new(AtomicBool::new(false)),
+        since: Arc::default(),
         out: out_tx,
         queue: Arc::new(Mutex::new(VecDeque::new())),
+        gained: Arc::new(Mutex::new(Some(VecDeque::new()))),
         pending: Arc::new(AtomicUsize::new(0)),
         asks: Default::default(),
     };
@@ -135,6 +305,7 @@ pub fn new() -> (Hub, Connector) {
 pub fn connected() -> (Hub, mpsc::UnboundedReceiver<String>) {
     let (hub, c) = new();
     hub.ready.store(true, Ordering::SeqCst);
+    *hub.gained.lock().unwrap() = None;
     (hub, c.out)
 }
 
@@ -156,6 +327,23 @@ pub async fn opens(server: &str) -> bool {
     };
     let opened = timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url)).await;
     matches!(opened, Ok(Ok(_)))
+}
+
+/// A message of the Gasho server's. One that is no JSON, or not one of the protocol's, is left alone (None); but
+/// orchestration.settings that cannot be read stand for none, not to go on by those sent before.
+fn message_of(text: &str) -> Option<HubToDaemon> {
+    let e = match serde_json::from_str(text) {
+        Ok(m) => return Some(m),
+        Err(e) => e,
+    };
+    let m: serde_json::Value = serde_json::from_str(text).ok()?;
+    if m["type"] != "orchestration.settings" {
+        return None;
+    }
+    log!("could not read the settings of the orchestration, so it goes by Gasho's own {e}");
+    Some(HubToDaemon::OrchestrationSettings {
+        settings: OrchestrationSettings::default(),
+    })
 }
 
 /// Connects to `url` and keeps connecting; `hello` is the first message of each connection. Events go to `events`;
@@ -202,12 +390,12 @@ pub fn connect(
                                     gone_at = Instant::now() + SILENT_FOR;
                                     match frame {
                                         Some(Ok(Message::Text(text))) => {
-                                            // A message that is no JSON, or not one of the protocol's, is left alone.
-                                            let Ok(msg) = serde_json::from_str::<HubToDaemon>(&text) else { continue };
+                                            let Some(msg) = message_of(&text) else { continue };
                                             if matches!(msg, HubToDaemon::Welcome) {
                                                 // Anything still in the channel belongs to the connection before.
                                                 while out_rx.try_recv().is_ok() {}
                                                 h.pending.store(0, Ordering::SeqCst);
+                                                *h.since.lock().unwrap() = Some(Instant::now());
                                                 h.ready.store(true, Ordering::SeqCst);
                                                 backoff = Duration::from_secs(1);
                                                 told = None;
@@ -312,8 +500,33 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+    /// The most the Gasho server takes in a message (Gasho.Hub's go/internal/ws/ws.go).
+    const HUB_LIMIT: usize = 16 << 20;
 
     type Log = Arc<Mutex<Vec<String>>>;
+
+    // 4rtofl/Gasho.Daemon#507
+    #[test]
+    fn settings_of_the_orchestration_that_cannot_be_read_stand_for_none_and_any_other_message_is_left_alone() {
+        let of = |settings: &str| message_of(&format!(r#"{{"type":"orchestration.settings","settings":{settings}}}"#));
+        let none = of("{}");
+        assert!(matches!(none, Some(HubToDaemon::OrchestrationSettings { .. })));
+        let some = of(r#"{"roles":[{"name":"実装","effort":"high"}]}"#);
+        assert_ne!(some, none);
+        // What a newer Gasho server added is left out, and the rest holds.
+        assert_eq!(
+            of(r#"{"added":{"x":1},"roles":[{"name":"実装","effort":"high","added":1}]}"#),
+            some
+        );
+        for wrong in [r#"{"roles":[{"effort":"high"}]}"#, r#"{"roles":"実装"}"#, "null"] {
+            assert_eq!(of(wrong), none, "{wrong}");
+        }
+        for other in ["", "{", r#"{"type":"agent.defaults","defaults":1}"#] {
+            assert_eq!(message_of(other), None, "{other}");
+        }
+    }
 
     /// A fake gasho-web: `/.well-known/gasho-hub` answers `well_known` (404 when None), and every other path, the
     /// WebSocket of the Gasho server included, 404 with JSON (as 4rtofl/Gasho.Web#8 answers). Records the paths asked.
@@ -392,7 +605,11 @@ mod tests {
                 let seen = seen.clone();
                 let closing = closing.clone();
                 tokio::spawn(async move {
-                    let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else {
+                    // As the Gasho server: a message of more than 16 MB closes the connection.
+                    let config = WebSocketConfig::default()
+                        .max_message_size(Some(HUB_LIMIT))
+                        .max_frame_size(Some(HUB_LIMIT));
+                    let Ok(mut ws) = tokio_tungstenite::accept_async_with_config(s, Some(config)).await else {
                         return;
                     };
                     if let Some(Ok(Message::Text(t))) = ws.next().await {
@@ -495,18 +712,71 @@ mod tests {
         let (hub_url, said, _) = fake_hub(vec![Answer::Welcome]).await;
         let (hub, mut rx, _) = start(&hub_url);
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        let just_now = || hub.connected_for().is_some_and(|t| t < Duration::from_secs(60));
+        assert!(just_now());
 
         time_passes(Duration::from_secs(120)).await;
         until("the silent connection to be left", || !hub.connected()).await;
+        assert_eq!(hub.connected_for(), None);
         hub.send(hook("kept".into()));
 
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
-        assert!(hub.connected());
+        assert!(hub.connected() && just_now());
         hub.flush_queued();
         until("the hook event kept", || said.lock().unwrap().len() >= 3).await;
         let said = said.lock().unwrap();
         assert!(said[1].contains(r#""type":"hello""#), "{said:?}");
         assert!(said[2].contains(r#""summary":"kept""#), "{said:?}");
+    }
+
+    fn gained(text: &str) -> DaemonToHub {
+        let entry =
+            serde_json::json!({ "uuid": "e", "role": "assistant", "blocks": [{ "type": "text", "text": text }] });
+        DaemonToHub::TranscriptAppend {
+            session_id: "s1".into(),
+            entries: vec![serde_json::from_value(entry).unwrap()],
+        }
+    }
+
+    /// What goes out once connected for the first time, of the messages `before` it and of one `said` as it is.
+    fn sent_once_connected(before: Vec<DaemonToHub>, said: DaemonToHub) -> Vec<String> {
+        let (hub, mut c) = new();
+        hub.send(hook("the end".into()));
+        for m in before {
+            hub.send_gained(m);
+        }
+        hub.set_connected_for_tests(Some(Duration::ZERO));
+        // Before the daemon has heard of the connection.
+        hub.send_gained(said);
+        hub.flush_queued();
+        hub.send_gained(gained("later"));
+        std::iter::from_fn(|| c.out.try_recv().ok()).collect()
+    }
+
+    // 4rtofl/Gasho.Daemon#529
+    #[test]
+    fn what_conversations_gained_before_the_first_connection_goes_out_in_order_ahead_of_the_hook_events() {
+        let sent = sent_once_connected(vec![gained("one"), gained("two")], gained("three"));
+        let words = ["one", "two", "three", "the end", "later"];
+        assert_eq!(sent.len(), words.len(), "{sent:?}");
+        for (m, word) in sent.iter().zip(words) {
+            assert!(m.contains(word), "{word} in {m}");
+        }
+    }
+
+    #[test]
+    fn of_what_conversations_gained_before_the_first_connection_the_oldest_goes_past_a_number_and_a_size() {
+        let many = (0..MAX_QUEUED).map(|i| gained(&format!("row {i}."))).collect();
+        let sent = sent_once_connected(many, gained("last"));
+        // With the hook event, which none of them pushed out, and the one said later.
+        assert_eq!(sent.len(), MAX_QUEUED + 2);
+        assert!(sent[0].contains("row 1."), "{}", sent[0]);
+        assert!(sent[MAX_QUEUED].contains("the end"));
+
+        let half = "x".repeat(MAX_MESSAGE / 2);
+        let sent = sent_once_connected(vec![gained(&half), gained(&half)], gained("last"));
+        assert_eq!(sent.len(), 4);
+        assert!(sent[1].contains("last") && sent[2].contains("the end"));
     }
 
     // 4rtofl/Gasho.Daemon#423, 1: while a message is being sent, too
@@ -517,12 +787,106 @@ mod tests {
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
 
         // More than the sockets hold: the rest waits for the Gasho server to read.
-        hub.send(hook("x".repeat(64 << 20)));
+        for _ in 0..6 {
+            hub.send(hook("x".repeat(12 << 20)));
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(hub.pending() > 0);
 
         time_passes(Duration::from_secs(120)).await;
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+    }
+
+    /// What the Gasho server answers with `requestId` r1, and a large value in it, by the type of the answer.
+    fn large_answers(large: &str) -> Vec<(&'static str, DaemonToHub)> {
+        let of = |t: &'static str, mut rest: serde_json::Value| {
+            rest["type"] = t.into();
+            rest["requestId"] = "r1".into();
+            (t, serde_json::from_value(rest).unwrap())
+        };
+        vec![
+            of("plugin.response", serde_json::json!({ "result": large })),
+            of(
+                "plugin.view.tree",
+                serde_json::json!({ "revision": 1, "tree": { "nodes": [{ "part": { "tag": "markdown", "val": large } }] } }),
+            ),
+            of(
+                "plugin.view.result",
+                serde_json::json!({ "screen": [{ "type": "toast", "message": large }] }),
+            ),
+            of(
+                "command.result",
+                serde_json::json!({ "result": { "ok": true, "path": large } }),
+            ),
+            of(
+                "transcript.page",
+                serde_json::json!({ "sessionId": "s1", "start": 3, "total": 9, "entries": [
+                    { "uuid": "u1", "role": "user", "blocks": [{ "type": "text", "text": large }] },
+                ] }),
+            ),
+            of(
+                "file",
+                serde_json::json!({ "sessionId": "s1", "path": "a.txt", "file": {
+                    "path": "a.txt", "size": 1, "mtime": 1, "writable": true, "text": large,
+                } }),
+            ),
+        ]
+    }
+
+    // 4rtofl/Gasho.Daemon#456, 1 and 2: on the connection, for every kind of answer.
+    #[tokio::test]
+    async fn an_answer_too_large_for_the_gasho_server_goes_as_an_error_and_the_connection_stays() {
+        let (hub_url, said, _) = fake_hub(vec![Answer::Welcome]).await;
+        let (hub, mut rx, _) = start(&hub_url);
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        // The largest a daemon.js gives (15 MB as JSON) still goes, whole.
+        let whole = "x".repeat((15 << 20) - 2);
+        let (_, m) = large_answers(&whole).remove(0);
+        hub.send(m);
+        until("the largest answer", || said.lock().unwrap().len() == 2).await;
+        assert!(said.lock().unwrap()[1].len() > 15 << 20);
+
+        let answers = large_answers(&"x".repeat(17 << 20));
+        let kinds: Vec<_> = answers.iter().map(|(t, _)| *t).collect();
+        for (_, m) in answers {
+            hub.send(m);
+        }
+        until("the errors", || said.lock().unwrap().len() == 2 + kinds.len()).await;
+        let said = said.lock().unwrap();
+        for (t, text) in kinds.iter().zip(&said[2..]) {
+            let m: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!((&m["type"], &m["requestId"]), (&(*t).into(), &"r1".into()));
+            let error = if *t == "command.result" {
+                assert_eq!(m["result"]["ok"], false);
+                &m["result"]["error"]
+            } else {
+                &m["error"]
+            };
+            assert_eq!(error, ANSWER_TOO_LARGE, "{text}");
+            assert!(text.len() < 1000, "{t}");
+        }
+        assert!(hub.connected());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn what_is_no_answer_and_too_large_is_dropped_and_the_log_says_its_type_and_size_only() {
+        let (hub, mut out) = connected();
+        hub.send(hook(format!("secret-456{}", "x".repeat(17 << 20))));
+        hub.send(hook("small".into()));
+        // Nothing waits for what was not sent.
+        let sent = out.recv().await.unwrap();
+        assert!(sent.contains(r#""summary":"small""#), "{}", sent.len());
+        assert!(out.try_recv().is_err());
+        assert_eq!(hub.pending(), sent.len());
+        let logged = crate::util::LOGGED.lock().unwrap();
+        assert!(
+            logged
+                .iter()
+                .any(|l| l.contains("(hook)") && l.contains("bytes") && l.contains("too large")),
+        );
+        assert!(!logged.iter().any(|l| l.contains("secret-456")));
     }
 
     // 4rtofl/Gasho.Daemon#423, 2
@@ -544,7 +908,7 @@ mod tests {
             let answer = ws.next().await;
             assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
         }
-        assert!(hub.connected());
+        assert!(hub.connected_for().is_some_and(|t| t >= Duration::from_secs(205)));
     }
 
     // 4rtofl/Gasho.Daemon#423, 3

@@ -12,6 +12,9 @@ publish = false
 # The data of an image or a part of a video, and the files attached to an input, as base64 (files.ts, media.ts,
 # daemon.ts).
 base64 = "0.22"
+# Tells the encoding of a text that is not UTF-8, and reads it as UTF-8 (files.rs).
+chardetng = "1"
+encoding_rs = "0.8"
 # Unpacks a release downloaded by an update (self_update.rs): its tarball is gzipped.
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -41,6 +44,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 unicode-normalization = "0.1"
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 ureq = "3"
+# Reads an address as Chromium reads it, to open none but http and https ones (browser/address.rs). wasmtime-wasi
+# already brings it.
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

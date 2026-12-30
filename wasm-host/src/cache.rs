@@ -80,7 +80,7 @@ impl ComponentCache {
         write_atomic(&self.wasm_path(sha256), bytes)
     }
 
-    fn compiled_path(&self, engine: &Engine, sha256: &str) -> PathBuf {
+    pub(crate) fn compiled_path(&self, engine: &Engine, sha256: &str) -> PathBuf {
         let mut h = DefaultHasher::new();
         engine.precompile_compatibility_hash().hash(&mut h);
         self.dir
@@ -89,29 +89,35 @@ impl ComponentCache {
             .join(format!("{sha256}.cwasm"))
     }
 
+    /// The component of `sha256` from its compiled code in the cache; None when `engine` has not compiled it before.
+    pub fn load_compiled(&self, engine: &Engine, sha256: &str) -> Option<Component> {
+        if !self.has_compiled(engine, sha256) {
+            return None;
+        }
+        let compiled = self.compiled_path(engine, sha256);
+        // SAFETY: the file is one this cache wrote with Component::serialize for an engine of the same version and
+        // configuration (its folder), in a folder of the host's own; deserialize_file checks that it is one.
+        let component = unsafe { Component::deserialize_file(engine, &compiled) };
+        if component.is_err() {
+            // Broken (cut short when the host stopped, say): compiled again.
+            let _ = std::fs::remove_file(&compiled);
+        }
+        component.ok()
+    }
+
     /// The component of `sha256` for `engine`: its compiled code from the cache when this engine compiled it before,
-    /// else compiled from `bytes` (checked against `sha256` first) and kept.
+    /// else compiled from `bytes` (checked against `sha256` first) and kept. A host compiles in turn (Turns::load).
     pub fn load(&self, engine: &Engine, sha256: &str, bytes: &[u8]) -> Result<Loaded> {
         if !is_sha256(sha256) {
             bail!("SHA-256 の形が正しくありません。");
         }
-        let compiled = self.compiled_path(engine, sha256);
-        if compiled.is_file() {
-            // SAFETY: the file is one this cache wrote with Component::serialize for an engine of the same version
-            // and configuration (its folder), in a folder of the host's own; deserialize_file checks that it is one.
-            match unsafe { Component::deserialize_file(engine, &compiled) } {
-                Ok(component) => {
-                    return Ok(Loaded {
-                        component,
-                        compiled: false,
-                    });
-                }
-                // Broken (cut short when the host stopped, say): compiled again.
-                Err(_) => {
-                    let _ = std::fs::remove_file(&compiled);
-                }
-            }
+        if let Some(component) = self.load_compiled(engine, sha256) {
+            return Ok(Loaded {
+                component,
+                compiled: false,
+            });
         }
+        let compiled = self.compiled_path(engine, sha256);
         verify(bytes, sha256)?;
         let component = Component::new(engine, bytes)?;
         if let Ok(code) = component.serialize() {
@@ -130,7 +136,7 @@ impl ComponentCache {
 }
 
 /// Writes `bytes` to `path` through a file beside it, so that no one reads it half written.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(

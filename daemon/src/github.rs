@@ -168,7 +168,8 @@ pub async fn exec(command: &str, args: &[String], timeout: Duration, max_buffer:
     let stdout = String::from_utf8_lossy(&o_buf).into_owned();
     let stderr = String::from_utf8_lossy(&e_buf).into_owned();
     let code = status.flatten();
-    if code == Some(0) && !killed {
+    // The command may have ended with 0 before what is over the limit was read: nothing was left to stop then.
+    if code == Some(0) && !killed && !too_much {
         return Ok(ExecOutput { stdout, stderr });
     }
     let why = if too_much {
@@ -856,6 +857,21 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.message.contains("(output too large)"), "{}", e.message);
+    }
+
+    // The end of sh is known before what it left behind writes: `$$` is there until exec has waited for it.
+    #[tokio::test]
+    async fn output_over_the_limit_fails_also_when_the_command_has_ended_with_0_before_it_is_read() {
+        let late = s(&[
+            "-c",
+            "(while kill -0 $$ 2>/dev/null; do sleep 0.05; done; head -c 100 /dev/zero) & exit 0",
+        ]);
+        let e = exec("/bin/sh", &late, Duration::from_secs(10), 99).await.unwrap_err();
+        assert!(e.message.contains("(output too large)"), "{}", e.message);
+        assert_eq!((e.code, e.killed), (Some(ExecCode::Number(0)), Some(false)));
+        // Up to the limit, all of it is there.
+        let ok = exec("/bin/sh", &late, Duration::from_secs(10), 100).await.unwrap();
+        assert_eq!(ok.stdout.len(), 100);
     }
 
     // plugins.test.ts:524
