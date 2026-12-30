@@ -1832,6 +1832,27 @@ async fn a_subtask_that_answers_after_the_person_refused_what_it_asked_for_is_do
     );
 }
 
+// 4rtofl/Gasho.Daemon#571: what it had said on the way was told with it.
+#[tokio::test]
+async fn the_reply_of_a_subtask_is_what_it_said_last_without_what_it_said_before_it_used_a_tool() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.refresh_qwen().await;
+    let key = claude_giver(&f, &d);
+    for agent in ["antigravity", "qwen"] {
+        let task = json!([{ "prompt": "区切り：工程を書いてから答える", "isolation": "read", "agent": agent, "model": CARBON }]);
+        let started = delegated(&d, &key, task).await;
+        assert_eq!(started[0]["status"], "started", "{}", started[0]);
+        let id = started[0]["session"].as_str().unwrap();
+        writing(&d, id).await;
+        f.agy.release();
+        let r = collected(&d, &key, json!({ "sessions": [id] })).await.unwrap();
+        let t = &r["subtasks"][0];
+        assert_eq!(t["status"], "done", "{t}");
+        assert!(t["reply"].as_str().unwrap().starts_with("応答："), "{agent}: {t}");
+    }
+}
+
 // ---- the usage limits (4rtofl/Gasho.Daemon#511) ----
 
 /// How agy 1.6.4 ends a turn at a usage limit.
