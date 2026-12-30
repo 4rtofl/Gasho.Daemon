@@ -13730,6 +13730,27 @@ impl ::std::convert::From<&Self> for HubToPluginHost {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type",
+///        "version"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "update"
+///        },
+///        "version": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -13746,6 +13767,12 @@ pub enum HubToSenju {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         session: ScreenSession,
+    },
+    #[serde(rename = "update")]
+    Update {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        version: ::std::string::String,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -26869,6 +26896,10 @@ impl ::std::convert::From<&ScreenSession> for ScreenSession {
 ///      "description": "Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.",
 ///      "type": "boolean"
 ///    },
+///    "update": {
+///      "description": "Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon, which drops a message with a field it does not know and has no use for it.",
+///      "$ref": "#/definitions/SenjuUpdateInfo"
+///    },
 ///    "version": {
 ///      "description": "Its version (x.y.z), and the desktop it runs on, as it told them when it connected.",
 ///      "type": "string"
@@ -26908,6 +26939,9 @@ pub struct SenjuInfo {
     ///Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub stopped: ::std::option::Option<bool>,
+    ///Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon, which drops a message with a field it does not know and has no use for it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub update: ::std::option::Option<SenjuUpdateInfo>,
     ///Its version (x.y.z), and the desktop it runs on, as it told them when it connected.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub version: ::std::option::Option<::std::string::String>,
@@ -27200,6 +27234,9 @@ impl ::std::convert::From<&SenjuScreen> for SenjuScreen {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "status"
+///        },
+///        "update": {
+///          "$ref": "#/definitions/SenjuUpdateInfo"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -27221,6 +27258,30 @@ impl ::std::convert::From<&SenjuScreen> for SenjuScreen {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "screen.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "ok",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "ok": {
+///          "type": "boolean"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "update.result"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -27253,12 +27314,22 @@ pub enum SenjuToHub {
         needs_human: ::std::option::Option<::std::string::String>,
         screens: ::std::vec::Vec<SenjuScreen>,
         stopped: bool,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        update: ::std::option::Option<SenjuUpdateInfo>,
     },
     #[serde(rename = "screen.result")]
     ScreenResult {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         result: ScreenResult,
+    },
+    #[serde(rename = "update.result")]
+    UpdateResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        ok: bool,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -27267,6 +27338,314 @@ pub enum SenjuToHub {
 impl ::std::convert::From<&Self> for SenjuToHub {
     fn from(value: &SenjuToHub) -> Self {
         value.clone()
+    }
+}
+///Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.",
+///  "type": "object",
+///  "required": [
+///    "canUpdate"
+///  ],
+///  "properties": {
+///    "canUpdate": {
+///      "description": "Whether senju.update can be sent.",
+///      "type": "boolean"
+///    },
+///    "failed": {
+///      "description": "The last update, when it failed before the switch; nothing was changed.",
+///      "type": "object",
+///      "required": [
+///        "at",
+///        "error",
+///        "version"
+///      ],
+///      "properties": {
+///        "at": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "version": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "progress": {
+///      "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch).",
+///      "type": "object",
+///      "required": [
+///        "at",
+///        "step",
+///        "version"
+///      ],
+///      "properties": {
+///        "at": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "step": {
+///          "$ref": "#/definitions/SenjuUpdateStep"
+///        },
+///        "version": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "reason": {
+///      "description": "Why it cannot (the way it was installed cannot be updated from Gasho), for people.",
+///      "type": "string"
+///    },
+///    "rolledBack": {
+///      "description": "The last update that went back by itself: the version that did not start, and why.",
+///      "type": "object",
+///      "required": [
+///        "at",
+///        "from",
+///        "to"
+///      ],
+///      "properties": {
+///        "at": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "from": {
+///          "type": "string"
+///        },
+///        "to": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfo {
+    ///Whether senju.update can be sent.
+    #[serde(rename = "canUpdate")]
+    pub can_update: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub failed: ::std::option::Option<SenjuUpdateInfoFailed>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub progress: ::std::option::Option<SenjuUpdateInfoProgress>,
+    ///Why it cannot (the way it was installed cannot be updated from Gasho), for people.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "rolledBack",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rolled_back: ::std::option::Option<SenjuUpdateInfoRolledBack>,
+}
+impl ::std::convert::From<&SenjuUpdateInfo> for SenjuUpdateInfo {
+    fn from(value: &SenjuUpdateInfo) -> Self {
+        value.clone()
+    }
+}
+///The last update, when it failed before the switch; nothing was changed.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The last update, when it failed before the switch; nothing was changed.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "error",
+///    "version"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "error": {
+///      "type": "string"
+///    },
+///    "version": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfoFailed {
+    pub at: crate::int::Int,
+    pub error: ::std::string::String,
+    pub version: ::std::string::String,
+}
+impl ::std::convert::From<&SenjuUpdateInfoFailed> for SenjuUpdateInfoFailed {
+    fn from(value: &SenjuUpdateInfoFailed) -> Self {
+        value.clone()
+    }
+}
+///An update under way: the version it goes to, and its step (since `at`, ms since the epoch).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch).",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "step",
+///    "version"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "step": {
+///      "$ref": "#/definitions/SenjuUpdateStep"
+///    },
+///    "version": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfoProgress {
+    pub at: crate::int::Int,
+    pub step: SenjuUpdateStep,
+    pub version: ::std::string::String,
+}
+impl ::std::convert::From<&SenjuUpdateInfoProgress> for SenjuUpdateInfoProgress {
+    fn from(value: &SenjuUpdateInfoProgress) -> Self {
+        value.clone()
+    }
+}
+///The last update that went back by itself: the version that did not start, and why.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The last update that went back by itself: the version that did not start, and why.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "from",
+///    "to"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "error": {
+///      "type": "string"
+///    },
+///    "from": {
+///      "type": "string"
+///    },
+///    "to": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfoRolledBack {
+    pub at: crate::int::Int,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub from: ::std::string::String,
+    pub to: ::std::string::String,
+}
+impl ::std::convert::From<&SenjuUpdateInfoRolledBack> for SenjuUpdateInfoRolledBack {
+    fn from(value: &SenjuUpdateInfoRolledBack) -> Self {
+        value.clone()
+    }
+}
+///A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking that it is what was published), and restarting as it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking that it is what was published), and restarting as it.",
+///  "type": "string",
+///  "enum": [
+///    "install",
+///    "restart"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SenjuUpdateStep {
+    #[serde(rename = "install")]
+    Install,
+    #[serde(rename = "restart")]
+    Restart,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SenjuUpdateStep {
+    fn from(value: &SenjuUpdateStep) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SenjuUpdateStep {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Install => f.write_str("install"),
+            Self::Restart => f.write_str("restart"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SenjuUpdateStep {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "install" => Ok(Self::Install),
+            "restart" => Ok(Self::Restart),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SenjuUpdateStep {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SenjuUpdateStep {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SenjuUpdateStep {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///A file Claude sent to the person (Claude Code's SendUserFile tool).

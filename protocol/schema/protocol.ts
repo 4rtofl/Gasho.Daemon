@@ -1662,6 +1662,11 @@ export interface LatestVersions {
   hubAhead?: boolean;
   /** Why the Gasho server's version could not be looked up (it is published later than gasho-daemon). */
   hubError?: string;
+  /**
+   * gasho-senju (https://gasho.4rtofl.org/senju/latest.json), for updating the Senjus from Gasho (senju.update). Absent
+   * from an older Gasho server, and while it could not be looked up.
+   */
+  senju?: string;
   /** When they were last looked up (ms since the epoch). */
   checkedAt?: Int;
   /** Why the last look-up failed. */
@@ -1832,6 +1837,10 @@ export interface TranscriptPage {
 // them from the person's operations it relayed (answers to questions with `screen`, screen.grant, screen.revoke).
 // gasho-daemon and gasho-senju drop a message with a field they do not know (as every message gasho-daemon reads): the
 // Gasho server sends each only the fields its version (hello's daemonVersion, senjuVersion) knows.
+// gasho-senju is updated from Gasho (4rtofl/Gasho.Epic#1979): an app sends the Gasho server senju.update, the Gasho
+// server sends that gasho-senju update, and gasho-senju answers with update.result and tells how far it is in its
+// status (`update`), which the Gasho server passes on to the browsers and the apps (SenjuInfo.update), never to a
+// gasho-daemon.
 
 /** What a call of a screen tool needs: view (screenshot, zoom), or operate (input too; it includes view). */
 export type ScreenLevel = "view" | "operate";
@@ -1870,6 +1879,30 @@ export interface ScreenSession {
   name?: string;
 }
 
+/**
+ * A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking
+ * that it is what was published), and restarting as it.
+ */
+export type SenjuUpdateStep = "install" | "restart";
+
+/**
+ * Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in
+ * its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads
+ * a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.
+ */
+export interface SenjuUpdateInfo {
+  /** Whether senju.update can be sent. */
+  canUpdate: boolean;
+  /** Why it cannot (the way it was installed cannot be updated from Gasho), for people. */
+  reason?: string;
+  /** An update under way: the version it goes to, and its step (since `at`, ms since the epoch). */
+  progress?: { version: string; step: SenjuUpdateStep; at: Int };
+  /** The last update, when it failed before the switch; nothing was changed. */
+  failed?: { version: string; error: string; at: Int };
+  /** The last update that went back by itself: the version that did not start, and why. */
+  rolledBack?: { from: string; to: string; error?: string; at: Int };
+}
+
 /** A Senju, as the Gasho server tells gasho-daemon (senju) and browsers (snapshot's `senju`, senju). */
 export interface SenjuInfo {
   /** The id of its registered device. */
@@ -1901,6 +1934,13 @@ export interface SenjuInfo {
    * had it drops that session's grant to operate.
    */
   operator?: ScreenSession;
+  /**
+   * Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be
+   * told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps
+   * (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon,
+   * which drops a message with a field it does not know and has no use for it.
+   */
+  update?: SenjuUpdateInfo;
 }
 
 /** A level of a Senju's screens a session may use (SessionInfo.screenGrants). */
@@ -2024,15 +2064,38 @@ export interface ScreenResult {
 // gasho-senju -> gasho-hub (over the WebSocket it connects with its device's token, as gasho-daemon does)
 export type SenjuToHub =
   | { type: "hello"; deviceId: string; token: string; senjuVersion: string; platform: SenjuPlatform }
-  /** Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. */
-  | { type: "status"; stopped: boolean; needsHuman?: string; screens: SenjuScreen[]; commands?: ScreenAction[] }
-  | { type: "screen.result"; requestId: string; result: ScreenResult };
+  /**
+   * Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. `update`: as
+   * SenjuInfo.update, from a gasho-senju that takes update (also one that cannot be updated: canUpdate false, with the
+   * reason); sent again whenever a step of an update begins or ends.
+   */
+  | {
+      type: "status";
+      stopped: boolean;
+      needsHuman?: string;
+      screens: SenjuScreen[];
+      commands?: ScreenAction[];
+      update?: SenjuUpdateInfo;
+    }
+  | { type: "screen.result"; requestId: string; result: ScreenResult }
+  /**
+   * The answer to update. ok: the update began (how it goes on is told in status's `update`, and by gasho-senju
+   * connecting again as the new version). Not ok: nothing was changed, and `error` says why, for people (it cannot be
+   * updated from Gasho, the version is older than the running one, another update is under way).
+   */
+  | { type: "update.result"; requestId: string; ok: boolean; error?: string };
 
 // gasho-hub -> gasho-senju
 export type HubToSenju =
   | { type: "welcome" }
   /** A call of a session's screen tool, allowed by the Senju's policy or a grant of the person's: `session` makes it. */
-  | { type: "screen.request"; requestId: string; session: ScreenSession; command: ScreenCommand };
+  | { type: "screen.request"; requestId: string; session: ScreenSession; command: ScreenCommand }
+  /**
+   * Updates gasho-senju to `version` (x.y.z; the app's senju.update), answered with update.result. Sent only to a
+   * gasho-senju whose status had `update`: an older one reads it as a type it does not know and does not answer.
+   * gasho-senju refuses a version older than the one it runs.
+   */
+  | { type: "update"; requestId: string; version: string };
 
 // ---- plugins (docs/plugins.md) ----
 
@@ -4650,7 +4713,14 @@ export type ClientToHub =
    * Changes what a Senju lets sessions do without asking (SenjuInfo.policy; the Beta feature senju). Answered with
    * server.result; every browser and gasho-daemon gets senju again. An older Gasho server does not answer this.
    */
-  | { type: "senju.policy.set"; requestId: string; device: string; policy: SenjuPolicy };
+  | { type: "senju.policy.set"; requestId: string; device: string; policy: SenjuPolicy }
+  /**
+   * Updates a Senju's gasho-senju to `version` (LatestVersions.senju; the Beta feature senju), when its
+   * SenjuInfo.update says canUpdate. `device`: SenjuInfo.id. Answered with server.result: ok once gasho-senju began
+   * the update (its update.result), and how it goes on is told in senju (SenjuInfo.update, then its `version`). An
+   * older Gasho server does not answer this.
+   */
+  | { type: "senju.update"; requestId: string; device: string; version: string };
 
 /**
  * A model a session started from Gasho starts with or switches to: one of the /model picker's five, or another `value`

@@ -31,6 +31,7 @@ fn senju(policy: SenjuPolicy) -> SenjuInfo {
         policy,
         screens: Vec::new(),
         stopped: None,
+        update: None,
         version: None,
     }
 }
