@@ -31,7 +31,7 @@ use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
 use crate::util::js_len;
 use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
-use crate::worktrees::{add_worktree, remove_worktree};
+use crate::worktrees::{add_worktree, remove_worktree, uncommitted};
 
 /// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
 const MAX_PROMPT: usize = MAX_INPUT - 1000;
@@ -43,6 +43,9 @@ const MODE_STEP: Duration = Duration::from_millis(200);
 const MODE_TRIES: usize = 10;
 /// What a subtask is told first in the worktree of the session that had it before.
 const GOING_ON: &str = "この作業は、別のモデルが途中まで進め、利用枠の上限で止まりました。そこまでの変更は、コミットか、コミットしていない変更として、この worktree に残っています。消さずに、git log・git status・git diff で確かめてから、続きを進めてください。";
+
+/// What the session that gives a subtask is told when its uncommitted changes are not in the worktree of it.
+const NOT_INCLUDED: &str = "コミットしていない変更（notIncluded）は、このサブタスクの worktree に入っていません。この作業に要る変更なら、コミットするか、変更の中身を指示文に書いて、任せ直してください。";
 
 /// The subtasks being started: those that take longer than orchestration_delegate waits are told of by
 /// orchestration_collect.
@@ -555,6 +558,10 @@ impl Daemon {
                 Some(add_worktree(Path::new(folder), &folder_name(&name)).await?)
             }
         };
+        let not_included = match &made {
+            None => Ok(Vec::new()),
+            Some(_) => uncommitted(Path::new(folder)).await,
+        };
         let cwd = made.as_ref().map(|m| m.cwd.to_string_lossy().into_owned());
         let on = model_of(&p.offer);
         let given = Given {
@@ -616,8 +623,19 @@ impl Daemon {
         if let Some(l) = limit {
             answer["limit"] = json!(reason_of(&l));
         }
-        if let Some(w) = warning {
-            answer["warning"] = json!(w);
+        let mut warnings = Vec::from_iter(warning);
+        match not_included {
+            Ok(files) if files.is_empty() => {}
+            Ok(files) => {
+                warnings.push(NOT_INCLUDED.into());
+                answer["notIncluded"] = json!(files);
+            }
+            Err(e) => warnings.push(format!(
+                "コミットしていない変更があるかを調べられませんでした（{e}）。あっても、このサブタスクの worktree には入っていません。"
+            )),
+        }
+        if !warnings.is_empty() {
+            answer["warning"] = json!(warnings.join(" "));
         }
         if let Some(m) = made {
             answer["folder"] = json!(m.worktree.path);
