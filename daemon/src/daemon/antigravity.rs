@@ -37,10 +37,15 @@ use crate::util::{js_len, now_ms};
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
-/// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, and offer agy's commands
-/// after "/". It has no "!" (agy asks before every command), no work in the background, and is not forked: ACP's
-/// session/fork has not been tried with the real agy.
-const AGY_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
+/// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, offer agy's commands after
+/// "/", and be told to simplify its replies. It has no "!" (agy asks before every command), no work in the background,
+/// and is not forked: ACP's session/fork has not been tried with the real agy.
+const AGY_OPERATIONS: [AgentOperation; 4] = [
+    AgentOperation::Effort,
+    AgentOperation::Files,
+    AgentOperation::Skills,
+    AgentOperation::Simplify,
+];
 
 /// What a session of Antigravity can do: AGY_OPERATIONS, switch the model once agy's models are known (a session of it
 /// has run on this working server), and be started as a chat.
@@ -935,6 +940,7 @@ impl Daemon {
             id: (!request_id.is_empty()).then(|| request_id.to_string()),
             text: body.to_string(),
             shell,
+            simplify: switches.simplify,
             ..AgyInput::default()
         };
         if !files.is_empty() {

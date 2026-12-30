@@ -45,6 +45,7 @@ mod env_file;
 mod fast_setting;
 mod files;
 mod folders;
+mod g2;
 mod git;
 mod git_graph;
 mod github;
@@ -156,7 +157,7 @@ fn usage(command: &str) -> String {
 {UPDATE_USAGE}
 {SETTING_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
-                                                   set_steps); the sessions Gasho starts are given it
+                                                   set_steps, g2_guide, g2_check); the sessions Gasho starts are given it
   version                                          print the version
 
 install and register take the code from {CODE_ENV} too, when there is no --code.

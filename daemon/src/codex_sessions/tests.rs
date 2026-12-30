@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation,
-    SessionStatus, TranscriptEntry, TranscriptTurn,
+    SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptTurn,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -1498,7 +1498,7 @@ async fn a_message_the_conversation_has_cut_is_read_again_whole() {
     let entries = t.sessions.page(THREAD, None, 10).await.0;
     let cut: Vec<String> = entries
         .iter()
-        .filter(|e| matches!(&e.blocks[0], gasho_protocol::TranscriptBlock::Text { text } if crate::codex_map::was_cut(text)))
+        .filter(|e| matches!(&e.blocks[0], gasho_protocol::TranscriptBlock::Text { text, .. } if crate::codex_map::was_cut(text)))
         .map(|e| e.uuid.clone())
         .collect();
     assert_eq!(cut, ["u1", "m1"]);
@@ -1506,6 +1506,25 @@ async fn a_message_the_conversation_has_cut_is_read_again_whole() {
     assert_eq!(whole.len(), 2);
     assert_eq!(whole["u1"], format!("{long}\nb"));
     assert_eq!(whole["m1"], said);
+}
+
+// 4rtofl/Gasho.Daemon#410: a thread that ran over codex-acp has what was told with a message in it.
+#[tokio::test]
+async fn a_message_read_again_whole_is_without_the_note_told_with_it() {
+    let t = Setup::new();
+    t.launch().await;
+    let long = "あ".repeat(50_000);
+    let sent = format!("{long}終わり\n\n{}", crate::g2::simplify::note());
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "t1", "status": "completed" }], "nextCursor": null }))
+    });
+    t.server.handle("thread/items/list", move |_, _| {
+        Ok(json!({ "data": [
+            { "turnId": "t1", "item": { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": sent }] } }
+        ], "nextCursor": null }))
+    });
+    let whole = t.sessions.whole_texts(THREAD, &["u1".to_string()]).await.unwrap();
+    assert_eq!(whole["u1"], format!("{long}終わり"));
 }
 
 #[tokio::test]
@@ -3961,6 +3980,193 @@ async fn a_chat_has_set_steps_and_its_paragraph_alone() {
     let mut expected = with_gasho_tools(with_chat(json!({ "cwd": "/chat" })), "steps");
     expected["developerInstructions"] = json!(format!("日本語で答える。\n\n{}", crate::steps::RULE_TEXT));
     assert_eq!(t.server.called("thread/start")[0], expected);
+}
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+/// A finished call of g2_check on `server`, as the app-server lists it.
+fn checked(id: &str, server: &str, source: &str) -> Value {
+    json!({ "type": "mcpToolCall", "id": id, "server": server, "tool": "g2_check", "status": "completed",
+        "arguments": { "source": source },
+        "result": { "content": [{ "type": "text", "text": crate::g2::check::answer(source).0 }] } })
+}
+
+fn said_with_card(id: &str, source: &str) -> Value {
+    json!({ "type": "agentMessage", "id": id, "text": crate::g2::tests::reply(source) })
+}
+
+/// The texts of the cards of the entry `uuid`.
+fn sources_of(entries: &[TranscriptEntry], uuid: &str) -> Vec<String> {
+    let e = entries.iter().find(|e| e.uuid == uuid).expect(uuid);
+    crate::g2::tests::cards_of(e).into_iter().map(|c| c.0).collect()
+}
+
+#[tokio::test]
+async fn the_cards_of_a_thread_are_read_from_its_items_live_and_opened_again_and_in_its_forks() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    let t = Setup::new();
+    t.launch().await;
+    let page = async |s: &Arc<CodexSessions>, id: &str| {
+        let (entries, _, _, error) = s.page(id, None, 100).await;
+        assert_eq!(error, None);
+        entries
+    };
+    page(&t.sessions, THREAD).await;
+    // As they come. Another server's g2_check gives no card.
+    for item in [
+        checked("i1", "gasho", BIKE),
+        checked("i2", "other", CHOOSE),
+        said_with_card("m1", BIKE),
+        said_with_card("m2", CHOOSE),
+    ] {
+        t.server.notify("item/completed", json!({ "item": item }));
+    }
+    until("the replies", 5000, || t.appended().contains(&"m2".to_string())).await;
+    let told = t.appended.lock().unwrap().clone();
+    assert_eq!(sources_of(&told, "m1"), [BIKE]);
+    assert_eq!(sources_of(&told, "m2"), Vec::<String>::new());
+    assert_eq!(sources_of(&page(&t.sessions, THREAD).await, "m1"), [BIKE]);
+
+    // Read again from Codex: after a restart, and in a fork.
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "t1", "status": "completed" }], "nextCursor": null }))
+    });
+    t.server.handle("thread/items/list", |_, _| {
+        let items = [
+            checked("i1", "gasho", BIKE),
+            said_with_card("m1", BIKE),
+            said_with_card("m2", CHOOSE),
+        ];
+        let data: Vec<Value> = items.iter().map(|i| json!({ "turnId": "t1", "item": i })).collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || !again.sessions().is_empty()).await;
+    let entries = page(&again, THREAD).await;
+    assert_eq!(sources_of(&entries, "m1"), [BIKE]);
+    assert_eq!(sources_of(&entries, "m2"), Vec::<String>::new());
+    assert_eq!(again.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
+    assert_eq!(sources_of(&page(&again, "fork-1").await, "m1"), [BIKE]);
+}
+
+/// No page is read here: the reply is read with its turn alone, as gasho-daemon starts again.
+#[tokio::test]
+async fn a_reply_codex_wrote_while_gasho_daemon_was_away_has_its_cards() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    let t = Setup::new();
+    working(&t).await;
+    the_turn_is(&t, "completed");
+    t.server.handle("thread/items/list", |_, _| {
+        let items = [
+            checked("i1", "gasho", BIKE),
+            said_with_card("m2", BIKE),
+            said_with_card("m3", CHOOSE),
+        ];
+        let data: Vec<Value> = items.iter().map(|i| json!({ "turnId": "turn-1", "item": i })).collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+    started_again(&t, &t.sessions).await;
+    until("the replies", 5000, || t.appended().contains(&"m3".to_string())).await;
+    let told = t.appended.lock().unwrap().clone();
+    assert_eq!(sources_of(&told, "m2"), [BIKE]);
+    assert_eq!(sources_of(&told, "m3"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_thread_whose_start_asked_for_the_cards_has_their_tools_and_keeps_them() {
+    let t = Setup::new();
+    t.visuals.store(true, Ordering::SeqCst);
+    let options = StartOptions {
+        g2rusl: true,
+        ..StartOptions::default()
+    };
+    t.sessions
+        .launch("/work", None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        t.server.called("thread/start")[0],
+        with_gasho_tools(
+            json!({ "cwd": "/work", "developerInstructions": "RULE+VISUALS" }),
+            "visuals,g2rusl"
+        )
+    );
+    assert_eq!(kept(&t)[0]["g2rusl"], true);
+    assert!(t.sessions.has_g2rusl(THREAD) && !t.sessions.has_tables(THREAD));
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = t.make();
+    again.load().await;
+    again.input(THREAD, said("続き")).await;
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "visuals,g2rusl")
+    );
+}
+
+// ---- 「回答を簡略化」 ----
+
+#[tokio::test]
+async fn while_replies_are_to_be_simple_codex_is_told_so_before_each_message_and_the_message_is_as_typed() {
+    let t = Setup::new();
+    t.launch().await;
+    let simply = |text: &str, on: Option<bool>| CodexInput {
+        simplify: on,
+        ..said(text)
+    };
+    let told = || t.server.called("thread/inject_items");
+    t.sessions.input(THREAD, simply("一つめ", Some(true))).await;
+    assert_eq!(told().len(), 1);
+    assert_eq!(told()[0]["threadId"], THREAD);
+    assert_eq!(told()[0]["items"][0]["role"], "developer");
+    assert_eq!(told()[0]["items"][0]["content"][0]["text"], crate::g2::simplify::TOLD);
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "一つめ");
+    assert_eq!(t.info().simplify, Some(true));
+    assert_eq!(kept(&t)[0]["simplify"], true);
+    finish_turn(&t, "turn-1").await;
+    // On until it is turned off.
+    t.sessions.input(THREAD, simply("二つめ", None)).await;
+    assert_eq!(told().len(), 2);
+    finish_turn(&t, "turn-2").await;
+    t.sessions.input(THREAD, simply("三つめ", Some(false))).await;
+    assert_eq!((told().len(), t.server.called("turn/start").len()), (2, 3));
+    assert_eq!(t.info().simplify, None);
+    finish_turn(&t, "turn-3").await;
+    // A Codex that cannot be told: the message goes, and it does not show as on.
+    t.server
+        .handle("thread/inject_items", |_, _| Err("unknown method".into()));
+    assert!(t.sessions.input(THREAD, simply("四つめ", Some(true))).await.ok);
+    assert_eq!(t.server.called("turn/start").len(), 4);
+    assert_eq!(t.info().simplify, None);
+}
+
+/// 4rtofl/Gasho.Daemon#410: what was said while the connection was gone is read beside what comes on the new one.
+#[tokio::test]
+async fn what_a_thread_appends_waits_for_what_it_appended_before() {
+    let t = Setup::new();
+    t.launch().await;
+    let serial = t.sessions.lock().threads[THREAD].serial;
+    // One before it, whose cards are being checked.
+    let before = t.sessions.lock().threads.get_mut(THREAD).unwrap().order.place();
+    let entry = crate::g2::cards::assistant_for_tests(vec![TranscriptBlock::Text {
+        text: "あとの文".into(),
+        cards: None,
+    }]);
+    let sent = || {
+        let all = t.appended.lock().unwrap();
+        all.iter().filter(|e| e.uuid == "a").count()
+    };
+    let sessions = t.sessions.clone();
+    let appending = std::thread::spawn(move || sessions.appended(THREAD, serial, vec![entry]));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(sent(), 0);
+    drop(before);
+    appending.join().unwrap();
+    assert_eq!(sent(), 1);
 }
 
 // ---- the orchestration tools (orchestration.rs) ----

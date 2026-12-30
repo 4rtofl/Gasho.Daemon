@@ -1001,6 +1001,7 @@ impl Daemon {
                 s.pid = Int(pid);
                 s.launched_at = Int(now_ms());
                 s.reads_attachments = started.reads_attachments;
+                s.prompt_hook = true;
                 // What was scheduled ended with the Claude Code before this one.
                 s.set_scheduled_at(None);
                 s.hibernated = None;

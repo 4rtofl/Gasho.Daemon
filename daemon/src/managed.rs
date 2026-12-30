@@ -49,6 +49,9 @@ pub struct QueuedInput {
     pub ultracode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simplify: Option<bool>,
     /// Typed while Claude works, too (#15): a text, with files or not (#96), but no switch and no command.
     #[serde(default, skip_serializing_if = "is_false")]
     pub while_busy: bool,
@@ -128,6 +131,13 @@ pub struct ManagedSession {
     /// started before files could be attached cannot open them until it is started again.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reads_attachments: bool,
+    /// Its Claude Code was started with the hook that tells Claude something with a message (session_args::prompt_hooks):
+    /// one started by an older gasho-daemon is told nothing until it is started again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_hook: bool,
+    /// 「回答を簡略化」 is on (g2/simplify.rs): kept while it hibernates; a fork starts without it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub simplify: bool,
     /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
     /// with that one while sessions pick their accounts (Daemon::claude_account_of). Absent from a session started
     /// before gasho-daemon kept it.
@@ -158,6 +168,10 @@ pub struct ManagedSession {
     /// (mcp::Tools::table).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tables: bool,
+    /// Started with the interactive cards of a reply (session.launch's `g2rusl`): kept as the tables are
+    /// (mcp::Tools::g2rusl).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub g2rusl: bool,
     /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500): kept as
     /// `tables` is (mcp::Tools::orchestration).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -266,6 +280,8 @@ impl ManagedSession {
             auto_name: false,
             profile: None,
             reads_attachments: false,
+            prompt_hook: true,
+            simplify: false,
             account: None,
             previous_ids: None,
             released_ids: None,
@@ -273,6 +289,7 @@ impl ManagedSession {
             woken_from: None,
             no_screen: false,
             tables: false,
+            g2rusl: false,
             orchestration: false,
             subtask: None,
             reaction_id: None,
@@ -285,6 +302,7 @@ impl ManagedSession {
         StartOptions {
             no_screen: self.no_screen,
             tables: self.tables,
+            g2rusl: self.g2rusl,
             orchestration: self.orchestration,
             subtask: self.subtask.clone(),
         }
@@ -295,11 +313,13 @@ impl ManagedSession {
         let StartOptions {
             no_screen,
             tables,
+            g2rusl,
             orchestration,
             subtask,
         } = o;
         self.no_screen = no_screen;
         self.tables = tables;
+        self.g2rusl = g2rusl;
         self.orchestration = orchestration;
         self.subtask = subtask;
     }

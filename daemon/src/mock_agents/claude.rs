@@ -3043,6 +3043,13 @@ mod tests {
                 "error.md",
                 "figures.md",
                 "files.md",
+                "g2-choose.md",
+                "g2-draw.md",
+                "g2-live.md",
+                "g2-move.md",
+                "g2-solid.md",
+                "g2-sound.md",
+                "g2-wrong.md",
                 "handoff.md",
                 "images.md",
                 "limit-near.md",
@@ -3651,7 +3658,7 @@ mod tests {
             .iter()
             .filter(|e| e.role == gasho_protocol::TranscriptEntryRole::System)
             .filter_map(|e| match e.blocks.first() {
-                Some(gasho_protocol::TranscriptBlock::Text { text }) => Some(text.clone()),
+                Some(gasho_protocol::TranscriptBlock::Text { text, .. }) => Some(text.clone()),
                 _ => None,
             })
             .collect();

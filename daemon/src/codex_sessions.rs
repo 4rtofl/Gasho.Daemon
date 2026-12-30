@@ -40,6 +40,8 @@ use crate::codex_map::{
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
+use crate::g2::Cards;
+use crate::g2::cards::Order;
 use crate::launch::{error, result};
 use crate::log;
 use crate::mcp::StartOptions;
@@ -189,6 +191,9 @@ pub struct CodexInput {
     /// input of a version without the shell) it goes to the model as a message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shell: bool,
+    /// 「回答を簡略化」 from this input on (session.input's `simplify`): the thread's own takes it when it is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simplify: Option<bool>,
 }
 
 type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
@@ -277,6 +282,11 @@ struct Thread {
     resume_timer: Option<AbortHandle>,
     resume_retry_ms: u64,
     transcript: Option<Known>,
+    /// The G2RUSL texts the thread passed through g2_check (g2.rs), from its items: those of a thread not read yet are
+    /// the ones that ended since.
+    cards: Cards,
+    /// The order in which what is appended is sent (`appended`).
+    order: Order,
     loading: Option<Loading>,
     /// What came in while the conversation was read.
     buffered: Vec<TranscriptEntry>,
@@ -730,12 +740,14 @@ impl CodexSessions {
                     if let Some(t) = inner.thread(id, serial) {
                         t.info.launched_by = parent;
                         t.info.profile = crate::chat::profile_of(str_at(s, "profile"));
+                        t.info.simplify = s.get("simplify").and_then(Value::as_bool).filter(|on| *on);
                         t.auto_name = s.get("autoName").and_then(Value::as_bool) == Some(true);
                         t.tools = Tools {
                             visuals: s.get("visuals").and_then(Value::as_bool) == Some(true),
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
                             table: s.get("tables").and_then(Value::as_bool) == Some(true),
+                            g2rusl: s.get("g2rusl").and_then(Value::as_bool) == Some(true),
                             orchestration: s.get("orchestration").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
                         };
@@ -826,6 +838,11 @@ impl CodexSessions {
     /// Whether the thread `session_id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, session_id: &str) -> bool {
         self.tools_of(session_id).table
+    }
+
+    /// Whether the thread `session_id` was started with the interactive cards of a reply (Tools::g2rusl).
+    pub fn has_g2rusl(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).g2rusl
     }
 
     /// Whether the thread `session_id` was started without the screen tools (Tools::no_screen).
@@ -1925,17 +1942,20 @@ impl CodexSessions {
             return (Vec::new(), 0, 0, Some(e));
         }
         let mut inner = self.lock();
-        let entries = inner
-            .thread(session_id, serial)
-            .and_then(|t| t.transcript.as_ref())
-            .map_or(&[][..], |k| &k.entries[..]);
+        let Some(t) = inner.thread(session_id, serial) else {
+            return (Vec::new(), 0, 0, None);
+        };
+        let entries = t.transcript.as_ref().map_or(&[][..], |k| &k.entries[..]);
         let total = entries.len() as i64;
         let end = before.unwrap_or(total).clamp(0, total);
         let start = (end - limit).max(0);
-        let page = entries
+        let mut page = entries
             .get(start as usize..end as usize)
             .map(<[TranscriptEntry]>::to_vec)
             .unwrap_or_default();
+        let placed = t.cards.placed(&page);
+        drop(inner);
+        placed.attach(&mut page);
         (page, start, total, None)
     }
 
@@ -2655,6 +2675,9 @@ impl CodexSessions {
                         t.said = Some(text.into());
                     }
                     t.info.last_activity_at = Some(Int(now_ms()));
+                    if let Some(source) = checked_card(&item) {
+                        t.cards.add(source.into());
+                    }
                     said.appended = t.add_entries(entries_of_item(&item, false));
                     said.events.extend(tool_ended(&mut t.calls, &item, t.turn_id.is_some()));
                 }
@@ -2768,9 +2791,19 @@ impl CodexSessions {
 
     /// Tells the browsers of the entries appended to a thread's conversation, and of the turns they began (after
     /// them). The turns are known only once the conversation has been read.
-    fn appended(&self, id: &str, serial: u64, entries: Vec<TranscriptEntry>) {
+    fn appended(&self, id: &str, serial: u64, mut entries: Vec<TranscriptEntry>) {
         if entries.is_empty() {
             return;
+        }
+        // Checked without the lock (Cards::placed), and sent in the order they came here: what was said while the
+        // connection was gone (catch_up) is read beside what comes on the new one.
+        let (placed, in_order) = match self.lock().thread(id, serial) {
+            Some(t) => (t.cards.placed(&entries), Some(t.order.place())),
+            None => Default::default(),
+        };
+        placed.attach(&mut entries);
+        if let Some(o) = &in_order {
+            o.wait();
         }
         let began = if entries.iter().any(|e| e.role != TranscriptEntryRole::Assistant) {
             self.lock()
@@ -2785,6 +2818,7 @@ impl CodexSessions {
         for turn in began {
             (self.o.turn)(id.into(), turn);
         }
+        drop(in_order);
     }
 
     /// What a subagent says: its tools are told as those of the thread that started it, as Claude Code tells a
@@ -2873,7 +2907,7 @@ impl CodexSessions {
     fn flush(self: &Arc<Self>, id: String, serial: u64) -> BoxFuture<'static, Option<String>> {
         let me = self.clone();
         Box::pin(async move {
-            let (rpc, input, cwd, started) = {
+            let (rpc, input, cwd, started, simplify) = {
                 let mut inner = me.lock();
                 let rpc = inner.threads.get(&id).and_then(|t| inner.rpc_of(&t.account));
                 let t = inner.thread(&id, serial)?;
@@ -2892,7 +2926,11 @@ impl CodexSessions {
                 if let Some(q) = t.queue.front_mut() {
                     q.typing_at = Some(Int(now_ms()));
                 }
-                (rpc, input, t.info.cwd.clone(), t.turns_started)
+                if let Some(on) = input.simplify {
+                    t.info.simplify = on.then_some(true);
+                }
+                let simplify = t.info.simplify == Some(true);
+                (rpc, input, t.info.cwd.clone(), t.turns_started, simplify)
             };
             me.save().await;
             let kind = kind_of(&input.text, input.shell);
@@ -2907,6 +2945,12 @@ impl CodexSessions {
                     .await
                     .map(|_| Started::Untold),
                 InputKind::Message => {
+                    if simplify && !tell_simplify(&rpc, &id).await {
+                        // Not shown as on when the agent is not told.
+                        if let Some(t) = me.lock().thread(&id, serial) {
+                            t.info.simplify = None;
+                        }
+                    }
                     let sent = message_input(&rpc, &cwd, &input).await;
                     let mut params = json!({ "threadId": id, "input": sent });
                     if let Some(m) = &input.model {
@@ -3087,7 +3131,8 @@ impl CodexSessions {
                         .await;
                         let mut inner = me.lock();
                         if let Some(t) = inner.thread(&id, serial) {
-                            if let Ok(entries) = &read {
+                            if let Ok((entries, cards)) = &read {
+                                t.cards.add_older(cards.clone());
                                 let mut known = Known::new(entries.clone());
                                 for e in std::mem::take(&mut t.buffered) {
                                     if known.ids.insert(e.uuid.clone()) {
@@ -3111,8 +3156,8 @@ impl CodexSessions {
         loading.await
     }
 
-    /// The whole conversation of a thread, page by page.
-    async fn read(&self, rpc: &Arc<CodexRpc>, id: &str) -> Result<Vec<TranscriptEntry>, RpcError> {
+    /// The whole conversation of a thread, page by page, and the G2RUSL texts it passed through g2_check.
+    async fn read(&self, rpc: &Arc<CodexRpc>, id: &str) -> Result<(Vec<TranscriptEntry>, Cards), RpcError> {
         let mut turns: Vec<Value> = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -3125,7 +3170,7 @@ impl CodexSessions {
             let r = match rpc.request("thread/turns/list", params).await {
                 Ok(r) => r,
                 // A thread has no conversation to list until its first message.
-                Err(e) if is_rpc_failure(&e, "not materialized") => return Ok(Vec::new()),
+                Err(e) if is_rpc_failure(&e, "not materialized") => return Ok(Default::default()),
                 Err(e) => return Err(e),
             };
             turns.extend(r.get("data").and_then(Value::as_array).cloned().unwrap_or_default());
@@ -3135,9 +3180,10 @@ impl CodexSessions {
             }
         }
         if turns.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
-        Ok(transcript_of(&turns, &self.items(rpc, id).await?))
+        let items = self.items(rpc, id).await?;
+        Ok((transcript_of(&turns, &items), cards_in(&items)))
     }
 
     /// The items of a thread, each with its turn, page by page.
@@ -3187,9 +3233,12 @@ impl CodexSessions {
         let read = self.lock().thread(id, serial).is_some_and(|t| t.transcript.is_some());
         // On the connection being opened: asking for a connection here would wait for the opening, which waits for
         // this.
-        let entries = match turn {
+        let (entries, cards) = match turn {
             _ if read => self.read(rpc, id).await?,
-            Some(turn) => transcript_of(std::slice::from_ref(turn), &self.items(rpc, id).await?),
+            Some(turn) => {
+                let items = self.items(rpc, id).await?;
+                (transcript_of(std::slice::from_ref(turn), &items), cards_in(&items))
+            }
             None => return Ok(()),
         };
         let added = {
@@ -3205,12 +3254,13 @@ impl CodexSessions {
                 e.role == TranscriptEntryRole::Assistant
                     && matches!(e.blocks.first(), Some(TranscriptBlock::Text { .. }))
             });
-            if let Some(TranscriptBlock::Text { text }) = said.and_then(|e| e.blocks.first()) {
+            if let Some(TranscriptBlock::Text { text, .. }) = said.and_then(|e| e.blocks.first()) {
                 t.said = Some(text.clone());
             }
             if read {
                 t.transcript = Some(Known::new(entries));
             }
+            t.cards.add_older(cards);
             added
         };
         self.appended(id, serial, added);
@@ -3295,6 +3345,12 @@ impl CodexSessions {
                 if t.tools.table {
                     o.insert("tables".into(), json!(true));
                 }
+                if t.tools.g2rusl {
+                    o.insert("g2rusl".into(), json!(true));
+                }
+                if t.info.simplify == Some(true) {
+                    o.insert("simplify".into(), json!(true));
+                }
                 if t.tools.orchestration {
                     o.insert("orchestration".into(), json!(true));
                 }
@@ -3350,6 +3406,25 @@ impl CodexSessions {
 enum Started {
     Turn(Option<String>),
     Untold,
+}
+
+/// Tells the thread of 「回答を簡略化」 before a message (g2/simplify.rs): as the developer's, which the conversation does
+/// not list. Whether Codex took it.
+async fn tell_simplify(rpc: &Arc<CodexRpc>, id: &str) -> bool {
+    let told = json!({
+        "type": "message", "role": "developer",
+        "content": [{ "type": "input_text", "text": crate::g2::simplify::TOLD }],
+    });
+    match rpc
+        .request("thread/inject_items", json!({ "threadId": id, "items": [told] }))
+        .await
+    {
+        Ok(_) => true,
+        Err(e) => {
+            log!("could not tell Codex's thread {id} to simplify its replies {e}");
+            false
+        }
+    }
 }
 
 /// What turn/start takes for a message: with the skill it names after "/", when Codex has one by that name for the
@@ -3574,6 +3649,26 @@ fn next_cursor(r: &Value) -> Option<String> {
         .map(String::from)
 }
 
+/// The text a finished item passed through Gasho's g2_check (`arguments` holds it whole).
+fn checked_card(item: &Value) -> Option<&str> {
+    let ours = str_at(item, "type") == Some("mcpToolCall")
+        && str_at(item, "server") == Some(crate::mcp::SERVER_NAME)
+        && str_at(item, "tool") == Some(crate::g2::CHECK);
+    (ours && str_at(item, "status") != Some("inProgress") && !tool_failed(item))
+        .then(|| item.get("arguments"))
+        .flatten()
+        .and_then(|a| str_at(a, "source"))
+}
+
+/// The G2RUSL texts that `items` of a thread passed through g2_check.
+fn cards_in(items: &[(String, Value)]) -> Cards {
+    let mut cards = Cards::default();
+    for source in items.iter().filter_map(|(_, item)| checked_card(item)) {
+        cards.add(source.into());
+    }
+    cards
+}
+
 /// Adds a thread (in place of one with the same id); returns its serial.
 fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at: Option<i64>, account: &str) -> u64 {
     let at = launched_at.unwrap_or_else(now_ms);
@@ -3611,6 +3706,8 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         resume_timer: None,
         resume_retry_ms: RETRY_MIN,
         transcript: None,
+        cards: Cards::default(),
+        order: Order::default(),
         loading: None,
         buffered: Vec::new(),
     };

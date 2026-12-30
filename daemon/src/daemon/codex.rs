@@ -721,6 +721,7 @@ impl Daemon {
             model: switches.agent_model.clone(),
             effort: switches.agent_effort.clone(),
             shell,
+            simplify: switches.simplify,
             ..CodexInput::default()
         };
         if !files.is_empty() {

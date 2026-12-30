@@ -48,7 +48,7 @@ use crate::screen::{
     screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
-    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
+    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, prompt_hooks, question_hooks, session_commands,
     status_line_launch, user_status_line,
 };
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
@@ -118,6 +118,8 @@ fn resume_waiting_for(terminal: &str) -> String {
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
 pub(crate) const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
+/// 「回答を簡略化」 asked of a session whose Claude Code an older gasho-daemon started (ManagedSession::prompt_hook).
+const NOT_TOLD: &str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。";
 /// Said when Claude Code asked about a folder's new MCP servers while starting, and was answered "not now".
 pub(crate) const MCP_DECLINED: &str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。";
 const CODEX_NO_CHROME: &str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。";
@@ -632,11 +634,13 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                g2rusl,
                 orchestration,
             } => {
                 let d = self.clone();
                 let options = StartOptions {
                     tables: tables == Some(true),
+                    g2rusl: g2rusl == Some(true),
                     orchestration: orchestration == Some(true),
                     ..StartOptions::default()
                 };
@@ -696,6 +700,7 @@ impl Daemon {
                 agent_model,
                 agent_effort,
                 files,
+                simplify,
                 ..
             } => {
                 let d = self.clone();
@@ -707,6 +712,7 @@ impl Daemon {
                     fast,
                     agent_model,
                     agent_effort,
+                    simplify,
                 };
                 (
                     request_id,
@@ -888,6 +894,7 @@ impl Daemon {
         }
         let _starting = self.l().starting.begin(cwd);
         options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        options.g2rusl |= launched_by.is_some_and(|id| self.has_g2rusl(id));
         let account = match self.account_to_start(Some(kind), account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -938,9 +945,9 @@ impl Daemon {
     /// agent's by the id it lists it under: with one it does not list, nothing starts.
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
-    /// `options`: what else it is given, kept with the session. One launched from a session with the tables of a reply
-    /// (`launched_by`) has them too; the orchestration tools are only given when asked for, not to a chat, and not to
-    /// Qwen Code, whose sessions are given no tool that gasho-daemon answers.
+    /// `options`: what else it is given, kept with the session. One launched from a session with the tables or the
+    /// interactive cards of a reply (`launched_by`) has them too; the orchestration tools are only given when asked for,
+    /// not to a chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -990,6 +997,7 @@ impl Daemon {
         }
         let _starting = self.l().starting.begin(cwd);
         options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        options.g2rusl |= launched_by.is_some_and(|id| self.has_g2rusl(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -1102,6 +1110,14 @@ impl Daemon {
             || self.qwen.has_tables(id)
     }
 
+    /// Whether it was started with the interactive cards of a reply, as has_tables.
+    fn has_g2rusl(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.g2rusl)
+            || self.codex.has_g2rusl(id)
+            || self.antigravity.has_g2rusl(id)
+            || self.qwen.has_g2rusl(id)
+    }
+
     /// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to: one
     /// that goes on with its work starts with the same.
     pub(crate) fn start_options_of(&self, id: &str) -> StartOptions {
@@ -1111,13 +1127,14 @@ impl Daemon {
                 || self.codex.has_no_screen(id)
                 || acp.is_some_and(|a| a.has_no_screen(id)),
             tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
+            g2rusl: self.has_g2rusl(id) || acp.is_some_and(|a| a.has_g2rusl(id)),
             ..StartOptions::default()
         }
     }
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply nor the orchestration tools: only a start
-    /// that asks for them gives them (Tools::asked).
+    /// tools while there is a Senju (screen_ready). Never the tables nor the interactive cards of a reply, nor the
+    /// orchestration tools: only a start that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1245,6 +1262,7 @@ impl Daemon {
         };
         let hook_socket = self.hook_socket();
         hooks.extend(question_hooks(&commands.question, &hook_socket));
+        hooks.extend(prompt_hooks(&commands.prompt, &hook_socket));
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
@@ -1727,13 +1745,14 @@ impl Daemon {
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
-        let Some((id, terminal, hibernated, chat, reads)) = self.managed().find(session_id).map(|m| {
+        let Some((id, terminal, hibernated, chat, reads, hooked)) = self.managed().find(session_id).map(|m| {
             (
                 m.session_id.clone(),
                 m.terminal.clone(),
                 m.hibernated.is_some(),
                 m.is_chat(),
                 m.reads_attachments,
+                m.prompt_hook,
             )
         }) else {
             return error(
@@ -1802,6 +1821,7 @@ impl Daemon {
                 effort: switches.effort.as_ref().and_then(word),
                 ultracode: switches.ultracode,
                 fast: switches.fast,
+                simplify: switches.simplify,
                 while_busy: plain,
                 as_message: automation,
                 ..QueuedInput::default()
@@ -1810,6 +1830,8 @@ impl Daemon {
         // Saved before it is typed, which can wait long: gasho-daemon may be restarted meanwhile.
         self.save_managed().await;
         let expired = self.expired_warning(&id);
+        // One that comes back is started with the hook.
+        let untold = (switches.simplify == Some(true) && !hibernated && !hooked).then(|| NOT_TOLD.to_string());
         if hibernated {
             // Typed once it is back; the screen shows that it is coming back.
             drop(self.wake(&id));
@@ -1848,6 +1870,7 @@ impl Daemon {
         let (mut warnings, switched) = outcome.map(|o| (o.warnings, o.unapplied)).unwrap_or_default();
         warnings.extend(failed);
         warnings.extend(expired);
+        warnings.extend(untold);
         // Each once, in the order first met.
         let mut unapplied: Vec<SwitchField> = Vec::new();
         for f in switched {
@@ -1861,6 +1884,21 @@ impl Daemon {
             unapplied: (!unapplied.is_empty()).then_some(unapplied),
             ..result(true)
         }
+    }
+
+    /// What Claude is told with a message that reaches it (Received::Prompt): the hook's answer, while the session's
+    /// person wants simpler replies.
+    pub(crate) fn told_with_prompt(&self, payload: &Value) -> Option<Value> {
+        let id = payload.get("session_id").and_then(Value::as_str)?;
+        let on = self.managed().find(id).is_some_and(|m| m.simplify);
+        on.then(|| {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": crate::g2::simplify::TOLD,
+                }
+            })
+        })
     }
 
     /// What the screen is told, once, of the inputs dropped as too old when gasho-daemon started (see
@@ -2249,6 +2287,11 @@ impl Daemon {
         let typed: Result<TypeResult, SwitchError> = async {
             if !item.entered {
                 let needed = self.switches_needed(id, &item);
+                if let Some(on) = item.simplify
+                    && let Some(m) = self.managed().get_mut(id)
+                {
+                    m.simplify = on;
+                }
                 if needed.model.is_some() || needed.effort.is_some() {
                     self.switch_model(terminal, id, needed.model.clone(), needed.effort, &mut out)
                         .await?;
@@ -3325,6 +3368,7 @@ impl Daemon {
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
+                i.simplify = m.simplify.then_some(true);
                 i.account.clone_from(&m.account);
                 i.cvp = self.session_cvp(m.account.as_deref());
                 // A Reaction's conversation (reactions.rs): known by its folder.
@@ -3605,6 +3649,7 @@ impl Daemon {
                         StartOptions {
                             no_screen: flag("noScreen"),
                             tables: flag("tables"),
+                            g2rusl: flag("g2rusl"),
                             ..StartOptions::default()
                         },
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
@@ -4068,6 +4113,9 @@ pub struct Switches {
     pub fast: Option<bool>,
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
+    /// 「回答を簡略化」 (session.input's `simplify`), for any agent: nothing to switch, only what it is told from this
+    /// message on.
+    pub simplify: Option<bool>,
 }
 
 /// An input waiting as the screen lists it (session-paging), if it is one of the person's that can be cancelled: one
