@@ -233,6 +233,25 @@ export interface SessionInfo {
    */
   launchedBy?: SessionParent;
   /**
+   * A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session
+   * and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.
+   */
+  rerouted?: OrchestrationRerouted[];
+  /**
+   * The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens
+   * show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the
+   * session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when
+   * gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's),
+   * and from a gasho-daemon before it was added.
+   */
+  subtask?: SessionSubtask;
+  /**
+   * A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is
+   * asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is
+   * answered, or the limit is reset.
+   */
+  handoff?: SessionHandoff;
+  /**
    * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
    * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
    * a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may
@@ -266,6 +285,8 @@ export interface SessionInfo {
    * and from a gasho-daemon before it was added.
    */
   screenGrants?: ScreenGrant[];
+  /** The session's browser (IntegratedBrowser), while it runs. Absent from a gasho-daemon before it was added. */
+  browser?: SessionBrowser;
   /**
    * The automation whose conversation this session is (Automation.chatSessionId; a Reaction's, 4rtofl/Gasho.Epic#823):
    * the screens show it in the Reactions, not on the home nor among the worktrees. It stays with the session when it
@@ -303,6 +324,23 @@ export interface SessionParent {
   sessionId: string;
   /** The parent's folder when it started the session. */
   cwd: string;
+}
+
+/** What a session is as that of a subtask (SessionInfo.subtask). */
+export interface SessionSubtask {
+  /**
+   * The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after
+   * a usage limit, has the same.
+   */
+  firstSessionId: string;
+  /** The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then. */
+  replacedBy?: string;
+  /**
+   * How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for
+   * the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is
+   * there.
+   */
+  outcome?: "done" | "failed";
 }
 
 /** What a session waits for before it goes on by itself (SessionInfo.awaiting). */
@@ -888,6 +926,139 @@ export interface AgentDefault {
 export type AgentDefaults = Partial<Record<AgentKind, AgentDefault>>;
 
 /**
+ * The effort level of a subtask that a session with the orchestration tools gives: "recommended" leaves it to that
+ * session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not
+ * have is set as the nearest it has.
+ */
+export type OrchestrationEffort = "recommended" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** A level of OrchestrationEffort. */
+export type OrchestrationLevel = Exclude<OrchestrationEffort, "recommended">;
+
+/**
+ * A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with
+ * another account than the agent's default, as an API connection's does.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationModel {
+  agent: AgentKind;
+  account?: string;
+  model: string;
+}
+
+/**
+ * What a model is good at, as the session that gives subtasks is told of it.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationProfile extends OrchestrationModel {
+  tags: string[];
+  note: string;
+}
+
+/**
+ * A model to give the work of a role to. `effort`: before that of the role.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationCandidate extends OrchestrationModel {
+  effort?: OrchestrationEffort;
+}
+
+/**
+ * A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given
+ * replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs
+ * `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else
+ * the role's, else "recommended".
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationRole {
+  name: string;
+  effort?: OrchestrationEffort;
+  candidates?: OrchestrationCandidate[];
+}
+
+/**
+ * From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a
+ * subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session
+ * is to take over from the one that gives the subtasks.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationLimits {
+  worker?: Int;
+  commander?: Int;
+}
+
+/**
+ * What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is
+ * absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session
+ * with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces
+ * what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold,
+ * is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
+ *
+ * @additionalProperties true
+ */
+export interface OrchestrationSettings {
+  /** @additionalProperties true */
+  commander?: { agent: AgentKind; account?: string; model?: string };
+  models?: OrchestrationProfile[];
+  roles?: OrchestrationRole[];
+  limits?: OrchestrationLimits;
+}
+
+/**
+ * What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended":
+ * `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is
+ * told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+ */
+export interface OrchestrationDefaults {
+  models: OrchestrationProfile[];
+  roles: {
+    name: string;
+    recommended?: { effort: OrchestrationLevel; hard?: OrchestrationLevel };
+    candidates: OrchestrationModel[];
+  }[];
+  /** Absent from a gasho-daemon that goes by no usage limit. */
+  limits?: { worker: Int; commander: Int };
+}
+
+/** A usage limit of a plan that a model is under. */
+export interface OrchestrationLimit {
+  agent: AgentKind;
+  /** The agent's account whose limit it is (AgentAccount.id). */
+  account?: string;
+  /**
+   * `minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group
+   * of models that it is the limit of, as the agent names it; absent for one of all of them.
+   */
+  window: { minutes?: Int; name?: string };
+  /** near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it. */
+  kind: "near" | "reached";
+  /** The share used, 0 to 100, when it was read. */
+  percent?: number;
+  /** When it can be used again (ms since the epoch), when that is known. */
+  resetsAt?: Int;
+}
+
+/** A model that a subtask was not given to, or not left with, and the limit that was why. */
+export interface OrchestrationRerouted {
+  from: OrchestrationModel;
+  limit: OrchestrationLimit;
+}
+
+/** Whether to hand the work of a session on to another model, as it is under `limit`. */
+export interface SessionHandoff {
+  /** Names it in session.handoff: the same one for as long as the session is under the same limit in the same way. */
+  id: string;
+  limit: OrchestrationLimit;
+  /** The models that can take the work on now, the one to suggest first; none may be left. */
+  candidates: OrchestrationModel[];
+}
+
+/**
  * An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token
  * nor what the agent's login files hold.
  */
@@ -1071,6 +1242,24 @@ export interface MachineInfo {
    * an older gasho-daemon refuses a session.launch that carries it.
    */
   canLaunchG2rusl?: boolean;
+  /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
+  canBrowser?: boolean;
+  /**
+   * Whether gasho-daemon takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's
+   * `model` (4rtofl/Gasho.Daemon#499). Send one only when it is true: an older gasho-daemon starts the session without
+   * it.
+   */
+  canLaunchAgentModel?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). Send it only when it is true:
+   * an older gasho-daemon refuses a session.launch that carries it.
+   */
+  canLaunchOrchestration?: boolean;
+  /**
+   * What gasho-daemon itself knows of the models and the roles of the orchestration. One that says it goes by
+   * ServerInfo.orchestration; an older one does not.
+   */
+  orchestrationDefaults?: OrchestrationDefaults;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -1163,6 +1352,11 @@ export interface MachineInfo {
    * Absent until its gasho-daemon tells them, and from an older one.
    */
   scheduledMessages?: ScheduledMessage[];
+  /**
+   * Whether gasho-daemon takes file.get's `encoding` (4rtofl/Gasho.Epic#1273). Absent from an older one, which drops
+   * a file.get with it.
+   */
+  canReadFileEncodings?: boolean;
 }
 
 /**
@@ -1483,6 +1677,11 @@ export interface ServerInfo {
    */
   agentDefaults?: AgentDefaults;
   /**
+   * What the person changed of the orchestration (`{}`: nothing). Absent from an older Gasho server, which keeps none.
+   * Changed with orchestration.set.
+   */
+  orchestration?: OrchestrationSettings;
+  /**
    * The headings the sidebar's worktrees are put under (MachineInfo.worktreeHeadings), in their order, the same for
    * every browser. At first "in-progress" and "in-review"; empty when all were removed. Absent from an older Gasho server.
    */
@@ -1631,7 +1830,7 @@ export interface FileStamp {
 /**
  * A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's
  * data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than
- * UTF-8), or too large to send.
+ * UTF-8, unless file.get had an `encoding`), or too large to send.
  */
 export interface FileContent {
   /** As asked for: from the session's folder, "/"-separated. */
@@ -1642,10 +1841,15 @@ export interface FileContent {
   hash?: string;
   /** The text as it is in the file, with its line endings and byte order mark. */
   text?: string;
+  /**
+   * The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always
+   * told in UTF-8. Only a file read as the UTF-8 it is may be written.
+   */
+  encoding?: string;
   image?: { mime: string; data: string };
   binary?: boolean;
   tooLarge?: boolean;
-  /** gasho-daemon may write it (the file's permissions). */
+  /** gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8). */
   writable: boolean;
 }
 
@@ -1997,6 +2201,11 @@ export interface PluginWasmSpec {
    * "session-categories", "worktree-groupings", "sidebar-badges"), each with one item whose `id` is the place's. So are the daemon part's, with
    * an `api` of 2.2 or later: "sessionHeader" ("session-header": the header over a conversation) and "worktreeTabs"
    * ("worktree-tabs": the row of a worktree's tabs).
+   *
+   * With an `api` of 2.3 or later: "sessionPanelGroups", groups of the session panels' buttons in the header, which an
+   * app draws itself. An item has an `id`, a `label` (required), and may have an `icon`, a `title` and an `order`; a
+   * "sessionPanel" item goes in one with `group`. A group's id is shared by all plugins, so the panels of several go in
+   * one group; of several items with the same id, the one of the plugin first by name is used.
    */
   contributes?: Record<string, PluginContribution[]>;
 }
@@ -2024,9 +2233,12 @@ export interface PluginContribution {
    */
   hideSessionTabs?: boolean;
   // Those that follow: with an `api` of 2.2 or later only.
-  /** A session panel: the order of its button in the header, the lowest first (500 when absent). */
+  /**
+   * A session panel: the order of its button in the header, or in its group, the lowest first (500 when absent). A group
+   * of session panels: the order of its button in the header (the lowest `order` of its panels shown when absent).
+   */
   order?: Int;
-  /** A session panel: the tooltip of its button. */
+  /** A session panel or a group of them: the tooltip of its button. */
   title?: string;
   /** A session panel, only in some sessions: "github", those of a repository on GitHub. */
   when?: "github";
@@ -2042,6 +2254,12 @@ export interface PluginContribution {
   size?: "stat" | "small" | "medium" | "large";
   /** A home tile of twice the height. */
   tall?: boolean;
+  // With an `api` of 2.3 or later only.
+  /**
+   * A session panel: the id of the group ("sessionPanelGroups", this plugin's or another's) its button goes in. Its
+   * button is on its own when no plugin has that group, or when no other panel of the group is shown.
+   */
+  group?: string;
 }
 
 /** A component of a plugin (plugin API 2), as the Gasho server keeps and serves it. */
@@ -2278,7 +2496,7 @@ export interface PluginAppInfo {
   kind: string;
   /**
    * The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an
-   * error that says to update Gasho.
+   * error that says what to do: to update Gasho, or in Gasho.Web (kind "web") to open Gasho Canary.
    */
   revision: Int;
   /** A narrow screen (a phone). */
@@ -3528,6 +3746,281 @@ export type PluginHostToHub =
       timeoutMs?: Int;
     };
 
+/*
+ * IntegratedBrowser (4rtofl/Gasho.Epic#1554): the Chromium without a window that gasho-daemon runs for a session, shown
+ * in an app's panel. Gasho.Hub's docs/browser.md says how the messages go; these types are its.
+ */
+
+/** A rectangle in the page's coordinates: CSS px from the top left of the viewport (what is seen, scrolled or not). */
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type BrowserModifier = "alt" | "ctrl" | "meta" | "shift";
+
+/** x, y, dx, dy: the page's coordinates (CSS px of the viewport), never pixels of the image. */
+export type BrowserInput =
+  | {
+      type: "mouse";
+      action: "move" | "down" | "up" | "leave";
+      x: number;
+      y: number;
+      /** Always there for down and up. */
+      button?: MouseButton;
+      clicks?: Int;
+      modifiers?: BrowserModifier[];
+    }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number; modifiers?: BrowserModifier[] }
+  | {
+      type: "key";
+      action: "down" | "up";
+      /** KeyboardEvent.key and KeyboardEvent.code. */
+      key: string;
+      code: string;
+      /** What it types (down only). */
+      text?: string;
+      repeat?: boolean;
+      modifiers?: BrowserModifier[];
+    }
+  /** Commits text (an IME's, a paste), in place of what is being composed. */
+  | { type: "text"; text: string }
+  /** What an IME is composing, whole; "" gives it up. Offsets in UTF-16 units of `text`. */
+  | { type: "compose"; text: string; selectionStart: Int; selectionEnd: Int };
+
+export type BrowserStatus = "starting" | "ready" | "missing" | "installing" | "failed";
+
+export type BrowserPageErrorKind = "refused" | "dns" | "timeout" | "tls" | "blocked" | "crashed" | "failed";
+
+export interface BrowserTab {
+  id: string;
+  /** "": an empty tab, which the app draws. */
+  url: string;
+  title: string;
+  loading?: boolean;
+  canBack?: boolean;
+  canForward?: boolean;
+  /** Errors in the Console since the page was opened. */
+  errors: Int;
+  /** Why the page is not shown. */
+  error?: { kind: BrowserPageErrorKind; text: string };
+}
+
+/** The agent is operating the tab (acting), or waits as the person took over (held). */
+export interface BrowserAgent {
+  tab: string;
+  state: BrowserAgentState;
+}
+export type BrowserAgentState = "acting" | "held";
+
+/** Bytes of Chromium fetched so far. */
+export interface BrowserInstall {
+  received: Int;
+  total?: Int;
+}
+
+/** An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0. */
+export interface BrowserSelectOption {
+  /** What the page shows for it; never its value. */
+  label: string;
+  /** The name of its <optgroup>. */
+  group?: string;
+  disabled?: true;
+}
+
+/** The list of a <select>, which the app draws: it is not in the frames. */
+export interface BrowserSelectList {
+  /** The <select>. */
+  rect: BrowserRect;
+  options: BrowserSelectOption[];
+  /** The numbers of the options selected now. */
+  selected: Int[];
+  /** Any number of them may be selected. */
+  multiple?: true;
+  /** There are more options than these. */
+  truncated?: true;
+}
+
+export interface BrowserElement {
+  /** The tag and its first class ("button.btn"). */
+  label: string;
+  /** The accessible role and name; never a field's value. */
+  role?: string;
+  name?: string;
+  /** CSS selectors: one, or one for each iframe or shadow host on the way in, from the outermost. */
+  selector: string[];
+  rect: BrowserRect;
+  /** The address of its tab. */
+  url: string;
+}
+
+/** An element whose rectangle the app wants with every frame. */
+export interface BrowserMark {
+  id: string;
+  url: string;
+  selector: string[];
+}
+
+export interface BrowserMarkRect {
+  id: string;
+  /** Absent: it is not in the page now. */
+  rect?: BrowserRect;
+}
+
+export interface BrowserConsoleEntry {
+  level: "error" | "warning" | "info";
+  text: string;
+  /** Where it came from ("items.tsx:24"). */
+  source?: string;
+  at: Int;
+}
+
+/** A TCP port a process of the person's listens on, on the working server. */
+export interface BrowserPort {
+  port: Int;
+  /** The process's name ("vite"), without its arguments. */
+  process?: string;
+}
+
+export type BrowserCursorAction =
+  | "move"
+  | "click"
+  | "type"
+  | "key"
+  | "scroll"
+  | "navigate"
+  | "read"
+  | "console"
+  | "screenshot";
+
+export type BrowserRefusalReason =
+  | "invalid"
+  | "offline"
+  | "unsupported"
+  | "limit"
+  | "timeout"
+  | "noSession"
+  | "failed";
+
+/** SessionInfo.browser: the session has a browser. */
+export interface SessionBrowser {
+  tabs: Int;
+  agent?: BrowserAgentState;
+}
+
+/** The messages of a view that the Gasho server passes on as they are (an app's, once checked). */
+export type BrowserViewCommand =
+  | { type: "browser.close"; view: string }
+  | { type: "browser.show"; view: string; shown: boolean }
+  | { type: "browser.resize"; view: string; width: Int; height: Int; scale: number }
+  | { type: "browser.tab.add"; view: string; url?: string }
+  | { type: "browser.tab.close"; view: string; tab: string }
+  | { type: "browser.tab.select"; view: string; tab: string }
+  | { type: "browser.navigate"; view: string; tab: string; url: string }
+  | { type: "browser.history"; view: string; tab: string; action: "back" | "forward" | "reload" | "stop" }
+  | { type: "browser.input"; view: string; tab: string; input: BrowserInput }
+  /** Every frame up to `seq` was taken. */
+  | { type: "browser.frame.ack"; view: string; seq: Int }
+  | { type: "browser.element.get"; view: string; requestId: string; tab: string; x: number; y: number }
+  | { type: "browser.element.reveal"; view: string; tab: string; selector: string[] }
+  | { type: "browser.marks.set"; view: string; tab: string; marks: BrowserMark[] }
+  | { type: "browser.console.get"; view: string; requestId: string; tab: string }
+  | { type: "browser.selection.get"; view: string; requestId: string; tab: string }
+  /** The options chosen, all of them; without `selected`, the list was given up. */
+  | { type: "browser.select.choose"; view: string; tab: string; id: string; selected?: Int[] }
+  | { type: "browser.ports.get"; view: string; requestId: string }
+  /** The cookies and data of the session's browser, no other's. */
+  | { type: "browser.data.clear"; view: string; requestId: string }
+  | { type: "browser.control"; view: string; to: "user" | "agent" }
+  | { type: "browser.install"; view: string };
+
+/** A message refused; the view goes on. `message`: its type. */
+export interface BrowserRefused {
+  type: "browser.refused";
+  view?: string;
+  message: string;
+  requestId?: string;
+  seq?: Int;
+  error: string;
+}
+
+/** What gasho-daemon tells of a view, which the Gasho server passes on to the app that opened it. */
+export type BrowserViewEvent =
+  | {
+      type: "browser.state";
+      view: string;
+      status: BrowserStatus;
+      tabs: BrowserTab[];
+      /** The tab this view shows. */
+      tab?: string;
+      agent?: BrowserAgent;
+      install?: BrowserInstall;
+      error?: string;
+    }
+  | {
+      type: "browser.frame";
+      view: string;
+      tab: string;
+      seq: Int;
+      mime: "image/jpeg" | "image/webp" | "image/png";
+      /** The size of the image, in its pixels. */
+      width: Int;
+      height: Int;
+      /** The size of the viewport it shows, in CSS px: what every coordinate is in. */
+      cssWidth: number;
+      cssHeight: number;
+      marks?: BrowserMarkRect[];
+      /** The image, base64. */
+      data: string;
+    }
+  | {
+      type: "browser.element";
+      view: string;
+      requestId: string;
+      tab: string;
+      element?: BrowserElement;
+      error?: string;
+    }
+  | {
+      type: "browser.console";
+      view: string;
+      requestId: string;
+      tab: string;
+      entries: BrowserConsoleEntry[];
+      error?: string;
+    }
+  | {
+      type: "browser.selection";
+      view: string;
+      requestId: string;
+      tab: string;
+      /** "": nothing is selected, or in a password field. */
+      text: string;
+      /** More was selected: `text` is its start. */
+      truncated?: true;
+      error?: string;
+    }
+  | { type: "browser.ports"; view: string; requestId: string; ports: BrowserPort[]; error?: string }
+  | { type: "browser.data.cleared"; view: string; requestId: string; error?: string }
+  | {
+      type: "browser.cursor";
+      view: string;
+      tab: string;
+      action: BrowserCursorAction;
+      /** How long until it is done, in ms. */
+      inMs: Int;
+      x?: number;
+      y?: number;
+      name?: string;
+    }
+  | { type: "browser.focus"; view: string; tab: string; editable: boolean; rect?: BrowserRect }
+  /** The list of a <select> opened, by this view's input; without `list`, it closed. */
+  | { type: "browser.select"; view: string; tab: string; id: string; list?: BrowserSelectList }
+  | { type: "browser.closed"; view: string; error: string }
+  | BrowserRefused;
+
 // gasho-daemon -> gasho-hub
 export type DaemonToHub =
   | { type: "hello"; machineId: string; token: string; daemonVersion: string }
@@ -3590,6 +4083,19 @@ export type DaemonToHub =
       canLaunchTables?: boolean;
       /** Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is. */
       canLaunchG2rusl?: boolean;
+      /**
+       * Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model`
+       * (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the
+       * session without it.
+       */
+      canLaunchAgentModel?: boolean;
+      /**
+       * Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch
+       * that carries it (it knows no such field), so it is sent only to one that says this.
+       */
+      canLaunchOrchestration?: boolean;
+      /** What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings. */
+      orchestrationDefaults?: OrchestrationDefaults;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /** Answers github.refs. */
@@ -3637,6 +4143,10 @@ export type DaemonToHub =
       canReactions?: true;
       /** Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages. */
       canScheduleMessages?: boolean;
+      /** Takes file.get's `encoding`. */
+      canReadFileEncodings?: boolean;
+      /** Answers browser.open and the messages of its views (IntegratedBrowser). */
+      canBrowser?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -3763,7 +4273,10 @@ export type DaemonToHub =
       device: string;
       command: ScreenCommand;
       permissionId?: string;
-    };
+    }
+  /** The answer to browser.open: the view is open (browser.state follows), or why not. */
+  | { type: "browser.opened"; view: string; error?: string; reason?: BrowserRefusalReason }
+  | BrowserViewEvent;
 
 // gasho-hub -> gasho-daemon
 export type HubToDaemon =
@@ -3791,11 +4304,19 @@ export type HubToDaemon =
    * field it does not know, and ignores a type it does not know.
    */
   | { type: "agent.defaults"; defaults: AgentDefaults }
+  /**
+   * What the person changed of the orchestration (ServerInfo.orchestration): the orchestration tools go by it from their
+   * next call. Sent after welcome when something is changed, and whenever it changes (`{}`: nothing is any more).
+   * gasho-daemon forgets it at each welcome, and goes by its own (OrchestrationDefaults) when it cannot read it; an
+   * older one ignores this.
+   */
+  | { type: "orchestration.settings"; settings: OrchestrationSettings }
   /** `turns`: the page carries all the turns of the conversation (TranscriptPage.turns). */
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
-  | { type: "file.get"; requestId: string; sessionId: string; path: string }
+  /** `encoding`: sent only to a gasho-daemon that says canReadFileEncodings (it is the browser's). */
+  | { type: "file.get"; requestId: string; sessionId: string; path: string; encoding?: string }
   /**
    * Part of a file that Claude sent to the person in a session (a "files" block's `path`): `length` bytes from
    * `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the files that the session's
@@ -3884,10 +4405,36 @@ export type HubToDaemon =
    * The Senjus (registered devices of the kind "senju"), with their state and policy: sent after welcome to a
    * gasho-daemon that says canSenju, and whenever one changes. An older gasho-daemon ignores it.
    */
-  | { type: "senju"; devices: SenjuInfo[] };
+  | { type: "senju"; devices: SenjuInfo[] }
+  /**
+   * Opens a view (an id the Gasho server made) of the session's browser, starting it if it does not run; `url` opens a
+   * tab there, or selects the one that has it. Sent to a gasho-daemon that says canBrowser. Answered with
+   * browser.opened.
+   */
+  | {
+      type: "browser.open";
+      view: string;
+      sessionId: string;
+      width: Int;
+      height: Int;
+      scale: number;
+      url?: string;
+    }
+  | BrowserViewCommand
+  | BrowserRefused;
 
 // gasho-hub -> browser
 export type HubToClient =
+  /** The answer to browser.open: `view` when it opened, else why not. */
+  | {
+      type: "browser.opened";
+      requestId: string;
+      machine: string;
+      view?: string;
+      error?: string;
+      reason?: BrowserRefusalReason;
+    }
+  | BrowserViewEvent
   | {
       type: "snapshot";
       machines: MachineInfo[];
@@ -3998,6 +4545,18 @@ export type HubToClient =
 
 // browser -> gasho-hub
 export type ClientToHub =
+  /** Opens a view of the session's browser (MachineInfo.canBrowser). Answered with browser.opened. */
+  | {
+      type: "browser.open";
+      requestId: string;
+      machine: string;
+      sessionId: string;
+      width: Int;
+      height: Int;
+      scale: number;
+      url?: string;
+    }
+  | BrowserViewCommand
   | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
@@ -4006,8 +4565,13 @@ export type ClientToHub =
    * folder, "/"-separated, without "." or ".." ("" for the folder itself, "src/lib").
    */
   | { type: "dir.get"; machine: string; sessionId: string; path: string }
-  /** A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. */
-  | { type: "file.get"; machine: string; sessionId: string; path: string }
+  /**
+   * A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. `encoding`
+   * (canReadFileEncodings): the encoding to read a text in, "UTF-8", "Shift_JIS", "EUC-JP", "UTF-16LE" or "UTF-16BE";
+   * or "auto", to have gasho-daemon tell which of them it is in. The answer names the one it was read in
+   * (FileContent.encoding). Absent: a text in another encoding than UTF-8 is told to be binary.
+   */
+  | { type: "file.get"; machine: string; sessionId: string; path: string; encoding?: string }
   | { type: "notification.read"; ids: string[] }
   /** Looks up the latest published versions now (answered with latest). */
   | { type: "latest.check" }
@@ -4038,6 +4602,12 @@ export type ClientToHub =
    * defaultEffort.set.
    */
   | { type: "agentDefault.set"; requestId: string; agent: AgentKind; field: "model" | "effort"; value?: string }
+  /**
+   * Replaces what the person changed of the orchestration as a whole (ServerInfo.orchestration; `{}`: back to what
+   * gasho-daemon has). Answered with server.result; every browser gets the new server, and every gasho-daemon
+   * orchestration.settings.
+   */
+  | { type: "orchestration.set"; requestId: string; settings: OrchestrationSettings }
   /**
    * Names a worktree of a working server, for every browser (MachineInfo.worktreeNames), or takes its name away (no
    * `name`, or only spaces): it shows its branch again. Answered with server.result. Also while the working server is offline.
@@ -4196,7 +4766,9 @@ export type SessionCommand =
    * (ServerInfo.defaultEffort) to a launch of Claude Code without one. A model that does not have it starts with one it
    * has, or none. `model`: likewise (`--model`, ServerInfo.defaultModel); "default" passes nothing. A launch from the
    * control socket gets them from launch.defaults. Codex and Antigravity start with their defaults of agent.defaults
-   * (Antigravity: `effort` is one of Claude Code's levels, set as the nearest thinking level its model has).
+   * (Antigravity: `effort` is one of Claude Code's levels, set as the nearest thinking level its model has). `model`
+   * with Codex, Antigravity or Qwen Code: the id of a model the agent offers (AgentModel.id), only to a gasho-daemon
+   * that says canLaunchAgentModel; one the agent does not offer starts nothing, and the result says why.
    */
   /**
    * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon
@@ -4210,6 +4782,10 @@ export type SessionCommand =
    * `g2rusl`: give the session G2RUSL, the interactive cards of a reply (g2_guide and g2_check, and the rule's paragraph
    * on them; 4rtofl/Gasho.Epic#1460), kept with it as `tables` is; from a screen that draws them (Gasho Canary). Absent,
    * it is not given them. Only to a gasho-daemon that says canLaunchG2rusl.
+   * `orchestration`: the session may give parts of its work to the other agents and models of the working server (the
+   * orchestration_* tools of Gasho's MCP server, and the rule on them), kept with the session as `tables` is; for Claude
+   * Code, Codex and Antigravity. Absent, it is not given them (4rtofl/Gasho.Daemon#500). Only to a gasho-daemon that says
+   * canLaunchOrchestration: an older one refuses a session.launch with it.
    */
   | {
       type: "session.launch";
@@ -4223,6 +4799,7 @@ export type SessionCommand =
       account?: string;
       tables?: boolean;
       g2rusl?: boolean;
+      orchestration?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
@@ -4313,6 +4890,13 @@ export type SessionCommand =
    */
   | { type: "session.fork"; sessionId: string; name?: string; account?: string }
   /**
+   * The person's answer to a session's `handoff` (its id): `to`, one of its candidates, starts a new session with the
+   * orchestration tools on that model in the same folder, tells it where the work is, and gives it the subtasks
+   * (`launchedBy`). The session itself stays, stopped. Without `to`, it goes on as it is, and the person is not asked
+   * again for the same reason until the limit is reset. When the new session does not start, nothing changes.
+   */
+  | { type: "session.handoff"; sessionId: string; handoff: string; to?: OrchestrationModel }
+  /**
    * Ends a session started from Gasho (its Claude Code, then its terminal) and removes it from Gasho. Its
    * conversation stays on the working server: `claude --resume` lists it. `via`: sent by a plugin (its id), for the
    * operations log.
@@ -4373,7 +4957,7 @@ export type SessionCommand =
    * Writes a text file inside the session's folder (`path` as in file.get), as UTF-8, up to 1 MB (gasho-daemon 0.11.0
    * and later). `baseHash`: the file's hash when it was read; if the file is no longer that, nothing is written and
    * the result says so (`conflict`). Without it, the file is overwritten. `create`: makes a new file instead, in a
-   * folder that is there; nothing that is already there is overwritten.
+   * folder that is there; nothing that is already there is overwritten. A file that is not a UTF-8 text is refused.
    */
   | { type: "file.write"; sessionId: string; path: string; content: string; baseHash?: string; create?: boolean }
   /**
@@ -4506,9 +5090,9 @@ export interface CommandResult {
   ok: boolean;
   error?: string;
   /**
-   * session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of
-   * the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become
-   * idle; session.rename: whether `/rename` does.
+   * session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create,
+   * automation.chat: the session of the automation's conversation; automation.run: the session started. session.input:
+   * whether the input waits for the session to become idle; session.rename: whether `/rename` does.
    */
   sessionId?: string;
   queued?: boolean;

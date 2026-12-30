@@ -1,0 +1,45 @@
+{
+  "id": "orchestrate-worktree",
+  "name": "並列で変える",
+  "description": "ファイルを変えるサブタスクを 2 つ、それぞれの worktree とブランチで並列に任せ、返答と変更をまとめて答える（コミットのある git のリポジトリのフォルダーで。オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 180,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。使えるエージェントとモデルを見て、ファイルを変える作業を 2 つ、worktree を分けて並列で任せます。"
+    },
+    {
+      "orchestration": "orchestration_roster"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "add-icon",
+            "prompt": "アイコンの画像を 1 つ足してください。",
+            "isolation": "worktree"
+          },
+          {
+            "name": "add-banner",
+            "prompt": "バナーの画像を 1 つ足してください。",
+            "isolation": "worktree"
+          }
+        ]
+      }
+    },
+    {
+      "text": "任せました。終わるのを待ちます。\n\n{subtasks}"
+    },
+    {
+      "orchestration": "orchestration_collect"
+    },
+    {
+      "text": "任せた変更の結果です。\n\n{subtasks}\n\n変更は、それぞれの worktree に残っています。取り込みはしていません（モック）。"
+    }
+  ]
+}

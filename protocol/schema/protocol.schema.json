@@ -812,6 +812,1441 @@
       ],
       "type": "string"
     },
+    "BrowserAgent": {
+      "additionalProperties": false,
+      "description": "The agent is operating the tab (acting), or waits as the person took over (held).",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/BrowserAgentState"
+        },
+        "tab": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab",
+        "state"
+      ],
+      "type": "object"
+    },
+    "BrowserAgentState": {
+      "enum": [
+        "acting",
+        "held"
+      ],
+      "type": "string"
+    },
+    "BrowserConsoleEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int"
+        },
+        "level": {
+          "enum": [
+            "error",
+            "warning",
+            "info"
+          ],
+          "type": "string"
+        },
+        "source": {
+          "description": "Where it came from (\"items.tsx:24\").",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "text",
+        "at"
+      ],
+      "type": "object"
+    },
+    "BrowserCursorAction": {
+      "enum": [
+        "move",
+        "click",
+        "type",
+        "key",
+        "scroll",
+        "navigate",
+        "read",
+        "console",
+        "screenshot"
+      ],
+      "type": "string"
+    },
+    "BrowserElement": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "The tag and its first class (\"button.btn\").",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rect": {
+          "$ref": "#/definitions/BrowserRect"
+        },
+        "role": {
+          "description": "The accessible role and name; never a field's value.",
+          "type": "string"
+        },
+        "selector": {
+          "description": "CSS selectors: one, or one for each iframe or shadow host on the way in, from the outermost.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "The address of its tab.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "selector",
+        "rect",
+        "url"
+      ],
+      "type": "object"
+    },
+    "BrowserInput": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "move",
+                "down",
+                "up",
+                "leave"
+              ],
+              "type": "string"
+            },
+            "button": {
+              "$ref": "#/definitions/MouseButton",
+              "description": "Always there for down and up."
+            },
+            "clicks": {
+              "$ref": "#/definitions/Int"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/definitions/BrowserModifier"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "mouse",
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dx": {
+              "type": "number"
+            },
+            "dy": {
+              "type": "number"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/definitions/BrowserModifier"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "wheel",
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "dx",
+            "dy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "down",
+                "up"
+              ],
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "key": {
+              "description": "KeyboardEvent.key and KeyboardEvent.code.",
+              "type": "string"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/definitions/BrowserModifier"
+              },
+              "type": "array"
+            },
+            "repeat": {
+              "type": "boolean"
+            },
+            "text": {
+              "description": "What it types (down only).",
+              "type": "string"
+            },
+            "type": {
+              "const": "key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "key",
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "selectionEnd": {
+              "$ref": "#/definitions/Int"
+            },
+            "selectionStart": {
+              "$ref": "#/definitions/Int"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "compose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "selectionStart",
+            "selectionEnd"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "x, y, dx, dy: the page's coordinates (CSS px of the viewport), never pixels of the image."
+    },
+    "BrowserInstall": {
+      "additionalProperties": false,
+      "description": "Bytes of Chromium fetched so far.",
+      "properties": {
+        "received": {
+          "$ref": "#/definitions/Int"
+        },
+        "total": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "received"
+      ],
+      "type": "object"
+    },
+    "BrowserMark": {
+      "additionalProperties": false,
+      "description": "An element whose rectangle the app wants with every frame.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "selector": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "selector"
+      ],
+      "type": "object"
+    },
+    "BrowserMarkRect": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "rect": {
+          "$ref": "#/definitions/BrowserRect",
+          "description": "Absent: it is not in the page now."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "BrowserModifier": {
+      "enum": [
+        "alt",
+        "ctrl",
+        "meta",
+        "shift"
+      ],
+      "type": "string"
+    },
+    "BrowserPageErrorKind": {
+      "enum": [
+        "refused",
+        "dns",
+        "timeout",
+        "tls",
+        "blocked",
+        "crashed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "BrowserPort": {
+      "additionalProperties": false,
+      "description": "A TCP port a process of the person's listens on, on the working server.",
+      "properties": {
+        "port": {
+          "$ref": "#/definitions/Int"
+        },
+        "process": {
+          "description": "The process's name (\"vite\"), without its arguments.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "BrowserRect": {
+      "additionalProperties": false,
+      "description": "A rectangle in the page's coordinates: CSS px from the top left of the viewport (what is seen, scrolled or not).",
+      "properties": {
+        "height": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "BrowserRefusalReason": {
+      "enum": [
+        "invalid",
+        "offline",
+        "unsupported",
+        "limit",
+        "timeout",
+        "noSession",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "BrowserRefused": {
+      "additionalProperties": false,
+      "description": "A message refused; the view goes on. `message`: its type.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "seq": {
+          "$ref": "#/definitions/Int"
+        },
+        "type": {
+          "const": "browser.refused",
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message",
+        "error"
+      ],
+      "type": "object"
+    },
+    "BrowserSelectList": {
+      "additionalProperties": false,
+      "description": "The list of a <select>, which the app draws: it is not in the frames.",
+      "properties": {
+        "multiple": {
+          "const": true,
+          "description": "Any number of them may be selected.",
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/definitions/BrowserSelectOption"
+          },
+          "type": "array"
+        },
+        "rect": {
+          "$ref": "#/definitions/BrowserRect",
+          "description": "The <select>."
+        },
+        "selected": {
+          "description": "The numbers of the options selected now.",
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "const": true,
+          "description": "There are more options than these.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rect",
+        "options",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "BrowserSelectOption": {
+      "additionalProperties": false,
+      "description": "An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0.",
+      "properties": {
+        "disabled": {
+          "const": true,
+          "type": "boolean"
+        },
+        "group": {
+          "description": "The name of its <optgroup>.",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the page shows for it; never its value.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "BrowserStatus": {
+      "enum": [
+        "starting",
+        "ready",
+        "missing",
+        "installing",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "BrowserTab": {
+      "additionalProperties": false,
+      "properties": {
+        "canBack": {
+          "type": "boolean"
+        },
+        "canForward": {
+          "type": "boolean"
+        },
+        "error": {
+          "additionalProperties": false,
+          "description": "Why the page is not shown.",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/BrowserPageErrorKind"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        "errors": {
+          "$ref": "#/definitions/Int",
+          "description": "Errors in the Console since the page was opened."
+        },
+        "id": {
+          "type": "string"
+        },
+        "loading": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "\"\": an empty tab, which the app draws.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "title",
+        "errors"
+      ],
+      "type": "object"
+    },
+    "BrowserViewCommand": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "browser.close",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "shown": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "browser.show",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "shown"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "scale": {
+              "type": "number"
+            },
+            "type": {
+              "const": "browser.resize",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "width",
+            "height",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "browser.tab.add",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.tab.close",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.tab.select",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.navigate",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "back",
+                "forward",
+                "reload",
+                "stop"
+              ],
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.history",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/definitions/BrowserInput"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.input",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "seq": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "browser.frame.ack",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "seq"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.element.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "selector": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.element.reveal",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "selector"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "marks": {
+              "items": {
+                "$ref": "#/definitions/BrowserMark"
+              },
+              "type": "array"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.marks.set",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "marks"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.console.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.selection.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "selected": {
+              "items": {
+                "$ref": "#/definitions/Int"
+              },
+              "type": "array"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.select.choose",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.ports.get",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.data.clear",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "to": {
+              "enum": [
+                "user",
+                "agent"
+              ],
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.control",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "browser.install",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The messages of a view that the Gasho server passes on as they are (an app's, once checked)."
+    },
+    "BrowserViewEvent": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "$ref": "#/definitions/BrowserAgent"
+            },
+            "error": {
+              "type": "string"
+            },
+            "install": {
+              "$ref": "#/definitions/BrowserInstall"
+            },
+            "status": {
+              "$ref": "#/definitions/BrowserStatus"
+            },
+            "tab": {
+              "description": "The tab this view shows.",
+              "type": "string"
+            },
+            "tabs": {
+              "items": {
+                "$ref": "#/definitions/BrowserTab"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "browser.state",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "status",
+            "tabs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cssHeight": {
+              "type": "number"
+            },
+            "cssWidth": {
+              "description": "The size of the viewport it shows, in CSS px: what every coordinate is in.",
+              "type": "number"
+            },
+            "data": {
+              "description": "The image, base64.",
+              "type": "string"
+            },
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "marks": {
+              "items": {
+                "$ref": "#/definitions/BrowserMarkRect"
+              },
+              "type": "array"
+            },
+            "mime": {
+              "enum": [
+                "image/jpeg",
+                "image/webp",
+                "image/png"
+              ],
+              "type": "string"
+            },
+            "seq": {
+              "$ref": "#/definitions/Int"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.frame",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int",
+              "description": "The size of the image, in its pixels."
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "seq",
+            "mime",
+            "width",
+            "height",
+            "cssWidth",
+            "cssHeight",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "element": {
+              "$ref": "#/definitions/BrowserElement"
+            },
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.element",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/definitions/BrowserConsoleEntry"
+              },
+              "type": "array"
+            },
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.console",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "text": {
+              "description": "\"\": nothing is selected, or in a password field.",
+              "type": "string"
+            },
+            "truncated": {
+              "const": true,
+              "description": "More was selected: `text` is its start.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "browser.selection",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "tab",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "ports": {
+              "items": {
+                "$ref": "#/definitions/BrowserPort"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.ports",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId",
+            "ports"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.data.cleared",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/definitions/BrowserCursorAction"
+            },
+            "inMs": {
+              "$ref": "#/definitions/Int",
+              "description": "How long until it is done, in ms."
+            },
+            "name": {
+              "type": "string"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.cursor",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "action",
+            "inMs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "editable": {
+              "type": "boolean"
+            },
+            "rect": {
+              "$ref": "#/definitions/BrowserRect"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.focus",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "editable"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/definitions/BrowserSelectList"
+            },
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.select",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "tab",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.closed",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/BrowserRefused"
+        }
+      ],
+      "description": "What gasho-daemon tells of a view, which the Gasho server passes on to the app that opened it."
+    },
     "CatalogModel": {
       "additionalProperties": false,
       "description": "A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159).",
@@ -1019,7 +2454,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
         },
         "skills": {
@@ -1409,6 +2844,10 @@
               "description": "Answers automation.set and automation.runs.",
               "type": "boolean"
             },
+            "canBrowser": {
+              "description": "Answers browser.open and the messages of its views (IntegratedBrowser).",
+              "type": "boolean"
+            },
             "canCancelInput": {
               "description": "Answers session.cancelInput.",
               "type": "boolean"
@@ -1424,8 +2863,16 @@
             "canLaunch": {
               "type": "boolean"
             },
+            "canLaunchAgentModel": {
+              "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
+              "type": "boolean"
+            },
             "canLaunchG2rusl": {
               "description": "Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.",
+              "type": "boolean"
+            },
+            "canLaunchOrchestration": {
+              "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
               "type": "boolean"
             },
             "canLaunchTables": {
@@ -1475,6 +2922,10 @@
             },
             "canReadAntigravityUsage": {
               "description": "Answers usage.get with agent antigravity: agy is found.",
+              "type": "boolean"
+            },
+            "canReadFileEncodings": {
+              "description": "Takes file.get's `encoding`.",
               "type": "boolean"
             },
             "canReadGitHubRefs": {
@@ -1553,6 +3004,10 @@
             },
             "modelsAt": {
               "$ref": "#/definitions/Int"
+            },
+            "orchestrationDefaults": {
+              "$ref": "#/definitions/OrchestrationDefaults",
+              "description": "What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings."
             },
             "profiles": {
               "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
@@ -2298,6 +3753,32 @@
             "command"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/definitions/BrowserRefusalReason"
+            },
+            "type": {
+              "const": "browser.opened",
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/BrowserViewEvent"
         }
       ]
     },
@@ -2498,10 +3979,14 @@
     },
     "FileContent": {
       "additionalProperties": false,
-      "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+      "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.",
       "properties": {
         "binary": {
           "type": "boolean"
+        },
+        "encoding": {
+          "description": "The encoding `text` was read in (\"Shift_JIS\"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.",
+          "type": "string"
         },
         "hash": {
           "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
@@ -2541,7 +4026,7 @@
           "type": "boolean"
         },
         "writable": {
-          "description": "gasho-daemon may write it (the file's permissions).",
+          "description": "gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).",
           "type": "boolean"
         }
       },
@@ -3590,6 +5075,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "settings": {
+              "$ref": "#/definitions/OrchestrationSettings"
+            },
+            "type": {
+              "const": "orchestration.settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "before": {
               "$ref": "#/definitions/Int"
             },
@@ -3670,6 +5172,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "encoding": {
+              "type": "string"
+            },
             "path": {
               "type": "string"
             },
@@ -3798,6 +5303,9 @@
             },
             "name": {
               "type": "string"
+            },
+            "orchestration": {
+              "type": "boolean"
             },
             "profile": {
               "$ref": "#/definitions/SessionProfile"
@@ -4156,6 +5664,34 @@
             }
           },
           "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "handoff": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/definitions/OrchestrationModel"
+            },
+            "type": {
+              "const": "session.handoff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handoff",
             "requestId",
             "sessionId",
             "type"
@@ -5392,6 +6928,48 @@
             "devices"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/definitions/Int"
+            },
+            "scale": {
+              "type": "number"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "browser.open",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "type",
+            "view",
+            "sessionId",
+            "width",
+            "height",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/BrowserViewCommand"
+        },
+        {
+          "$ref": "#/definitions/BrowserRefused"
         }
       ]
     },
@@ -6017,6 +7595,316 @@
       ],
       "type": "string"
     },
+    "OrchestrationCandidate": {
+      "additionalProperties": true,
+      "description": "A model to give the work of a role to. `effort`: before that of the role.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "effort": {
+          "$ref": "#/definitions/OrchestrationEffort"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "model"
+      ],
+      "type": "object"
+    },
+    "OrchestrationDefaults": {
+      "additionalProperties": false,
+      "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+      "properties": {
+        "limits": {
+          "additionalProperties": false,
+          "description": "Absent from a gasho-daemon that goes by no usage limit.",
+          "properties": {
+            "commander": {
+              "$ref": "#/definitions/Int"
+            },
+            "worker": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "worker",
+            "commander"
+          ],
+          "type": "object"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationProfile"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "candidates": {
+                "items": {
+                  "$ref": "#/definitions/OrchestrationModel"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "recommended": {
+                "additionalProperties": false,
+                "properties": {
+                  "effort": {
+                    "$ref": "#/definitions/OrchestrationLevel"
+                  },
+                  "hard": {
+                    "$ref": "#/definitions/OrchestrationLevel"
+                  }
+                },
+                "required": [
+                  "effort"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "candidates"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models",
+        "roles"
+      ],
+      "type": "object"
+    },
+    "OrchestrationEffort": {
+      "description": "The effort level of a subtask that a session with the orchestration tools gives: \"recommended\" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.",
+      "enum": [
+        "recommended",
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string"
+    },
+    "OrchestrationLevel": {
+      "description": "A level of OrchestrationEffort.",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string"
+    },
+    "OrchestrationLimit": {
+      "additionalProperties": false,
+      "description": "A usage limit of a plan that a model is under.",
+      "properties": {
+        "account": {
+          "description": "The agent's account whose limit it is (AgentAccount.id).",
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "kind": {
+          "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+          "enum": [
+            "near",
+            "reached"
+          ],
+          "type": "string"
+        },
+        "percent": {
+          "description": "The share used, 0 to 100, when it was read.",
+          "type": "number"
+        },
+        "resetsAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it can be used again (ms since the epoch), when that is known."
+        },
+        "window": {
+          "additionalProperties": false,
+          "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+          "properties": {
+            "minutes": {
+              "$ref": "#/definitions/Int"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "agent",
+        "window",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "OrchestrationLimits": {
+      "additionalProperties": true,
+      "description": "From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.",
+      "properties": {
+        "commander": {
+          "$ref": "#/definitions/Int"
+        },
+        "worker": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "type": "object"
+    },
+    "OrchestrationModel": {
+      "additionalProperties": true,
+      "description": "A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "model"
+      ],
+      "type": "object"
+    },
+    "OrchestrationProfile": {
+      "additionalProperties": true,
+      "description": "What a model is good at, as the session that gives subtasks is told of it.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "model": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "model",
+        "note",
+        "tags"
+      ],
+      "type": "object"
+    },
+    "OrchestrationRerouted": {
+      "additionalProperties": false,
+      "description": "A model that a subtask was not given to, or not left with, and the limit that was why.",
+      "properties": {
+        "from": {
+          "$ref": "#/definitions/OrchestrationModel"
+        },
+        "limit": {
+          "$ref": "#/definitions/OrchestrationLimit"
+        }
+      },
+      "required": [
+        "from",
+        "limit"
+      ],
+      "type": "object"
+    },
+    "OrchestrationRole": {
+      "additionalProperties": true,
+      "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationCandidate"
+          },
+          "type": "array"
+        },
+        "effort": {
+          "$ref": "#/definitions/OrchestrationEffort"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "OrchestrationSettings": {
+      "additionalProperties": true,
+      "description": "What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.",
+      "properties": {
+        "commander": {
+          "additionalProperties": true,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent"
+          ],
+          "type": "object"
+        },
+        "limits": {
+          "$ref": "#/definitions/OrchestrationLimits"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationProfile"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/definitions/OrchestrationRole"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "PairRequest": {
       "additionalProperties": false,
       "description": "POST /api/pair",
@@ -6294,7 +8182,7 @@
         },
         "revision": {
           "$ref": "#/definitions/Int",
-          "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho."
+          "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind \"web\") to open Gasho Canary."
         },
         "settings": {
           "additionalProperties": {},
@@ -12219,6 +14107,22 @@
       ],
       "type": "object"
     },
+    "SessionBrowser": {
+      "additionalProperties": false,
+      "description": "SessionInfo.browser: the session has a browser.",
+      "properties": {
+        "agent": {
+          "$ref": "#/definitions/BrowserAgentState"
+        },
+        "tabs": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "type": "object"
+    },
     "SessionCvp": {
       "additionalProperties": false,
       "description": "A session's Cyber Verification Program status (SessionInfo.cvp).",
@@ -12238,6 +14142,32 @@
       "required": [
         "enabled",
         "source"
+      ],
+      "type": "object"
+    },
+    "SessionHandoff": {
+      "additionalProperties": false,
+      "description": "Whether to hand the work of a session on to another model, as it is under `limit`.",
+      "properties": {
+        "candidates": {
+          "description": "The models that can take the work on now, the one to suggest first; none may be left.",
+          "items": {
+            "$ref": "#/definitions/OrchestrationModel"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.",
+          "type": "string"
+        },
+        "limit": {
+          "$ref": "#/definitions/OrchestrationLimit"
+        }
+      },
+      "required": [
+        "id",
+        "limit",
+        "candidates"
       ],
       "type": "object"
     },
@@ -12275,6 +14205,10 @@
           "description": "`session_…` id used in https://claude.ai/code/<id>.",
           "type": "string"
         },
+        "browser": {
+          "$ref": "#/definitions/SessionBrowser",
+          "description": "The session's browser (IntegratedBrowser), while it runs. Absent from a gasho-daemon before it was added."
+        },
         "codexLimits": {
           "$ref": "#/definitions/CodexLimits",
           "description": "Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like)."
@@ -12306,6 +14240,10 @@
         },
         "github": {
           "$ref": "#/definitions/GitHubRepo"
+        },
+        "handoff": {
+          "$ref": "#/definitions/SessionHandoff",
+          "description": "A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset."
         },
         "hibernation": {
           "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
@@ -12396,6 +14334,13 @@
           },
           "type": "array"
         },
+        "rerouted": {
+          "description": "A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.",
+          "items": {
+            "$ref": "#/definitions/OrchestrationRerouted"
+          },
+          "type": "array"
+        },
         "resumeError": {
           "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
           "type": "string"
@@ -12420,6 +14365,10 @@
         },
         "status": {
           "$ref": "#/definitions/SessionStatus"
+        },
+        "subtask": {
+          "$ref": "#/definitions/SessionSubtask",
+          "description": "The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added."
         },
         "terminal": {
           "description": "The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.",
@@ -12560,6 +14509,32 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "SessionSubtask": {
+      "additionalProperties": false,
+      "description": "What a session is as that of a subtask (SessionInfo.subtask).",
+      "properties": {
+        "firstSessionId": {
+          "description": "The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+          "enum": [
+            "done",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "replacedBy": {
+          "description": "The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "firstSessionId"
+      ],
+      "type": "object"
     },
     "SessionWire": {
       "additionalProperties": false,

@@ -4,7 +4,7 @@
 
 // The views of plugin API 2.2 (ui-2, with the parts of revision 2), as gasho-daemon runs them (4rtofl/Gasho.Daemon#474;
 // the numbers are of its 完了の条件). gasho-plugin-host's: plugin-host/tests/host.rs.
-use gasho_wasm_host::views::OLD_APP;
+use gasho_wasm_host::views::{NOT_ON_WEB, OLD_APP};
 
 use super::*;
 
@@ -58,17 +58,63 @@ impl H {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_that_draws_only_the_first_parts_is_told_to_update_gasho() {
     let Some(h) = running(&[]).await else { return };
-    let mut old = h.view("ok");
-    old.app.revision = 1;
-    assert_eq!(h.draw("v1", old).await, Err(OLD_APP.into()));
+    let old = h.view_in("gpui", 1);
+    assert_eq!(h.draw("v1", old.clone()).await, Err(OLD_APP.into()));
     assert_eq!(
         OLD_APP,
         "このプラグインの画面を出すには、Gasho を新しいバージョンに更新してください。"
     );
-    let r = h.plugins.contributions("probe", "none".into(), None, None, 1).await;
+    let r = h
+        .plugins
+        .contributions("probe", "none".into(), None, None, old.app)
+        .await;
     assert_eq!(r.map(|d| d.tree), Err(OLD_APP.into()));
     assert!(h.seen(&mut 0).await.is_empty());
     h.draw("v1", h.view("ok")).await.unwrap();
+}
+
+// 4rtofl/Gasho.Daemon#522, 1: Gasho.Web stays with revision 1, so there the person is told to open Gasho Canary.
+#[tokio::test(flavor = "multi_thread")]
+async fn gasho_web_that_draws_only_the_first_parts_is_told_to_open_gasho_canary() {
+    let Some(h) = running(&[]).await else { return };
+    assert_eq!(
+        NOT_ON_WEB,
+        "このプラグインの画面は、Gasho.Web では出せません。Gasho Canary で開いてください。"
+    );
+    let web = h.view_in("web", 1);
+    assert_eq!(h.draw("v1", web.clone()).await, Err(NOT_ON_WEB.into()));
+    let r = h
+        .plugins
+        .contributions("probe", "none".into(), None, None, web.app)
+        .await;
+    assert_eq!(r.map(|d| d.tree), Err(NOT_ON_WEB.into()));
+    assert!(h.seen(&mut 0).await.is_empty());
+}
+
+// 4rtofl/Gasho.Daemon#522, 4: the parts of 2.0 and 2.1 are drawn there as in an app that draws both revisions.
+#[tokio::test(flavor = "multi_thread")]
+async fn gasho_web_draws_the_parts_of_2_0_and_2_1_as_before() {
+    for (api, bytes) in [("2.0", probe_2_0()), ("2.1", probe_2_1())] {
+        let Some(bytes) = bytes else { return };
+        let h = harness(bytes);
+        h.plugins.update(vec![entry_for(api, "probe", &h.sha, &[])]);
+        h.running("probe").await;
+        let mut trees = Vec::new();
+        for (kind, revision) in [("web", 1), ("gpui", 2)] {
+            let view = h.view_in(kind, revision);
+            let app = view.app.clone();
+            let drawn = h.plugins.render("probe", "v1".into(), view).await.unwrap();
+            assert_eq!(drawn.revision, 1, "{api}");
+            assert_eq!(drawn.tree["nodes"][0]["part"]["val"]["text"], "instance v1", "{api}");
+            let place = "session-header".to_string();
+            let added = h.plugins.contributions("probe", place, None, None, app).await.unwrap();
+            assert_eq!(added.revision, 1, "{api}");
+            assert_eq!(added.tree["nodes"][0]["part"]["val"]["text"], "header ", "{api}");
+            trees.push((drawn, added));
+        }
+        assert_eq!(trees[0], trees[1], "{api}");
+        h.plugins.stop_all().await;
+    }
 }
 
 // 3: a bad tree is an error; one with no node says that there is nothing to show.
@@ -109,7 +155,7 @@ async fn what_a_plugin_puts_in_a_list_is_of_the_second_parts() {
     };
     let t = h
         .plugins
-        .contributions("probe", "worktree-tabs".into(), None, Some(worktree), 2)
+        .contributions("probe", "worktree-tabs".into(), None, Some(worktree), h.view("").app)
         .await
         .unwrap();
     assert_eq!(

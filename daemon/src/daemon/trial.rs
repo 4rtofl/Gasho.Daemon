@@ -436,6 +436,71 @@ pub(super) mod tests {
         assert!(last_of(&mut sent, "capabilities").get("modelCatalog").is_none());
     }
 
+    // 4rtofl/Gasho.Daemon#499: an app sends a model of Codex's, Antigravity's or Qwen Code's only to a gasho-daemon that
+    // says it takes one.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_that_a_launch_takes_a_model_of_every_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchAgentModel"], true);
+    }
+
+    // 4rtofl/Gasho.Daemon#500: `orchestration` of session.launch is sent only to a gasho-daemon that says it takes it, and
+    // no session is given the orchestration tools by itself.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_that_a_launch_takes_orchestration_and_no_session_has_it_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchOrchestration"], true);
+        assert!(!d.mcp_tools().orchestration);
+    }
+
+    // 4rtofl/Gasho.Daemon#507: the screen shows them as what the person can change, and goes back to.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_the_models_and_the_roles_gasho_has_whatever_the_person_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let settings = serde_json::json!({ "roles": [{ "name": "実装", "candidates": [] }, { "name": "翻訳", "candidates": [] }] });
+        let m = serde_json::json!({ "type": "orchestration.settings", "settings": settings });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+        d.emit_capabilities();
+        let own = last_of(&mut sent, "capabilities")["orchestrationDefaults"].clone();
+        let roles = own["roles"].as_array().unwrap();
+        let names: Vec<&str> = roles.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "コード調査",
+                "設計",
+                "設計レビュー",
+                "実装",
+                "コードレビュー",
+                "UI・フロントエンド",
+                "軽量作業"
+            ]
+        );
+        assert_eq!(
+            roles[3]["recommended"],
+            serde_json::json!({ "effort": "medium", "hard": "xhigh" })
+        );
+        // 4rtofl/Gasho.Daemon#511: also how the screen tells that gasho-daemon goes by the usage limits.
+        assert_eq!(own["limits"], serde_json::json!({ "worker": 90, "commander": 95 }));
+        let models = own["models"].as_array().unwrap();
+        for r in roles {
+            let candidates = r["candidates"].as_array().unwrap();
+            assert!(!candidates.is_empty(), "{r}");
+            for c in candidates {
+                let known = models
+                    .iter()
+                    .find(|m| m["agent"] == c["agent"] && m["model"] == c["model"]);
+                let known = known.unwrap_or_else(|| panic!("{c}"));
+                assert!(!known["tags"].as_array().unwrap().is_empty() && known["note"].is_string());
+            }
+        }
+    }
+
     // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
     // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
     // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.
@@ -468,7 +533,7 @@ pub(super) mod tests {
         assert!(told.to_string().contains("\"simplify\""), "{told}");
         let now = d.mcp_tools();
         assert!(!now.g2rusl && !now.rule().contains(crate::g2::RULE_TEXT));
-        let asked = now.with_parts(crate::mcp::ReplyParts {
+        let asked = now.asked(&crate::mcp::StartOptions {
             g2rusl: true,
             ..Default::default()
         });
@@ -636,7 +701,8 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
                 "model",
                 "noScreen",
                 "tables",
-                "g2rusl"
+                "g2rusl",
+                "agentModel"
             ])
         );
         let started = d

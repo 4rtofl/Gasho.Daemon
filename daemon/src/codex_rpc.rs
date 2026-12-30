@@ -24,7 +24,11 @@ pub enum RpcError {
     /// The connection ended before the answer came: nothing says whether the request was carried out.
     Closed(String),
     /// What the app-server answered the request with, as an error.
-    Failed { message: String, code: Option<i64> },
+    Failed {
+        message: String,
+        code: Option<i64>,
+        data: Option<Value>,
+    },
     /// It could not be asked, or no answer came in time.
     Other(String),
 }
@@ -74,7 +78,7 @@ const SOCKET_PATH_MAX: usize = 107;
 /// The path to connect to the socket `socket` on. Under a long CODEX_HOME (a Gasho account's), Codex's app-server puts
 /// its socket in /tmp and leaves a link to it where it says its socket is: that path is too long to connect to, so
 /// the link's target is.
-fn reachable(socket: &str) -> std::path::PathBuf {
+pub(crate) fn reachable(socket: &str) -> std::path::PathBuf {
     let path = std::path::PathBuf::from(socket);
     if socket.len() <= SOCKET_PATH_MAX {
         return path;
@@ -218,6 +222,7 @@ impl CodexRpc {
                     .unwrap_or("Codex がエラーを返しました。")
                     .to_string(),
                 code: e.get("code").and_then(Value::as_i64),
+                data: e.get("data").cloned(),
             }),
             None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),
         };

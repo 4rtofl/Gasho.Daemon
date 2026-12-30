@@ -17,9 +17,11 @@ pub(crate) mod antigravity;
 pub(crate) mod ask_copy;
 pub(crate) mod automations;
 pub(crate) mod awaiting;
+mod browser;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
+mod orchestration;
 pub(crate) mod pins;
 pub(crate) mod plugin_work;
 mod reactions;
@@ -63,6 +65,7 @@ use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
 use crate::managed::is_alive;
+use crate::orchestration::profiles::Guide;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
@@ -194,7 +197,7 @@ pub struct State {
     repos: Cache<Option<Vec<SessionRepo>>>,
     worktrees: Cache<Option<SessionWorktree>>,
     pub can_launch: bool,
-    claude: Option<ClaudeInfo>,
+    pub(crate) claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     antigravity: Option<AgentInfo>,
     qwen: Option<AgentInfo>,
@@ -290,6 +293,7 @@ pub struct Daemon {
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
     pub(crate) shells: Arc<crate::shells::Shells>,
+    pub(crate) browsers: Arc<crate::browser::Browsers>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
@@ -300,6 +304,20 @@ pub struct Daemon {
     pub(crate) automations: automations::Automations,
     /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs).
     pub(crate) screen: screen::ScreenTools,
+    /// The subtasks being started for the sessions that give them (orchestration/delegate.rs).
+    subtasks: orchestration::delegate::Subtasks,
+    /// What the subtasks' sessions were given, and what is done about those that stopped at a usage limit
+    /// (orchestration/reroute.rs).
+    reroutes: orchestration::reroute::Reroutes,
+    /// What the person is asked about the sessions that give subtasks and are under a usage limit
+    /// (orchestration/handoff.rs).
+    handoffs: orchestration::handoff::Handoffs,
+    /// What is known of the usage limits of the agents' plans (orchestration/limits.rs).
+    limits: orchestration::limits::KnownLimits,
+    /// What the orchestration tools go by (orchestration/profiles.rs).
+    guide: Mutex<Arc<Guide>>,
+    /// Itself, for what starts work of its own from a borrow of it (orchestration/mark.rs).
+    me: Arc<std::sync::OnceLock<std::sync::Weak<Daemon>>>,
 }
 
 /// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
@@ -340,6 +358,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         agent_effort: None,
         background: None,
         bridge_session_id: None,
+        browser: None,
         codex_limits: None,
         context: None,
         cost_usd: None,
@@ -366,6 +385,9 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
+        rerouted: None,
+        subtask: None,
+        handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         simplify: None,
@@ -503,6 +525,7 @@ impl Daemon {
                 Arc::new(move || hub.pending())
             },
         );
+        let browsers = browser::browsers(&cfg, &hub, &me);
         // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
         trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
@@ -536,11 +559,18 @@ impl Daemon {
             hooks_failed: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
             shells,
+            browsers,
             accounts,
             github_refs: crate::github_refs::GitHubRefs::default(),
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
+            subtasks: orchestration::delegate::Subtasks::default(),
+            reroutes: orchestration::reroute::Reroutes::new(&cfg_state_dir),
+            handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
+            limits: orchestration::limits::KnownLimits::default(),
+            guide: Mutex::default(),
+            me: me.clone(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -604,6 +634,7 @@ impl Daemon {
 
         d.refresh_folders().await;
         every(&d, FOLDERS_REFRESH, |d| async move { d.refresh_folders().await });
+        every(&d, browser::BROWSERS_SWEEP, |d| async move { d.sweep_browsers().await });
         d.registered.lock().await.load().await;
         d.refresh_repos().await;
         every(&d, REGISTERED_REFRESH, |d| async move {
@@ -781,16 +812,18 @@ impl Daemon {
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
-    /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too, and the copies of sessions being asked (ask_copy.rs). The agents
-    /// that run in relays (acp_relay.rs) do not.
+    /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
+    /// asked (ask_copy.rs) and the sessions' browsers (browser.rs) stop too. The app-servers of Codex and the agents that
+    /// run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
-        self.codex.stop_all().await;
-        // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
+        // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
+        // Together: launchd kills what has not ended 20 s after it was asked to.
         tokio::join!(
+            self.browsers.stop_all(),
+            self.codex.detach_all(),
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
             self.codex_acp.detach_all()
@@ -875,6 +908,7 @@ impl Daemon {
     fn on_ready(self: &Arc<Self>) {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
+        self.browsers.close_views();
         self.launch_on_ready();
         self.automations_on_ready();
         self.scheduled_on_ready();
@@ -919,12 +953,13 @@ impl Daemon {
         text("cwd").is_some_and(|cwd| self.runs_for_plugin(cwd, text("session_id").unwrap_or_default()))
     }
 
-    fn on_hook(self: &Arc<Self>, payload: &Value) {
+    pub(crate) fn on_hook(self: &Arc<Self>, payload: &Value) {
         if self.is_from_plugin(payload) {
             return;
         }
         self.hook_seen(payload);
         self.note_transcript_path(payload);
+        self.note_permission_mode(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
@@ -933,7 +968,12 @@ impl Daemon {
             self.turn_started(&ev.session_id);
             self.forget_stopped_turn(&ev.session_id);
         }
+        if ev.event == "StopFailure" {
+            self.subtask_stopped(&ev.session_id);
+            self.commander_ended(&ev.session_id, true);
+        }
         if ev.event == "Stop" {
+            self.commander_ended(&ev.session_id, false);
             self.title_turn(&ev.session_id, payload);
             self.automation_turn_ended(&ev.session_id, payload);
             self.note_ended_turn(&ev.session_id, payload);
@@ -1439,8 +1479,12 @@ impl Daemon {
         sessions.extend(self.codex_view());
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
+        self.with_rerouted(&mut sessions);
+        self.with_subtasks(&mut sessions);
+        self.with_handoff(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
+        self.with_browsers(&mut sessions);
         sessions
     }
 
@@ -1473,6 +1517,7 @@ impl Daemon {
             return;
         }
         let mut sessions = self.sessions_view(tracked);
+        self.see_subtasks(&sessions);
         if let Some(w) = self.plugins.components() {
             w.sessions_now(|| {
                 let json = sessions.iter().filter_map(|i| serde_json::to_value(i).ok());
@@ -1678,18 +1723,32 @@ impl Daemon {
             None => log!("Codex is not installed"),
         }
         self.emit_capabilities();
+        // Not waited for: the capabilities are sent again once they are read. Not at each refresh, which would start
+        // the app-server of a Codex that does not say them again and again.
+        if self.codex_available() {
+            spawn(self, |d| async move {
+                if let Err(e) = d.read_codex_models().await {
+                    log!("could not read the models of Codex {e}");
+                }
+            });
+        }
+    }
+
+    /// The models Codex offers. While its sessions start over codex-acp, they are codex-acp's, named as the app-server
+    /// names them.
+    fn codex_models(&self) -> Option<Vec<AgentModel>> {
+        if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
+        } else {
+            self.codex.models()
+        }
     }
 
     pub(crate) fn emit_capabilities(&self) {
         if !self.hub.connected() {
             return;
         }
-        // While Codex's sessions start over codex-acp, its models are codex-acp's, named as the app-server names them.
-        let codex_models = if crate::settings::read(&self.cfg.state_dir).codex_acp {
-            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
-        } else {
-            self.codex.models()
-        };
+        let codex_models = self.codex_models();
         let agy_models = self.antigravity.models();
         let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
@@ -1758,14 +1817,19 @@ impl Daemon {
             can_schedule_messages: Some(true),
             can_senju: Some(true),
             can_switch_account: Some(true),
+            can_browser: Some(true),
             can_launch_tables: Some(true),
             can_launch_g2rusl: Some(true),
+            can_launch_agent_model: Some(true),
+            can_launch_orchestration: Some(true),
+            orchestration_defaults: Some(crate::orchestration::profiles::defaults()),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
             can_read_git_hub_refs: Some(true),
+            can_read_file_encodings: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
@@ -1790,6 +1854,7 @@ impl Daemon {
         // The screen tools (screen.rs) first: an answer to one of their questions is theirs, whichever agent the
         // session runs.
         let Some(m) = self.on_screen_message(m) else { return };
+        let Some(m) = self.on_browser_message(m) else { return };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
@@ -1903,6 +1968,7 @@ impl Daemon {
                 result: self.start_update(&version),
             },
             H::SessionLaunch { request_id, .. }
+            | H::SessionHandoff { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
@@ -1957,6 +2023,29 @@ impl Daemon {
             | H::AutomationChat { .. } => return,
             // Answered by on_screen_message.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
+            // Answered by on_browser_message.
+            H::BrowserOpen { .. }
+            | H::BrowserClose { .. }
+            | H::BrowserShow { .. }
+            | H::BrowserResize { .. }
+            | H::BrowserTabAdd { .. }
+            | H::BrowserTabClose { .. }
+            | H::BrowserTabSelect { .. }
+            | H::BrowserNavigate { .. }
+            | H::BrowserHistory { .. }
+            | H::BrowserInput { .. }
+            | H::BrowserFrameAck { .. }
+            | H::BrowserElementGet { .. }
+            | H::BrowserElementReveal { .. }
+            | H::BrowserMarksSet { .. }
+            | H::BrowserConsoleGet { .. }
+            | H::BrowserSelectionGet { .. }
+            | H::BrowserSelectChoose { .. }
+            | H::BrowserPortsGet { .. }
+            | H::BrowserDataClear { .. }
+            | H::BrowserControl { .. }
+            | H::BrowserInstall { .. }
+            | H::BrowserRefused { .. } => return,
             // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }
@@ -1966,10 +2055,11 @@ impl Daemon {
             | H::MachineName { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
-            // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
+            // launch.defaults, agent.defaults, orchestration.settings and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
             | H::AgentDefaults { .. }
+            | H::OrchestrationSettings { .. }
             | H::WorktreeNameResult { .. }
             | H::Unrecognized => return,
         };

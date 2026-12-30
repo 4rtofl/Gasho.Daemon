@@ -2216,6 +2216,1472 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
         value.parse()
     }
 }
+///The agent is operating the tab (acting), or waits as the person took over (held).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The agent is operating the tab (acting), or waits as the person took over (held).",
+///  "type": "object",
+///  "required": [
+///    "state",
+///    "tab"
+///  ],
+///  "properties": {
+///    "state": {
+///      "$ref": "#/definitions/BrowserAgentState"
+///    },
+///    "tab": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserAgent {
+    pub state: BrowserAgentState,
+    pub tab: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserAgent> for BrowserAgent {
+    fn from(value: &BrowserAgent) -> Self {
+        value.clone()
+    }
+}
+///`BrowserAgentState`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "acting",
+///    "held"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserAgentState {
+    #[serde(rename = "acting")]
+    Acting,
+    #[serde(rename = "held")]
+    Held,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserAgentState {
+    fn from(value: &BrowserAgentState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserAgentState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Acting => f.write_str("acting"),
+            Self::Held => f.write_str("held"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserAgentState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "acting" => Ok(Self::Acting),
+            "held" => Ok(Self::Held),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserAgentState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserAgentState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserAgentState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`BrowserConsoleEntry`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "level",
+///    "text"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "level": {
+///      "type": "string",
+///      "enum": [
+///        "error",
+///        "warning",
+///        "info"
+///      ]
+///    },
+///    "source": {
+///      "description": "Where it came from (\"items.tsx:24\").",
+///      "type": "string"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserConsoleEntry {
+    pub at: crate::int::Int,
+    pub level: BrowserConsoleEntryLevel,
+    ///Where it came from ("items.tsx:24").
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub source: ::std::option::Option<::std::string::String>,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserConsoleEntry> for BrowserConsoleEntry {
+    fn from(value: &BrowserConsoleEntry) -> Self {
+        value.clone()
+    }
+}
+///`BrowserConsoleEntryLevel`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "error",
+///    "warning",
+///    "info"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserConsoleEntryLevel {
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "info")]
+    Info,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserConsoleEntryLevel {
+    fn from(value: &BrowserConsoleEntryLevel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserConsoleEntryLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Error => f.write_str("error"),
+            Self::Warning => f.write_str("warning"),
+            Self::Info => f.write_str("info"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserConsoleEntryLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "error" => Ok(Self::Error),
+            "warning" => Ok(Self::Warning),
+            "info" => Ok(Self::Info),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserConsoleEntryLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserConsoleEntryLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserConsoleEntryLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`BrowserCursorAction`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "move",
+///    "click",
+///    "type",
+///    "key",
+///    "scroll",
+///    "navigate",
+///    "read",
+///    "console",
+///    "screenshot"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserCursorAction {
+    #[serde(rename = "move")]
+    Move,
+    #[serde(rename = "click")]
+    Click,
+    #[serde(rename = "type")]
+    Type,
+    #[serde(rename = "key")]
+    Key,
+    #[serde(rename = "scroll")]
+    Scroll,
+    #[serde(rename = "navigate")]
+    Navigate,
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "console")]
+    Console,
+    #[serde(rename = "screenshot")]
+    Screenshot,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserCursorAction {
+    fn from(value: &BrowserCursorAction) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserCursorAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Move => f.write_str("move"),
+            Self::Click => f.write_str("click"),
+            Self::Type => f.write_str("type"),
+            Self::Key => f.write_str("key"),
+            Self::Scroll => f.write_str("scroll"),
+            Self::Navigate => f.write_str("navigate"),
+            Self::Read => f.write_str("read"),
+            Self::Console => f.write_str("console"),
+            Self::Screenshot => f.write_str("screenshot"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserCursorAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "move" => Ok(Self::Move),
+            "click" => Ok(Self::Click),
+            "type" => Ok(Self::Type),
+            "key" => Ok(Self::Key),
+            "scroll" => Ok(Self::Scroll),
+            "navigate" => Ok(Self::Navigate),
+            "read" => Ok(Self::Read),
+            "console" => Ok(Self::Console),
+            "screenshot" => Ok(Self::Screenshot),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserCursorAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserCursorAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserCursorAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`BrowserElement`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "rect",
+///    "selector",
+///    "url"
+///  ],
+///  "properties": {
+///    "label": {
+///      "description": "The tag and its first class (\"button.btn\").",
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "rect": {
+///      "$ref": "#/definitions/BrowserRect"
+///    },
+///    "role": {
+///      "description": "The accessible role and name; never a field's value.",
+///      "type": "string"
+///    },
+///    "selector": {
+///      "description": "CSS selectors: one, or one for each iframe or shadow host on the way in, from the outermost.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "url": {
+///      "description": "The address of its tab.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserElement {
+    ///The tag and its first class ("button.btn").
+    pub label: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    pub rect: BrowserRect,
+    ///The accessible role and name; never a field's value.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub role: ::std::option::Option<::std::string::String>,
+    ///CSS selectors: one, or one for each iframe or shadow host on the way in, from the outermost.
+    pub selector: ::std::vec::Vec<::std::string::String>,
+    ///The address of its tab.
+    pub url: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserElement> for BrowserElement {
+    fn from(value: &BrowserElement) -> Self {
+        value.clone()
+    }
+}
+///x, y, dx, dy: the page's coordinates (CSS px of the viewport), never pixels of the image.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "x, y, dx, dy: the page's coordinates (CSS px of the viewport), never pixels of the image.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "action",
+///        "type",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "action": {
+///          "type": "string",
+///          "enum": [
+///            "move",
+///            "down",
+///            "up",
+///            "leave"
+///          ]
+///        },
+///        "button": {
+///          "description": "Always there for down and up.",
+///          "$ref": "#/definitions/MouseButton"
+///        },
+///        "clicks": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "modifiers": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserModifier"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "mouse"
+///        },
+///        "x": {
+///          "type": "number"
+///        },
+///        "y": {
+///          "type": "number"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "dx",
+///        "dy",
+///        "type",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "dx": {
+///          "type": "number"
+///        },
+///        "dy": {
+///          "type": "number"
+///        },
+///        "modifiers": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserModifier"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "wheel"
+///        },
+///        "x": {
+///          "type": "number"
+///        },
+///        "y": {
+///          "type": "number"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "action",
+///        "code",
+///        "key",
+///        "type"
+///      ],
+///      "properties": {
+///        "action": {
+///          "type": "string",
+///          "enum": [
+///            "down",
+///            "up"
+///          ]
+///        },
+///        "code": {
+///          "type": "string"
+///        },
+///        "key": {
+///          "description": "KeyboardEvent.key and KeyboardEvent.code.",
+///          "type": "string"
+///        },
+///        "modifiers": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserModifier"
+///          }
+///        },
+///        "repeat": {
+///          "type": "boolean"
+///        },
+///        "text": {
+///          "description": "What it types (down only).",
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "key"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "text"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "selectionEnd",
+///        "selectionStart",
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "selectionEnd": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "selectionStart": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "compose"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum BrowserInput {
+    #[serde(rename = "mouse")]
+    Mouse {
+        action: BrowserInputAction,
+        ///Always there for down and up.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        button: ::std::option::Option<MouseButton>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        clicks: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        modifiers: ::std::option::Option<::std::vec::Vec<BrowserModifier>>,
+        x: f64,
+        y: f64,
+    },
+    #[serde(rename = "wheel")]
+    Wheel {
+        dx: f64,
+        dy: f64,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        modifiers: ::std::option::Option<::std::vec::Vec<BrowserModifier>>,
+        x: f64,
+        y: f64,
+    },
+    #[serde(rename = "key")]
+    Key {
+        action: BrowserInputAction,
+        code: ::std::string::String,
+        ///KeyboardEvent.key and KeyboardEvent.code.
+        key: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        modifiers: ::std::option::Option<::std::vec::Vec<BrowserModifier>>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        repeat: ::std::option::Option<bool>,
+        ///What it types (down only).
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        text: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "text")]
+    Text { text: ::std::string::String },
+    #[serde(rename = "compose")]
+    Compose {
+        #[serde(rename = "selectionEnd")]
+        selection_end: crate::int::Int,
+        #[serde(rename = "selectionStart")]
+        selection_start: crate::int::Int,
+        text: ::std::string::String,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserInput {
+    fn from(value: &BrowserInput) -> Self {
+        value.clone()
+    }
+}
+///`BrowserInputAction`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "move",
+///    "down",
+///    "up",
+///    "leave"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserInputAction {
+    #[serde(rename = "move")]
+    Move,
+    #[serde(rename = "down")]
+    Down,
+    #[serde(rename = "up")]
+    Up,
+    #[serde(rename = "leave")]
+    Leave,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserInputAction {
+    fn from(value: &BrowserInputAction) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserInputAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Move => f.write_str("move"),
+            Self::Down => f.write_str("down"),
+            Self::Up => f.write_str("up"),
+            Self::Leave => f.write_str("leave"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserInputAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "move" => Ok(Self::Move),
+            "down" => Ok(Self::Down),
+            "up" => Ok(Self::Up),
+            "leave" => Ok(Self::Leave),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserInputAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserInputAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserInputAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Bytes of Chromium fetched so far.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Bytes of Chromium fetched so far.",
+///  "type": "object",
+///  "required": [
+///    "received"
+///  ],
+///  "properties": {
+///    "received": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "total": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserInstall {
+    pub received: crate::int::Int,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub total: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&BrowserInstall> for BrowserInstall {
+    fn from(value: &BrowserInstall) -> Self {
+        value.clone()
+    }
+}
+///An element whose rectangle the app wants with every frame.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An element whose rectangle the app wants with every frame.",
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "selector",
+///    "url"
+///  ],
+///  "properties": {
+///    "id": {
+///      "type": "string"
+///    },
+///    "selector": {
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "url": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserMark {
+    pub id: ::std::string::String,
+    pub selector: ::std::vec::Vec<::std::string::String>,
+    pub url: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserMark> for BrowserMark {
+    fn from(value: &BrowserMark) -> Self {
+        value.clone()
+    }
+}
+///`BrowserMarkRect`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "id"
+///  ],
+///  "properties": {
+///    "id": {
+///      "type": "string"
+///    },
+///    "rect": {
+///      "description": "Absent: it is not in the page now.",
+///      "$ref": "#/definitions/BrowserRect"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserMarkRect {
+    pub id: ::std::string::String,
+    ///Absent: it is not in the page now.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub rect: ::std::option::Option<BrowserRect>,
+}
+impl ::std::convert::From<&BrowserMarkRect> for BrowserMarkRect {
+    fn from(value: &BrowserMarkRect) -> Self {
+        value.clone()
+    }
+}
+///`BrowserModifier`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "alt",
+///    "ctrl",
+///    "meta",
+///    "shift"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserModifier {
+    #[serde(rename = "alt")]
+    Alt,
+    #[serde(rename = "ctrl")]
+    Ctrl,
+    #[serde(rename = "meta")]
+    Meta,
+    #[serde(rename = "shift")]
+    Shift,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserModifier {
+    fn from(value: &BrowserModifier) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserModifier {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Alt => f.write_str("alt"),
+            Self::Ctrl => f.write_str("ctrl"),
+            Self::Meta => f.write_str("meta"),
+            Self::Shift => f.write_str("shift"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserModifier {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "alt" => Ok(Self::Alt),
+            "ctrl" => Ok(Self::Ctrl),
+            "meta" => Ok(Self::Meta),
+            "shift" => Ok(Self::Shift),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserModifier {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserModifier {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserModifier {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`BrowserPageErrorKind`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "refused",
+///    "dns",
+///    "timeout",
+///    "tls",
+///    "blocked",
+///    "crashed",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserPageErrorKind {
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "dns")]
+    Dns,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "tls")]
+    Tls,
+    #[serde(rename = "blocked")]
+    Blocked,
+    #[serde(rename = "crashed")]
+    Crashed,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserPageErrorKind {
+    fn from(value: &BrowserPageErrorKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserPageErrorKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Refused => f.write_str("refused"),
+            Self::Dns => f.write_str("dns"),
+            Self::Timeout => f.write_str("timeout"),
+            Self::Tls => f.write_str("tls"),
+            Self::Blocked => f.write_str("blocked"),
+            Self::Crashed => f.write_str("crashed"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserPageErrorKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "refused" => Ok(Self::Refused),
+            "dns" => Ok(Self::Dns),
+            "timeout" => Ok(Self::Timeout),
+            "tls" => Ok(Self::Tls),
+            "blocked" => Ok(Self::Blocked),
+            "crashed" => Ok(Self::Crashed),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserPageErrorKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserPageErrorKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserPageErrorKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A TCP port a process of the person's listens on, on the working server.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A TCP port a process of the person's listens on, on the working server.",
+///  "type": "object",
+///  "required": [
+///    "port"
+///  ],
+///  "properties": {
+///    "port": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "process": {
+///      "description": "The process's name (\"vite\"), without its arguments.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserPort {
+    pub port: crate::int::Int,
+    ///The process's name ("vite"), without its arguments.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub process: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&BrowserPort> for BrowserPort {
+    fn from(value: &BrowserPort) -> Self {
+        value.clone()
+    }
+}
+///A rectangle in the page's coordinates: CSS px from the top left of the viewport (what is seen, scrolled or not).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A rectangle in the page's coordinates: CSS px from the top left of the viewport (what is seen, scrolled or not).",
+///  "type": "object",
+///  "required": [
+///    "height",
+///    "width",
+///    "x",
+///    "y"
+///  ],
+///  "properties": {
+///    "height": {
+///      "type": "number"
+///    },
+///    "width": {
+///      "type": "number"
+///    },
+///    "x": {
+///      "type": "number"
+///    },
+///    "y": {
+///      "type": "number"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserRect {
+    pub height: f64,
+    pub width: f64,
+    pub x: f64,
+    pub y: f64,
+}
+impl ::std::convert::From<&BrowserRect> for BrowserRect {
+    fn from(value: &BrowserRect) -> Self {
+        value.clone()
+    }
+}
+///`BrowserRefusalReason`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "invalid",
+///    "offline",
+///    "unsupported",
+///    "limit",
+///    "timeout",
+///    "noSession",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserRefusalReason {
+    #[serde(rename = "invalid")]
+    Invalid,
+    #[serde(rename = "offline")]
+    Offline,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "noSession")]
+    NoSession,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserRefusalReason {
+    fn from(value: &BrowserRefusalReason) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserRefusalReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Invalid => f.write_str("invalid"),
+            Self::Offline => f.write_str("offline"),
+            Self::Unsupported => f.write_str("unsupported"),
+            Self::Limit => f.write_str("limit"),
+            Self::Timeout => f.write_str("timeout"),
+            Self::NoSession => f.write_str("noSession"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserRefusalReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "invalid" => Ok(Self::Invalid),
+            "offline" => Ok(Self::Offline),
+            "unsupported" => Ok(Self::Unsupported),
+            "limit" => Ok(Self::Limit),
+            "timeout" => Ok(Self::Timeout),
+            "noSession" => Ok(Self::NoSession),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserRefusalReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserRefusalReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserRefusalReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///The list of a <select>, which the app draws: it is not in the frames.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The list of a <select>, which the app draws: it is not in the frames.",
+///  "type": "object",
+///  "required": [
+///    "options",
+///    "rect",
+///    "selected"
+///  ],
+///  "properties": {
+///    "multiple": {
+///      "description": "Any number of them may be selected.",
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "options": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/BrowserSelectOption"
+///      }
+///    },
+///    "rect": {
+///      "description": "The <select>.",
+///      "$ref": "#/definitions/BrowserRect"
+///    },
+///    "selected": {
+///      "description": "The numbers of the options selected now.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "truncated": {
+///      "description": "There are more options than these.",
+///      "type": "boolean",
+///      "const": true
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSelectList {
+    ///Any number of them may be selected.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub multiple: ::std::option::Option<bool>,
+    pub options: ::std::vec::Vec<BrowserSelectOption>,
+    ///The <select>.
+    pub rect: BrowserRect,
+    ///The numbers of the options selected now.
+    pub selected: ::std::vec::Vec<crate::int::Int>,
+    ///There are more options than these.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub truncated: ::std::option::Option<bool>,
+}
+impl ::std::convert::From<&BrowserSelectList> for BrowserSelectList {
+    fn from(value: &BrowserSelectList) -> Self {
+        value.clone()
+    }
+}
+///An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An option of a <select>'s list. Its number is its place in BrowserSelectList.options, from 0.",
+///  "type": "object",
+///  "required": [
+///    "label"
+///  ],
+///  "properties": {
+///    "disabled": {
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "group": {
+///      "description": "The name of its <optgroup>.",
+///      "type": "string"
+///    },
+///    "label": {
+///      "description": "What the page shows for it; never its value.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSelectOption {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub disabled: ::std::option::Option<bool>,
+    ///The name of its <optgroup>.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub group: ::std::option::Option<::std::string::String>,
+    ///What the page shows for it; never its value.
+    pub label: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserSelectOption> for BrowserSelectOption {
+    fn from(value: &BrowserSelectOption) -> Self {
+        value.clone()
+    }
+}
+///`BrowserStatus`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "starting",
+///    "ready",
+///    "missing",
+///    "installing",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BrowserStatus {
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "installing")]
+    Installing,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for BrowserStatus {
+    fn from(value: &BrowserStatus) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for BrowserStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Starting => f.write_str("starting"),
+            Self::Ready => f.write_str("ready"),
+            Self::Missing => f.write_str("missing"),
+            Self::Installing => f.write_str("installing"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for BrowserStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "starting" => Ok(Self::Starting),
+            "ready" => Ok(Self::Ready),
+            "missing" => Ok(Self::Missing),
+            "installing" => Ok(Self::Installing),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BrowserStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for BrowserStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BrowserStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`BrowserTab`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "errors",
+///    "id",
+///    "title",
+///    "url"
+///  ],
+///  "properties": {
+///    "canBack": {
+///      "type": "boolean"
+///    },
+///    "canForward": {
+///      "type": "boolean"
+///    },
+///    "error": {
+///      "description": "Why the page is not shown.",
+///      "type": "object",
+///      "required": [
+///        "kind",
+///        "text"
+///      ],
+///      "properties": {
+///        "kind": {
+///          "$ref": "#/definitions/BrowserPageErrorKind"
+///        },
+///        "text": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "errors": {
+///      "description": "Errors in the Console since the page was opened.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "loading": {
+///      "type": "boolean"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "url": {
+///      "description": "\"\": an empty tab, which the app draws.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserTab {
+    #[serde(rename = "canBack", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub can_back: ::std::option::Option<bool>,
+    #[serde(
+        rename = "canForward",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub can_forward: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<BrowserTabError>,
+    ///Errors in the Console since the page was opened.
+    pub errors: crate::int::Int,
+    pub id: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub loading: ::std::option::Option<bool>,
+    pub title: ::std::string::String,
+    ///"": an empty tab, which the app draws.
+    pub url: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserTab> for BrowserTab {
+    fn from(value: &BrowserTab) -> Self {
+        value.clone()
+    }
+}
+///Why the page is not shown.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why the page is not shown.",
+///  "type": "object",
+///  "required": [
+///    "kind",
+///    "text"
+///  ],
+///  "properties": {
+///    "kind": {
+///      "$ref": "#/definitions/BrowserPageErrorKind"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserTabError {
+    pub kind: BrowserPageErrorKind,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserTabError> for BrowserTabError {
+    fn from(value: &BrowserTabError) -> Self {
+        value.clone()
+    }
+}
 ///A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159).
 ///
 /// <details><summary>JSON schema</summary>
@@ -2546,7 +4012,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+///      "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
 ///    },
 ///    "skills": {
@@ -2670,7 +4136,7 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub scheduled_id: ::std::option::Option<::std::string::String>,
-    ///session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
+    ///session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
         default,
@@ -3313,6 +4779,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Answers automation.set and automation.runs.",
 ///          "type": "boolean"
 ///        },
+///        "canBrowser": {
+///          "description": "Answers browser.open and the messages of its views (IntegratedBrowser).",
+///          "type": "boolean"
+///        },
 ///        "canCancelInput": {
 ///          "description": "Answers session.cancelInput.",
 ///          "type": "boolean"
@@ -3328,8 +4798,16 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
+///        "canLaunchAgentModel": {
+///          "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
+///          "type": "boolean"
+///        },
 ///        "canLaunchG2rusl": {
 ///          "description": "Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.",
+///          "type": "boolean"
+///        },
+///        "canLaunchOrchestration": {
+///          "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
 ///          "type": "boolean"
 ///        },
 ///        "canLaunchTables": {
@@ -3379,6 +4857,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "canReadAntigravityUsage": {
 ///          "description": "Answers usage.get with agent antigravity: agy is found.",
+///          "type": "boolean"
+///        },
+///        "canReadFileEncodings": {
+///          "description": "Takes file.get's `encoding`.",
 ///          "type": "boolean"
 ///        },
 ///        "canReadGitHubRefs": {
@@ -3457,6 +4939,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "modelsAt": {
 ///          "$ref": "#/definitions/Int"
+///        },
+///        "orchestrationDefaults": {
+///          "description": "What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings.",
+///          "$ref": "#/definitions/OrchestrationDefaults"
 ///        },
 ///        "profiles": {
 ///          "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
@@ -4197,6 +5683,439 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "reason": {
+///          "$ref": "#/definitions/BrowserRefusalReason"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.opened"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "status",
+///        "tabs",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "agent": {
+///          "$ref": "#/definitions/BrowserAgent"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "install": {
+///          "$ref": "#/definitions/BrowserInstall"
+///        },
+///        "status": {
+///          "$ref": "#/definitions/BrowserStatus"
+///        },
+///        "tab": {
+///          "description": "The tab this view shows.",
+///          "type": "string"
+///        },
+///        "tabs": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserTab"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.state"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "cssHeight",
+///        "cssWidth",
+///        "data",
+///        "height",
+///        "mime",
+///        "seq",
+///        "tab",
+///        "type",
+///        "view",
+///        "width"
+///      ],
+///      "properties": {
+///        "cssHeight": {
+///          "type": "number"
+///        },
+///        "cssWidth": {
+///          "description": "The size of the viewport it shows, in CSS px: what every coordinate is in.",
+///          "type": "number"
+///        },
+///        "data": {
+///          "description": "The image, base64.",
+///          "type": "string"
+///        },
+///        "height": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "marks": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserMarkRect"
+///          }
+///        },
+///        "mime": {
+///          "type": "string",
+///          "enum": [
+///            "image/jpeg",
+///            "image/webp",
+///            "image/png"
+///          ]
+///        },
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.frame"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "width": {
+///          "description": "The size of the image, in its pixels.",
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "element": {
+///          "$ref": "#/definitions/BrowserElement"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.element"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "entries",
+///        "requestId",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "entries": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserConsoleEntry"
+///          }
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.console"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "tab",
+///        "text",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "text": {
+///          "description": "\"\": nothing is selected, or in a password field.",
+///          "type": "string"
+///        },
+///        "truncated": {
+///          "description": "More was selected: `text` is its start.",
+///          "type": "boolean",
+///          "const": true
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.selection"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "ports",
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "ports": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserPort"
+///          }
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.ports"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.data.cleared"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "action",
+///        "inMs",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "action": {
+///          "$ref": "#/definitions/BrowserCursorAction"
+///        },
+///        "inMs": {
+///          "description": "How long until it is done, in ms.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.cursor"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "x": {
+///          "type": "number"
+///        },
+///        "y": {
+///          "type": "number"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "editable",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "editable": {
+///          "type": "boolean"
+///        },
+///        "rect": {
+///          "$ref": "#/definitions/BrowserRect"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.focus"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "list": {
+///          "$ref": "#/definitions/BrowserSelectList"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.select"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "error",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.closed"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "description": "A message refused; the view goes on. `message`: its type.",
+///      "type": "object",
+///      "required": [
+///        "error",
+///        "message",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "message": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.refused"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -4272,6 +6191,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_automations: ::std::option::Option<bool>,
+        ///Answers browser.open and the messages of its views (IntegratedBrowser).
+        #[serde(
+            rename = "canBrowser",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_browser: ::std::option::Option<bool>,
         ///Answers session.cancelInput.
         #[serde(
             rename = "canCancelInput",
@@ -4291,6 +6217,13 @@ pub enum DaemonToHub {
         can_follow_hub: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
+        ///Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.
+        #[serde(
+            rename = "canLaunchAgentModel",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_agent_model: ::std::option::Option<bool>,
         ///Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.
         #[serde(
             rename = "canLaunchG2rusl",
@@ -4298,6 +6231,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_launch_g2rusl: ::std::option::Option<bool>,
+        ///Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
+        #[serde(
+            rename = "canLaunchOrchestration",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_orchestration: ::std::option::Option<bool>,
         ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchTables",
@@ -4382,6 +6322,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_read_antigravity_usage: ::std::option::Option<bool>,
+        ///Takes file.get's `encoding`.
+        #[serde(
+            rename = "canReadFileEncodings",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_read_file_encodings: ::std::option::Option<bool>,
         ///Answers github.refs.
         #[serde(
             rename = "canReadGitHubRefs",
@@ -4474,6 +6421,13 @@ pub enum DaemonToHub {
         models: ::std::option::Option<::std::vec::Vec<ModelOption>>,
         #[serde(rename = "modelsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
         models_at: ::std::option::Option<crate::int::Int>,
+        ///What it itself knows of the models and the roles of the orchestration; it takes orchestration.settings.
+        #[serde(
+            rename = "orchestrationDefaults",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        orchestration_defaults: ::std::option::Option<OrchestrationDefaults>,
         ///The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         profiles: ::std::option::Option<::std::vec::Vec<SessionProfile>>,
@@ -4725,6 +6679,151 @@ pub enum DaemonToHub {
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
     },
+    #[serde(rename = "browser.opened")]
+    BrowserOpened {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        reason: ::std::option::Option<BrowserRefusalReason>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.state")]
+    BrowserState {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        agent: ::std::option::Option<BrowserAgent>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        install: ::std::option::Option<BrowserInstall>,
+        status: BrowserStatus,
+        ///The tab this view shows.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        tab: ::std::option::Option<::std::string::String>,
+        tabs: ::std::vec::Vec<BrowserTab>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.frame")]
+    BrowserFrame {
+        #[serde(rename = "cssHeight")]
+        css_height: f64,
+        #[serde(rename = "cssWidth")]
+        css_width: f64,
+        ///The image, base64.
+        data: ::std::string::String,
+        height: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        marks: ::std::option::Option<::std::vec::Vec<BrowserMarkRect>>,
+        mime: DaemonToHubMime,
+        seq: crate::int::Int,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+        ///The size of the image, in its pixels.
+        width: crate::int::Int,
+    },
+    #[serde(rename = "browser.element")]
+    BrowserElement {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        element: ::std::option::Option<BrowserElement>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.console")]
+    BrowserConsole {
+        entries: ::std::vec::Vec<BrowserConsoleEntry>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.selection")]
+    BrowserSelection {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        tab: ::std::string::String,
+        ///"": nothing is selected, or in a password field.
+        text: ::std::string::String,
+        ///More was selected: `text` is its start.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        truncated: ::std::option::Option<bool>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.ports")]
+    BrowserPorts {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        ports: ::std::vec::Vec<BrowserPort>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.data.cleared")]
+    BrowserDataCleared {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.cursor")]
+    BrowserCursor {
+        action: BrowserCursorAction,
+        ///How long until it is done, in ms.
+        #[serde(rename = "inMs")]
+        in_ms: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        name: ::std::option::Option<::std::string::String>,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        x: ::std::option::Option<f64>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        y: ::std::option::Option<f64>,
+    },
+    #[serde(rename = "browser.focus")]
+    BrowserFocus {
+        editable: bool,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        rect: ::std::option::Option<BrowserRect>,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.select")]
+    BrowserSelect {
+        id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        list: ::std::option::Option<BrowserSelectList>,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.closed")]
+    BrowserClosed {
+        error: ::std::string::String,
+        view: ::std::string::String,
+    },
+    ///A message refused; the view goes on. `message`: its type.
+    #[serde(rename = "browser.refused")]
+    BrowserRefused {
+        error: ::std::string::String,
+        message: ::std::string::String,
+        #[serde(
+            rename = "requestId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        request_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        seq: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        view: ::std::option::Option<::std::string::String>,
+    },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -4732,6 +6831,77 @@ pub enum DaemonToHub {
 impl ::std::convert::From<&Self> for DaemonToHub {
     fn from(value: &DaemonToHub) -> Self {
         value.clone()
+    }
+}
+///`DaemonToHubMime`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "image/jpeg",
+///    "image/webp",
+///    "image/png"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum DaemonToHubMime {
+    #[serde(rename = "image/jpeg")]
+    ImageJpeg,
+    #[serde(rename = "image/webp")]
+    ImageWebp,
+    #[serde(rename = "image/png")]
+    ImagePng,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for DaemonToHubMime {
+    fn from(value: &DaemonToHubMime) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for DaemonToHubMime {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ImageJpeg => f.write_str("image/jpeg"),
+            Self::ImageWebp => f.write_str("image/webp"),
+            Self::ImagePng => f.write_str("image/png"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for DaemonToHubMime {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "image/jpeg" => Ok(Self::ImageJpeg),
+            "image/webp" => Ok(Self::ImageWebp),
+            "image/png" => Ok(Self::ImagePng),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for DaemonToHubMime {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DaemonToHubMime {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DaemonToHubMime {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///Updating gasho-daemon from Gasho (daemon.update). gasho-daemon installs each version in a folder of its own beside the others, and its service (systemd, launchd) runs the one chosen; it can be updated from Gasho only when it runs that way (`gasho-daemon service install`).
@@ -5422,13 +7592,13 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
         value.parse()
     }
 }
-///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.
+///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.",
 ///  "type": "object",
 ///  "required": [
 ///    "mtime",
@@ -5439,6 +7609,10 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///  "properties": {
 ///    "binary": {
 ///      "type": "boolean"
+///    },
+///    "encoding": {
+///      "description": "The encoding `text` was read in (\"Shift_JIS\"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.",
+///      "type": "string"
 ///    },
 ///    "hash": {
 ///      "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
@@ -5478,7 +7652,7 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///      "type": "boolean"
 ///    },
 ///    "writable": {
-///      "description": "gasho-daemon may write it (the file's permissions).",
+///      "description": "gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).",
 ///      "type": "boolean"
 ///    }
 ///  },
@@ -5491,6 +7665,9 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 pub struct FileContent {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub binary: ::std::option::Option<bool>,
+    ///The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub encoding: ::std::option::Option<::std::string::String>,
     ///SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hash: ::std::option::Option<::std::string::String>,
@@ -5505,7 +7682,7 @@ pub struct FileContent {
     pub text: ::std::option::Option<::std::string::String>,
     #[serde(rename = "tooLarge", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub too_large: ::std::option::Option<bool>,
-    ///gasho-daemon may write it (the file's permissions).
+    ///gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).
     pub writable: bool,
 }
 impl ::std::convert::From<&FileContent> for FileContent {
@@ -7804,6 +9981,23 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "settings",
+///        "type"
+///      ],
+///      "properties": {
+///        "settings": {
+///          "$ref": "#/definitions/OrchestrationSettings"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "orchestration.settings"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "limit",
 ///        "requestId",
 ///        "sessionId",
@@ -7890,6 +10084,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "encoding": {
+///          "type": "string"
+///        },
 ///        "path": {
 ///          "type": "string"
 ///        },
@@ -8017,6 +10214,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        },
 ///        "name": {
 ///          "type": "string"
+///        },
+///        "orchestration": {
+///          "type": "boolean"
 ///        },
 ///        "profile": {
 ///          "$ref": "#/definitions/SessionProfile"
@@ -8372,6 +10572,34 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "session.fork"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "handoff",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "handoff": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "to": {
+///          "$ref": "#/definitions/OrchestrationModel"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.handoff"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -9606,6 +11834,558 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "height",
+///        "scale",
+///        "sessionId",
+///        "type",
+///        "view",
+///        "width"
+///      ],
+///      "properties": {
+///        "height": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "scale": {
+///          "type": "number"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.open"
+///        },
+///        "url": {
+///          "type": "string"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "width": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "browser.close"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "shown",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "shown": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.show"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "height",
+///        "scale",
+///        "type",
+///        "view",
+///        "width"
+///      ],
+///      "properties": {
+///        "height": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "scale": {
+///          "type": "number"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.resize"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "width": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "browser.tab.add"
+///        },
+///        "url": {
+///          "type": "string"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.tab.close"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.tab.select"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tab",
+///        "type",
+///        "url",
+///        "view"
+///      ],
+///      "properties": {
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.navigate"
+///        },
+///        "url": {
+///          "type": "string"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "action",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "action": {
+///          "type": "string",
+///          "enum": [
+///            "back",
+///            "forward",
+///            "reload",
+///            "stop"
+///          ]
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.history"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "input",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "input": {
+///          "$ref": "#/definitions/BrowserInput"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.input"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "seq",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.frame.ack"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "tab",
+///        "type",
+///        "view",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.element.get"
+///        },
+///        "view": {
+///          "type": "string"
+///        },
+///        "x": {
+///          "type": "number"
+///        },
+///        "y": {
+///          "type": "number"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "selector",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "selector": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.element.reveal"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "marks",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "marks": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/BrowserMark"
+///          }
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.marks.set"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.console.get"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.selection.get"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "tab",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "selected": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/Int"
+///          }
+///        },
+///        "tab": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.select.choose"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.ports.get"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.data.clear"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "to",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "to": {
+///          "type": "string",
+///          "enum": [
+///            "user",
+///            "agent"
+///          ]
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.control"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "browser.install"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "description": "A message refused; the view goes on. `message`: its type.",
+///      "type": "object",
+///      "required": [
+///        "error",
+///        "message",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "message": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "seq": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "browser.refused"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -9629,6 +12409,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "agent.defaults")]
     AgentDefaults { defaults: AgentDefaults },
+    #[serde(rename = "orchestration.settings")]
+    OrchestrationSettings { settings: OrchestrationSettings },
     #[serde(rename = "transcript.get")]
     TranscriptGet {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -9660,6 +12442,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "file.get")]
     FileGet {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        encoding: ::std::option::Option<::std::string::String>,
         path: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
@@ -9702,6 +12486,8 @@ pub enum HubToDaemon {
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        orchestration: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         profile: ::std::option::Option<SessionProfile>,
         #[serde(rename = "requestId")]
@@ -9836,6 +12622,16 @@ pub enum HubToDaemon {
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.handoff")]
+    SessionHandoff {
+        handoff: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        to: ::std::option::Option<OrchestrationModel>,
     },
     #[serde(rename = "session.remove")]
     SessionRemove {
@@ -10250,6 +13046,145 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "senju")]
     Senju { devices: ::std::vec::Vec<SenjuInfo> },
+    #[serde(rename = "browser.open")]
+    BrowserOpen {
+        height: crate::int::Int,
+        scale: f64,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        url: ::std::option::Option<::std::string::String>,
+        view: ::std::string::String,
+        width: crate::int::Int,
+    },
+    #[serde(rename = "browser.close")]
+    BrowserClose { view: ::std::string::String },
+    #[serde(rename = "browser.show")]
+    BrowserShow { shown: bool, view: ::std::string::String },
+    #[serde(rename = "browser.resize")]
+    BrowserResize {
+        height: crate::int::Int,
+        scale: f64,
+        view: ::std::string::String,
+        width: crate::int::Int,
+    },
+    #[serde(rename = "browser.tab.add")]
+    BrowserTabAdd {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        url: ::std::option::Option<::std::string::String>,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.tab.close")]
+    BrowserTabClose {
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.tab.select")]
+    BrowserTabSelect {
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.navigate")]
+    BrowserNavigate {
+        tab: ::std::string::String,
+        url: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.history")]
+    BrowserHistory {
+        action: HubToDaemonAction,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.input")]
+    BrowserInput {
+        input: BrowserInput,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.frame.ack")]
+    BrowserFrameAck {
+        seq: crate::int::Int,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.element.get")]
+    BrowserElementGet {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+        x: f64,
+        y: f64,
+    },
+    #[serde(rename = "browser.element.reveal")]
+    BrowserElementReveal {
+        selector: ::std::vec::Vec<::std::string::String>,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.marks.set")]
+    BrowserMarksSet {
+        marks: ::std::vec::Vec<BrowserMark>,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.console.get")]
+    BrowserConsoleGet {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.selection.get")]
+    BrowserSelectionGet {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.select.choose")]
+    BrowserSelectChoose {
+        id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        selected: ::std::option::Option<::std::vec::Vec<crate::int::Int>>,
+        tab: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.ports.get")]
+    BrowserPortsGet {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.data.clear")]
+    BrowserDataClear {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.control")]
+    BrowserControl {
+        to: HubToDaemonTo,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "browser.install")]
+    BrowserInstall { view: ::std::string::String },
+    ///A message refused; the view goes on. `message`: its type.
+    #[serde(rename = "browser.refused")]
+    BrowserRefused {
+        error: ::std::string::String,
+        message: ::std::string::String,
+        #[serde(
+            rename = "requestId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        request_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        seq: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        view: ::std::option::Option<::std::string::String>,
+    },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -10257,6 +13192,148 @@ pub enum HubToDaemon {
 impl ::std::convert::From<&Self> for HubToDaemon {
     fn from(value: &HubToDaemon) -> Self {
         value.clone()
+    }
+}
+///`HubToDaemonAction`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "back",
+///    "forward",
+///    "reload",
+///    "stop"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HubToDaemonAction {
+    #[serde(rename = "back")]
+    Back,
+    #[serde(rename = "forward")]
+    Forward,
+    #[serde(rename = "reload")]
+    Reload,
+    #[serde(rename = "stop")]
+    Stop,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HubToDaemonAction {
+    fn from(value: &HubToDaemonAction) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HubToDaemonAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Back => f.write_str("back"),
+            Self::Forward => f.write_str("forward"),
+            Self::Reload => f.write_str("reload"),
+            Self::Stop => f.write_str("stop"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HubToDaemonAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "back" => Ok(Self::Back),
+            "forward" => Ok(Self::Forward),
+            "reload" => Ok(Self::Reload),
+            "stop" => Ok(Self::Stop),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HubToDaemonAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HubToDaemonAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HubToDaemonAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`HubToDaemonTo`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "user",
+///    "agent"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HubToDaemonTo {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "agent")]
+    Agent,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HubToDaemonTo {
+    fn from(value: &HubToDaemonTo) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HubToDaemonTo {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::User => f.write_str("user"),
+            Self::Agent => f.write_str("agent"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HubToDaemonTo {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "user" => Ok(Self::User),
+            "agent" => Ok(Self::Agent),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HubToDaemonTo {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HubToDaemonTo {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HubToDaemonTo {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///gasho-hub -> gasho-plugin-host.
@@ -11394,6 +14471,946 @@ impl ::std::convert::TryFrom<::std::string::String> for MouseButton {
         value.parse()
     }
 }
+///A model to give the work of a role to. `effort`: before that of the role.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model to give the work of a role to. `effort`: before that of the role.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationEffort"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationCandidate {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<OrchestrationEffort>,
+    pub model: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
+    fn from(value: &OrchestrationCandidate) -> Self {
+        value.clone()
+    }
+}
+///What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+///  "type": "object",
+///  "required": [
+///    "models",
+///    "roles"
+///  ],
+///  "properties": {
+///    "limits": {
+///      "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///      "type": "object",
+///      "required": [
+///        "commander",
+///        "worker"
+///      ],
+///      "properties": {
+///        "commander": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "worker": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "models": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationProfile"
+///      }
+///    },
+///    "roles": {
+///      "type": "array",
+///      "items": {
+///        "type": "object",
+///        "required": [
+///          "candidates",
+///          "name"
+///        ],
+///        "properties": {
+///          "candidates": {
+///            "type": "array",
+///            "items": {
+///              "$ref": "#/definitions/OrchestrationModel"
+///            }
+///          },
+///          "name": {
+///            "type": "string"
+///          },
+///          "recommended": {
+///            "type": "object",
+///            "required": [
+///              "effort"
+///            ],
+///            "properties": {
+///              "effort": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              },
+///              "hard": {
+///                "$ref": "#/definitions/OrchestrationLevel"
+///              }
+///            },
+///            "additionalProperties": false
+///          }
+///        },
+///        "additionalProperties": false
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaults {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationDefaultsLimits>,
+    pub models: ::std::vec::Vec<OrchestrationProfile>,
+    pub roles: ::std::vec::Vec<OrchestrationDefaultsRolesItem>,
+}
+impl ::std::convert::From<&OrchestrationDefaults> for OrchestrationDefaults {
+    fn from(value: &OrchestrationDefaults) -> Self {
+        value.clone()
+    }
+}
+///Absent from a gasho-daemon that goes by no usage limit.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Absent from a gasho-daemon that goes by no usage limit.",
+///  "type": "object",
+///  "required": [
+///    "commander",
+///    "worker"
+///  ],
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsLimits {
+    pub commander: crate::int::Int,
+    pub worker: crate::int::Int,
+}
+impl ::std::convert::From<&OrchestrationDefaultsLimits> for OrchestrationDefaultsLimits {
+    fn from(value: &OrchestrationDefaultsLimits) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsRolesItem`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "candidates",
+///    "name"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationModel"
+///      }
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "recommended": {
+///      "type": "object",
+///      "required": [
+///        "effort"
+///      ],
+///      "properties": {
+///        "effort": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        },
+///        "hard": {
+///          "$ref": "#/definitions/OrchestrationLevel"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsRolesItem {
+    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    pub name: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub recommended: ::std::option::Option<OrchestrationDefaultsRolesItemRecommended>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsRolesItem> for OrchestrationDefaultsRolesItem {
+    fn from(value: &OrchestrationDefaultsRolesItem) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsRolesItemRecommended`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "effort"
+///  ],
+///  "properties": {
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    },
+///    "hard": {
+///      "$ref": "#/definitions/OrchestrationLevel"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationDefaultsRolesItemRecommended {
+    pub effort: OrchestrationLevel,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub hard: ::std::option::Option<OrchestrationLevel>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsRolesItemRecommended> for OrchestrationDefaultsRolesItemRecommended {
+    fn from(value: &OrchestrationDefaultsRolesItemRecommended) -> Self {
+        value.clone()
+    }
+}
+///The effort level of a subtask that a session with the orchestration tools gives: "recommended" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The effort level of a subtask that a session with the orchestration tools gives: \"recommended\" leaves it to that session, which says one by how hard the subtask is; a level goes before what that session says. One the model does not have is set as the nearest it has.",
+///  "type": "string",
+///  "enum": [
+///    "recommended",
+///    "none",
+///    "low",
+///    "medium",
+///    "high",
+///    "xhigh",
+///    "max"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationEffort {
+    #[serde(rename = "recommended")]
+    Recommended,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationEffort {
+    fn from(value: &OrchestrationEffort) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationEffort {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Recommended => f.write_str("recommended"),
+            Self::None => f.write_str("none"),
+            Self::Low => f.write_str("low"),
+            Self::Medium => f.write_str("medium"),
+            Self::High => f.write_str("high"),
+            Self::Xhigh => f.write_str("xhigh"),
+            Self::Max => f.write_str("max"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationEffort {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "recommended" => Ok(Self::Recommended),
+            "none" => Ok(Self::None),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationEffort {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A level of OrchestrationEffort.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A level of OrchestrationEffort.",
+///  "type": "string",
+///  "enum": [
+///    "none",
+///    "low",
+///    "medium",
+///    "high",
+///    "xhigh",
+///    "max"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLevel {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLevel {
+    fn from(value: &OrchestrationLevel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::None => f.write_str("none"),
+            Self::Low => f.write_str("low"),
+            Self::Medium => f.write_str("medium"),
+            Self::High => f.write_str("high"),
+            Self::Xhigh => f.write_str("xhigh"),
+            Self::Max => f.write_str("max"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "none" => Ok(Self::None),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A usage limit of a plan that a model is under.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A usage limit of a plan that a model is under.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "kind",
+///    "window"
+///  ],
+///  "properties": {
+///    "account": {
+///      "description": "The agent's account whose limit it is (AgentAccount.id).",
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "kind": {
+///      "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///      "type": "string",
+///      "enum": [
+///        "near",
+///        "reached"
+///      ]
+///    },
+///    "percent": {
+///      "description": "The share used, 0 to 100, when it was read.",
+///      "type": "number"
+///    },
+///    "resetsAt": {
+///      "description": "When it can be used again (ms since the epoch), when that is known.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "window": {
+///      "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///      "type": "object",
+///      "properties": {
+///        "minutes": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "name": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimit {
+    ///The agent's account whose limit it is (AgentAccount.id).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    ///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+    pub kind: OrchestrationLimitKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub percent: ::std::option::Option<f64>,
+    ///When it can be used again (ms since the epoch), when that is known.
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub resets_at: ::std::option::Option<crate::int::Int>,
+    pub window: OrchestrationLimitWindow,
+}
+impl ::std::convert::From<&OrchestrationLimit> for OrchestrationLimit {
+    fn from(value: &OrchestrationLimit) -> Self {
+        value.clone()
+    }
+}
+///near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "near: used up to the share of OrchestrationLimits, or beyond. reached: a session stopped at it.",
+///  "type": "string",
+///  "enum": [
+///    "near",
+///    "reached"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum OrchestrationLimitKind {
+    #[serde(rename = "near")]
+    Near,
+    #[serde(rename = "reached")]
+    Reached,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for OrchestrationLimitKind {
+    fn from(value: &OrchestrationLimitKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for OrchestrationLimitKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Near => f.write_str("near"),
+            Self::Reached => f.write_str("reached"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationLimitKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "near" => Ok(Self::Near),
+            "reached" => Ok(Self::Reached),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OrchestrationLimitKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "`minutes`: how long the window is (300: 5 hours, 10080: a week), when that is known. `name`: the model or the group of models that it is the limit of, as the agent names it; absent for one of all of them.",
+///  "type": "object",
+///  "properties": {
+///    "minutes": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationLimitWindow {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub minutes: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationLimitWindow> for OrchestrationLimitWindow {
+    fn from(value: &OrchestrationLimitWindow) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimitWindow {
+    fn default() -> Self {
+        Self {
+            minutes: Default::default(),
+            name: Default::default(),
+        }
+    }
+}
+///From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "From which share used of a plan's usage limit on (1 to 100) a model is spared (4rtofl/Gasho.Epic#1737). `worker`: a subtask given to a role goes to the next of its candidates. `commander`: the person is asked whether another session is to take over from the one that gives the subtasks.",
+///  "type": "object",
+///  "properties": {
+///    "commander": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "worker": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationLimits {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub worker: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&OrchestrationLimits> for OrchestrationLimits {
+    fn from(value: &OrchestrationLimits) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationLimits {
+    fn default() -> Self {
+        Self {
+            commander: Default::default(),
+            worker: Default::default(),
+        }
+    }
+}
+///A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model that a subtask can be given to, as its agent names it. `account` (AgentAccount.id): only when it runs with another account than the agent's default, as an API connection's does.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationModel {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    pub model: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationModel> for OrchestrationModel {
+    fn from(value: &OrchestrationModel) -> Self {
+        value.clone()
+    }
+}
+///What a model is good at, as the session that gives subtasks is told of it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a model is good at, as the session that gives subtasks is told of it.",
+///  "type": "object",
+///  "required": [
+///    "agent",
+///    "model",
+///    "note",
+///    "tags"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    },
+///    "note": {
+///      "type": "string"
+///    },
+///    "tags": {
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationProfile {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    pub model: ::std::string::String,
+    pub note: ::std::string::String,
+    pub tags: ::std::vec::Vec<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationProfile> for OrchestrationProfile {
+    fn from(value: &OrchestrationProfile) -> Self {
+        value.clone()
+    }
+}
+///A model that a subtask was not given to, or not left with, and the limit that was why.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model that a subtask was not given to, or not left with, and the limit that was why.",
+///  "type": "object",
+///  "required": [
+///    "from",
+///    "limit"
+///  ],
+///  "properties": {
+///    "from": {
+///      "$ref": "#/definitions/OrchestrationModel"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationRerouted {
+    pub from: OrchestrationModel,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&OrchestrationRerouted> for OrchestrationRerouted {
+    fn from(value: &OrchestrationRerouted) -> Self {
+        value.clone()
+    }
+}
+///A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else "recommended".
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+///  "type": "object",
+///  "required": [
+///    "name"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationCandidate"
+///      }
+///    },
+///    "effort": {
+///      "$ref": "#/definitions/OrchestrationEffort"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationRole {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub candidates: ::std::option::Option<::std::vec::Vec<OrchestrationCandidate>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<OrchestrationEffort>,
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&OrchestrationRole> for OrchestrationRole {
+    fn from(value: &OrchestrationRole) -> Self {
+        value.clone()
+    }
+}
+///What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the person changed of the orchestration (4rtofl/Gasho.Epic#1736), the same for every working server: what is absent is as gasho-daemon has it (OrchestrationDefaults), and `{}` changes nothing. `commander`: what a new session with the orchestration tools starts with on the screen (without `model`, the agent's default one). `models`: replaces what gasho-daemon says of each of these models. A field that gasho-daemon does not know, here or in what these hold, is left out, and the rest holds: a newer Gasho server's would else turn all of it back to gasho-daemon's own.",
+///  "type": "object",
+///  "properties": {
+///    "commander": {
+///      "type": "object",
+///      "required": [
+///        "agent"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "model": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": true
+///    },
+///    "limits": {
+///      "$ref": "#/definitions/OrchestrationLimits"
+///    },
+///    "models": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationProfile"
+///      }
+///    },
+///    "roles": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationRole"
+///      }
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationSettings {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<OrchestrationSettingsCommander>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<OrchestrationLimits>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub models: ::std::option::Option<::std::vec::Vec<OrchestrationProfile>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub roles: ::std::option::Option<::std::vec::Vec<OrchestrationRole>>,
+}
+impl ::std::convert::From<&OrchestrationSettings> for OrchestrationSettings {
+    fn from(value: &OrchestrationSettings) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for OrchestrationSettings {
+    fn default() -> Self {
+        Self {
+            commander: Default::default(),
+            limits: Default::default(),
+            models: Default::default(),
+            roles: Default::default(),
+        }
+    }
+}
+///`OrchestrationSettingsCommander`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "agent"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": true
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationSettingsCommander {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationSettingsCommander> for OrchestrationSettingsCommander {
+    fn from(value: &OrchestrationSettingsCommander) -> Self {
+        value.clone()
+    }
+}
 ///POST /api/pair
 ///
 /// <details><summary>JSON schema</summary>
@@ -12069,7 +16086,7 @@ impl ::std::convert::From<PluginTree2> for PluginAnyTree {
 ///      "type": "boolean"
 ///    },
 ///    "revision": {
-///      "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho.",
+///      "description": "The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind \"web\") to open Gasho Canary.",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "settings": {
@@ -12100,7 +16117,7 @@ pub struct PluginAppInfo {
     pub kind: ::std::string::String,
     ///A narrow screen (a phone).
     pub narrow: bool,
-    ///The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says to update Gasho.
+    ///The newest revision of the parts it draws (1: interface parts, 2: parts-2). A view of a newer one is answered with an error that says what to do: to update Gasho, or in Gasho.Web (kind "web") to open Gasho Canary.
     pub revision: crate::int::Int,
     ///The values of the plugin's settings with scope "app" (the screen's own, scope "browser" of plugin API 1).
     pub settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -23722,6 +27739,41 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
         value.clone()
     }
 }
+///SessionInfo.browser: the session has a browser.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "SessionInfo.browser: the session has a browser.",
+///  "type": "object",
+///  "required": [
+///    "tabs"
+///  ],
+///  "properties": {
+///    "agent": {
+///      "$ref": "#/definitions/BrowserAgentState"
+///    },
+///    "tabs": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionBrowser {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent: ::std::option::Option<BrowserAgentState>,
+    pub tabs: crate::int::Int,
+}
+impl ::std::convert::From<&SessionBrowser> for SessionBrowser {
+    fn from(value: &SessionBrowser) -> Self {
+        value.clone()
+    }
+}
 ///A session's Cyber Verification Program status (SessionInfo.cvp).
 ///
 /// <details><summary>JSON schema</summary>
@@ -23763,6 +27815,53 @@ pub struct SessionCvp {
 }
 impl ::std::convert::From<&SessionCvp> for SessionCvp {
     fn from(value: &SessionCvp) -> Self {
+        value.clone()
+    }
+}
+///Whether to hand the work of a session on to another model, as it is under `limit`.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Whether to hand the work of a session on to another model, as it is under `limit`.",
+///  "type": "object",
+///  "required": [
+///    "candidates",
+///    "id",
+///    "limit"
+///  ],
+///  "properties": {
+///    "candidates": {
+///      "description": "The models that can take the work on now, the one to suggest first; none may be left.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationModel"
+///      }
+///    },
+///    "id": {
+///      "description": "Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.",
+///      "type": "string"
+///    },
+///    "limit": {
+///      "$ref": "#/definitions/OrchestrationLimit"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHandoff {
+    ///The models that can take the work on now, the one to suggest first; none may be left.
+    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    ///Names it in session.handoff: the same one for as long as the session is under the same limit in the same way.
+    pub id: ::std::string::String,
+    pub limit: OrchestrationLimit,
+}
+impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
+    fn from(value: &SessionHandoff) -> Self {
         value.clone()
     }
 }
@@ -23812,6 +27911,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///      "description": "`session_…` id used in https://claude.ai/code/<id>.",
 ///      "type": "string"
 ///    },
+///    "browser": {
+///      "description": "The session's browser (IntegratedBrowser), while it runs. Absent from a gasho-daemon before it was added.",
+///      "$ref": "#/definitions/SessionBrowser"
+///    },
 ///    "codexLimits": {
 ///      "description": "Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).",
 ///      "$ref": "#/definitions/CodexLimits"
@@ -23843,6 +27946,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///    },
 ///    "github": {
 ///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "handoff": {
+///      "description": "A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.",
+///      "$ref": "#/definitions/SessionHandoff"
 ///    },
 ///    "hibernation": {
 ///      "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
@@ -23933,6 +28040,13 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///        "$ref": "#/definitions/SessionRepo"
 ///      }
 ///    },
+///    "rerouted": {
+///      "description": "A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/OrchestrationRerouted"
+///      }
+///    },
 ///    "resumeError": {
 ///      "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
 ///      "type": "string"
@@ -23957,6 +28071,10 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///    },
 ///    "status": {
 ///      "$ref": "#/definitions/SessionStatus"
+///    },
+///    "subtask": {
+///      "description": "The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.",
+///      "$ref": "#/definitions/SessionSubtask"
 ///    },
 ///    "terminal": {
 ///      "description": "The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.",
@@ -24042,6 +28160,9 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub bridge_session_id: ::std::option::Option<::std::string::String>,
+    ///The session's browser (IntegratedBrowser), while it runs. Absent from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub browser: ::std::option::Option<SessionBrowser>,
     ///Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).
     #[serde(
         rename = "codexLimits",
@@ -24072,6 +28193,9 @@ pub struct SessionInfo {
     pub git_branch: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub github: ::std::option::Option<GitHubRepo>,
+    ///A session with the orchestration tools whose model is near a usage limit, or stopped at one: what the person is asked before its work goes on in a new session (session.handoff; 4rtofl/Gasho.Epic#1737). Absent once it is answered, or the limit is reset.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub handoff: ::std::option::Option<SessionHandoff>,
     ///Sessions started from Gasho that nobody used for a while: "hibernated" while their Claude Code does not run (their conversation can still be read, and `status` stays "idle"), "resuming" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hibernation: ::std::option::Option<SessionInfoHibernation>,
@@ -24151,6 +28275,9 @@ pub struct SessionInfo {
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repos: ::std::option::Option<::std::vec::Vec<SessionRepo>>,
+    ///A subtask that another session gave (orchestration_delegate): the models passed over until it came to this session and its model, the oldest first (4rtofl/Gasho.Epic#1737). Absent when it runs on the first of its role.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub rerouted: ::std::option::Option<::std::vec::Vec<OrchestrationRerouted>>,
     ///Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.
     #[serde(
         rename = "resumeError",
@@ -24178,6 +28305,9 @@ pub struct SessionInfo {
     )]
     pub started_at: ::std::option::Option<crate::int::Int>,
     pub status: SessionStatus,
+    ///The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtask: ::std::option::Option<SessionSubtask>,
     ///The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub terminal: ::std::option::Option<::std::string::String>,
@@ -24576,6 +28706,128 @@ impl ::std::convert::TryFrom<&::std::string::String> for SessionStatus {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for SessionStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What a session is as that of a subtask (SessionInfo.subtask).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a session is as that of a subtask (SessionInfo.subtask).",
+///  "type": "object",
+///  "required": [
+///    "firstSessionId"
+///  ],
+///  "properties": {
+///    "firstSessionId": {
+///      "description": "The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.",
+///      "type": "string"
+///    },
+///    "outcome": {
+///      "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///      "type": "string",
+///      "enum": [
+///        "done",
+///        "failed"
+///      ]
+///    },
+///    "replacedBy": {
+///      "description": "The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSubtask {
+    ///The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.
+    #[serde(rename = "firstSessionId")]
+    pub first_session_id: ::std::string::String,
+    ///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub outcome: ::std::option::Option<SessionSubtaskOutcome>,
+    ///The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.
+    #[serde(
+        rename = "replacedBy",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub replaced_by: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SessionSubtask> for SessionSubtask {
+    fn from(value: &SessionSubtask) -> Self {
+        value.clone()
+    }
+}
+///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///  "type": "string",
+///  "enum": [
+///    "done",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SessionSubtaskOutcome {
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SessionSubtaskOutcome {
+    fn from(value: &SessionSubtaskOutcome) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SessionSubtaskOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Done => f.write_str("done"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionSubtaskOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "done" => Ok(Self::Done),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionSubtaskOutcome {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()

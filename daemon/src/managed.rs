@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::log;
+use crate::mcp::StartOptions;
+use crate::orchestration::access::Subtask;
 use crate::util::{js_len, now_ms};
 
 /// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
@@ -170,6 +172,13 @@ pub struct ManagedSession {
     /// (mcp::Tools::g2rusl).
     #[serde(default, skip_serializing_if = "is_false")]
     pub g2rusl: bool,
+    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500): kept as
+    /// `tables` is (mcp::Tools::orchestration).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orchestration: bool,
+    /// Started by orchestration_delegate: what it is kept to, also when it is woken or forked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtask: Option<Subtask>,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -219,14 +228,6 @@ pub struct Hibernated {
 }
 
 impl ManagedSession {
-    /// What its replies may hold, as its start asked.
-    pub fn parts(&self) -> crate::mcp::ReplyParts {
-        crate::mcp::ReplyParts {
-            tables: self.tables,
-            g2rusl: self.g2rusl,
-        }
-    }
-
     /// The profile it was started with (see chat::profile_of).
     pub fn profile(&self) -> Option<gasho_protocol::SessionProfile> {
         crate::chat::profile_of(self.profile.as_deref())
@@ -289,9 +290,38 @@ impl ManagedSession {
             no_screen: false,
             tables: false,
             g2rusl: false,
+            orchestration: false,
+            subtask: None,
             reaction_id: None,
             rest: Map::new(),
         }
+    }
+
+    /// What its start asked for: it is started again with the same.
+    pub fn start_options(&self) -> StartOptions {
+        StartOptions {
+            no_screen: self.no_screen,
+            tables: self.tables,
+            g2rusl: self.g2rusl,
+            orchestration: self.orchestration,
+            subtask: self.subtask.clone(),
+        }
+    }
+
+    /// Keeps what its start asked for.
+    pub fn set_start_options(&mut self, o: StartOptions) {
+        let StartOptions {
+            no_screen,
+            tables,
+            g2rusl,
+            orchestration,
+            subtask,
+        } = o;
+        self.no_screen = no_screen;
+        self.tables = tables;
+        self.g2rusl = g2rusl;
+        self.orchestration = orchestration;
+        self.subtask = subtask;
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
@@ -872,8 +902,17 @@ pub fn session_name(name: &str) -> Result<String, String> {
 
 /// The name of a fork, when none is given: the session's name and "のフォーク", within the length allowed.
 pub fn fork_name(of: &str) -> String {
-    const SUFFIX: &str = " のフォーク";
-    let room = MAX_SESSION_NAME - js_len(SUFFIX);
+    name_with(of, " のフォーク")
+}
+
+/// The name of the session that goes on with the work of `of`: once, however often it is handed on.
+pub fn handoff_name(of: &str) -> String {
+    const SUFFIX: &str = " の引き継ぎ";
+    name_with(of.strip_suffix(SUFFIX).unwrap_or(of), SUFFIX)
+}
+
+fn name_with(of: &str, suffix: &str) -> String {
+    let room = MAX_SESSION_NAME - js_len(suffix);
     let mut head = String::new();
     let mut units = 0;
     for c in of.chars() {
@@ -883,7 +922,7 @@ pub fn fork_name(of: &str) -> String {
         units += c.len_utf16();
         head.push(c);
     }
-    format!("{}{SUFFIX}", head.trim_end())
+    format!("{}{suffix}", head.trim_end())
 }
 
 /// What renames a session in Claude Code (and its Remote Control session, so in the official apps too).

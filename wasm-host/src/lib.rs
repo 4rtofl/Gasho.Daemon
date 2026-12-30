@@ -43,8 +43,12 @@ pub mod watch;
 // The hosts use these through this crate, at its versions.
 pub use {wasmtime, wasmtime_wasi};
 
-/// The plugin API 2 this crate's WIT is ("2.2"): a host serves this one, and plugins built for it or an older 2.x.
-pub const API: &str = "2.2";
+/// The plugin API 2 a host serves: plugins built for this one or an older 2.x.
+pub const API: &str = "2.3";
+
+/// The version of the WIT package gasho:plugin in `wit/`, which names the interfaces a part exports. Not API's: 2.3 added
+/// only what a plugin's `contributes` may say (4rtofl/Gasho.Epic#1995), and its components are built with 2.2's WIT.
+pub const WIT: &str = "2.2.0";
 
 /// "2.N" as numbers.
 fn parse(v: &str) -> Option<(u32, u32)> {
@@ -75,10 +79,18 @@ mod tests {
         assert!(super::serves("2.0"));
         assert!(super::serves("2.1"));
         assert!(super::serves("2.2"));
-        assert!(!super::serves("2.3"));
+        assert!(super::serves("2.3"));
+        assert!(!super::serves("2.4"));
         assert!(!super::serves("1.31"));
         assert!(!super::serves("2"));
         assert!(!super::serves("x"));
+    }
+
+    // The plugin API goes up without the WIT when it adds nothing for a component (2.3: `contributes` only).
+    #[test]
+    fn the_wit_is_of_its_own_version() {
+        let package = format!("package gasho:plugin@{};", super::WIT);
+        assert!(include_str!("../wit/plugin.wit").contains(&package), "{package}");
     }
 
     #[test]

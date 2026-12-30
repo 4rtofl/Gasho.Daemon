@@ -155,11 +155,15 @@ fn sessions_sent(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec
 /// A process standing in for Claude Code, reaped once it ends (so that it is gone, not a zombie). With `stays`, it
 /// does not end on SIGTERM.
 fn child(stays: bool) -> (i64, Arc<Mutex<Child>>) {
-    let script = if stays {
+    child_running(if stays {
         "trap '' TERM; echo ready; while :; do sleep 1; done"
     } else {
         "echo ready; exec sleep 600"
-    };
+    })
+}
+
+/// The same, running the shell's `script`, which says "ready" once it runs.
+fn child_running(script: &str) -> (i64, Arc<Mutex<Child>>) {
     let mut c = Command::new("sh")
         .args(["-c", script])
         .stdout(Stdio::piped())
@@ -234,6 +238,8 @@ struct FakeStart {
     killed: Mutex<Vec<String>>,
     /// Starts right at the prompt (the folder is trusted).
     trusted: bool,
+    /// Starts at the trust question, whatever is on the screen before.
+    asks: bool,
     /// No effort level on the line above the prompt box: Claude Code shows one only for a while after a change.
     quiet: bool,
     /// Claude Code's file (`registry`) has the session id without a state as soon as it starts.
@@ -265,6 +271,7 @@ impl FakeStart {
             started: Mutex::new(Vec::new()),
             killed: Mutex::new(Vec::new()),
             trusted: false,
+            asks: false,
             quiet: false,
             id_first: false,
             no_status: false,
@@ -318,6 +325,9 @@ impl SessionTerminal for FakeStart {
         }
         if self.trusted {
             self.to(Shown::Repl);
+        }
+        if self.asks {
+            self.to(Shown::Trust);
         }
         Box::pin(async move { Ok(pid) })
     }
@@ -894,8 +904,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 None,
                 Some(SessionProfile::Chat),
                 None,
-                false,
-                Default::default(),
+                StartOptions::default(),
                 None,
             )
             .await;
@@ -943,8 +952,7 @@ fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_
                     None,
                     profile,
                     None,
-                    false,
-                    Default::default(),
+                    StartOptions::default(),
                     None,
                 )
                 .await;
@@ -1039,8 +1047,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     None,
                     Some(profile),
                     None,
-                    false,
-                    Default::default(),
+                    StartOptions::default(),
                     None,
                 )
                 .await
@@ -3909,8 +3916,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 None,
                 account,
-                false,
-                Default::default(),
+                StartOptions::default(),
                 None,
             )
         };
@@ -4049,8 +4055,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 None,
                 Some(SessionProfile::Chat),
                 None,
-                false,
-                Default::default(),
+                StartOptions::default(),
                 None,
             )
             .await;
@@ -4230,6 +4235,247 @@ fn while_replies_are_to_be_simple_the_hook_of_a_message_tells_claude_so_and_what
     });
 }
 
+/// session.launch from the Gasho server, with the fields of `more`: its answer.
+async fn launched_from_the_screen(
+    d: &Arc<Daemon>,
+    sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    folder: &str,
+    more: Value,
+) -> Value {
+    let mut launch =
+        json!({ "type": "session.launch", "requestId": "r", "cwd": folder, "name": "司令塔", "trust": true });
+    launch
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    d.on_hub_message(serde_json::from_value(launch).unwrap());
+    loop {
+        let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+        if v["type"] == "command.result" && v["requestId"] == "r" {
+            return v["result"].clone();
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools and the paragraph on them are given only when session.launch asks for
+// them; without it the session is started with the same arguments as before. Its server's key names it to gasho-daemon.
+#[test]
+fn a_session_of_claude_code_has_the_orchestration_tools_only_when_its_launch_asks_and_its_key_names_it() {
+    rt().block_on(async {
+        for on in [false, true] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let more = if on { json!({ "orchestration": true }) } else { json!({}) };
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more).await;
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+            let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config=")).unwrap();
+            let config: Value = serde_json::from_str(config).unwrap();
+            let server = &config["mcpServers"]["gasho"];
+            let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
+            if !on {
+                assert_eq!(
+                    server,
+                    &json!({ "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "visuals,steps"] })
+                );
+                assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+                assert!(saved[0].get("orchestration").is_none());
+                continue;
+            }
+            assert_eq!(server["args"], json!(["mcp", "--tools", "visuals,steps,orchestration"]));
+            assert!(prompt.ends_with(crate::orchestration::RULE_TEXT));
+            let allowed = args.iter().find_map(|a| a.strip_prefix("--allowedTools=")).unwrap();
+            for t in crate::orchestration::NAMES {
+                assert!(allowed.split(',').any(|a| a == format!("mcp__gasho__{t}")), "{allowed}");
+            }
+            assert_eq!(saved[0]["orchestration"], true);
+            let call = |key: Value| json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+            let r = d.on_control(call(server["env"]["GASHO_SCREEN_KEY"].clone())).await;
+            assert_eq!(r["result"]["isError"], false, "{r}");
+            assert_eq!(d.on_control(call(json!("another"))).await["result"]["isError"], true);
+
+            // One it starts with `gasho-daemon session launch` has them not, also when the request says so.
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, _) = f.daemon_with_mcp(fake.clone());
+            let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+            parent.orchestration = true;
+            d.managed().add(parent);
+            let child = json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent", "orchestration": true });
+            let r = d.on_control(child).await;
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+        }
+    });
+}
+
+#[test]
+fn a_chat_and_a_session_of_qwen_code_are_not_started_with_the_orchestration_tools() {
+    rt().block_on(async {
+        for (more, why) in [
+            (json!({ "profile": "chat" }), "チャットのセッションでは"),
+            (json!({ "agent": "qwen" }), "Qwen Code のセッションでは"),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut more = more;
+            more["orchestration"] = json!(true);
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more).await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(r["error"].as_str().unwrap().contains(why), "{r}");
+            assert!(fake.started.lock().unwrap().is_empty());
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#507: without `--effort`, Claude Code would take the level the person saved for their own sessions.
+#[test]
+fn a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            trusted: true,
+            ..FakeStart::new(&f)
+        });
+        // The screen of the session that gives the work: at its prompt.
+        *fake.shown.lock().unwrap() = Shown::Repl;
+        let (d, _sent) = f.daemon_with_mcp(fake.clone());
+        let reply = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": crate::model_catalog::REQUEST_ID, "response": { "models": [
+                { "value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6", "supportsEffort": true,
+                  "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] },
+            ] },
+        } });
+        let catalog = crate::model_catalog::catalog_of(&reply.to_string());
+        assert!(catalog.is_some());
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, catalog);
+        d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+            status: gasho_protocol::AgentStatus::Available,
+            subscription_type: None,
+            version: None,
+        });
+        let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+        giver.orchestration = true;
+        d.managed().add(giver);
+        d.bind_screen_key("k", "giver");
+
+        let tasks = json!([{ "prompt": "調べる", "isolation": "read", "agent": "claude", "model": "opus" }]);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+        let r = d.on_control(call).await;
+        let args = fake.started.lock().unwrap().first().map(|s| s.args.clone());
+        let args = args.unwrap_or_else(|| panic!("{r}"));
+        let at = args.iter().position(|a| a == "--effort").unwrap_or_else(|| panic!("{args:?}"));
+        assert_eq!(args[at + 1], "medium");
+        // 4rtofl/Gasho.Daemon#550: it is neither given the tools nor told to give work on.
+        assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+        // 4rtofl/Gasho.Daemon#511: stopped at a usage limit, it does not go on by itself beside the one that took over.
+        assert_eq!(settings_of(&args)["autoContinueAtUsageLimit"], false);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#551: the person trusted the folder of the session that gives the work, and not this one.
+#[test]
+fn a_subtask_of_claude_code_does_not_start_in_another_folder_that_the_person_has_not_trusted() {
+    rt().block_on(async {
+        for isolation in ["read", "worktree"] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart {
+                asks: true,
+                ..FakeStart::new(&f)
+            });
+            // The screen of the session that gives the work: at its prompt, in auto mode.
+            *fake.shown.lock().unwrap() = Shown::Repl;
+            let (d, _sent) = f.daemon_with_mcp(fake.clone());
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: None,
+                version: None,
+            });
+            let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+            giver.orchestration = true;
+            d.managed().add(giver);
+            d.bind_screen_key("k", "giver");
+
+            let other = crate::worktrees::tests::setup();
+            let before = (other.branches(), other.run(&other.repo, &["worktree", "list"]));
+            let tasks = json!([{ "prompt": "進める", "isolation": isolation, "folder": other.repo, "agent": "claude",
+                                 "model": "claude-haiku-4-5-20251001" }]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+            let r = d.on_control(call).await;
+            let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let t = &told["tasks"][0];
+            assert_eq!(t["status"], "failed", "{t}");
+            let why = t["error"].as_str().unwrap();
+            assert!(why.contains("まだ Claude Code に信頼されていません") && why.contains("利用者"), "{why}");
+
+            let started = fake.started.lock().unwrap()[0].clone();
+            assert!(started.cwd.starts_with(&*other.dir.to_string_lossy()), "{}", started.cwd);
+            // Nor would it go by the settings of that folder.
+            assert!(started.args.iter().any(|a| a == "--restricted"), "{:?}", started.args);
+            assert!(fake.keys().is_empty());
+            assert_eq!(fake.killed.lock().unwrap().len(), 1);
+            // The worktree made for it is gone, with its branch.
+            let after = (other.branches(), other.run(&other.repo, &["worktree", "list"]));
+            assert_eq!(after, before);
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn a_subtask_of_a_role_whose_first_model_here_is_an_api_connection_runs_with_its_account() {
+    rt().block_on(async {
+        const URL: &str = "https://api.example.com/anthropic";
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            trusted: true,
+            ..FakeStart::new(&f)
+        });
+        // The screen of the session that gives the work: at its prompt.
+        *fake.shown.lock().unwrap() = Shown::Repl;
+        let (d, _sent) = f.daemon_with_mcp(fake.clone());
+        // Logged out of its own account: an API connection needs none.
+        d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+            status: gasho_protocol::AgentStatus::LoginRequired,
+            subscription_type: None,
+            version: None,
+        });
+        let conn = crate::accounts::ApiConn::checked("Local", URL, "qwen", None).unwrap();
+        let account = d.accounts.add_api(conn, "sk-gasho-test-key-not-real").await.unwrap();
+        let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+        giver.orchestration = true;
+        d.managed().add(giver);
+        d.bind_screen_key("k", "giver");
+        let settings = json!({ "roles": [{ "name": "翻訳", "candidates": [
+            { "agent": "claude", "model": "opus" },
+            { "agent": "claude", "account": account, "model": "qwen" },
+        ] }] });
+        let m = json!({ "type": "orchestration.settings", "settings": settings });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+
+        let tasks = json!([{ "prompt": "訳す", "isolation": "read", "role": "翻訳", "effort": "high" }]);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+        let r = d.on_control(call).await;
+        let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let t = &told["tasks"][0];
+        assert_eq!(
+            (&t["status"], &t["session"], &t["model"], &t["account"]),
+            (&json!("started"), &json!(SID), &json!("qwen"), &json!(account)),
+            "{told}"
+        );
+        let started = fake.started.lock().unwrap()[0].clone();
+        assert_eq!(started.env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some(URL));
+        assert_eq!(d.claude_account_of(SID).as_deref(), Some(account.as_str()));
+    });
+}
+
 // 4rtofl/Gasho.Epic#715
 #[test]
 fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used() {
@@ -4259,8 +4505,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     None,
                     account.as_deref(),
-                    false,
-                    Default::default(),
+                    StartOptions::default(),
                     None,
                 )
                 .await
@@ -4701,6 +4946,10 @@ fn memory_of(f: &Fixture, of: &Path) -> String {
 
 /// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
 async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<String> {
+    memory_given_with(f, folder, account, StartOptions::default()).await
+}
+
+async fn memory_given_with(f: &Fixture, folder: &Path, account: &str, options: StartOptions) -> Option<String> {
     saved_account(f);
     let folder = folder.to_string_lossy().into_owned();
     let mut fake = FakeStart::new(f);
@@ -4719,8 +4968,7 @@ async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<Strin
             None,
             None,
             Some(account),
-            false,
-            ReplyParts::default(),
+            options,
             None,
         )
         .await;
@@ -4765,6 +5013,39 @@ fn a_session_of_home_is_not_told_where_its_memory_is() {
         let f = fixture();
         let repo = repository(&f, "Foo.Bar");
         assert_eq!(memory_given(&f, &repo, "home").await, None);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#500: told the folder, Claude Code writes there without asking, which the session that gave it could
+// not have done.
+#[test]
+fn a_subtask_that_another_agents_session_gave_is_told_the_memory_only_when_that_session_could_write_there() {
+    use crate::orchestration::Isolation;
+    use crate::orchestration::access::{Access, Subtask};
+    rt().block_on(async {
+        for (access, foreign, told) in [
+            (Access::Ask, true, false),
+            (Access::Edit, true, false),
+            (Access::Auto, true, true),
+            // Claude Code's own session is told the folder too.
+            (Access::Edit, false, true),
+        ] {
+            let f = fixture();
+            let repo = repository(&f, "Foo.Bar");
+            let options = StartOptions {
+                subtask: Some(Subtask {
+                    access,
+                    isolation: Isolation::Worktree,
+                    foreign,
+                    elsewhere: false,
+                    base: None,
+                    commander: false,
+                }),
+                ..StartOptions::default()
+            };
+            let given = memory_given_with(&f, &repo, ACCOUNT, options).await;
+            assert_eq!(given, told.then(|| memory_of(&f, &repo)), "{access:?} {foreign}");
+        }
     });
 }
 
