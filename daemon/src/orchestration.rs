@@ -27,16 +27,17 @@ pub const NAMES: [&str; 3] = [ROSTER, DELEGATE, COLLECT];
 /// How many subtasks one call of orchestration_delegate starts at most.
 pub const MAX_TASKS: usize = 8;
 
-/// How much of an answer of orchestration_delegate the screens are given, in UTF-16 units: they read in it which
-/// sessions were started there and why the others were not, so all of it, with room for the paths and the reasons.
+/// How much of an answer of orchestration_delegate or orchestration_collect the screens are given, in UTF-16 units: they
+/// read in it which sessions were started there and why the others were not, or how each goes, so all of it, with room
+/// for the paths, the reasons and the replies.
 pub const MAX_ANSWER_SHOWN: usize = MAX_TASKS * 4000;
 
-/// Whether `name` is orchestration_delegate, as the agents' conversations name it: agy in the second way.
-pub fn is_delegate(name: &str) -> bool {
-    matches!(
-        name,
-        "mcp__gasho__orchestration_delegate" | "mcp_gasho_orchestration_delegate"
-    )
+/// Whether `name` is orchestration_delegate or orchestration_collect, as the agents' conversations name them: agy in the
+/// second way.
+pub fn is_on_subtasks(name: &str) -> bool {
+    name.strip_prefix("mcp__gasho__")
+        .or_else(|| name.strip_prefix("mcp_gasho_"))
+        .is_some_and(|tool| matches!(tool, DELEGATE | COLLECT))
 }
 
 /// How long orchestration_collect waits at most, and by default (seconds). Below the shortest wait of the agents for a

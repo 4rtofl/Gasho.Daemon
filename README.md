@@ -214,7 +214,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - `firstSessionId`：`orchestration_delegate` が返した子の ID。別の候補に替わっても、続きの子は同じ値を持つ
 - `replacedBy`：利用枠の上限で替わったときの、続けている子の ID。前の子にだけ付く
 - `outcome`：最後のターンの結果（`done`・`failed`）。`orchestration_collect` と同じ判断で、ターンが終わるたびに 1 度だけ求めて `subtasks.json` に持つ。作業中と確認待ちのあいだは付かない。利用者が止めた Claude Code の子は、記録から中断を見分けないので、`failed` が付くまで 30 秒ほどかかる
-- 画面に送る会話の中の道具の結果は 2000 文字で切るが、`orchestration_delegate` の結果だけは、8 つの子の ID と、起動できなかった理由が読めるように、32,000 文字まで送る
+- 画面に送る会話の中の道具の結果は 2000 文字で切るが、`orchestration_delegate` と `orchestration_collect` の結果だけは、8 つの子の ID・状態と、起動できなかった理由が読めるように、32,000 文字まで送る（#554、#577）。Antigravity は、MCP の道具の名前を `rawInput` の `ServerName`・`ToolName` で言うので、そこも見る
 
 利用枠が足りないモデルは飛ばし、次の候補に替えます（4rtofl/Gasho.Epic#1737、#511。`daemon/src/daemon/orchestration/limits.rs` と `reroute.rs`）。替えるのは、役割で任せた子だけです。エージェントとモデルを指定した子は替えず、残り少なければ答えの `limit` に理由を書いて起動し、上限に達していれば起動せずに理由とリセットの時刻を返します。
 

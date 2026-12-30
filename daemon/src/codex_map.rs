@@ -14,7 +14,7 @@ use gasho_protocol::{
 use serde_json::{Map, Value, json};
 
 use crate::js::{self, string_of, stringify};
-use crate::orchestration::{MAX_ANSWER_SHOWN, is_delegate};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_on_subtasks};
 use crate::skills::one_line;
 use crate::util::{clip, input_summary, iso_time, js_len};
 
@@ -588,7 +588,7 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
         if started && !call.shown_at_start {
             return Vec::new();
         }
-        let most = if is_delegate(&call.name) {
+        let most = if is_on_subtasks(&call.name) {
             MAX_ANSWER_SHOWN
         } else {
             MAX_TOOL
