@@ -184,6 +184,20 @@ fn a_session_is_told_when_the_effort_level_is_its_own_to_choose() {
     }
 }
 
+// 4rtofl/Gasho.Daemon#571
+#[test]
+fn a_session_is_told_how_the_rest_of_a_long_reply_is_read() {
+    let collect = &list()[2];
+    assert!(collect["description"].as_str().unwrap().contains("replyCut"));
+    let properties = &collect["inputSchema"]["properties"];
+    assert_eq!(properties["replyFrom"]["type"], "integer");
+    let sessions = properties["sessions"]["description"].as_str().unwrap();
+    assert!(!sessions.contains("長く読める"), "{sessions}");
+    assert!(RULE_TEXT.contains("replyCut"), "{RULE_TEXT}");
+    let call = json!({ "sessions": ["s"], "replyFrom": 6000 });
+    assert!(serde_json::from_value::<Collect>(call).is_ok());
+}
+
 // 4rtofl/Gasho.Daemon#551
 #[test]
 fn a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions_can() {

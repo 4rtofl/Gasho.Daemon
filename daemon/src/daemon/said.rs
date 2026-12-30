@@ -18,7 +18,9 @@ use crate::codex_map::{turn_error, was_cut};
 use crate::orchestration::handoff::last_steps;
 use crate::orchestration::limits::claude_error;
 use crate::wasm_plugins::NO_SESSION;
-use crate::wasm_plugins::messages::{TAIL_BYTES, joined, of_transcript, read_head, read_tail, time_of};
+use crate::wasm_plugins::messages::{
+    TAIL_BYTES, each_of_transcript, joined, of_transcript, read_head, read_tail, time_of,
+};
 
 /// How many entries of a conversation are looked at at a time.
 const PAGE: i64 = 200;
@@ -102,6 +104,11 @@ impl Daemon {
 
     /// The end of what was said in a session, the oldest first: `max` messages, or more, or all there are.
     pub(crate) async fn said_in(self: &Arc<Self>, id: &str, max: usize) -> Result<Vec<Message>, String> {
+        self.each_said_in(id, max).await.map(joined)
+    }
+
+    /// The same, with each message as it was said: not joined to what the same side said before it.
+    pub(super) async fn each_said_in(self: &Arc<Self>, id: &str, max: usize) -> Result<Vec<Message>, String> {
         if self.codex.has(id) || self.acp_has(id) {
             return self.said_in_pages(id, max).await;
         }
@@ -112,7 +119,7 @@ impl Daemon {
         let Some(file) = self.transcript_file(id).await else {
             return Ok(Vec::new());
         };
-        tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES).map(|t| of_transcript(&t)))
+        tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES).map(|t| each_of_transcript(&t)))
             .await
             .map_err(not_read)?
             .map_err(not_read)
@@ -192,7 +199,7 @@ impl Daemon {
                 }
             }
         }
-        Ok(joined(said))
+        Ok(said)
     }
 }
 
