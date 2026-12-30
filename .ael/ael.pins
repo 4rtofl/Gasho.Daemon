@@ -19,6 +19,58 @@
         }
       }
     },
+    "invariant.browser_checks_its_download": {
+      "verifier_symbols": {
+        "daemon::src::browser::chromium::tests::a_chromium_that_does_not_match_its_hash_is_not_put_in_place": {
+          "file": "daemon/src/browser/chromium/tests.rs",
+          "signature_hash": "c21e0611e7b6768229ccff56912ed239d095ad3fdd1a45bd54531df7a67c7db4",
+          "body_hash": "6fba74611374d4a9a0f5fbdcad8b8515f3e2bd51983bd79d3ced949b5e7f5250"
+        },
+        "daemon::src::browser::tests::a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "800d5386c218b0deea79bf4e9da53525c8c220b99dac003faa1a5777a7164bf6",
+          "body_hash": "06be452baad1070807896c5fc7ee2f2e7b1c748a3fa81a114053b266560d4dc6"
+        }
+      }
+    },
+    "invariant.browser_is_reached_by_its_daemon_alone": {
+      "verifier_symbols": {
+        "daemon::src::browser::tests::a_chromium_listens_on_no_port": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "68ac7a00b41b8944e7d9fafca113a6d253ece1e4abce892465997d1f4c711743",
+          "body_hash": "30d6af32bff7ad693dbc2dbe77cfe2258f8b0810f4abde2bac37b5ec8218be61"
+        },
+        "daemon::src::browser::tests::a_session_that_is_over_takes_its_chromium_and_its_data_with_it": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "fcecfd821603473bf83067a9b164cb89be52060c0669751e153c1adf4744f02e",
+          "body_hash": "f8c268151d29262683e3ec9dddfebcde9c6ecb92c073ec2798011e5fc293c686"
+        }
+      }
+    },
+    "invariant.browser_opens_only_the_web": {
+      "verifier_symbols": {
+        "daemon::src::browser::address::tests::only_http_and_https_are_opened": {
+          "file": "daemon/src/browser/address/tests.rs",
+          "signature_hash": "8b6fcd21a27de4171caaccd0df11bcfb444dfaadd246f2748d03cb615d653526",
+          "body_hash": "2c4e47455ad75468d356e5644ec87527825158618c6321da8dc44d8d03833d88"
+        },
+        "daemon::src::browser::tests::a_page_that_goes_to_a_mail_address_opens_no_program": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "0cc284fdc668b016380ed13f8e44e8f4eb804e205c912455757cdadb06971505",
+          "body_hash": "ebc0e5ff96f304d9939063c42c63772b24c77c20962102530f7673cbb4131b4b"
+        },
+        "daemon::src::browser::tests::addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_for": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "4424504eeb5b42f622aff2b6519f4ab25c8c11a18b83ab3e0beb7bb09519f30a",
+          "body_hash": "1726eb67aaeff88e67d8e4f354eac8b570e647870b46cc5b86b22947db738a51"
+        },
+        "daemon::src::browser::tests::the_setting_keeps_chromium_from_opening_a_mail_program": {
+          "file": "daemon/src/browser/tests.rs",
+          "signature_hash": "664a9bcacc3b8bb819a64110896a4fb4d6a2c36f0ab5c5e435f56d22ee3fcab5",
+          "body_hash": "d5279b5a6c4287550f9467162fce5bd13de228be66cf32d07cab0f46ce183b55"
+        }
+      }
+    },
     "invariant.copies_leave_nothing": {
       "verifier_symbols": {
         "daemon::src::daemon::ask_copy::tests::a_copy_is_no_session_and_the_session_keeps_its_own_transcript": {

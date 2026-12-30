@@ -208,3 +208,48 @@ fn a_worktree_a_session_begins_to_start_in_while_its_changes_are_counted_is_not_
         kill_child(&c);
     });
 }
+
+/// A Claude Code that takes its time to end: asked to (SIGTERM), it makes the file `asked`, and ends once `go` is there.
+fn slow_to_end(asked: &Path, go: &Path) -> (i64, Arc<Mutex<Child>>) {
+    child_running(&format!(
+        "ends() {{ : >'{}'; while [ ! -e '{}' ]; do sleep 0.05; done; exit 0; }}\n\
+         trap ends TERM; echo ready; while :; do sleep 0.05; done",
+        asked.display(),
+        go.display()
+    ))
+}
+
+// 4rtofl/Gasho.Daemon#522, 5 (14 here): also one that begins while the sessions there are being ended.
+#[test]
+fn a_worktree_a_session_begins_to_start_in_while_the_others_are_ended_is_not_removed() {
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        let done = t.done.to_string_lossy().into_owned();
+        let (fake, pid, c) = slow_start(&f, &done);
+        let (d, _sent) = f.daemon(fake.clone());
+        let (asked, go) = (t.dir.join("asked"), t.dir.join("go"));
+        let (theirs, theirs_c) = slow_to_end(&asked, &go);
+        f.registry(theirs, row(theirs, "theirs", &done));
+        f.write_agents(json!([row(theirs, "theirs", &done)]));
+        let mut launching = None;
+        let begins = async {
+            until("the session there to be asked to end", || asked.exists()).await;
+            launching = Some(starts(&d, &fake, &done, true).await);
+            assert!(is_alive(theirs));
+            std::fs::write(&go, "").unwrap();
+        };
+        let (r, ()) = tokio::join!(d.remove_unused_worktree(unused(&done)), begins);
+        let r = r.unwrap();
+        let why = r.error.clone().unwrap_or_default();
+        assert!(!r.ok && why.contains(STARTING), "{r:?}");
+        assert!(why.contains("worktree は削除していません。"), "{why}");
+        assert_eq!(r.ended, Some(vec!["theirs".to_string()]), "{r:?}");
+        assert!(t.done.exists() && is_alive(pid) && !is_alive(theirs));
+        shows(&fake);
+        let r = launching.unwrap().await.unwrap();
+        assert!(r.ok && t.done.exists() && is_alive(pid), "{r:?}");
+        kill_child(&c);
+        kill_child(&theirs_c);
+    });
+}

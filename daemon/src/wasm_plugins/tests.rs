@@ -468,6 +468,14 @@ impl H {
         seen
     }
 
+    /// The view "ok", in an app of `kind` that draws the parts up to `revision`.
+    fn view_in(&self, kind: &str, revision: u32) -> ViewContext {
+        let mut view = self.view("ok");
+        view.app.kind = kind.into();
+        view.app.revision = revision;
+        view
+    }
+
     fn view(&self, id: &str) -> ViewContext {
         ViewContext {
             slot: "session-panel".into(),
@@ -1735,7 +1743,10 @@ async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_
     let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
     let mut other = Box::pin(h.plugins.render("probe", "v2".into(), h.view("ok")));
     let mut pressing = Box::pin(h.plugins.event("r1", "probe", Some("v1".into()), None, &toast));
-    let mut listing = Box::pin(h.plugins.contributions("probe", "worktree-tabs".into(), None, None, 2));
+    let mut listing = Box::pin(
+        h.plugins
+            .contributions("probe", "worktree-tabs".into(), None, None, h.view("").app),
+    );
     // Polled once, each has been asked.
     assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
     assert!(futures_util::FutureExt::now_or_never(&mut other).is_none());
@@ -2420,31 +2431,38 @@ fn error_of(r: &Value) -> &str {
     e.unwrap_or_else(|| panic!("no error: {r}"))
 }
 
-// 完了の条件 1 of 4rtofl/Gasho.Daemon#462 and #474: the components built for plugin API 2.0, 2.1 and 2.2 run, and draw
-// their views with the parts they were built with; one for 2.3 is not taken.
+// 完了の条件 1 of 4rtofl/Gasho.Daemon#462 and #474, and 1 to 3 of #561: the components built for plugin API 2.0 to 2.3
+// run, and draw their views with the parts they were built with (one for 2.3 is built with the WIT of 2.2, which 2.3
+// did not change); one for 2.4 is not taken.
 #[tokio::test(flavor = "multi_thread")]
-async fn components_for_2_0_to_2_2_run_and_one_for_2_3_is_not_taken() {
-    for api in ["2.0", "2.1", "2.2"] {
+async fn components_for_2_0_to_2_3_run_and_one_for_2_4_is_not_taken() {
+    for api in ["2.0", "2.1", "2.2", "2.3"] {
         assert!(runs_component(&entry_for(api, "p", "00", &[])), "{api}");
     }
-    assert!(!runs_component(&entry_for("2.3", "p", "00", &[])));
+    assert!(!runs_component(&entry_for("2.4", "p", "00", &[])));
     let (Some(first), Some(second), Some(third)) = (probe_2_0(), probe_2_1(), probe()) else {
         return;
     };
     assert_ne!(cache::sha256_hex(&first), cache::sha256_hex(&second));
-    for (api, bytes, revision) in [("2.0", first, 1), ("2.1", second, 1), ("2.2", third, 2)] {
+    let built = [
+        ("2.0", first, 1),
+        ("2.1", second, 1),
+        ("2.2", third.clone(), 2),
+        ("2.3", third, 2),
+    ];
+    for (api, bytes, revision) in built {
         let h = harness(bytes);
         h.plugins.update(vec![entry_for(api, "probe", &h.sha, &[])]);
         h.running("probe").await;
         let r = h.call("probe", "echo", json!({"a": 1}), false).await.unwrap();
         assert_eq!(r["params"], json!({"a": 1}), "{api}");
         let info = h.call("probe", "info", json!({}), false).await.unwrap();
-        assert_eq!(info["api"], "2.2", "{api}");
+        assert_eq!(info["api"], "2.3", "{api}");
         let t = h.plugins.render("probe", "v".into(), h.view("ok")).await.unwrap();
         assert_eq!(t.revision, revision, "{api}");
         let t = h
             .plugins
-            .contributions("probe", "none".into(), None, None, 2)
+            .contributions("probe", "none".into(), None, None, h.view("").app)
             .await
             .unwrap();
         assert_eq!((t.revision, &t.tree["nodes"]), (revision, &json!([])), "{api}");

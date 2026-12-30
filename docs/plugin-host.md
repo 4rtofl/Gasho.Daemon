@@ -18,7 +18,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 
 - gasho-hub は、Unix の socketpair の片方を fd 3 に渡して起動します。1 行に 1 つの JSON のメッセージを送り合います（gasho-daemon と `node daemon.js` と同じ形）。gasho-hub から送るのは `HubToPluginHost`、gasho-plugin-host から送るのは `PluginHostToHub` です（`protocol/schema/protocol.ts`）
 - fd 3 が開いていないか、Unix の stream の socket でないとき（ファイルや pipe）は、何も書かずに、理由（`fd 3 is not open`・`fd 3 is not a Unix socket`）を stderr に書いて終わります
-- 起動するとすぐ `hello`（`version` と `api`、いまは `2.2`）を送ります
+- 起動するとすぐ `hello`（`version` と `api`、いまは `2.3`）を送ります
 - socket が閉じるか SIGTERM で、どの part にも `stop`（5 秒まで）を呼んでから終わります
 - ログは stderr に 1 行ずつ書きます。part の stdout と stderr も、プラグインの id を付けて書きます
 - `--cache-dir` には compile したコードを `compiled/<wasmtime の版と設定>/<sha256>.cwasm` に置きます。同じ SHA-256 は 2 回目から compile しません。初めてのものは 1 つずつ、待っているうちの小さいものから compile します（compile 済みのものは待ちません）。そのコードは native のコードとして読み込むので、`--cache-dir` は 0700 で作ります。もうあるときは、この利用者のフォルダーでなければ使わず、ほかの人が入れるなら 0700 にします
@@ -26,7 +26,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 
 ## part の始まりと終わり
 
-- `plugin.start` で、`path` のファイル（64 MiB まで）を読み、SHA-256 が `sha256` と合うかを確かめ、`api` を受けられるか（major が同じで、minor が `2.2` 以下）を確かめてから、`lifecycle.init`、続けて `lifecycle.run` を呼びます。`init` が答えたら `plugin.status` で `running` を送ります。動かせないときは `failed` と理由を送ります
+- `plugin.start` で、`path` のファイル（64 MiB まで）を読み、SHA-256 が `sha256` と合うかを確かめ、`api` を受けられるか（major が同じで、minor が `2.3` 以下）を確かめてから、`lifecycle.init`、続けて `lifecycle.run` を呼びます。`init` が答えたら `plugin.status` で `running` を送ります。動かせないときは `failed` と理由を送ります
 - `plugin.status` は、いつも全部のプラグインの状態を送ります（`running`・起動中の `stopped`・`failed`）
 - `dataDir` は 0700 で作ります。part が開けるのはその中だけです
 - 同じ `sha256` の `plugin.start` は、版・権限・設定・shared の変わったところを part に渡します（設定と shared は `changed` で知らせます）。part が起動している途中に届いた `plugin.start`・`plugin.settings`・`plugin.shared` の変わったところは、`init` が答えたあとに渡します
@@ -39,7 +39,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 | メッセージ | すること |
 | --- | --- |
 | `plugin.request` | `methods.call` に渡し、`plugin.response` で答える。call-context は `kind`（`write` なら write）、`caller`、`machine`、`session`（`daemons` の一覧から引く）。`timeoutMs` は 1 秒から 120 秒（0 は 15 秒）で、超えると「時間がかかりすぎたので止めました。」で返す |
-| `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree` で返す。`revision` は、2.2 の component（`ui-2`）なら 2、2.0・2.1 の component（`ui`）なら 1。画面が描ける組（`view.app.revision`）がそれより古ければ、Gasho を更新するよう言う誤りで返す。2.2 の開いている view では、context が前と違えば、`render` の前に `update` を呼ぶ（[wasm-plugins.md](wasm-plugins.md) の「部品の 2 つめの組」） |
+| `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree` で返す。`revision` は、2.2 の component（`ui-2`）なら 2、2.0・2.1 の component（`ui`）なら 1。画面が描ける組（`view.app.revision`）がそれより古ければ、Gasho を更新するよう言う誤りで返す（Gasho.Web には、Gasho Canary で開くよう言う）。2.2 の開いている view では、context が前と違えば、`render` の前に `update` を呼ぶ（[wasm-plugins.md](wasm-plugins.md) の「部品の 2 つめの組」） |
 | `plugin.view.contributions` | `contributions` の木を `plugin.view.tree` で返す（`revision` は上と同じ） |
 | `plugin.view.event` | `handle`（`instance` があるとき）か `contribution-event`、画面への操作を `plugin.view.result` の `screen` で返す |
 | `plugin.view.close` | view を捨てる（その view の `render` か `handle` が動いている間は、終わってから）。先に届いた `plugin.view.render` がまだ描き始めていなければ、view を作らず、「この view は閉じられました。」の誤りで返す |
@@ -50,7 +50,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 
 | interface | gasho-plugin-host がすること |
 | --- | --- |
-| `hub-host` | id、版（`plugin.start` の `version`）、API（`2.2`）、設定（scope が hub）、data-dir、ログ。`set-setting` は `plugin.setting.set` を送り、`plugin.setting.result` を待つ（10 秒）。変わった値は `plugin.settings` で届く |
+| `hub-host` | id、版（`plugin.start` の `version`）、API（`2.3`）、設定（scope が hub）、data-dir、ログ。`set-setting` は `plugin.setting.set` を送り、`plugin.setting.result` を待つ（10 秒）。変わった値は `plugin.settings` で届く |
 | `daemons` | `all`・`sessions`・`worktrees` は `daemons` の一覧。`call` は `daemons.call` を gasho-hub に送り、`daemons.result` を待つ（130 秒）。`call-with` は、操作の記録に残す文（`summary`）と待つ時間（`timeoutMs`）も送り、その時間を 1 秒過ぎても答えが無ければ誤りにする。稼働サーバーのエージェントとセッションの値は、知らないものも来たまま渡す（`session.status` だけは、知らないものを `unknown` にする） |
 | `shared` | `get` は `plugin.start` と `plugin.shared` の値、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
 | `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を、30 ms ごとにまとめて送る（「限り」）。`screen-of` の画面への頼みは、まとめて `plugin.view.screen` で送る（gasho-daemon と同じ） |

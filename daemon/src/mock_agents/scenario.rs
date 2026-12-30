@@ -15,6 +15,9 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::limits::Limit;
+use super::orchestration::SUBTASKS;
+
 /// The files of scenarios/, by name, as build.rs embeds them.
 pub const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mock_scenarios.rs"));
 
@@ -44,7 +47,7 @@ pub fn ended_text(title: &str) -> String {
 
 /// What the text of a step is replaced in: the message (cut to 40 characters), and the words that choose the
 /// scenarios of the agent, a line each. A text after a question also has ANSWER replaced, as the mock runs, with what
-/// was answered.
+/// was answered, and one after a call of an orchestration tool SUBTASKS, with how the subtasks go.
 const QUOTED: &str = "{quoted}";
 const WORDS: &str = "{words}";
 const ANSWER: &str = "{answer}";
@@ -86,12 +89,13 @@ pub enum Step {
     /// A subagent (Claude Code's Agent; only Claude Code's scenarios), whose own conversation is written aside: it is
     /// given `prompt` and answers `result`. In the background, it runs on after the turn, as a command does.
     Subagent(Subagent),
-    /// A screen tool (senju::tools::NAMES) called with `input` as the agent calls a tool of Gasho's MCP server, by
-    /// what gasho-daemon gave the session for it (mock_agents/screen.rs): gasho-daemon decides it, asks the person
-    /// when it must, and sends it to the Senju. Its answer is shown as the tool's. A session given no screen tools
-    /// says so (screen::NO_TOOLS_TEXT), and the turn ends; so does a call refused (screen::REFUSED_TEXT), unless
+    /// A tool of Gasho's MCP server that gasho-daemon answers, called with `input` by what gasho-daemon gave the session
+    /// for it (mock_agents/screen.rs): a screen tool (senju::tools::NAMES), which gasho-daemon decides, asks the person
+    /// about when it must, and sends to the Senju; or an orchestration tool (orchestration::NAMES), which starts and
+    /// watches other sessions (mock_agents/orchestration.rs). Its answer is shown as the tool's. A session not given the
+    /// tool says so (screen::no_tools_text), and the turn ends; so does a call refused (screen::refused_text), unless
     /// `may_refuse`, which goes on.
-    Screen {
+    Call {
         tool: String,
         input: Value,
         may_refuse: bool,
@@ -100,6 +104,9 @@ pub enum Step {
     /// message, once (only Claude Code's scenarios): the mock leaves a mark that gasho-daemon, with the mocks on, takes
     /// (mock_agents::fail_older_page). Not shown.
     OlderPageError(String),
+    /// The usage limit of the model is marked as nearly used up, or the turn stops at it as the agent's do, unless
+    /// another's is used up already (mock_agents/limits.rs).
+    Limit(Limit),
     /// The turn fails with this message.
     Fail(String),
 }
@@ -150,12 +157,13 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 15] = [
+const KINDS: [(&str, &[&str]); 17] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
     ("screen", &["input", "may_refuse"]),
+    ("orchestration", &["input"]),
     ("wait", &["then"]),
     ("automation", &[]),
     ("question", &["header", "options"]),
@@ -165,6 +173,7 @@ const KINDS: [(&str, &[&str]); 15] = [
     ("subagent", &["type", "prompt", "result", "in_background"]),
     ("image", &[]),
     ("older_page_error", &[]),
+    ("limit", &[]),
     ("fail", &[]),
 ];
 
@@ -390,10 +399,20 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             let tool = text("screen")?;
             let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
             super::screen::check(&tool, &input).map_err(|e| format!("{tool} の歩み：{e}"))?;
-            Step::Screen {
+            Step::Call {
                 tool,
                 input,
                 may_refuse: flag("may_refuse")?,
+            }
+        }
+        "orchestration" => {
+            let tool = text("orchestration")?;
+            let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
+            super::orchestration::check(&tool, &input)?;
+            Step::Call {
+                tool,
+                input,
+                may_refuse: false,
             }
         }
         "wait" => {
@@ -472,6 +491,11 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             Step::Image(rel)
         }
         "older_page_error" => Step::OlderPageError(needed("older_page_error")?),
+        "limit" => match text("limit")?.as_str() {
+            "near" => Step::Limit(Limit::Near),
+            "reached" => Step::Limit(Limit::Reached),
+            other => return Err(format!("limit は near か reached です：{other:?}")),
+        },
         "fail" => Step::Fail(text("fail")?),
         _ => unreachable!("a kind of KINDS"),
     })
@@ -483,7 +507,8 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Text(_) => return None,
         Step::Command { .. } => "command",
         Step::Tool { .. } => "tool",
-        Step::Screen { .. } => "screen",
+        Step::Call { tool, .. } if gives(tool) => "orchestration",
+        Step::Call { .. } => "screen",
         Step::Wait { .. } => "wait",
         Step::Automation(_) => "automation",
         Step::Question(_) => "question",
@@ -493,8 +518,14 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Subagent(_) => "subagent",
         Step::Image(_) => "image",
         Step::OlderPageError(_) => "older_page_error",
+        Step::Limit(_) => "limit",
         Step::Fail(_) => "fail",
     })
+}
+
+/// Whether `tool` is one of the orchestration tools.
+fn gives(tool: &str) -> bool {
+    crate::orchestration::NAMES.contains(&tool)
 }
 
 /// A scenario of the file `name`, among `files`.
@@ -541,6 +572,19 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
             "{ANSWER} は、question の歩みより後の文にだけ書けます（steps[{i}]）"
         ));
     }
+    let called = steps
+        .iter()
+        .position(|s| matches!(s, Step::Call { tool, .. } if gives(tool)));
+    let told = steps
+        .iter()
+        .position(|s| matches!(s, Step::Text(t) if t.contains(SUBTASKS)));
+    if let Some(i) = told
+        && called.is_none_or(|c| c > i)
+    {
+        return Err(format!(
+            "{SUBTASKS} は、orchestration の歩みより後の文にだけ書けます（steps[{i}]）"
+        ));
+    }
     if let Some(kind) = steps.iter().filter_map(kind_of).find(|k| CLAUDE_ONLY.contains(k))
         && f.agents != [Agent::Claude]
     {
@@ -562,13 +606,14 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Background(_)
                 | Step::Subagent(_)
                 | Step::Image(_)
-                | Step::Screen { .. }
+                | Step::Call { .. }
                 | Step::OlderPageError(_)
+                | Step::Limit(_)
         )
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・limit の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -814,7 +859,7 @@ pub fn pace() -> std::time::Duration {
     if cfg!(test) {
         return std::time::Duration::ZERO;
     }
-    let ms = std::env::var("GASHO_MOCK_AGENTS_DELAY_MS")
+    let ms = std::env::var(super::DELAY_ENV)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(150);
@@ -846,7 +891,7 @@ pub enum Event {
         /// completed, failed or declined.
         status: String,
     },
-    /// A tool of Gasho's MCP server (Step::Tool, Step::Screen), and its answer's text. `error`: it answered an error
+    /// A tool of Gasho's MCP server (Step::Tool, Step::Call), and its answer's text. `error`: it answered an error
     /// (a screen tool refused).
     Tool {
         id: String,
@@ -974,9 +1019,10 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Background(_)
             | Step::Subagent(_)
             | Step::Image(_)
-            | Step::Screen { .. }
+            | Step::Call { .. }
             | Step::Automation(_)
-            | Step::OlderPageError(_) => {}
+            | Step::OlderPageError(_)
+            | Step::Limit(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
@@ -1161,10 +1207,12 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 20] = [
+    const IDS: [&str; 30] = [
         "plain",
+        "handoff",
         "ask",
         "error",
+        "limit",
         "long",
         "images",
         "figures",
@@ -1182,6 +1230,14 @@ mod tests {
         "screen-operate",
         "screen-refused",
         "older-page-error",
+        "orchestrate-read",
+        "orchestrate-worktree",
+        "orchestrate-ask",
+        "orchestrate-mixed",
+        "orchestrate-limit",
+        "orchestrate-near",
+        "orchestrate-stop",
+        "limit-near",
     ];
 
     fn figures() -> &'static str {
@@ -1221,9 +1277,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 20);
-        assert_eq!(all().offered(Agent::Codex).count(), 15);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 14);
+        assert_eq!(all().offered(Agent::Claude).count(), 30);
+        assert_eq!(all().offered(Agent::Codex).count(), 25);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 24);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
@@ -1266,6 +1322,13 @@ mod tests {
             (one("x", r#", "steps": [{ "question": "?", "options": [] }]"#), "header"),
             (one("x", &format!(r#", "steps": [{{ "text": "{{answer}}" }}, {Q2}]"#)), "{answer}"),
             (one("x", r#", "steps": [{ "text": "{answer}" }]"#), "{answer}"),
+            (one("x", r#", "steps": [{ "text": "{subtasks}" }, { "orchestration": "orchestration_collect" }]"#), "{subtasks}"),
+            (one("x", r#", "steps": [{ "orchestration": "orchestration_nope" }]"#), "orchestration_nope"),
+            (one("x", r#", "steps": [{ "orchestration": "orchestration_delegate" }]"#), "tasks"),
+            (
+                one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "orchestration": "orchestration_roster" }]"#),
+                "sample",
+            ),
             (one("x", r#", "steps": [{ "plan": "" }]"#), "plan"),
             (one("x", r#", "steps": [{ "automation": "--on" }]"#), "引数"),
             (one("x", r#", "steps": [{ "automation": [] }]"#), "引数"),
@@ -1489,11 +1552,11 @@ mod tests {
             Step::Text(t) => json!({ "text": t }),
             Step::Command { command, output, ask } => json!({ "command": command, "output": output, "ask": ask }),
             Step::Tool { name, input, output } => json!({ "tool": name, "input": input, "output": output }),
-            Step::Screen {
+            Step::Call {
                 tool,
                 input,
                 may_refuse,
-            } => json!({ "screen": tool, "input": input, "may_refuse": may_refuse }),
+            } => json!({ "call": tool, "input": input, "may_refuse": may_refuse }),
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
             Step::Automation(args) => json!({ "automation": args }),
             Step::Question(q) => json!({ "question": q }),
@@ -1504,6 +1567,7 @@ mod tests {
             Step::Subagent(a) => json!({ "subagent": a.description, "type": a.kind, "prompt": a.prompt,
                                          "result": a.result, "in_background": a.background }),
             Step::OlderPageError(m) => json!({ "older_page_error": m }),
+            Step::Limit(l) => json!({ "limit": l }),
             Step::Fail(m) => json!({ "fail": m }),
         }
     }
@@ -1551,6 +1615,29 @@ mod tests {
             matches!(&steps[2], Step::Text(t) if t.contains("「許可」") && t.contains("「図」") && t.contains("「工程」"))
         );
         assert!(matches!(&steps[2], Step::Text(t) if t.contains("「画像」")));
+    }
+
+    // 4rtofl/Gasho.Daemon#512: it has words of others too, as of the limit it is handed on for.
+    #[test]
+    fn a_session_that_is_told_what_it_goes_on_with_takes_the_results_of_the_subtasks() {
+        use crate::orchestration::handoff::Story;
+        let limit = json!({ "agent": "codex", "window": { "minutes": 300 }, "kind": "reached" });
+        let told = Story {
+            name: "エラーの直し".into(),
+            limit: serde_json::from_value(limit).unwrap(),
+            goal: Some("長い図の工程を許可してほしい".into()),
+            steps: None,
+            subtasks: Vec::new(),
+            said: Vec::new(),
+        }
+        .told();
+        for agent in Agent::ALL {
+            let (steps, _) = reply_to(&told, None, 0, agent);
+            assert!(
+                matches!(&steps[1], Step::Call { tool, .. } if tool == crate::orchestration::COLLECT),
+                "{steps:?}"
+            );
+        }
     }
 
     /// The images of a text: what each `![…](…)` points to.

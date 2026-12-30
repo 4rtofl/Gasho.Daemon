@@ -1,0 +1,50 @@
+{
+  "id": "orchestrate-read",
+  "name": "並列で調べる",
+  "description": "ファイルを変えないサブタスクを 3 つ、使えるエージェントに並列で任せ、返答をまとめて答える（オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 170,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。使えるエージェントとモデルを見て、調べものを 3 つ、並列で任せます。"
+    },
+    {
+      "orchestration": "orchestration_roster"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "構成を調べる",
+            "prompt": "このフォルダーの構成を調べて、要点を返してください。",
+            "isolation": "read"
+          },
+          {
+            "name": "README を読む",
+            "prompt": "README を読んで、要点を返してください。",
+            "isolation": "read"
+          },
+          {
+            "name": "試験を調べる",
+            "prompt": "どんな試験があるかを調べて、要点を返してください。",
+            "isolation": "read"
+          }
+        ]
+      }
+    },
+    {
+      "text": "任せました。終わるのを待ちます。\n\n{subtasks}"
+    },
+    {
+      "orchestration": "orchestration_collect"
+    },
+    {
+      "text": "任せた調べものの結果です。\n\n{subtasks}\n\n任せた側と同じフォルダーで動き、worktree は作っていません（モック）。"
+    }
+  ]
+}
