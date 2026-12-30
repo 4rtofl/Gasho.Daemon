@@ -201,10 +201,11 @@ fn blocks(item: &Value, started: bool) -> Vec<Value> {
         .collect()
 }
 
-// 4rtofl/Gasho.Daemon#554: the screens read in it which sessions were started there.
+// 4rtofl/Gasho.Daemon#554, #577: the screens read in them which sessions were started, and how each goes.
 #[test]
-fn the_answer_of_orchestration_delegate_is_shown_whole_and_what_it_is_given_and_the_other_tools_answers_are_cut() {
+fn the_answers_of_orchestration_delegate_and_collect_are_shown_whole_and_what_they_are_given_and_others_are_cut() {
     let answer = crate::orchestration::tests::long_answer();
+    let replies = crate::orchestration::tests::long_replies();
     let shown = |tool: &str, answer: &str| {
         let call = json!({
             "type": "mcpToolCall", "id": "c1", "server": "gasho", "tool": tool, "status": "completed",
@@ -217,10 +218,13 @@ fn the_answer_of_orchestration_delegate_is_shown_whole_and_what_it_is_given_and_
     let (input, content) = shown("orchestration_delegate", &answer);
     assert_eq!(content, answer);
     assert!(input.ends_with(" chars)") && input.chars().count() < 2100, "{input}");
-    assert_eq!(shown("orchestration_collect", &answer).1, clip(&answer, 2000));
+    assert_eq!(shown("orchestration_collect", &replies).1, replies);
+    assert_eq!(shown("orchestration_roster", &answer).1, clip(&answer, 2000));
     // Not without an end.
-    let (_, endless) = shown("orchestration_delegate", &"あ".repeat(1_000_000));
-    assert!(endless.chars().count() < 50_000);
+    for tool in ["orchestration_delegate", "orchestration_collect"] {
+        let (_, endless) = shown(tool, &"あ".repeat(1_000_000));
+        assert!(endless.chars().count() < 50_000, "{tool}");
+    }
 }
 
 #[test]

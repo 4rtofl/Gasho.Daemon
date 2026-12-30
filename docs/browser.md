@@ -28,7 +28,7 @@ SPDX-License-Identifier: MPL-2.0
 - cookie などは、state のフォルダーの `browser/profiles/<名前>/data/` にセッションごとに置く（0700）。`session` のファイルに、どのセッションのものかを書く
 - セッションを消すと、Chromium を終えてフォルダーごと消す。ほかの形で終わったセッションのものは、一覧から 10 分消えていたら消す
 - `browser.data.clear` は、Chromium をいったん終え、`data/` を消してから起動し直す。戻る・進むの記録も消える
-- gasho-daemon が終わるときは、Chromium も終える。強制終了したときも、パイプが閉じて Chromium が自分で終わる
+- gasho-daemon が終わるときは、Chromium も終える。強制終了したときも、パイプが閉じて Chromium が自分で終わる（強制終了のときを確かめる試験は無い）
 
 ## 画面
 

@@ -121,7 +121,12 @@ fn without_reminders(text: &str) -> String {
 /// and its "No response requested." on resuming a session (of the model "<synthetic>", as an error of the API is, which
 /// stays).
 pub fn of_transcript(jsonl: &str) -> Vec<Message> {
-    let said = jsonl
+    joined(each_of_transcript(jsonl))
+}
+
+/// The same, with each text as it was said: not joined to what the same side said before it.
+pub fn each_of_transcript(jsonl: &str) -> Vec<Message> {
+    jsonl
         .split('\n')
         .filter(|l| l.contains("\"message\""))
         .filter_map(|line| {
@@ -149,8 +154,8 @@ pub fn of_transcript(jsonl: &str) -> Vec<Message> {
                 text,
                 at: m["timestamp"].as_str().and_then(time_of),
             })
-        });
-    joined(said)
+        })
+        .collect()
 }
 
 /// ms since the epoch of a time as the agents' records write it.

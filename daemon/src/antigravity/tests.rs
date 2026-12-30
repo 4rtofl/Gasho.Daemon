@@ -355,15 +355,16 @@ async fn a_session_starts_as_gasho_with_the_rule_and_its_answer_is_recorded_with
     assert_eq!(s.appended.lock().unwrap().len(), 2);
 }
 
-// 4rtofl/Gasho.Daemon#554: the screens read in it which sessions were started there.
+// 4rtofl/Gasho.Daemon#554, #577: the screens read in them which sessions were started, and how each goes.
 #[tokio::test]
-async fn the_answer_of_orchestration_delegate_is_shown_whole_and_the_other_tools_answers_are_cut() {
+async fn the_answers_of_orchestration_delegate_and_collect_are_shown_whole_and_the_other_tools_answers_are_cut() {
     let s = Setup::new();
     let id = s.launch().await;
-    let answer = crate::orchestration::tests::long_answer();
+    let answer = crate::orchestration::tests::long_replies();
     for (tool, shown) in [
         ("mcp_gasho_orchestration_delegate", answer.clone()),
-        ("mcp_gasho_orchestration_collect", crate::util::clip(&answer, 2000)),
+        ("mcp_gasho_orchestration_collect", answer.clone()),
+        ("mcp_gasho_orchestration_roster", crate::util::clip(&answer, 2000)),
     ] {
         s.agy.world.lock().unwrap().tool = Some((tool, answer.clone()));
         let r = s.sessions.input(&id, said("道具を使って"), &AgySwitch::default()).await;
@@ -371,6 +372,67 @@ async fn the_answer_of_orchestration_delegate_is_shown_whole_and_the_other_tools
         let result = (User, format!("tool_result false {shown}"));
         until(|| s.texts(&id).contains(&result)).await;
         s.idle(&id).await;
+    }
+}
+
+/// What agy 1.6.2 tells of a call of the tool `tool` of an MCP server, as of agy_checks, with its answer.
+fn agy_answers(server: &str, tool: &str, answer: &Value) -> Vec<Value> {
+    let update = |kind: &str, status: &str| {
+        json!({ "sessionUpdate": kind, "toolCallId": format!("{server}-{tool}"), "name": "call_mcp_tool", "kind": "other",
+            "title": format!("MCP Tool {tool}"), "status": status,
+            "rawInput": { "Arguments": {}, "ServerName": server, "ToolName": tool } })
+    };
+    let mut done = update("tool_call_update", "completed");
+    done["content"] = answer.clone();
+    vec![update("tool_call", "in_progress"), done]
+}
+
+/// What Qwen Code 0.30.3 tells of one, as of qwen_checks.
+fn qwen_answers(server: &str, tool: &str, answer: &Value) -> Vec<Value> {
+    let update = |kind: &str, status: &str| {
+        json!({ "sessionUpdate": kind, "toolCallId": format!("{server}-{tool}"), "kind": "other", "title": tool,
+            "status": status, "rawInput": {}, "_meta": { "toolName": format!("mcp__{server}__{tool}") } })
+    };
+    let mut preparing = update("tool_call", "pending");
+    preparing["_meta"]["phase"] = json!("preparing");
+    let mut done = update("tool_call_update", "completed");
+    done["content"] = answer.clone();
+    vec![preparing, update("tool_call_update", "in_progress"), done]
+}
+
+// 4rtofl/Gasho.Daemon#577
+#[tokio::test]
+async fn the_answers_on_subtasks_are_shown_whole_as_agy_and_qwen_code_name_the_tools_and_those_of_others_are_cut() {
+    type Told = fn(&str, &str, &Value) -> Vec<Value>;
+    let answer = crate::orchestration::tests::long_replies();
+    let content = json!([{ "type": "content", "content": { "type": "text", "text": answer } }]);
+    let cut = crate::util::clip(&answer, 2000);
+    for (s, told) in [
+        (Setup::new(), agy_answers as Told),
+        (Setup::qwen(), qwen_answers as Told),
+    ] {
+        let id = s.launch().await;
+        s.sessions.input(&id, said("区切り"), &AgySwitch::default()).await;
+        until(|| s.agy.received("session/prompt").len() == 1).await;
+        for (server, tool) in [
+            ("gasho", "orchestration_delegate"),
+            ("gasho", "orchestration_collect"),
+            ("gasho", "orchestration_roster"),
+            ("other", "orchestration_collect"),
+        ] {
+            for update in told(server, tool, &content) {
+                s.agy.tell(&id, update);
+            }
+        }
+        s.agy.release();
+        until(|| s.events().contains(&"Stop".to_string())).await;
+        s.idle(&id).await;
+        let shown: Vec<String> = s
+            .texts(&id)
+            .into_iter()
+            .filter_map(|(_, t)| t.strip_prefix("tool_result false ").map(String::from))
+            .collect();
+        assert_eq!(shown.iter().collect::<Vec<_>>(), [&answer, &answer, &cut, &cut]);
     }
 }
 

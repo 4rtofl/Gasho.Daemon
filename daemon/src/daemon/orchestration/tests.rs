@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gasho_protocol::{
     AgentKind, AgentStatus, Int, ModelOption, OrchestrationLimit, OrchestrationLimitKind, OrchestrationModel,
-    SessionInfo, SessionModel, SessionParent,
+    SessionInfo, SessionModel, SessionParent, SessionStatus,
 };
 use gasho_wasm_host::core::Message;
 use serde_json::{Value, json};
@@ -825,6 +825,7 @@ async fn a_subtask_that_failed_after_its_call_was_answered_is_told_once_by_the_n
         let call = Collect {
             sessions: None,
             wait_seconds: Some(wait),
+            ..Collect::default()
         };
         d.collect(SID, call).await.unwrap()["subtasks"].clone()
     };
@@ -1133,4 +1134,274 @@ async fn a_turn_of_claude_code_that_ended_with_an_error_has_failed_with_what_it_
     let (next, end) = (line("user", "続けて"), line("assistant", "調べおわりました。"));
     let done = State::Done("調べおわりました。".into());
     assert_eq!(ends(&[&user, &begun, &error, &next, &end]).await, done);
+}
+
+/// A subtask of the session SID, on Claude Code.
+const CHILD: &str = "s-2";
+
+/// Another one.
+const OTHER: &str = "s-3";
+
+/// The subtask `id` of the session SID, on Claude Code, is in this status.
+fn child_is(d: &Arc<Daemon>, id: &str, status: SessionStatus) {
+    let mut m = ManagedSession::new(id, &format!("t-{id}"), 2, "/work", "調査");
+    m.launched_by = Some(SessionParent {
+        session_id: SID.into(),
+        cwd: "/work".into(),
+    });
+    m.subtask = Some(Subtask {
+        access: Access::Ask,
+        isolation: Isolation::Read,
+        foreign: false,
+        elsewhere: false,
+        base: None,
+        commander: false,
+    });
+    d.managed().add(m);
+    let mut info = crate::daemon::new_session_for_tests(id, "/work");
+    info.status = status;
+    d.state.lock().unwrap().tracked.insert(id.into(), info);
+}
+
+/// Has CHILD end its turn with these lines in its transcript.
+fn child_said(d: &Arc<Daemon>, dir: &std::path::Path, lines: &[Value]) {
+    let project = dir
+        .join("claude-dir/projects")
+        .join(crate::history::project_dir_name("/work"));
+    std::fs::create_dir_all(&project).unwrap();
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(project.join(format!("{CHILD}.jsonl")), text).unwrap();
+    child_is(d, CHILD, SessionStatus::Idle);
+}
+
+fn line(role: &str, block: Value) -> Value {
+    json!({ "type": role, "message": { "role": role, "content": [block] } })
+}
+
+/// A turn of Claude Code that says something, uses a tool, and then says `last`.
+fn turn_ending_with(last: &str) -> Vec<Value> {
+    let text = |role: &str, text: &str| line(role, json!({ "type": "text", "text": text }));
+    vec![
+        text("user", "調べて"),
+        text("assistant", "入口から読みます。"),
+        line(
+            "assistant",
+            json!({ "type": "tool_use", "id": "t1", "name": "Read", "input": {} }),
+        ),
+        line(
+            "user",
+            json!({ "type": "tool_result", "tool_use_id": "t1", "content": "fn main() {}" }),
+        ),
+        text("assistant", last),
+    ]
+}
+
+/// A text of `n` characters, no part of which is in it twice.
+fn long(n: usize) -> String {
+    let parts: String = (0..n).map(|i| format!("{i:05}、")).collect();
+    parts.chars().take(n).collect()
+}
+
+/// orchestration_collect with `arguments`, by the session SID.
+async fn collected(d: &Arc<Daemon>, arguments: Value) -> Result<Value, String> {
+    d.collect(SID, serde_json::from_value(arguments).unwrap()).await
+}
+
+/// The same, on CHILD alone: what is told of it.
+async fn told_of_child(d: &Arc<Daemon>, arguments: Value) -> Value {
+    let r = collected(d, arguments).await.unwrap();
+    assert_eq!(r["subtasks"].as_array().unwrap().len(), 1, "{r}");
+    r["subtasks"][0].clone()
+}
+
+/// The arguments that what is told of a subtask says to read its reply on with; none once it was read to its end.
+fn reads_on(t: &Value) -> Option<Value> {
+    let said = t.get("replyCut")?.as_str().unwrap();
+    let (from, to) = (said.find('{').expect(said), said.rfind('}').expect(said));
+    Some(serde_json::from_str(&said[from..=to]).expect(said))
+}
+
+/// The whole reply of CHILD, of which `first` was told, by the calls that each answer says.
+async fn read_whole(d: &Arc<Daemon>, first: &Value) -> String {
+    let mut next = reads_on(first);
+    let until = next.as_ref().unwrap()["replyFrom"].as_u64().unwrap() as usize;
+    let mut whole: String = first["reply"].as_str().unwrap().chars().take(until).collect();
+    while let Some(call) = next {
+        assert_eq!(call["sessions"], json!([CHILD]), "{call}");
+        let t = told_of_child(d, call).await;
+        assert_eq!(t["status"], first["status"]);
+        let more = t["reply"].as_str().unwrap();
+        assert!(!more.is_empty());
+        whole.push_str(more);
+        next = reads_on(&t);
+    }
+    whole
+}
+
+// 4rtofl/Gasho.Daemon#571: it began with what was said on the way, its own beginning was left out, and the answer said
+// to call again as it had been called.
+#[tokio::test]
+async fn a_long_reply_is_told_with_its_beginning_and_its_end_and_is_read_whole_by_the_calls_the_answers_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let whole = long(30_000);
+    child_said(&d, dir.path(), &turn_ending_with(&whole));
+
+    let first = told_of_child(&d, json!({ "sessions": [CHILD] })).await;
+    assert_eq!(first["status"], "done", "{first}");
+    let reply = first["reply"].as_str().unwrap();
+    let begins: String = whole.chars().take(1_000).collect();
+    let ends: String = whole.chars().skip(29_000).collect();
+    assert!(reply.starts_with(&begins) && reply.ends_with(&ends), "{reply}");
+    assert!(reply.contains("18000 文字を省いています"), "{reply}");
+    let cut = first["replyCut"].as_str().unwrap();
+    assert!(!cut.contains("長く読めます"), "{cut}");
+    assert!(read_whole(&d, &first).await == whole);
+}
+
+#[tokio::test]
+async fn a_reply_no_longer_than_an_answer_has_room_for_is_told_as_it_is_without_what_was_said_on_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    for reply in ["入口は main.rs です。\n\n- 1 つめ\n- 2 つめ".to_string(), long(12_000)] {
+        child_said(&d, dir.path(), &turn_ending_with(&reply));
+        let t = told_of_child(&d, json!({})).await;
+        assert_eq!((&t["status"], t.get("replyCut")), (&json!("done"), None), "{t}");
+        assert!(t["reply"] == json!(reply), "{t}");
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_ended_with_an_error_is_told_with_all_that_was_said_in_it_and_that_is_read_whole_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let mut error = line(
+        "assistant",
+        json!({ "type": "text", "text": "API Error: 529 Overloaded" }),
+    );
+    error["isApiErrorMessage"] = json!(true);
+    for last in ["途中まで調べました。".to_string(), long(20_000)] {
+        let mut lines = turn_ending_with(&last);
+        lines.push(error.clone());
+        child_said(&d, dir.path(), &lines);
+        let t = told_of_child(&d, json!({})).await;
+        assert_eq!(t["status"], "failed", "{t}");
+        assert!(t["error"].as_str().unwrap().contains("529 Overloaded"), "{t}");
+        let until_then = format!("入口から読みます。\n\n{last}");
+        if last.chars().count() < 12_000 {
+            assert_eq!((&t["reply"], t.get("replyCut")), (&json!(until_then), None));
+        } else {
+            assert!(read_whole(&d, &t).await == until_then);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reply_is_read_on_of_one_subtask_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_said(&d, dir.path(), &turn_ending_with("調べました。"));
+    for arguments in [
+        json!({ "replyFrom": 1 }),
+        json!({ "replyFrom": 1, "sessions": [] }),
+        json!({ "replyFrom": 1, "sessions": [CHILD, "s-3"] }),
+    ] {
+        let e = collected(&d, arguments.clone()).await.unwrap_err();
+        assert!(e.contains("1 つだけ"), "{arguments}: {e}");
+    }
+}
+
+/// How CHILD and OTHER go, and what CHILD answered, as orchestration_collect tells them; and whether that took as long
+/// as the 2 seconds that `arguments` have it wait.
+async fn both_told(d: &Arc<Daemon>, arguments: Value) -> (Value, bool) {
+    let began = std::time::Instant::now();
+    let r = collected(d, arguments).await.unwrap();
+    let waited = began.elapsed() >= std::time::Duration::from_secs(2);
+    let of = |id: &str| {
+        let mut all = r["subtasks"].as_array().unwrap().iter();
+        all.find(|t| t["session"] == id).expect(id).clone()
+    };
+    let (child, other) = (of(CHILD), of(OTHER));
+    (json!([child["status"], child["reply"], other["status"]]), waited)
+}
+
+// 4rtofl/Gasho.Daemon#572
+#[tokio::test]
+async fn waiting_for_any_the_answer_comes_as_one_ends_with_its_reply_while_the_other_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_is(&d, CHILD, SessionStatus::Busy);
+    child_is(&d, OTHER, SessionStatus::Busy);
+    let waiting = tokio::spawn({
+        let d = d.clone();
+        async move { both_told(&d, json!({ "waitFor": "any", "sessions": [CHILD, OTHER] })).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    child_said(&d, dir.path(), &turn_ending_with("調べました。"));
+    // Long before the time that it waits at most is up.
+    let told = tokio::time::timeout(std::time::Duration::from_secs(30), waiting).await;
+    let (told, _) = told.expect("as one ended").unwrap();
+    assert_eq!(told, json!(["done", "調べました。", "working"]));
+}
+
+#[tokio::test]
+async fn with_one_that_has_ended_only_a_call_that_waits_for_any_is_answered_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_said(&d, dir.path(), &turn_ending_with("調べました。"));
+    child_is(&d, OTHER, SessionStatus::Busy);
+    let told = json!(["done", "調べました。", "working"]);
+    for (arguments, waits) in [
+        (json!({ "waitSeconds": 2, "waitFor": "any" }), false),
+        (json!({ "waitSeconds": 2, "waitFor": "all" }), true),
+        (json!({ "waitSeconds": 2 }), true),
+    ] {
+        assert_eq!(
+            both_told(&d, arguments.clone()).await,
+            (told.clone(), waits),
+            "{arguments}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_any_the_answer_comes_when_the_time_is_up_with_none_ended_and_at_once_when_one_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_is(&d, CHILD, SessionStatus::Busy);
+    for (other, status, waits) in [
+        (SessionStatus::Busy, "working", true),
+        (SessionStatus::Waiting, "waiting", false),
+    ] {
+        child_is(&d, OTHER, other);
+        let told = both_told(&d, json!({ "waitSeconds": 2, "waitFor": "any" })).await;
+        assert_eq!(told, (json!(["working", null, status]), waits));
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_any_one_that_could_not_start_is_told_while_another_is_still_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let number = d.subtasks.begin(SID, "起動できない");
+    d.subtasks.begin(SID, "遅い起動");
+    d.subtasks.end(number, Some(&"起動できませんでした。".to_string()));
+    let call = json!({ "waitFor": "any" });
+    let told = tokio::time::timeout(std::time::Duration::from_secs(30), collected(&d, call)).await;
+    assert_eq!(
+        told.expect("at once").unwrap()["subtasks"],
+        json!([
+            { "name": "起動できない", "status": "failed", "error": "起動できませんでした。" },
+            { "name": "遅い起動", "status": "working" },
+        ])
+    );
 }

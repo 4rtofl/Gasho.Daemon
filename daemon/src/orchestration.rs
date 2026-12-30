@@ -27,16 +27,17 @@ pub const NAMES: [&str; 3] = [ROSTER, DELEGATE, COLLECT];
 /// How many subtasks one call of orchestration_delegate starts at most.
 pub const MAX_TASKS: usize = 8;
 
-/// How much of an answer of orchestration_delegate the screens are given, in UTF-16 units: they read in it which
-/// sessions were started there and why the others were not, so all of it, with room for the paths and the reasons.
+/// How much of an answer of orchestration_delegate or orchestration_collect the screens are given, in UTF-16 units: they
+/// read in it which sessions were started there and why the others were not, or how each goes, so all of it, with room
+/// for the paths, the reasons and the replies.
 pub const MAX_ANSWER_SHOWN: usize = MAX_TASKS * 4000;
 
-/// Whether `name` is orchestration_delegate, as the agents' conversations name it: agy in the second way.
-pub fn is_delegate(name: &str) -> bool {
-    matches!(
-        name,
-        "mcp__gasho__orchestration_delegate" | "mcp_gasho_orchestration_delegate"
-    )
+/// Whether `name` is orchestration_delegate or orchestration_collect, as the agents' conversations name them: agy in the
+/// second way.
+pub fn is_on_subtasks(name: &str) -> bool {
+    name.strip_prefix("mcp__gasho__")
+        .or_else(|| name.strip_prefix("mcp_gasho_"))
+        .is_some_and(|tool| matches!(tool, DELEGATE | COLLECT))
 }
 
 /// How long orchestration_collect waits at most, and by default (seconds). Below the shortest wait of the agents for a
@@ -57,7 +58,10 @@ pub const RULE_TEXT: &str = "\n\n\
 3. 任せないなら、任せない理由を、利用者に短く書く。\n\n\
 示したら、返事を待たずに進めてよい。自分ですぐ終わる小さな作業は、任せない判断でよい（そのときも、理由を書く）。ほかのエージェントから作業を任された Subagent は、この 3 つをせず、任された作業だけをする。\n\n\
 ## 任せ方\n\n\
-このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。どれに任せるかは、orchestration_roster の役割・モデル・特徴・Effort を見て選ぶ。役割の effort が recommended なら、ふだんは orchestration_delegate に effort を渡さず、役割の recommended の段階で起動する。難しい作業のときだけ、recommended の hard の段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。段階が固定されていれば、利用者の設定なので、渡さなくてよい。実装を伴う作業は、コード調査 → 設計 → 設計レビュー → 実装 → コードレビュー の順に任せる。前の段階の結果（調べたこと、設計、レビューの指摘、実装のブランチ名など）は、次の指示文に入れる。小さな作業を任せるときは、要らない段階を省いてよい（取りかかる前の 3 つは省かない）。この名前の役割が orchestration_roster に無ければ、ある役割で進める。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない）。別のリポジトリの作業は、folder にそのフォルダーの絶対パスを渡して、そこで動かす（渡せるセッションは道具の説明にある）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。";
+このセッションは、作業の一部を、この working server で使えるほかのエージェントやモデルに並列で任せられる（MCP の orchestration_roster・orchestration_delegate・orchestration_collect）。互いに独立した作業が 2 つ以上あるときや、別のモデルの目で設計やレビューを確かめたいときに使い、自分ですぐ終わる作業は任せない。どれに任せるかは、orchestration_roster の役割・モデル・特徴・Effort を見て選ぶ。役割の effort が recommended なら、ふだんは orchestration_delegate に effort を渡さず、役割の recommended の段階で起動する。難しい作業のときだけ、recommended の hard の段階を渡す。recommended の無い役割では、作業の難しさに合わせて effort を渡す。段階が固定されていれば、利用者の設定なので、渡さなくてよい。実装を伴う作業は、コード調査 → 設計 → 設計レビュー → 実装 → コードレビュー の順に任せる。前の段階の結果（調べたこと、設計、レビューの指摘、実装のブランチ名など）は、次の指示文に入れる。小さな作業を任せるときは、要らない段階を省いてよい（取りかかる前の 3 つは省かない）。この名前の役割が orchestration_roster に無ければ、ある役割で進める。orchestration_delegate には、並列に進められる作業をまとめて 1 回で渡す。調べもの・設計・レビューのようにファイルを変えない作業は isolation を read にする（worktree を作らず、このセッションと同じフォルダーで動く）。ファイルを変える作業は worktree にする（作業ごとに worktree とブランチができる。今のコミットから始まり、コミットしていない変更は入らない。あれば、orchestration_delegate の結果の warning と notIncluded に出る。その作業に要る変更なら、コミットするか、中身を指示文に書いて、任せ直す）。別のリポジトリの作業は、folder にそのフォルダーの絶対パスを渡して、そこで動かす（渡せるセッションは道具の説明にある）。任された側はこの会話を知らないので、指示文には、目的・見るファイル・守ること・返してほしい答えを書く。結果は orchestration_collect で受け取り、作業中のものが残っていたらもう一度呼ぶ。先に終わった結果から次に進めるときは、waitFor を any にして待ち、受け取ったら、残りの子の ID だけを sessions に渡して呼び直す。長い返答は途中が省かれるので、replyCut にある呼び方で続きを読む。確認待ちのものは、利用者が Gasho の画面で答えるまで進まないので、利用者にそう伝える。worktree の変更は、差分を確かめてから自分で取り込む。コミットに利用者の確認が要る設定で動いたものは、変更をコミットせずに worktree に残す（changes の uncommitted に出る）。残った変更はブランチに入っていないので、orchestration_delegate が返した folder で差分と新しいファイルを見て、このセッションのフォルダーに写すか、そこでコミットしてからブランチを取り込む。この道具で任せられる作業には、worktree を自分で作ることも gasho-daemon session launch も使わない。\n\n\
+## 直したあとと、終わったあと\n\n\
+コードレビューの重大な指摘（High など）を直したら、直した差分だけを、もう一度コードレビューに任せてから完了とする。指示文には、元の指摘と、直した差分の見方（ブランチ名や、直す前のコミットなど）を入れる。軽い指摘だけなら、再レビューを省いてよい。\n\n\
+結果をすべて受け取り、取り込みを終えたら、取り込んだもの・取り込んでいないものと、残っている worktree・ブランチ・子のセッションを利用者に示し、片付けるかを聞く。返事があるまで片付けない。取り込んでいない変更のあるものは、そう伝えて残す。片付けるときは、orchestration_delegate の結果の値を使い、worktree の子は gasho-daemon worktree remove <folder>（中のセッションも終わり、ブランチは残る）、read の子は gasho-daemon session remove <session> を実行する。コミットしていない変更や、リモートに無いコミットのある worktree は、断られて消えない。すべて取り込んだと確かめたものだけ、--force を付ける（コミットしていない変更も消えるので、聞くときにそう伝える）。このセッションが Codex なら、自分では実行せず、コマンドを示して利用者に頼む。";
 
 /// How a subtask is kept apart from the session that gives it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -109,6 +113,15 @@ pub struct Delegate {
     pub tasks: Vec<Task>,
 }
 
+/// Which of the subtasks asked for orchestration_collect waits to end.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WaitFor {
+    #[default]
+    All,
+    Any,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Collect {
@@ -117,6 +130,12 @@ pub struct Collect {
     pub sessions: Option<Vec<String>>,
     #[serde(default)]
     pub wait_seconds: Option<u64>,
+    #[serde(default)]
+    pub wait_for: WaitFor,
+    /// With one subtask in `sessions`: how many characters of its reply to pass over, to read on in one that was too
+    /// long to be told whole.
+    #[serde(default)]
+    pub reply_from: Option<usize>,
 }
 
 /// The effort levels a subtask can ask for, lowest first: each is set as the nearest its model has.
@@ -147,7 +166,7 @@ pub fn list() -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "prompt": { "type": "string", "description": "指示文。任された側はこの会話を知らないので、目的・見るファイル・守ること・返してほしい答えを書く" },
-                                "isolation": { "type": "string", "enum": ["read", "worktree"], "description": "read：同じフォルダーで動く。ファイルを変えない作業に。worktree：今のコミットから新しい worktree とブランチを作り、その中で動く。ファイルを変える作業に。コミットに利用者の確認が要る設定では、変更をコミットせずに worktree に残す" },
+                                "isolation": { "type": "string", "enum": ["read", "worktree"], "description": "read：同じフォルダーで動く。ファイルを変えない作業に。worktree：今のコミットから新しい worktree とブランチを作り、その中で動く。ファイルを変える作業に。コミットしていない変更は入らないので、あれば、結果の warning で知らせ、notIncluded に一覧を入れる。コミットに利用者の確認が要る設定では、変更をコミットせずに worktree に残す" },
                                 "name": { "type": "string", "description": "サブタスクの短い名前。画面のセッションの名前と、worktree とブランチの名前になる" },
                                 "role": { "type": "string", "description": "役割（orchestration_roster の role）。その役割の候補のうち、最初の使えるモデルで起動する。agent と model を渡すなら省ける" },
                                 "agent": { "type": "string", "enum": ["claude", "codex", "antigravity", "qwen"], "description": "エージェントを選ぶとき" },
@@ -169,12 +188,14 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": COLLECT,
             "title": "任せたサブタスクの結果を受け取る",
-            "description": format!("任せたサブタスクが終わるのを待ち、それぞれの状態（完了・作業中・確認待ち・失敗）と最後の返答を返す。失敗（failed）に reply が付くことがある。ターンが途中で中断したときの、途中までの返答で、作業は終わっていない。worktree のものには、ブランチと変更の要約（コミット、差分、コミットせずに残した変更）も付く。すべて終わるか、どれかが確認待ちになるか、待つ時間（長くて {MAX_WAIT_SECONDS} 秒）が過ぎると返る。作業中のものが残っていたら、もう一度呼ぶ。役割で任せた作業が途中で利用枠の上限に達すると、次の候補が新しいセッションで続きをする（worktree は同じもの）。そのときは続けているほうだけを返し、替えた理由が rerouted に入る。"),
+            "description": format!("任せたサブタスクが終わるのを待ち、それぞれの状態（完了・作業中・確認待ち・失敗）と最後の返答を返す。返答が長いと、先頭と末尾だけを返し、省いた続きを読む呼び方を replyCut に書く。失敗（failed）に reply が付くことがある。ターンが途中で中断したときの、途中までの返答で、作業は終わっていない。worktree のものには、ブランチと変更の要約（コミット、差分、コミットせずに残した変更）も付く。すべて終わるか、どれかが確認待ちになるか、待つ時間（長くて {MAX_WAIT_SECONDS} 秒）が過ぎると返る。作業中のものが残っていたら、もう一度呼ぶ。waitFor を any にすると、どれか 1 つが終わったときにも返る。先に終わった結果から次に進めるときに使う。続きを待つときは、受け取った子を外し、残りの子の ID だけを sessions に渡して呼び直す（終わった子が入っていると、待たずに返る）。役割で任せた作業が途中で利用枠の上限に達すると、次の候補が新しいセッションで続きをする（worktree は同じもの）。そのときは続けているほうだけを返し、替えた理由が rerouted に入る。"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sessions": { "type": "array", "items": { "type": "string" }, "description": "待つサブタスクのセッションの ID。省けば、このセッションが任せたものすべて。長い返答は、1 つだけ渡すと長く読める" },
-                    "waitSeconds": { "type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS, "description": format!("待つ時間（秒）。省けば {MAX_WAIT_SECONDS}。0 なら待たずに今の状態を返す") }
+                    "sessions": { "type": "array", "items": { "type": "string" }, "description": "待つサブタスクのセッションの ID。省けば、このセッションが任せたものすべて" },
+                    "waitSeconds": { "type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS, "description": format!("待つ時間（秒）。省けば {MAX_WAIT_SECONDS}。0 なら待たずに今の状態を返す") },
+                    "waitFor": { "type": "string", "enum": ["all", "any"], "description": "all：すべてが終わるまで待つ（省いたとき）。any：どれか 1 つが終わるまで待つ" },
+                    "replyFrom": { "type": "integer", "minimum": 0, "description": "長くて省かれた返答の続きを読むときに、返答のはじめから飛ばす文字数。replyCut にある値を、その子の ID を 1 つだけ sessions に入れて渡す。replyCut が付かなくなるまで続けると、全文がそろう" }
                 },
                 "additionalProperties": false
             },
