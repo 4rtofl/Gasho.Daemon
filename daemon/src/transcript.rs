@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use crate::g2::Cards;
 use crate::js::{self, is_space, is_word, utf16_index};
 use crate::media::{SEND_FILE_TOOL, sent_files};
-use crate::orchestration::{MAX_ANSWER_SHOWN, is_delegate};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_on_subtasks};
 use crate::turns::Turns;
 use crate::util::{clip, input_summary, str_of};
 
@@ -411,8 +411,9 @@ pub struct TranscriptMeta {
     /// The scratchpads Claude Code told the model of (`environment`), oldest first: one for each time its process was
     /// started, again or woken. The clean-up keeps their folders (claude_tmp.rs).
     pub scratchpads: IndexSet<String>,
-    /// The calls of orchestration_delegate: a result names its call only, and theirs are shown whole.
-    delegated: HashSet<String>,
+    /// The calls of orchestration_delegate and orchestration_collect: a result names its call only, and theirs are shown
+    /// whole.
+    on_subtasks: HashSet<String>,
 }
 
 /// How many open calls are kept: a turn that leaves more open is not waiting on a dialog for the oldest.
@@ -1309,8 +1310,8 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                                 calls.remove(0);
                             }
                         }
-                        if let Some(id) = id.filter(|_| name.is_some_and(is_delegate)) {
-                            meta.delegated.insert(id.into());
+                        if let Some(id) = id.filter(|_| name.is_some_and(is_on_subtasks)) {
+                            meta.on_subtasks.insert(id.into());
                         }
                         let shown = match input {
                             None | Some(Value::Null) => "{}".to_string(),
@@ -1356,10 +1357,10 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                             let kept = if results == 1 { rec.get("toolUseResult") } else { None };
                             meta.background.result(done, kept, &text, is_error, at);
                         }
-                        let delegate = done.is_some_and(|id| meta.delegated.contains(id));
+                        let whole = done.is_some_and(|id| meta.on_subtasks.contains(id));
                         blocks.push(TranscriptBlock::ToolResult {
                             tool_use_id: done.map(str::to_string),
-                            content: clip(&text, if delegate { MAX_ANSWER_SHOWN } else { MAX_TOOL }),
+                            content: clip(&text, if whole { MAX_ANSWER_SHOWN } else { MAX_TOOL }),
                             is_error,
                         });
                     }
@@ -1429,8 +1430,8 @@ pub struct TranscriptTail {
     starts: Vec<u64>,
     /// The turns of the entries read.
     turns: Turns,
-    /// As TranscriptMeta::delegated, of the entries read: a page may have a result without its call.
-    delegated: HashSet<String>,
+    /// As TranscriptMeta::on_subtasks, of the entries read: a page may have a result without its call.
+    on_subtasks: HashSet<String>,
     /// How often the file was opened to read what was appended (for the tests).
     #[cfg(test)]
     pub(crate) opened: usize,
@@ -1452,7 +1453,7 @@ impl TranscriptTail {
             rest: Vec::new(),
             starts: Vec::new(),
             turns: Turns::default(),
-            delegated: HashSet::new(),
+            on_subtasks: HashSet::new(),
             #[cfg(test)]
             opened: 0,
         }
@@ -1505,11 +1506,11 @@ impl TranscriptTail {
             let mut out = Vec::new();
             let starts = &mut self.starts;
             let turns = &mut self.turns;
-            let delegated = &mut self.delegated;
+            let on_subtasks = &mut self.on_subtasks;
             parse_lines(&data[..complete], meta, |entry, at, command| {
                 turns.take(&entry, starts.len() as i64, command);
-                delegated.extend(entry.blocks.iter().filter_map(|b| match b {
-                    TranscriptBlock::ToolUse { id, name, .. } if is_delegate(name) => id.clone(),
+                on_subtasks.extend(entry.blocks.iter().filter_map(|b| match b {
+                    TranscriptBlock::ToolUse { id, name, .. } if is_on_subtasks(name) => id.clone(),
                     _ => None,
                 }));
                 out.push(entry);
@@ -1545,7 +1546,7 @@ impl TranscriptTail {
         // An entry is made from its own line, and by the calls its results are of; what the lines say about the session
         // was taken when they were read.
         let mut meta = TranscriptMeta {
-            delegated: self.delegated.clone(),
+            on_subtasks: self.on_subtasks.clone(),
             ..TranscriptMeta::default()
         };
         let buf = read_range(&self.file, from, to - from).await?;
@@ -1892,17 +1893,21 @@ mod tests {
         assert_eq!(meta.open_calls.map(|c| c.len()), Some(2));
     }
 
-    // 4rtofl/Gasho.Daemon#554: the screens read in it which sessions were started there.
+    // 4rtofl/Gasho.Daemon#554, #577: the screens read in them which sessions were started, and how each goes.
     #[tokio::test]
-    async fn the_answer_of_orchestration_delegate_is_shown_whole_also_first_on_a_page_and_other_answers_are_cut() {
+    async fn the_answers_of_orchestration_delegate_and_collect_are_shown_whole_also_first_on_a_page_and_others_are_cut()
+    {
         let answer = crate::orchestration::tests::long_answer();
+        let replies = crate::orchestration::tests::long_replies();
         let at = "2026-12-25T00:00:00.000Z";
         let input = json!({ "tasks": [{ "prompt": "調".repeat(5000) }] });
         let lines: String = [
             call("t1", "mcp__gasho__orchestration_delegate", input, at),
             result("t1", &answer, None, at),
             call("t2", "mcp__gasho__orchestration_collect", json!({}), at),
-            result("t2", &answer, None, at),
+            result("t2", &replies, None, at),
+            call("t3", "mcp__gasho__orchestration_roster", json!({}), at),
+            result("t3", &answer, None, at),
         ]
         .iter()
         .map(|r| format!("{r}\n"))
@@ -1920,8 +1925,9 @@ mod tests {
         };
         assert!(shown(&read[0]).ends_with(" chars)"));
         assert_eq!(shown(&read[1]), answer);
-        assert_eq!(shown(&read[3]), clip(&answer, 2000));
-        for (before, i) in [(2, 1), (4, 3)] {
+        assert_eq!(shown(&read[3]), replies);
+        assert_eq!(shown(&read[5]), clip(&answer, 2000));
+        for (before, i) in [(2, 1), (4, 3), (6, 5)] {
             let page = tail.page(Some(before), 1).await.unwrap();
             assert_eq!(page.entries, [read[i].clone()]);
         }

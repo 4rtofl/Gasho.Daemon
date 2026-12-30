@@ -214,7 +214,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - `firstSessionId`：`orchestration_delegate` が返した子の ID。別の候補に替わっても、続きの子は同じ値を持つ
 - `replacedBy`：利用枠の上限で替わったときの、続けている子の ID。前の子にだけ付く
 - `outcome`：最後のターンの結果（`done`・`failed`）。`orchestration_collect` と同じ判断で、ターンが終わるたびに 1 度だけ求めて `subtasks.json` に持つ。作業中と確認待ちのあいだは付かない。利用者が止めた Claude Code の子は、記録から中断を見分けないので、`failed` が付くまで 30 秒ほどかかる
-- 画面に送る会話の中の道具の結果は 2000 文字で切るが、`orchestration_delegate` の結果だけは、8 つの子の ID と、起動できなかった理由が読めるように、32,000 文字まで送る
+- 画面に送る会話の中の道具の結果は 2000 文字で切るが、`orchestration_delegate` と `orchestration_collect` の結果だけは、8 つの子の ID・状態と、起動できなかった理由が読めるように、32,000 文字まで送る（#554、#577）。Antigravity は、MCP の道具の名前を `rawInput` の `ServerName`・`ToolName` で言うので、そこも見る
 
 決まりの文には、結果を受け取ったあとのことも書きます（4rtofl/Gasho.Epic#2077、#580）。司令塔は、コードレビューの重大な指摘を直したら、直した差分だけをもう一度レビューに任せます（軽い指摘だけなら省けます）。取り込みを終えたら、取り込んだものと残っているものを利用者に示し、返事を受けてから、`gasho-daemon worktree remove`（`worktree` の子）と `gasho-daemon session remove`（`read` の子）で片付けます。コミットしていない変更やリモートに無いコミットのある worktree には `--force` が要るので、すべて取り込んだと確かめたものにだけ付けます。Codex の司令塔は、自分では片付けず、コマンドを示して利用者に頼みます（`session_args.rs` の `CODEX_LAUNCH_ONLY`）。
 

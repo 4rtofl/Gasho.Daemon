@@ -53,7 +53,7 @@ use crate::managed::random_uuid;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, asks_about_each};
 use crate::orchestration::limits::{CODEX_ACP_SPENT, Hit, antigravity_hit, qwen_hit};
-use crate::orchestration::{MAX_ANSWER_SHOWN, is_delegate};
+use crate::orchestration::{COLLECT, DELEGATE, MAX_ANSWER_SHOWN, is_on_subtasks};
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -1353,9 +1353,15 @@ fn preparing(update: &Value) -> bool {
     update.get("_meta").and_then(|m| str_at(m, "phase")) == Some("preparing")
 }
 
-/// What a call of Gasho's g2_check is given, as far as the update tells: agy names an MCP server's tool within what
-/// its own tool is given, Qwen Code in _meta, and codex-acp as codex_acp::tool_call reads it. None for another tool,
-/// and for an update that does not say which it is of.
+/// The tool of Gasho's MCP server that agy calls: it names an MCP server's tool within what its own tool is given
+/// (`input`).
+fn gasho_tool_in(input: &Value) -> Option<&str> {
+    str_at(input, "ToolName").filter(|_| str_at(input, "ServerName") == Some(crate::mcp::SERVER_NAME))
+}
+
+/// What a call of Gasho's g2_check is given, as far as the update tells: agy names the tool as gasho_tool_in reads it,
+/// Qwen Code in _meta, and codex-acp as codex_acp::tool_call reads it. None for another tool, and for an update that
+/// does not say which it is of.
 fn checked_card(codex: bool, update: &Value) -> Option<Value> {
     if codex {
         return crate::codex_acp::tool_call(update)
@@ -1367,9 +1373,7 @@ fn checked_card(codex: bool, update: &Value) -> Option<Value> {
         return Some(input.cloned().unwrap_or(Value::Null));
     }
     let input = input?;
-    let ours = str_at(input, "ServerName") == Some(crate::mcp::SERVER_NAME)
-        && str_at(input, "ToolName") == Some(crate::g2::CHECK);
-    ours.then(|| input.get("Arguments").cloned().unwrap_or(Value::Null))
+    (gasho_tool_in(input) == Some(crate::g2::CHECK)).then(|| input.get("Arguments").cloned().unwrap_or(Value::Null))
 }
 
 /// A tool's call as the conversation shows it.
@@ -3836,8 +3840,12 @@ impl AgySessions {
                             TranscriptBlock::ToolUse { id, name, .. } if id.as_ref() == Some(&tool) => Some(name),
                             _ => None,
                         });
-                        let delegate = named.is_some_and(|name| is_delegate(name));
-                        let mut content = result_text(update, if delegate { MAX_ANSWER_SHOWN } else { MAX_TOOL });
+                        let whole = named.is_some_and(|name| is_on_subtasks(name))
+                            || update
+                                .get("rawInput")
+                                .and_then(gasho_tool_in)
+                                .is_some_and(|tool| matches!(tool, DELEGATE | COLLECT));
+                        let mut content = result_text(update, if whole { MAX_ANSWER_SHOWN } else { MAX_TOOL });
                         if let Some(said) = s.answers.remove(&tool)
                             && content.is_empty()
                         {
