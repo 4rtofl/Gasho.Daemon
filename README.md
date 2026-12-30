@@ -224,6 +224,8 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - `outcome`：最後のターンの結果（`done`・`failed`）。`orchestration_collect` と同じ判断で、ターンが終わるたびに 1 度だけ求めて `subtasks.json` に持つ。作業中と確認待ちのあいだは付かない。利用者が止めた Claude Code の子は、記録から中断を見分けないので、`failed` が付くまで 30 秒ほどかかる
 - 画面に送る会話の中の道具の結果は 2000 文字で切るが、`orchestration_delegate` の結果だけは、8 つの子の ID と、起動できなかった理由が読めるように、32,000 文字まで送る
 
+決まりの文には、結果を受け取ったあとのことも書きます（4rtofl/Gasho.Epic#2077、#580）。司令塔は、コードレビューの重大な指摘を直したら、直した差分だけをもう一度レビューに任せます（軽い指摘だけなら省けます）。取り込みを終えたら、取り込んだものと残っているものを利用者に示し、返事を受けてから、`gasho-daemon worktree remove`（`worktree` の子）と `gasho-daemon session remove`（`read` の子）で片付けます。コミットしていない変更やリモートに無いコミットのある worktree には `--force` が要るので、すべて取り込んだと確かめたものにだけ付けます。Codex の司令塔は、自分では片付けず、コマンドを示して利用者に頼みます（`session_args.rs` の `CODEX_LAUNCH_ONLY`）。
+
 利用枠が足りないモデルは飛ばし、次の候補に替えます（4rtofl/Gasho.Epic#1737、#511。`daemon/src/daemon/orchestration/limits.rs` と `reroute.rs`）。替えるのは、役割で任せた子だけです。エージェントとモデルを指定した子は替えず、残り少なければ答えの `limit` に理由を書いて起動し、上限に達していれば起動せずに理由とリセットの時刻を返します。
 
 - 起動の前：候補のモデルにかかる枠（5 時間・週、Claude Code のモデルごとの枠、Antigravity のグループの枠）の使用率が、閾値（`orchestration.settings` の `limits.worker`。既定 90%）以上なら飛ばす。残枠は `usage.get` と同じ読み方で読み、5 分までは覚えている値を使う。読むのを待つのは 10 秒までで、読めない候補は、飛ばさずに使う。API 接続と Qwen Code の残枠は見ない

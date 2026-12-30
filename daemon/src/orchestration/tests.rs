@@ -270,3 +270,52 @@ fn a_session_goes_on_without_an_answer_and_may_keep_small_work_and_what_it_was_g
         assert!(RULE_TEXT.contains(said), "{said}");
     }
 }
+
+// 4rtofl/Gasho.Daemon#580
+#[test]
+fn a_session_is_told_to_have_the_fixes_of_a_code_review_reviewed_again_before_it_is_done() {
+    for said in [
+        "重大な指摘（High など）を直したら",
+        "直した差分だけを、もう一度コードレビューに任せてから完了とする",
+        "元の指摘と、直した差分の見方",
+        "軽い指摘だけなら、再レビューを省いてよい",
+    ] {
+        assert!(RULE_TEXT.contains(said), "{said}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#580
+#[test]
+fn a_session_is_told_to_show_what_is_left_at_the_end_and_to_clean_up_only_when_the_person_says_so() {
+    for said in [
+        "結果をすべて受け取り、取り込みを終えたら",
+        "取り込んだもの・取り込んでいないもの",
+        "残っている worktree・ブランチ・子のセッション",
+        "片付けるかを聞く",
+        "返事があるまで片付けない",
+        "取り込んでいない変更のあるものは、そう伝えて残す",
+    ] {
+        assert!(RULE_TEXT.contains(said), "{said}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#580: by the commands gasho-daemon has, but in Codex, whose rule leaves them to the person.
+#[test]
+fn a_session_is_told_the_commands_that_clean_up_and_when_a_worktree_needs_force() {
+    for (command, usage) in [
+        ("worktree remove", crate::control::WORKTREE_USAGE),
+        ("session remove", crate::control::SESSION_USAGE),
+    ] {
+        assert!(usage.contains(&format!("  {command} <")), "{usage}");
+        assert!(RULE_TEXT.contains(&format!("gasho-daemon {command} <")), "{command}");
+    }
+    assert!(crate::control::WORKTREE_USAGE.contains("[--force]"));
+    for said in [
+        "リモートに無いコミット",
+        "取り込んだと確かめたものだけ、--force を付ける",
+        "ブランチは残る",
+        "Codex なら",
+    ] {
+        assert!(RULE_TEXT.contains(said), "{said}");
+    }
+}
