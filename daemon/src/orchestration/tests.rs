@@ -250,6 +250,11 @@ fn a_session_is_told_how_to_give_its_uncommitted_changes_and_how_to_take_only_wh
     for said in [&include["description"], &json!(RULE_TEXT)] {
         let said = said.as_str().unwrap();
         assert!(said.contains("base") && said.contains("マージ"), "{said}");
+        // Not that of the session itself, when it gave the folder of another one.
+        assert!(said.contains("任せた元のリポジトリ"), "{said}");
+    }
+    for own in ["このセッションのリポジトリ", "このセッションのフォルダーに"] {
+        assert!(!RULE_TEXT.contains(own), "{own}");
     }
     assert!(RULE_TEXT.contains("includeUncommitted") && RULE_TEXT.contains("git apply"));
 }

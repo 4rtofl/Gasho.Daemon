@@ -76,6 +76,19 @@ fn state(folder: &str) -> (Vec<u8>, Vec<String>, Vec<Option<String>>) {
     )
 }
 
+/// Takes what the subtask `started` changed itself to the repository `into`, as RULE_TEXT says to.
+pub(super) fn take(started: &Value, into: &str) {
+    let (folder, base) = (started["folder"].as_str().unwrap(), started["base"].as_str().unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let patch = tmp.path().join("patch").to_string_lossy().into_owned();
+    commit_in(folder, &["add", "-A"]);
+    commit_in(
+        folder,
+        &["diff", "--cached", "--binary", &format!("--output={patch}"), base],
+    );
+    commit_in(into, &["apply", &patch]);
+}
+
 fn task(more: Value) -> Value {
     let mut t =
         json!({ "prompt": "直す", "isolation": "worktree", "name": "fix", "role": "実装", "includeUncommitted": true });
@@ -160,15 +173,7 @@ async fn only_what_a_subtask_changed_itself_is_collected_and_can_be_taken_over_t
     assert!(diff.len() == 2 && diff[0].as_str().unwrap().contains("a.txt"), "{c}");
     assert_eq!(c["uncommitted"], json!(["?? e.txt"]));
 
-    // As RULE_TEXT says to take it.
-    let patch = f.tmp.path().join("patch").to_string_lossy().into_owned();
-    let base = started["base"].as_str().unwrap();
-    commit_in(folder, &["add", "-A"]);
-    commit_in(
-        folder,
-        &["diff", "--cached", "--binary", &format!("--output={patch}"), base],
-    );
-    commit_in(&f.folder, &["apply", &patch]);
+    take(&started, &f.folder);
     let files = ["a.txt", "b.txt", "e.txt"].map(|name| read(&f.folder, name).unwrap());
     assert_eq!(files, ["A\nmore\n", "after\n", "e\n"]);
 }
