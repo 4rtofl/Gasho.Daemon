@@ -1912,7 +1912,7 @@ mod tests {
         std::fs::write(&file, lines).unwrap();
         let mut tail = TranscriptTail::new(file);
         let mut read = Vec::new();
-        tail.read(&mut TranscriptMeta::default(), |e| read.extend(e)).await;
+        tail.read(&mut TranscriptMeta::default(), |_, e| read.extend(e)).await;
         let shown = |e: &TranscriptEntry| match &e.blocks[0] {
             TranscriptBlock::ToolResult { content, .. } => content.clone(),
             TranscriptBlock::ToolUse { input, .. } => input.clone(),
