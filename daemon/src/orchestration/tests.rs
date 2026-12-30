@@ -144,7 +144,7 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
 
     let whole = json!({ "tasks": [{ "prompt": "調べる", "isolation": "read", "name": "調査", "role": "設計",
         "agent": "codex", "model": "gpt-6.3-astra", "account": "a", "effort": "high",
-        "folder": "/other" }] });
+        "folder": "/other", "includeUncommitted": true }] });
     let mut said: Vec<&String> = whole["tasks"][0].as_object().unwrap().keys().collect();
     let mut schema: Vec<&String> = tasks["items"]["properties"].as_object().unwrap().keys().collect();
     said.sort();
@@ -153,6 +153,12 @@ fn the_calls_take_what_their_schemas_say_and_nothing_else() {
     let d: Delegate = serde_json::from_value(whole).unwrap();
     assert_eq!(d.tasks[0].isolation, Isolation::Read);
     assert_eq!(d.tasks[0].agent, Some(AgentKind::Codex));
+    // What an older gasho-daemon would refuse in the file of what the subtasks were given is not kept there.
+    let kept = serde_json::to_value(&d.tasks[0]).unwrap();
+    assert!(
+        d.tasks[0].include_uncommitted && kept.get("includeUncommitted").is_none(),
+        "{kept}"
+    );
     for wrong in [
         json!({ "tasks": [{ "prompt": "x" }] }),
         json!({ "tasks": [{ "prompt": "x", "isolation": "none" }] }),
@@ -200,6 +206,17 @@ fn a_session_is_told_that_its_uncommitted_changes_are_not_in_a_worktree_and_wher
             "{said}"
         );
     }
+}
+
+// 4rtofl/Gasho.Daemon#570
+#[test]
+fn a_session_is_told_how_to_give_its_uncommitted_changes_and_how_to_take_only_what_was_changed_after() {
+    let include = &list()[1]["inputSchema"]["properties"]["tasks"]["items"]["properties"]["includeUncommitted"];
+    for said in [&include["description"], &json!(RULE_TEXT)] {
+        let said = said.as_str().unwrap();
+        assert!(said.contains("base") && said.contains("マージ"), "{said}");
+    }
+    assert!(RULE_TEXT.contains("includeUncommitted") && RULE_TEXT.contains("git apply"));
 }
 
 // 4rtofl/Gasho.Daemon#511
