@@ -1,0 +1,31 @@
+data rows = [
+  { id: "h", name: "ハット" }, { id: "s", name: "スネア" }, { id: "k", name: "キック" }, { id: "b", name: "ベース" },
+]
+data bass = ["C2", "C2", "Eb2", "C2", "F2", "F2", "G2", "Bb1"]
+state cells = ["h0", "h2", "h4", "h6", "s2", "s6", "k0", "k3", "k4", "b0", "b2", "b3", "b5", "b6"]
+state speed = 120
+state playing = false
+let beat = 30 / speed
+live at = sound()
+let head = playing ? floor(at / beat) % 8 : -1
+
+<Card title="8 拍のリズム" theme="forest">
+  <Canvas width={400} height={170} label="横が拍、縦が楽器のマス。押したマスが鳴る">
+    <Each of={rows} as="r">
+      <Label x={6} y={28 + r_index * 40} size={12} fill="soft">{r.name}</Label>
+      <Each of={range(0, 8)} as="i">
+        <Rect x={62 + i * 42} y={10 + r_index * 40} w={36} h={34} radius={8} fill={includes(cells, `${r.id}${i}`) ? (i == head ? "ink" : "accent") : "faint"} opacity={includes(cells, `${r.id}${i}`) || i == head ? 1 : 0.55} bind={cells} value={`${r.id}${i}`} />
+      </Each>
+    </Each>
+  </Canvas>
+  <Sound bind={playing} label="鳴らす" loop length={beat * 8}>
+    <Each of={range(0, 8)} as="i">
+      <If test={includes(cells, `h${i}`)}><Note pitch={8000} at={i * beat} length={0.05} wave="noise" volume={0.25} fade /></If>
+      <If test={includes(cells, `s${i}`)}><Note pitch={180} at={i * beat} length={0.16} wave="noise" volume={0.6} fade /></If>
+      <If test={includes(cells, `k${i}`)}><Note pitch={55} at={i * beat} length={0.2} volume={1.4} fade /></If>
+      <If test={includes(cells, `b${i}`)}><Note pitch={bass[i]} at={i * beat} length={beat * 0.9} wave="triangle" volume={0.7} fade /></If>
+    </Each>
+  </Sound>
+  <Slider bind={speed} label="速さ" min={60} max={200} step={5} unit="拍/分" />
+  <Reset>初めの形に戻す</Reset>
+</Card>

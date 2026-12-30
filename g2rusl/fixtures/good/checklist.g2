@@ -1,0 +1,18 @@
+data items = [
+  { id: "起動", how: "Gasho Canary を開き直す" },
+  { id: "通知", how: "別の端末で 1 回受ける" },
+  { id: "署名", how: "macOS で警告が出ない" },
+  { id: "入力欄", how: "長い文を貼って送る" },
+]
+state done = []
+state note = ""
+let rest = items.filter(i => !includes(done, i.id))
+
+<Card title="実機での確かめ">
+  <Checklist bind={done} label="確かめたこと">
+    <Each of={items} as="i"><Option value={i.id} label={i.id} note={i.how} /></Each>
+  </Checklist>
+  <Progress label={`${count(done)} / ${count(items)} 済み`} value={count(done) / count(items)} />
+  <Field bind={note} label="気づいたこと" kind="multiline" placeholder="おかしかった所があれば" />
+  <Send text={`確かめました：${count(done) ? join(done) : "なし"}。残り：${count(rest) ? join(rest.id) : "なし"}。${note}`}>結果を送る</Send>
+</Card>

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 [workspace]
-members = ["daemon", "plugin-host", "protocol", "protogen", "terminal-host", "wasm-host"]
+members = ["daemon", "g2rusl", "plugin-host", "protocol", "protogen", "terminal-host", "wasm-host"]
 # The tests' components, built for wasm32-wasip3 apart (wasm-host/README.md, plugin-host/README.md).
 exclude = ["plugin-host/probe", "wasm-host/probe"]
 resolver = "3"

@@ -1,0 +1,26 @@
+state axis = "roll"
+state ang = 0
+
+<Card title="飛行機の 3 つの軸" theme="ocean" caption="選んだ軸の線が太く、色つきで見える">
+  <Scene width={400} height={250} size={150} yaw={25} pitch={15} label={`飛行機。${axis == "roll" ? "ロール" : axis == "pitch" ? "ピッチ" : "ヨー"}の軸が太く色つき`}>
+    <Body turnX={axis == "roll" ? ang : 0} turnY={axis == "yaw" ? ang : 0} turnZ={axis == "pitch" ? ang : 0}>
+      <Tube x1={-40} y1={0} z1={0} x2={40} y2={0} z2={0} r={6} color="#cfd6e0" />
+      <Tube x1={40} y1={0} z1={0} x2={62} y2={0} z2={0} r={5} r2={0} color="#cfd6e0" />
+      <Box x={0} y={0} z={0} w={18} h={2} d={80} color="#cfd6e0" />
+      <Box x={-40} y={6} z={0} w={10} h={12} d={2} color="#cfd6e0" />
+      <Box x={-40} y={0} z={0} w={10} h={2} d={32} color="#cfd6e0" />
+      <Tube x1={-74} y1={0} z1={0} x2={74} y2={0} z2={0} r={axis == "roll" ? 2.5 : 1} color={axis == "roll" ? "accent" : "faint"} />
+      <Tube x1={0} y1={-60} z1={0} x2={0} y2={60} z2={0} r={axis == "yaw" ? 2.5 : 1} color={axis == "yaw" ? "accent" : "faint"} />
+      <Tube x1={0} y1={0} z1={-74} x2={0} y2={0} z2={74} r={axis == "pitch" ? 2.5 : 1} color={axis == "pitch" ? "accent" : "faint"} />
+      <Mark x={-78} y={0} z={0}>ロール</Mark>
+      <Mark x={0} y={64} z={0}>ヨー</Mark>
+      <Mark x={0} y={0} z={78}>ピッチ</Mark>
+    </Body>
+  </Scene>
+  <Segment bind={axis} label="軸">
+    <Option value="roll" label="ロール" note="機首の先を軸に、翼を傾ける" />
+    <Option value="pitch" label="ピッチ" note="翼の軸に、機首を上下へ" />
+    <Option value="yaw" label="ヨー" note="縦の軸に、機首を左右へ" />
+  </Segment>
+  <Slider bind={ang} label="傾け" min={-45} max={45} step={5} unit="度" />
+</Card>
