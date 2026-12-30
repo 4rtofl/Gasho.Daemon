@@ -48,7 +48,7 @@ pub fn check(source: &str) -> Result<Passed, Vec<Diagnostic>> {
     };
     let first = match program.run(&mut program.start(), &Now::default()) {
         Ok(tree) => tree,
-        Err(stopped) => return Err(vec![*stopped]),
+        Err(stopped) => return Err(vec![*stopped.diagnostic]),
     };
     // A figure alone has no card to say its title.
     let alone = matches!(first.root().map(|n| &n.part), Some(Part::Figure(_)));

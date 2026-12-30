@@ -7,42 +7,11 @@
 use std::sync::Arc;
 
 use crate::catalog::Function;
-use crate::diagnostic::Problem;
 use crate::format::{self, Format, format_number};
 use crate::limits;
+use crate::stop::{Halt, Run, StopReason};
 use crate::syntax::*;
 use crate::value::{Value, number_json};
-
-/// The calculation ends without an answer: a limit is met, or a value makes what may not be.
-#[derive(Clone, Debug)]
-pub(crate) struct Halt {
-    /// D09, unless what stops it is no limit.
-    pub code: &'static str,
-    pub span: Span,
-    pub message: String,
-    pub hint: String,
-}
-
-pub(crate) type Run<T> = Result<T, Box<Halt>>;
-
-impl Halt {
-    pub fn new<T>(span: Span, message: impl Into<String>, hint: impl Into<String>) -> Run<T> {
-        Halt::of("D09", span, message, hint)
-    }
-
-    pub fn of<T>(code: &'static str, span: Span, message: impl Into<String>, hint: impl Into<String>) -> Run<T> {
-        Err(Box::new(Halt {
-            code,
-            span,
-            message: message.into(),
-            hint: hint.into(),
-        }))
-    }
-
-    pub fn problem(self) -> Problem {
-        Problem::error(self.code, self.span, self.message, self.hint)
-    }
-}
 
 struct Local {
     name: Name,
@@ -111,11 +80,8 @@ impl<'a> Evaluator<'a> {
     pub fn spend(&mut self, steps: usize, span: Span) -> Run<()> {
         self.steps = self.steps.saturating_add(u32::try_from(steps).unwrap_or(u32::MAX));
         if self.steps > limits::STEPS {
-            let message = format!(
-                "計算が多すぎます（{} 歩まで）。",
-                format::plain(f64::from(limits::STEPS))
-            );
-            return Halt::new(span, message, "くり返しの回数か、くり返しの中の計算を減らします");
+            let most = limits::STEPS as usize;
+            return Halt::new(span, StopReason::Steps { most });
         }
         Ok(())
     }
@@ -177,11 +143,7 @@ impl<'a> Evaluator<'a> {
     pub fn value(&mut self, e: &'a Expr) -> Run<Value> {
         self.spend(1, e.span)?;
         if self.depth >= limits::CALLS {
-            return Halt::new(
-                e.span,
-                "式が込み入りすぎています。",
-                "関数の中で関数を呼ぶ段を減らします",
-            );
+            return Halt::new(e.span, StopReason::Calls);
         }
         self.depth += 1;
         let out = self.calculate(e);
@@ -571,8 +533,8 @@ impl<'a> Evaluator<'a> {
                 break;
             }
             if out.len() >= limits::SEQUENCE {
-                let message = format!("range( ) で作れるのは {} 個までです。", limits::SEQUENCE);
-                return Halt::new(span, message, "終わりを小さくするか、刻みを大きくします");
+                let most = limits::SEQUENCE;
+                return Halt::new(span, StopReason::Range { most });
             }
             self.spend(1, span)?;
             out.push(Value::number(at));
@@ -594,8 +556,8 @@ impl<'a> Evaluator<'a> {
                 return Ok(Value::None);
             };
             if items.len() > limits::SEQUENCE {
-                let message = format!(".scan( ) でくり返せるのは {} 回までです。", limits::SEQUENCE);
-                return Halt::new(span, message, "並びを短くします");
+                let most = limits::SEQUENCE;
+                return Halt::new(span, StopReason::Scan { most });
             }
             let mut before = self.value(first)?;
             out.push(before.clone());
@@ -636,17 +598,12 @@ impl<'a> Evaluator<'a> {
 
 /// A unit over UNIT.
 pub(crate) fn long_unit<T>(span: Span) -> Run<T> {
-    let message = format!("単位が長すぎます（{} 字まで）。", limits::UNIT);
-    Halt::new(
-        span,
-        message,
-        "単位は「件」「KB」のように短く書き、説明は note か Text に書きます",
-    )
+    Halt::new(span, StopReason::Unit { most: limits::UNIT })
 }
 
 fn too_nested<T>(span: Span) -> Run<T> {
-    let message = format!("値の入れ子が深すぎます（{} 段まで）。", limits::VALUE_DEPTH);
-    Halt::new(span, message, "[ ] と { } の段を減らします")
+    let most = usize::from(limits::VALUE_DEPTH);
+    Halt::new(span, StopReason::Nesting { most })
 }
 
 /// sin or cos of degrees, to 12 digits: cos(90) is 0, and a text is the same on every machine.

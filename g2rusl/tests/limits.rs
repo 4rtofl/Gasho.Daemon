@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::{card, errors, first, program, run, warnings, words};
 use g2rusl::tree::{Form, Part};
-use g2rusl::{Now, check, limits};
+use g2rusl::{Now, StopReason, check, limits};
 
 /// Checks a text that goes over a limit: it is D09, and soon.
 fn over(name: &str, source: &str) {
@@ -350,8 +350,7 @@ fn what_is_written_is_not_shown_over_and_over() {
     let mut state = program.start();
     state.set("t", "a".repeat(limits::STATE_TEXT).as_str()).unwrap();
     let stopped = program.run(&mut state, &Now::default()).unwrap_err();
-    assert_eq!(stopped.code, "D09");
-    assert!(stopped.message.contains("256 KB"), "{}", stopped.message);
+    assert_eq!(stopped.reason, StopReason::Text { most_kb: 256 });
     state.set("t", "a").unwrap();
     run(&program, &mut state);
 }
@@ -545,13 +544,117 @@ fn a_run_that_stops_leaves_the_state_as_it_was() {
     state.set("n", 1000.0).unwrap();
     let before = serde_json::to_value(&state).unwrap();
     let stopped = program.run(&mut state, &Now::default()).unwrap_err();
-    assert_eq!(stopped.code, "D09");
+    assert_eq!(stopped.reason, StopReason::Steps { most: 200_000 });
     assert_eq!(serde_json::to_value(&state).unwrap(), before);
     assert_eq!(state.get("pick").and_then(g2rusl::Value::as_text), Some("b"));
     // And with a value it can calculate with, it goes on.
     state.set("n", 2.0).unwrap();
     run(&program, &mut state);
     assert_eq!(state.get("pick").and_then(g2rusl::Value::as_text), Some("a"));
+}
+
+/// An app says why a card stands in the person's language: by its kind and what goes into the words. The agent is told
+/// the same in words.
+#[test]
+fn why_a_run_stops_is_told_by_its_kind() {
+    let stops = |declarations: &str, body: &str, n: f64, reason: StopReason, code: &str, message: &str| {
+        let text = card(
+            &format!("state n = 1\n{declarations}"),
+            &format!("<Field bind={{n}} label=\"n\" />{body}"),
+        );
+        let program = program(&text);
+        let mut state = program.start();
+        run(&program, &mut state);
+        state.set("n", n).unwrap();
+        let stopped = program.run(&mut state, &Now::default()).unwrap_err();
+        assert_eq!(stopped.reason, reason);
+        assert_eq!((stopped.diagnostic.code, &*stopped.diagnostic.message), (code, message));
+    };
+    let count = |list: &str| format!("<Text>{{count({list})}}</Text>");
+    let each = |inner: &str| format!("<Each of={{range(0, n)}} as=\"i\">{inner}</Each>");
+
+    let squares = count("range(0, n).map(a => count(range(0, n)))");
+    let reason = StopReason::Steps { most: 200_000 };
+    stops(
+        "",
+        &squares,
+        1000.0,
+        reason,
+        "D09",
+        "計算が多すぎます（200,000 歩まで）。",
+    );
+
+    let mut deep = String::from("let f0 = x => x\n");
+    for i in 1..=70 {
+        writeln!(deep, "let f{i} = x => f{}(x) + 0", i - 1).unwrap();
+    }
+    let call = "<Text>{n > 1 ? f70(1) : 0}</Text>";
+    stops(&deep, call, 2.0, StopReason::Calls, "D09", "式が込み入りすぎています。");
+
+    let reason = StopReason::Range { most: 1000 };
+    let message = "range( ) で作れるのは 1000 個までです。";
+    stops("", &count("range(0, n)"), 1001.0, reason, "D09", message);
+
+    // The first gives one more than it goes over.
+    let twice = count("range(0, n).scan(0, (a, i) => a + i).scan(0, (a, i) => a + i)");
+    let reason = StopReason::Scan { most: 1000 };
+    let message = ".scan( ) でくり返せるのは 1000 回までです。";
+    stops("", &twice, 1000.0, reason, "D09", message);
+
+    let nested = count("range(0, n).scan([], (a, i) => [a])");
+    let reason = StopReason::Nesting { most: 16 };
+    stops(
+        "",
+        &nested,
+        40.0,
+        reason,
+        "D09",
+        "値の入れ子が深すぎます（16 段まで）。",
+    );
+
+    let unit = "<Text>{format(1, join(range(0, n)))}</Text>";
+    let reason = StopReason::Unit { most: 40 };
+    stops("", unit, 100.0, reason, "D09", "単位が長すぎます（40 字まで）。");
+
+    let long = format!("data t = \"{}\"", "a".repeat(9_000));
+    let reason = StopReason::Text { most_kb: 256 };
+    let message = "画面に出す文字が多すぎます（合わせて 256 KB まで）。";
+    stops(&long, &each("<Text>{t}</Text>"), 100.0, reason, "D09", message);
+
+    let texts = each("<Text>a</Text><Text>b</Text>");
+    let reason = StopReason::Parts { most: 400 };
+    stops("", &texts, 200.0, reason, "D09", "部品が多すぎます（400 個まで）。");
+
+    let calls = each("{dot(i)}{dot(i)}");
+    let reason = StopReason::PartCalls { most: 200 };
+    let message = "部品を返す関数を使いすぎています（200 回まで）。";
+    stops("let dot = i => <Text>a</Text>", &calls, 150.0, reason, "D09", message);
+
+    let sends = each("<Send text={`${i}`} style=\"secondary\">a</Send>");
+    let reason = StopReason::Sends { most: 2 };
+    stops("", &sends, 3.0, reason, "D09", "会話に送るボタンは 2 つまでです。");
+
+    let slider = "<Slider bind={m} label=\"m\" min={0} max={n} /><Text>{m}</Text>";
+    let reason = StopReason::Bounds { most: limits::RANGE };
+    let message = "範囲が大きすぎます（-9,007,199,254,740,991〜9,007,199,254,740,991 まで）。";
+    stops("state m = 1", slider, 1e16, reason, "D09", message);
+
+    let boxes = format!("{}<Text>{{on}}</Text>", each("<Checkbox bind={on} label=\"on\" />"));
+    let reason = StopReason::SharedInput { name: "on".into() };
+    let message = "「on」に 2 つの部品がつながっています。";
+    stops("state on = false", &boxes, 2.0, reason, "T10", message);
+
+    let shapes = drawing(&each(&"<Circle x={9} y={9} r={1} />".repeat(5)));
+    let reason = StopReason::Shapes { most: 800 };
+    stops("", &shapes, 200.0, reason, "D09", "絵の形が多すぎます（800 個まで）。");
+
+    let sound = "<Sound bind={p} label=\"a\"><Note pitch=\"C4\" at={n} length={2} /></Sound>";
+    let reason = StopReason::Sound {
+        notes: 400,
+        seconds: 30.0,
+    };
+    let message = "音が長すぎます（400 音、30 秒まで）。";
+    stops("state p = false", sound, 29.0, reason, "D09", message);
 }
 
 /// A function takes a few names, each once.

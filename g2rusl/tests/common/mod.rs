@@ -20,7 +20,7 @@ pub fn program(source: &str) -> Program {
 pub fn run(program: &Program, state: &mut State) -> Tree {
     program
         .run(state, &Now::default())
-        .unwrap_or_else(|stopped| panic!("{}", stopped.report()))
+        .unwrap_or_else(|stopped| panic!("{}", stopped.diagnostic.report()))
 }
 
 /// The tree a text starts with.

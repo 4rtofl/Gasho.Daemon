@@ -8,21 +8,19 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::diagnostic::{Checked, Diagnostic, Level, Problem, clipped, locate_all};
+use crate::diagnostic::{Checked, Level, Problem, clipped, locate_all};
 use crate::draw::{Astray, Drawn, Outside, draw};
-use crate::eval::{Evaluator, Halt, Run};
+use crate::eval::Evaluator;
 use crate::limits;
 use crate::look::look;
 use crate::parse::parse;
 use crate::reach::{Unread, Used, reached};
 use crate::state::{Slot, State};
+use crate::stop::{Run, Stopped};
 use crate::syntax::*;
 use crate::tree::{Form, Part, Press, Shape, Tree};
 use crate::types::{self, Bounds, Facts, options_hint, too_tall, valueless};
 use crate::value::Value;
-
-/// Why a tree is not made: the values make the text go over a limit (D09). The app keeps the last tree and says it.
-pub type Stopped = Box<Diagnostic>;
 
 /// Whether a text's screen changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +170,7 @@ pub fn check(source: &str) -> Checked {
                 made.tries(&mut problems);
                 program = (!wrong(&problems)).then_some(made);
             }
-            Err(halt) => problems.push(halt.problem()),
+            Err(problem) => problems.push(problem),
         }
     }
     Checked {
@@ -192,7 +190,7 @@ fn steady(document: &Document) -> Vec<bool> {
 }
 
 impl Program {
-    fn new(source: &str, document: Document, facts: Facts) -> Run<Program> {
+    fn new(source: &str, document: Document, facts: Facts) -> Result<Program, Problem> {
         let mut settled = vec![None; document.declarations.len()];
         let mut slots = Vec::new();
         let mut bounds: HashMap<Name, Vec<&Bounds>> = HashMap::new();
@@ -202,7 +200,7 @@ impl Program {
         let mut evaluator = Evaluator::new(&document);
         for (i, (d, steady)) in document.declarations.iter().zip(steady(&document)).enumerate() {
             if d.keyword == Keyword::State {
-                let first = evaluator.value(&d.value)?;
+                let first = evaluator.value(&d.value).map_err(|h| h.problem())?;
                 let bounds = bounds.remove(&d.name).unwrap_or_default();
                 let takes = |b: &Bounds| b.kinds.is_empty() || b.kinds.iter().any(|k| first.is(*k));
                 if let Some(b) = bounds.iter().find(|b| !takes(b)) {
@@ -216,7 +214,7 @@ impl Program {
                             "state の初めの値の種類を変えます",
                         )
                     };
-                    return Halt::of("T10", b.span, message, hint);
+                    return Err(Problem::error("T10", b.span, message, hint));
                 }
                 slots.push(Slot {
                     name: document.text(d.name).into(),
@@ -227,7 +225,7 @@ impl Program {
                     first,
                 });
             } else if steady {
-                let value = evaluator.value(&d.value)?;
+                let value = evaluator.value(&d.value).map_err(|h| h.problem())?;
                 evaluator.declare(d.name, value.clone());
                 settled[i] = Some(value);
             }
@@ -296,7 +294,7 @@ impl Program {
     /// it was, as it does when it is `Stopped`.
     pub fn run(&self, state: &mut State, now: &Now) -> Result<Tree, Stopped> {
         let mut next = self.own(state);
-        let (drawn, _) = self.settle(&mut next, now).map_err(|h| self.stopped(*h))?;
+        let (drawn, _) = self.settle(&mut next, now).map_err(|h| h.stopped(self.source()))?;
         if self.has_all(now) {
             *state = next;
         }
@@ -314,7 +312,7 @@ impl Program {
     /// Moves the clocks on by `seconds`. Whether any moves: while none does, nothing is to be drawn every frame.
     pub fn tick(&self, state: &State, now: &mut Now, seconds: f64) -> Result<bool, Stopped> {
         let state = self.own(state);
-        let rates = self.rates(&state, now).map_err(|h| self.stopped(*h))?;
+        let rates = self.rates(&state, now).map_err(|h| h.stopped(self.source()))?;
         let mut moves = false;
         for (name, rate) in rates {
             let clock = now.clocks.entry(name.to_owned()).or_default();
@@ -333,10 +331,6 @@ impl Program {
             return state.clone();
         }
         serde_json::to_value(state).map_or_else(|_| self.start(), |saved| self.restore(&saved))
-    }
-
-    fn stopped(&self, halt: Halt) -> Stopped {
-        Box::new(halt.problem().locate(&self.inner.source))
     }
 
     /// The values of the declarations.
@@ -491,13 +485,7 @@ impl Program {
             let drawn = match run {
                 Ok(drawn) => drawn,
                 Err(halt) => {
-                    let Halt {
-                        code,
-                        span,
-                        message,
-                        hint,
-                    } = *halt;
-                    problems.push(Problem::error(code, span, format!("{message}（{when}）"), hint));
+                    problems.push(halt.problem_when(when));
                     return false;
                 }
             };
@@ -516,9 +504,9 @@ impl Program {
                     ));
                 }
             }
-            for (span, runs) in &drawn.commands {
+            for (span, why) in &drawn.commands {
                 if commands.insert(*span) {
-                    let (message, hint) = runs.problem();
+                    let (message, hint) = why.problem();
                     problems.push(Problem::error("D21", *span, format!("{message}（{when}）"), hint));
                 }
             }
