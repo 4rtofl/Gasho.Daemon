@@ -15,6 +15,10 @@
 // and Antigravity's once read: nothing a mock does makes the older page alone fail. With the mocks on, the daemon
 // takes a mark the mock left in its folder, and fails that read; with the real agents, it does not look for one.
 //
+// Only main.rs and daemon/ (the daemon's core) reach the mocks. The code of the sessions, of the agents, of the accounts
+// and of the rest does not use this module, or a mock would get into what the real agents do with the mocks off. The
+// tests may use the mocks as their helpers.
+//
 // What is turned on writes only under mock-agents/ in the state folder: the commands gasho-daemon runs for the agents
 // (bin/), Claude Code's folder (claude/, where the hooks are put), Codex's (codex/), Antigravity's (agy/, and agy-home/
 // for its home folder), agy's hooks file, and the accounts saved while the mocks are on (accounts.json, accounts/),

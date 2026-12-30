@@ -10,6 +10,10 @@
 // worktree-guard-hook`; see statusline.ts), their PermissionRequest hook for Claude's questions (`… question-hook
 // <socket>`; see question-hook.ts), their UserPromptSubmit hook (`… prompt-hook <socket>`; prompt_hook.rs), and the hook
 // of Read in a chat (`… chat-read-hook <attachments>`; chat_read.rs).
+//
+// One runs for each session, and goes on while gasho-daemon is updated or restarted. So it uses neither gasho-daemon's
+// code nor gasho-protocol, and is reached by the socket protocol alone: with them, a terminal would answer only the
+// version of gasho-daemon that started it.
 mod chat_read;
 mod prompt_hook;
 mod pty;

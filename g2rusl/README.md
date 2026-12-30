@@ -10,6 +10,9 @@ G2RUSL（Gasho Generative Response UI Structure Language）は、エージェン
 
 計算だけの crate です。画面・ファイル・ネットワーク・時計・スレッドに触れず、このリポジトリのほかの crate に依りません。依存は serde と serde_json だけです。
 
+- ほかの crate に依らないのは、Gasho.GPUI がこの crate を git の依存として取り込むためです。gasho-protocol や gasho-daemon に依ると、その依存まで Gasho.GPUI に付いてきます
+- 時計に触れず、今の時刻や PR の状態を引数で受けるのは、同じ文と同じ値から、いつも同じ木と文ができるようにするためです。検査で「通った」とエージェントに返した文が利用者の画面で違って見えず、そのことを試験でも確かめられます
+
 ## 使い方
 
 ```rust
