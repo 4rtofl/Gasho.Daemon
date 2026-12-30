@@ -5,6 +5,7 @@
 // Removing a worktree of a repository (worktree.remove; worktrees.ts): which folders may be removed, what would be
 // lost, and the removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs. Also
 // the worktrees made for subtasks (daemon/orchestration), and what was changed in them.
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use gasho_protocol::{Int, WorktreeChanges};
 use serde::Serialize;
 
 use crate::git::{list_worktrees, worktree_of};
+use crate::managed::random_hex;
 use crate::util::{Run, RunError, run};
 
 /// `git worktree remove` deletes the folder's files, node_modules included: it may take a while. So may
@@ -20,13 +22,25 @@ const FILES_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// git as git.ts runs it (`git(cwd, args, timeoutMs)`): no optional locks, stable English output.
 async fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String, RunError> {
+    git_with(cwd, args, timeout, &[], None).await
+}
+
+/// `git`, with `env` too, and with `stdin` written to it.
+async fn git_with(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<String, RunError> {
     let cwd = cwd.to_string_lossy();
     let all: Vec<&str> = ["-C", cwd.as_ref()].into_iter().chain(args.iter().copied()).collect();
-    let env = [("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")];
+    let env = [&[("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")][..], env].concat();
     let o = Run {
         timeout,
         max_buffer: 32 * 1024 * 1024,
         env: &env,
+        stdin,
         ..Run::default()
     };
     run("git", &all, &o).await
@@ -212,10 +226,10 @@ pub struct AddedWorktree {
     pub base: String,
 }
 
-/// Makes a worktree `name` of the repository of `cwd`, on a new branch of the same name, at the commit checked out
-/// there: in `<repository>-worktrees` beside the repository, or beside `cwd`'s own worktree when that is in such a
-/// folder. The hooks of the repository are not run.
-pub async fn add_worktree(cwd: &Path, name: &str) -> Result<AddedWorktree, String> {
+/// Makes a worktree `name` of the repository of `cwd`, on a new branch of the same name, at the commit `at` or else the
+/// one checked out there: in `<repository>-worktrees` beside the repository, or beside `cwd`'s own worktree when that is
+/// in such a folder. The hooks of the repository are not run.
+pub async fn add_worktree(cwd: &Path, name: &str, at: Option<&str>) -> Result<AddedWorktree, String> {
     // The superproject of a submodule: beside the submodule itself, the worktree would be a new file of it.
     let asked = [
         "rev-parse",
@@ -230,7 +244,8 @@ pub async fn add_worktree(cwd: &Path, name: &str) -> Result<AddedWorktree, Strin
     let top = PathBuf::from(lines.next().unwrap_or_default());
     let inside = lines.next().unwrap_or_default().to_string();
     let outer = lines.next().map_or_else(|| top.clone(), PathBuf::from);
-    let Ok(base) = git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"], QUICK).await else {
+    let at = at.unwrap_or("HEAD");
+    let Ok(base) = git(cwd, &["rev-parse", "--verify", "--quiet", at], QUICK).await else {
         return Err("このリポジトリにはまだコミットがないため、worktree を作れません。".into());
     };
     let base = base.trim().to_string();
@@ -274,26 +289,124 @@ pub async fn add_worktree(cwd: &Path, name: &str) -> Result<AddedWorktree, Strin
 /// How many uncommitted changes are listed.
 const UNCOMMITTED_SHOWN: usize = 20;
 
-/// The uncommitted changes in the worktree of `cwd`, which one that add_worktree makes there does not have: the lines
-/// of `git status --porcelain`, with each untracked file, and how many more there are.
-pub async fn uncommitted(cwd: &Path) -> Result<Vec<String>, String> {
-    let args = [
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.quotePath=false",
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
-    ];
-    let out = git(cwd, &args, QUICK).await.map_err(|e| git_message(&e))?;
-    let mut lines: Vec<String> = out.lines().map(String::from).collect();
+/// Lists each uncommitted change. No program that the repository's settings name to watch the files is run.
+const STATUS: [&str; 7] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.quotePath=false",
+    "status",
+    "--porcelain",
+    "--untracked-files=all",
+];
+
+/// The first of `changes`, and how many more there are.
+fn first_of<'a>(changes: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut lines: Vec<String> = changes.map(String::from).collect();
     let over = lines.len().saturating_sub(UNCOMMITTED_SHOWN);
     if over > 0 {
         lines.truncate(UNCOMMITTED_SHOWN);
         lines.push(format!("… ほか {over} 件"));
     }
-    Ok(lines)
+    lines
+}
+
+/// The uncommitted changes in the worktree of `cwd`, which one that add_worktree makes at its commit does not have: the
+/// lines of `git status --porcelain`, with each untracked file, and how many more there are.
+pub async fn uncommitted(cwd: &Path) -> Result<Vec<String>, String> {
+    let out = git(cwd, &STATUS, QUICK).await.map_err(|e| git_message(&e))?;
+    Ok(first_of(out.lines()))
+}
+
+/// The uncommitted changes of a worktree as a commit, for add_worktree.
+#[derive(Debug)]
+pub struct Carried {
+    /// Its parent is the commit checked out there, which it is itself when there is nothing to carry.
+    pub commit: String,
+    /// What it does not have, as `uncommitted` lists it: the changes in submodules and in other repositories inside.
+    pub left: Vec<String>,
+}
+
+/// Makes a commit of the uncommitted changes in the worktree of `cwd`, with its untracked files and without its ignored
+/// ones. The files, the index, the branches and the stash there stay as they are: it is made with a copy of the index,
+/// and is on no branch.
+pub async fn carry_uncommitted(cwd: &Path) -> Result<Carried, String> {
+    let scratch = std::env::temp_dir().join(format!("gasho-index-{}", random_hex(8)));
+    let carried = carry_with(cwd, &scratch).await;
+    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    carried
+}
+
+async fn carry_with(cwd: &Path, scratch: &Path) -> Result<Carried, String> {
+    let asked = [
+        "rev-parse",
+        "--show-toplevel",
+        "--git-path",
+        "index",
+        "HEAD",
+        "HEAD^{tree}",
+    ];
+    let out = git(cwd, &asked, QUICK).await.map_err(|e| git_message(&e))?;
+    let [top, index, head, tree] = out.lines().collect::<Vec<_>>()[..] else {
+        return Err(format!("git rev-parse の答えを読めませんでした：{out}"));
+    };
+    let copy = scratch.join("index");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(scratch)
+        .and_then(|()| copy_index(&cwd.join(index), &copy))
+        .map_err(|e| format!("index を写せませんでした：{e}"))?;
+    let copy = copy.to_string_lossy();
+    let git = async |args: &[&str], stdin: Option<&[u8]>| {
+        let quiet = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+        let env = [
+            ("GIT_INDEX_FILE", copy.as_ref()),
+            ("GIT_AUTHOR_NAME", "Gasho"),
+            ("GIT_AUTHOR_EMAIL", "gasho@localhost"),
+            ("GIT_COMMITTER_NAME", "Gasho"),
+            ("GIT_COMMITTER_EMAIL", "gasho@localhost"),
+        ];
+        git_with(Path::new(top), &[&quiet[..], args].concat(), FILES_TIMEOUT, &env, stdin)
+            .await
+            .map_err(|e| git_message(&e))
+    };
+    git(&["add", "--update"], None).await?;
+    let untracked = git(&["ls-files", "-z", "--others", "--exclude-standard"], None).await?;
+    // Another repository inside is listed as a folder. `git add --all` would take it for a submodule.
+    let files: String = untracked
+        .split_inclusive('\0')
+        .filter(|f| !f.ends_with("/\0"))
+        .collect();
+    let add = ["update-index", "--add", "--remove", "-z", "--stdin"];
+    git(&add, Some(files.as_bytes())).await?;
+    let now = git(&["write-tree"], None).await?;
+    let now = now.trim();
+    let commit = if now == tree {
+        head.to_string()
+    } else {
+        let message = "任せたときの、コミットしていない変更（Gasho）";
+        let made = git(&["commit-tree", now, "-p", head, "-m", message], None).await?;
+        made.trim().to_string()
+    };
+    // What still differs from the index that has all of it.
+    let status = git(&STATUS, None).await?;
+    let left = status.lines().filter(|l| l.as_bytes().get(1) != Some(&b' '));
+    Ok(Carried {
+        commit,
+        left: first_of(left),
+    })
+}
+
+/// Copies the index `from`, if there is one, with its time: git takes a file changed since that for one that may differ,
+/// and by a later one would miss a change made just after the index was written.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut from = match std::fs::File::open(from) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        opened => opened?,
+    };
+    let mut to = std::fs::File::create(to)?;
+    std::io::copy(&mut from, &mut to)?;
+    to.set_modified(from.metadata()?.modified()?)
 }
 
 /// What was done in a subtask's worktree, in short: the first of each, and how many there are.
@@ -498,7 +611,7 @@ pub(crate) mod tests {
             );
             // Not committed: it stays behind.
             std::fs::write(t.repo.join("draft.txt"), "x").unwrap();
-            let w = add_worktree(&t.repo, "fix-1").await.unwrap();
+            let w = add_worktree(&t.repo, "fix-1", None).await.unwrap();
             let folder = t.dir.join("repo-worktrees");
             assert_eq!(w.cwd, folder.join("fix-1"));
             assert_eq!(
@@ -509,14 +622,14 @@ pub(crate) mod tests {
             assert_eq!(t.run(&w.cwd, &["status", "--porcelain"]), "");
             assert!(!w.cwd.join("ran-the-hook").exists());
             // Its name taken: nothing is made.
-            assert!(add_worktree(&t.repo, "fix-1").await.is_err());
+            assert!(add_worktree(&t.repo, "fix-1", None).await.is_err());
 
             // From a folder in a worktree there: beside it, in the same folder of the commit checked out there.
             let inner = w.cwd.join("crates/a");
             std::fs::create_dir_all(&inner).unwrap();
             std::fs::write(inner.join("a.txt"), "a").unwrap();
             let base = t.commit(&w.cwd, "inner");
-            let v = add_worktree(&inner, "fix-2").await.unwrap();
+            let v = add_worktree(&inner, "fix-2", None).await.unwrap();
             assert_eq!(
                 (v.cwd.clone(), v.base.as_str()),
                 (folder.join("fix-2/crates/a"), base.as_str())
@@ -528,7 +641,7 @@ pub(crate) mod tests {
                 assert!(!Path::new(&a.worktree.path).exists());
             }
             assert!(!t.branches().iter().any(|b| b.starts_with("fix-")));
-            let e = add_worktree(&t.dir, "fix-3").await.unwrap_err();
+            let e = add_worktree(&t.dir, "fix-3", None).await.unwrap_err();
             assert!(e.contains("git のリポジトリではない"), "{e}");
         });
     }
@@ -537,7 +650,7 @@ pub(crate) mod tests {
     fn what_was_changed_in_a_worktree_since_it_was_made_is_told_in_short() {
         let t = setup();
         rt().block_on(async {
-            let w = add_worktree(&t.repo, "fix-1").await.unwrap();
+            let w = add_worktree(&t.repo, "fix-1", None).await.unwrap();
             let none = changes_since(&w.cwd, &w.base).await.unwrap();
             assert_eq!(none.branch.as_deref(), Some("fix-1"));
             assert!(none.commits.is_empty() && none.diff_stat.is_empty() && none.uncommitted.is_empty());
