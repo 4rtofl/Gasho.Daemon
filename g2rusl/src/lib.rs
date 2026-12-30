@@ -11,6 +11,7 @@
 //! tree the same content in words (`describe`).
 //!
 //! A text is an agent's, so it is not trusted: whatever it is, it ends in a tree or in diagnostics, within `limits`.
+//! It never panics: the release of gasho-daemon aborts on a panic, and one text would cut off every session's screen.
 //!
 //! - `catalog`: the parts, their attributes and the functions there are.
 //! - `syntax`, `parse`: the text's syntax tree, and reading it.

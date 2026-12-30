@@ -8,7 +8,7 @@ SPDX-License-Identifier: MPL-2.0
 
 Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju のあいだのメッセージ）の Rust の型です。4rtofl/Gasho.Hub#1 で決めた形で、TypeScript の protocol から JSON Schema を作り、`protogen`（`../protogen/`）で Rust の型にします。
 
-**仮の置き場です。** `protogen` とこの crate の置き場は、まだ決まっていません。4rtofl/Gasho.Hub#2（protocol を Gasho.Hub に移す）が終わったら、`protogen` と一緒に Gasho.Hub に移し、ここからは消します。
+**仮の置き場です。** `protogen` とこの crate の置き場は、まだ決まっていません。4rtofl/Gasho.Hub#2（protocol を Gasho.Hub に移す）が終わったら、`protogen` と一緒に Gasho.Hub に移し、ここからは消します。そのときに切り離せるように、この crate は、gasho-daemon・gasho-terminal-host・protogen のどれにも依りません。
 
 ## 中身
 
