@@ -33,6 +33,30 @@ pub(crate) fn long_answer() -> String {
     json!({ "tasks": tasks }).to_string()
 }
 
+/// An answer of orchestration_collect on as many subtasks as one call of orchestration_delegate starts, each done in a
+/// worktree and with a reply longer than its share of the answer (daemon/orchestration/collect.rs).
+pub(crate) fn long_replies() -> String {
+    let reply: String = "`src/main.rs` の \"入口\" を直しました。\n"
+        .chars()
+        .cycle()
+        .take(1500)
+        .collect();
+    let files: Vec<String> = (0..10)
+        .map(|n| format!(" {}{n:02}.rs | 12 ++++++------", "folder/".repeat(8)))
+        .collect();
+    let subtasks: Vec<Value> = (0..MAX_TASKS)
+        .map(|i| {
+            json!({
+                "session": format!("00000000-0000-4000-8000-{i:012}"), "name": format!("作業 {i}"),
+                "agent": "claude", "model": "opus", "status": "done", "reply": reply,
+                "replyCut": "長いので、はじめを省いています。このセッションの ID だけを渡すと、長く読めます。",
+                "changes": { "branch": format!("work-{i}"), "commits": ["0123456 入口を直す"], "diffStat": files, "uncommitted": [] },
+            })
+        })
+        .collect();
+    json!({ "subtasks": subtasks }).to_string()
+}
+
 #[test]
 fn every_candidate_of_a_role_has_a_note_and_is_there_once() {
     let guide = Guide::default();

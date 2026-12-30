@@ -1892,17 +1892,21 @@ mod tests {
         assert_eq!(meta.open_calls.map(|c| c.len()), Some(2));
     }
 
-    // 4rtofl/Gasho.Daemon#554: the screens read in it which sessions were started there.
+    // 4rtofl/Gasho.Daemon#554, #577: the screens read in them which sessions were started, and how each goes.
     #[tokio::test]
-    async fn the_answer_of_orchestration_delegate_is_shown_whole_also_first_on_a_page_and_other_answers_are_cut() {
+    async fn the_answers_of_orchestration_delegate_and_collect_are_shown_whole_also_first_on_a_page_and_others_are_cut()
+    {
         let answer = crate::orchestration::tests::long_answer();
+        let replies = crate::orchestration::tests::long_replies();
         let at = "2026-12-25T00:00:00.000Z";
         let input = json!({ "tasks": [{ "prompt": "調".repeat(5000) }] });
         let lines: String = [
             call("t1", "mcp__gasho__orchestration_delegate", input, at),
             result("t1", &answer, None, at),
             call("t2", "mcp__gasho__orchestration_collect", json!({}), at),
-            result("t2", &answer, None, at),
+            result("t2", &replies, None, at),
+            call("t3", "mcp__gasho__orchestration_roster", json!({}), at),
+            result("t3", &answer, None, at),
         ]
         .iter()
         .map(|r| format!("{r}\n"))
@@ -1920,8 +1924,9 @@ mod tests {
         };
         assert!(shown(&read[0]).ends_with(" chars)"));
         assert_eq!(shown(&read[1]), answer);
-        assert_eq!(shown(&read[3]), clip(&answer, 2000));
-        for (before, i) in [(2, 1), (4, 3)] {
+        assert_eq!(shown(&read[3]), replies);
+        assert_eq!(shown(&read[5]), clip(&answer, 2000));
+        for (before, i) in [(2, 1), (4, 3), (6, 5)] {
             let page = tail.page(Some(before), 1).await.unwrap();
             assert_eq!(page.entries, [read[i].clone()]);
         }
