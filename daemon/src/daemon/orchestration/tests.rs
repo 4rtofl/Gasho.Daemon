@@ -825,6 +825,7 @@ async fn a_subtask_that_failed_after_its_call_was_answered_is_told_once_by_the_n
         let call = Collect {
             sessions: None,
             wait_seconds: Some(wait),
+            ..Collect::default()
         };
         d.collect(SID, call).await.unwrap()["subtasks"].clone()
     };
