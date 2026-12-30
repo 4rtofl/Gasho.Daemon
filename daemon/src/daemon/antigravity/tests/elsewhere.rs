@@ -81,6 +81,20 @@ async fn a_subtask_that_changes_files_in_another_repository_has_its_worktree_and
     assert!(said.contains(&format!("ブランチ {branch}")), "{said}");
 }
 
+// 4rtofl/Gasho.Daemon#569
+#[tokio::test]
+async fn a_subtask_in_another_repository_is_told_with_the_uncommitted_changes_of_that_one() {
+    let t = Two::in_mode("auto").await;
+    std::fs::write(t.path("work/here.txt"), "").unwrap();
+    let there = || task("worktree", json!({ "folder": t.other }));
+    assert_eq!(not_included(&t.give(vec![there()]).await[0]), (None, None));
+    std::fs::write(t.path("other/there.txt"), "").unwrap();
+    let told = t.give(vec![there()]).await.remove(0);
+    let (warning, files) = not_included(&told);
+    assert!(warning.is_some_and(|w| w.contains("入っていません")), "{told}");
+    assert_eq!(files, Some(&json!(["?? there.txt"])));
+}
+
 #[tokio::test]
 async fn a_subtask_that_changes_nothing_works_in_the_other_folder_itself() {
     let t = Two::in_mode("auto").await;
