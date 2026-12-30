@@ -10,7 +10,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 
 ## 決まり
 
-- 認証情報（トークン）は、各エージェントの CLI が書き、CLI だけが読む。gasho-daemon は認証情報のファイルを読まない・写さない・送らない（ログインし直したアカウントでは、中身を読まずにファイルごと移す。下の「同じアカウントへのログインし直し」）
+- 認証情報（トークン）は、各エージェントの CLI が書き、CLI だけが読む。gasho-daemon は認証情報のファイルを読まない・写さない・送らない（ログインし直したアカウントでは、中身を読まずにファイルごと移す。下の「同じアカウントへのログインし直し」）。読むコードを足しても落ちる試験は無いので、レビューで見る
 - アカウントの状態は CLI に聞く（`claude auth status --json`、Codex の app-server の `account/read`、`agy login --status`）。Claude Code のプランは、そのアカウントの `.claude.json`（`home` は `~/.claude.json`）の `oauthAccount.planDisplayName`（表示名）も読む。`claude auth status` は Ultra のプランも `max` と言うため。`pro` かどうかは `claude auth status` の答えだけで決める（4rtofl/Gasho.Epic#1122）。Gasho サーバーに送るのは、アカウントの id・メールアドレス・プラン・ログインしているか・既定か、だけ。agy はプランを言わないので、Antigravity のアカウントにはプランが無い
 - 置き場所は CLI に任せる。Gasho が暗号化したり、keyring に移したりはしない（CLI の読む場所が変わり、CLI のログインと食い違うため）
 

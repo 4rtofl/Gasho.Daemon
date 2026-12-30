@@ -16,12 +16,16 @@ pub(crate) fn long_answer() -> String {
     let reason = "Claude Code の 5 時間の利用枠を 95% まで使っています（リセット：12/25 21:42）";
     let passed = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
         .map(|m| json!({ "from": { "agent": "claude", "model": m }, "reason": reason }));
+    let files: Vec<String> = (0..20)
+        .map(|n| format!(" M {}{n:02}.rs", "folder/".repeat(8)))
+        .collect();
     let tasks: Vec<Value> = (0..MAX_TASKS)
         .map(|i| match i % 2 {
             0 => json!({
                 "name": format!("作業 {i}"), "status": "started", "session": format!("00000000-0000-4000-8000-{i:012}"),
                 "agent": "antigravity", "model": "gemini-4-carbon", "isolation": "worktree", "effort": "high",
                 "rerouted": passed, "folder": format!("/home/{}work-{i}", "folder/".repeat(20)), "branch": format!("work-{i}"),
+                "warning": "入っていない変更があります。".repeat(10), "notIncluded": files,
             }),
             _ => json!({ "name": format!("作業 {i}"), "status": "failed", "error": format!("候補 {i}：{reason}。").repeat(10) }),
         })
@@ -196,6 +200,19 @@ fn a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions
     let said = folder["description"].as_str().unwrap();
     for word in ["別のリポジトリ", "絶対パス", "auto", "danger-full-access"] {
         assert!(said.contains(word), "{said}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#569
+#[test]
+fn a_session_is_told_that_its_uncommitted_changes_are_not_in_a_worktree_and_where_it_reads_which() {
+    let isolation = &list()[1]["inputSchema"]["properties"]["tasks"]["items"]["properties"]["isolation"];
+    for said in [&isolation["description"], &json!(RULE_TEXT)] {
+        let said = said.as_str().unwrap();
+        assert!(
+            said.contains("コミットしていない変更は入らない") && said.contains("notIncluded"),
+            "{said}"
+        );
     }
 }
 

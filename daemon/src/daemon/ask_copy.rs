@@ -11,6 +11,9 @@
 // of Gasho's (Daemon::runs_for_plugin). What it makes outside that folder is written down there first (copy.json), so
 // that the next gasho-daemon removes it when this one ends in the middle (Daemon::sweep_copies). A copy holds the lock
 // of its folder (`lock`), which goes with its gasho-daemon: a folder still locked is another gasho-daemon's, at work.
+//
+// The tests run stand-ins for claude, codex and agy, with no session at work. They do not notice when a new version of
+// a real one leaves the copy's conversation somewhere else, or stops the session that is asked about.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

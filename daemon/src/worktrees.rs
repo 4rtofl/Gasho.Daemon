@@ -271,6 +271,31 @@ pub async fn add_worktree(cwd: &Path, name: &str) -> Result<AddedWorktree, Strin
     })
 }
 
+/// How many uncommitted changes are listed.
+const UNCOMMITTED_SHOWN: usize = 20;
+
+/// The uncommitted changes in the worktree of `cwd`, which one that add_worktree makes there does not have: the lines
+/// of `git status --porcelain`, with each untracked file, and how many more there are.
+pub async fn uncommitted(cwd: &Path) -> Result<Vec<String>, String> {
+    let args = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.quotePath=false",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    ];
+    let out = git(cwd, &args, QUICK).await.map_err(|e| git_message(&e))?;
+    let mut lines: Vec<String> = out.lines().map(String::from).collect();
+    let over = lines.len().saturating_sub(UNCOMMITTED_SHOWN);
+    if over > 0 {
+        lines.truncate(UNCOMMITTED_SHOWN);
+        lines.push(format!("… ほか {over} 件"));
+    }
+    Ok(lines)
+}
+
 /// What was done in a subtask's worktree, in short: the first of each, and how many there are.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -1423,6 +1423,79 @@ async fn each_subtask_that_changes_files_has_a_worktree_and_a_branch_of_its_own(
     assert_ne!(started[0]["folder"], started[1]["folder"]);
 }
 
+/// What a subtask is told with of the uncommitted changes that are not in its worktree: the warning, and the changes.
+fn not_included(told: &Value) -> (Option<&str>, Option<&Value>) {
+    assert_eq!(told["status"], "started", "{told}");
+    (told.get("warning").and_then(Value::as_str), told.get("notIncluded"))
+}
+
+// 4rtofl/Gasho.Daemon#569
+#[tokio::test]
+async fn a_subtask_in_a_worktree_is_told_with_the_uncommitted_changes_that_are_not_in_it() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let work = Path::new(&f.folder);
+    std::fs::write(work.join("a.txt"), "a\n").unwrap();
+    commit_in(&f.folder, &["add", "a.txt"]);
+    commit_in(&f.folder, &["commit", "--quiet", "-m", "a"]);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let give = async |isolation: &str| {
+        let task = json!([{ "prompt": "直す", "isolation": isolation, "role": "実装" }]);
+        delegated(&d, &key, task).await.remove(0)
+    };
+    // Nothing is uncommitted.
+    assert_eq!(not_included(&give("worktree").await), (None, None));
+
+    std::fs::write(work.join("a.txt"), "b\n").unwrap();
+    std::fs::create_dir(work.join("新しい")).unwrap();
+    std::fs::write(work.join("新しい/b.txt"), "b\n").unwrap();
+    let told = give("worktree").await;
+    let (warning, files) = not_included(&told);
+    assert!(warning.is_some_and(|w| w.contains("入っていません")), "{told}");
+    assert_eq!(files, Some(&json!([" M a.txt", "?? 新しい/b.txt"])));
+    let made = Path::new(told["folder"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(made.join("a.txt")).unwrap(), "a\n");
+    assert!(!made.join("新しい").exists());
+
+    // In the folder itself, it has them.
+    assert_eq!(not_included(&give("read").await), (None, None));
+}
+
+#[tokio::test]
+async fn only_the_first_of_many_uncommitted_changes_are_told_with_how_many_more_there_are() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    for i in 0..25 {
+        std::fs::write(Path::new(&f.folder).join(format!("{i:02}.txt")), "").unwrap();
+    }
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "直す", "isolation": "worktree", "role": "実装" }]);
+    let told = delegated(&d, &key, task).await.remove(0);
+    let mut listed: Vec<String> = (0..20).map(|i| format!("?? {i:02}.txt")).collect();
+    listed.push("… ほか 5 件".into());
+    assert_eq!(not_included(&told).1, Some(&json!(listed)));
+}
+
+#[tokio::test]
+async fn a_subtask_starts_also_when_the_uncommitted_changes_cannot_be_read_and_is_told_with_that() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    // `git status` fails with it, and `git worktree add` does not read it.
+    std::fs::write(Path::new(&f.folder).join(".git/index"), "broken").unwrap();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "直す", "isolation": "worktree", "role": "実装" }]);
+    let told = delegated(&d, &key, task).await.remove(0);
+    let (warning, files) = not_included(&told);
+    assert!(warning.is_some_and(|w| w.contains("調べられませんでした")), "{told}");
+    assert_eq!(files, None);
+}
+
 #[tokio::test]
 async fn a_subtask_that_cannot_start_is_told_with_why_and_the_others_run() {
     let mut f = Fixture::new();
