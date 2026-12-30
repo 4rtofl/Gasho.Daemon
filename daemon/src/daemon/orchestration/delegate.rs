@@ -31,7 +31,7 @@ use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
 use crate::util::js_len;
 use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
-use crate::worktrees::{add_worktree, remove_worktree, uncommitted};
+use crate::worktrees::{add_worktree, carry_uncommitted, remove_worktree, uncommitted};
 
 /// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
 const MAX_PROMPT: usize = MAX_INPUT - 1000;
@@ -45,7 +45,9 @@ const MODE_TRIES: usize = 10;
 const GOING_ON: &str = "この作業は、別のモデルが途中まで進め、利用枠の上限で止まりました。そこまでの変更は、コミットか、コミットしていない変更として、この worktree に残っています。消さずに、git log・git status・git diff で確かめてから、続きを進めてください。";
 
 /// What the session that gives a subtask is told when its uncommitted changes are not in the worktree of it.
-const NOT_INCLUDED: &str = "コミットしていない変更（notIncluded）は、このサブタスクの worktree に入っていません。この作業に要る変更なら、コミットするか、変更の中身を指示文に書いて、任せ直してください。";
+const NOT_INCLUDED: &str = "コミットしていない変更（notIncluded）は、このサブタスクの worktree に入っていません。この作業に要る変更なら、includeUncommitted を true にして任せ直すか、先にコミットしてください。";
+/// The same of what was not included with the uncommitted changes that it asked for.
+const NOT_CARRIED: &str = "次の変更（notIncluded）は、このサブタスクの worktree に持ち込めませんでした。サブモジュールや、フォルダーの中にある別のリポジトリの変更は入りません。";
 
 /// The subtasks being started: those that take longer than orchestration_delegate waits are told of by
 /// orchestration_collect.
@@ -554,19 +556,28 @@ impl Daemon {
                 "prompt が長すぎます（{MAX_PROMPT} 文字まで）。長い材料は、ファイルのパスで渡してください。"
             ));
         }
-        let made = match task.isolation {
-            Isolation::Read => None,
+        let (made, not_included) = match task.isolation {
+            Isolation::Read if task.include_uncommitted => {
+                return Err("includeUncommitted は、isolation が worktree のときだけ渡せます。read は同じフォルダーで動くので、渡さなくても、コミットしていない変更が見えます。".into());
+            }
+            Isolation::Read => (None, Ok(Vec::new())),
             Isolation::Worktree if giver.access == Access::Read => {
                 return Err("このセッションは、ファイルを変えない設定（計画モードや読み取り専用のサンドボックス）で動いているため、worktree のサブタスクは任せられません。".into());
             }
             Isolation::Worktree => {
+                let folder = Path::new(folder);
+                let (at, left) = if task.include_uncommitted {
+                    let carried = carry_uncommitted(folder)
+                        .await
+                        .map_err(|e| format!("コミットしていない変更を持ち込めなかったため、起動していません：{e}"))?;
+                    (Some(carried.commit), Ok(carried.left))
+                } else {
+                    (None, uncommitted(folder).await)
+                };
                 let _one = self.subtasks.worktrees.lock().await;
-                Some(add_worktree(Path::new(folder), &folder_name(&name)).await?)
+                let made = add_worktree(folder, &folder_name(&name), at.as_deref()).await?;
+                (Some(made), left)
             }
-        };
-        let not_included = match &made {
-            None => Ok(Vec::new()),
-            Some(_) => uncommitted(Path::new(folder)).await,
         };
         let cwd = made.as_ref().map(|m| m.cwd.to_string_lossy().into_owned());
         let on = model_of(&p.offer);
@@ -633,7 +644,12 @@ impl Daemon {
         match not_included {
             Ok(files) if files.is_empty() => {}
             Ok(files) => {
-                warnings.push(NOT_INCLUDED.into());
+                let why = if task.include_uncommitted {
+                    NOT_CARRIED
+                } else {
+                    NOT_INCLUDED
+                };
+                warnings.push(why.into());
                 answer["notIncluded"] = json!(files);
             }
             Err(e) => warnings.push(format!(
@@ -646,6 +662,9 @@ impl Daemon {
         if let Some(m) = made {
             answer["folder"] = json!(m.worktree.path);
             answer["branch"] = json!(m.worktree.branch);
+            if task.include_uncommitted {
+                answer["base"] = json!(m.base);
+            }
         } else if let Some(folder) = &task.folder {
             answer["folder"] = json!(folder);
         }

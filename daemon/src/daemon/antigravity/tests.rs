@@ -27,6 +27,7 @@ use crate::orchestration::access::Access;
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
+mod carried;
 mod elsewhere;
 mod failed;
 mod handoff;

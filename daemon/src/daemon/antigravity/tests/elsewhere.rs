@@ -95,6 +95,32 @@ async fn a_subtask_in_another_repository_is_told_with_the_uncommitted_changes_of
     assert_eq!(files, Some(&json!(["?? there.txt"])));
 }
 
+// 4rtofl/Gasho.Daemon#570
+#[tokio::test]
+async fn what_a_subtask_changed_over_the_uncommitted_changes_of_another_repository_is_taken_there() {
+    let t = Two::in_mode("auto").await;
+    let file = |folder: &str, name: &str| Path::new(folder).join(name);
+    let repositories = [(t.f.folder.as_str(), "own\n"), (t.other.as_str(), "other\n")];
+    for (folder, text) in repositories {
+        std::fs::write(file(folder, "a.txt"), "a\n").unwrap();
+        commit_in(folder, &["add", "a.txt"]);
+        commit_in(folder, &["commit", "--quiet", "-m", "a"]);
+        std::fs::write(file(folder, "a.txt"), text).unwrap();
+    }
+    let more = json!({ "folder": t.other, "includeUncommitted": true });
+    let told = t.give(vec![task("worktree", more)]).await.remove(0);
+    let made = told["folder"].as_str().unwrap_or_else(|| panic!("{told}"));
+    assert_eq!(std::fs::read_to_string(file(made, "a.txt")).unwrap(), "other\n");
+    std::fs::write(file(made, "a.txt"), "other\nfixed\n").unwrap();
+    std::fs::write(file(made, "new.txt"), "").unwrap();
+
+    carried::take(&told, &t.other);
+    let texts = repositories.map(|(folder, _)| std::fs::read_to_string(file(folder, "a.txt")).unwrap());
+    assert_eq!(texts, ["own\n", "other\nfixed\n"]);
+    let new = repositories.map(|(folder, _)| file(folder, "new.txt").exists());
+    assert_eq!(new, [false, true]);
+}
+
 #[tokio::test]
 async fn a_subtask_that_changes_nothing_works_in_the_other_folder_itself() {
     let t = Two::in_mode("auto").await;
