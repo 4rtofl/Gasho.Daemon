@@ -218,7 +218,7 @@
         "g2rusl::tests::limits::a_run_that_stops_leaves_the_state_as_it_was": {
           "file": "g2rusl/tests/limits.rs",
           "signature_hash": "b4346b6134af7464af60969aa51431d673c435479fdcae4a6f82cfdb8bee5fdb",
-          "body_hash": "a0412ff100a617a8076c573655d2cf8cb838452990f4517c1d058342f27a350f"
+          "body_hash": "ae922f300934b375c21791ff764aae82d7038dd7ecf7d9a971d1456f2b4ef3ad"
         }
       }
     },
