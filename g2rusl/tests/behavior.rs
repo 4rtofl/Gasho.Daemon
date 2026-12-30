@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use common::{card, errors, first, program, run, shown, text_of, warnings, words};
 use g2rusl::tree::{Form, Part, Tree};
-use g2rusl::{Github, Kind, Live, Now, Refused, Value, check, refused_send, ticket};
+use g2rusl::{Github, Kind, Live, Now, Refused, RefusedSend, Value, check, refused_send, ticket};
 use serde_json::json;
 
 const ESTIMATE: &str = include_str!("../fixtures/good/estimate.g2");
@@ -425,9 +425,9 @@ fn a_send_does_not_start_a_command() {
     let Part::Send(send) = &tree.nodes[1].part else {
         panic!("{tree:?}")
     };
-    assert!(refused_send(&send.text).is_some_and(|why| why.contains('!')));
+    assert_eq!(refused_send(&send.text), Some(RefusedSend::Shell));
     for text in ["!ls", " \n　!ls", "!"] {
-        assert!(refused_send(text).is_some(), "{text}");
+        assert_eq!(refused_send(text), Some(RefusedSend::Shell), "{text}");
     }
     for text in ["", "ls", "a !ls", "！ls", "a\n!ls"] {
         assert_eq!(refused_send(text), None, "{text}");
@@ -454,9 +454,13 @@ fn what_is_not_seen_hides_no_command() {
         " \u{feff}\n\u{1b} \u{200b}\u{3000}\u{ad}\t",
     ];
     for before in hidden {
-        for command in ["!ls", "/clear", "/model opus"] {
+        for (command, why) in [
+            ("!ls", RefusedSend::Shell),
+            ("/clear", RefusedSend::Command),
+            ("/model opus", RefusedSend::Command),
+        ] {
             let text = format!("{before}{command}");
-            assert!(refused_send(&text).is_some(), "{text:?}");
+            assert_eq!(refused_send(&text), Some(why), "{text:?}");
             // As a value gives it: the check, and the tree.
             let source = card(
                 "state n = \"a\"",
@@ -502,7 +506,7 @@ fn a_command_of_the_agent_is_not_sent() {
         "/cl\u{1b}ear",
         "/\u{200b}clear\u{200b}",
     ] {
-        assert!(refused_send(text).is_some_and(|why| why.contains("「/」")), "{text:?}");
+        assert_eq!(refused_send(text), Some(RefusedSend::Command), "{text:?}");
     }
     for text in [
         "/home/rg/x を見て",
@@ -1364,7 +1368,7 @@ fn a_file_is_not_named_to_the_agent() {
         "見て@\u{1b}\"a b\"",
     ];
     for text in named {
-        assert!(refused_send(text).is_some_and(|why| why.contains("「@」")), "{text:?}");
+        assert_eq!(refused_send(text), Some(RefusedSend::File), "{text:?}");
         let source = card("", &format!("<Send text={{`{text}`}}>送る</Send>"));
         assert_eq!(errors(&source), ["D21"], "{text:?}");
     }
