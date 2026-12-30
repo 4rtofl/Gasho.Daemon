@@ -4050,6 +4050,29 @@ async fn the_cards_of_a_thread_are_read_from_its_items_live_and_opened_again_and
     assert_eq!(sources_of(&page(&again, "fork-1").await, "m1"), [BIKE]);
 }
 
+/// No page is read here: the reply is read with its turn alone, as gasho-daemon starts again.
+#[tokio::test]
+async fn a_reply_codex_wrote_while_gasho_daemon_was_away_has_its_cards() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    let t = Setup::new();
+    working(&t).await;
+    the_turn_is(&t, "completed");
+    t.server.handle("thread/items/list", |_, _| {
+        let items = [
+            checked("i1", "gasho", BIKE),
+            said_with_card("m2", BIKE),
+            said_with_card("m3", CHOOSE),
+        ];
+        let data: Vec<Value> = items.iter().map(|i| json!({ "turnId": "turn-1", "item": i })).collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+    started_again(&t, &t.sessions).await;
+    until("the replies", 5000, || t.appended().contains(&"m3".to_string())).await;
+    let told = t.appended.lock().unwrap().clone();
+    assert_eq!(sources_of(&told, "m2"), [BIKE]);
+    assert_eq!(sources_of(&told, "m3"), Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn a_thread_whose_start_asked_for_the_cards_has_their_tools_and_keeps_them() {
     let t = Setup::new();
