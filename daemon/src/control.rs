@@ -93,7 +93,7 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 8] = [
+pub const LAUNCH_OPTIONS: [&str; 9] = [
     "effort",
     "antigravity",
     "account",
