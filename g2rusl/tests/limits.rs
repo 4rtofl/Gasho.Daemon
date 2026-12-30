@@ -584,11 +584,12 @@ fn why_a_run_stops_is_told_by_its_kind() {
         "計算が多すぎます（200,000 歩まで）。",
     );
 
+    // As deep as the check lets through: 128, two for each function.
     let mut deep = String::from("let f0 = x => x\n");
-    for i in 1..=70 {
+    for i in 1..=63 {
         writeln!(deep, "let f{i} = x => f{}(x) + 0", i - 1).unwrap();
     }
-    let call = "<Text>{n > 1 ? f70(1) : 0}</Text>";
+    let call = "<Text>{n > 1 ? f63(1) : 0}</Text>";
     stops(&deep, call, 2.0, StopReason::Calls, "D09", "式が込み入りすぎています。");
 
     let reason = StopReason::Range { most: 1000 };
