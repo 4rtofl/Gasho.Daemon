@@ -1226,6 +1226,55 @@ async fn a_session_of_codex_launched_from_another_session_remembers_it_as_the_pa
     assert_eq!(listed.get("launchedBy"), None);
 }
 
+// 4rtofl/Gasho.Epic#2066
+#[tokio::test]
+async fn session_list_has_what_a_session_of_codex_asks_and_session_answer_says_it_is_for_claude_code_only() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "codex" }))
+        .await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let asks = || d.control_sessions()[0].get("asks").cloned();
+    assert_eq!(asks(), None);
+
+    f.server.ask(
+        json!(21),
+        "item/tool/requestUserInput",
+        json!({ "questions": [{ "id": "q1", "header": "進め方", "question": "どちらにしますか？", "isOther": true, "isSecret": false,
+            "options": [{ "label": "A", "description": "先に" }, { "label": "B", "description": "" }] }] }),
+    );
+    until("the question", 5000, || asks().is_some()).await;
+    assert_eq!(
+        asks(),
+        Some(json!([{
+            "kind": "question",
+            "summary": "どちらにしますか？",
+            "questions": [{ "question": "どちらにしますか？", "header": "進め方", "options": [{ "label": "A", "description": "先に" }, { "label": "B" }] }],
+        }]))
+    );
+    let r = d
+        .on_control(json!({ "op": "session.answer", "sessionId": THREAD }))
+        .await;
+    assert_eq!(r["ok"], json!(false));
+    let why = r["error"].as_str().unwrap();
+    assert!(why.contains("Claude Code のセッションだけ"), "{why}");
+    assert!(why.contains("gasho-daemon session list --json"), "{why}");
+    assert_eq!(d.codex.answer(THREAD, "codex-21", PermissionDecision::Deny, None), None);
+    assert_eq!(asks(), None);
+
+    f.server.ask(
+        json!(22),
+        "item/commandExecution/requestApproval",
+        json!({ "command": "rm a" }),
+    );
+    until("the permission", 5000, || asks().is_some()).await;
+    assert_eq!(
+        asks(),
+        Some(json!([{ "kind": "permission", "summary": "rm a", "toolName": "Bash" }]))
+    );
+}
+
 #[tokio::test]
 async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_shown_to_codex() {
     use base64::Engine;
