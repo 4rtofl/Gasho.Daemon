@@ -484,14 +484,20 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    once for each of its questions, in their order, by an option's label
                                                    or in words of one's own (for a multiSelect question, its labels
                                                    joined with \", \"). --id: only while it is still that question.
-                                                   Neither a permission nor a plan to approve is answered (an error)
+                                                   Neither a permission nor a plan to approve is answered (an error),
+                                                   nor a session of another agent (session list --json has what it
+                                                   asks)
   session wait --for TEXT --then TEXT              said by a session's agent as it ends a turn to go on later by itself:
                                                    what it waits for, and what it does then. Gasho's screen shows the
                                                    turn as still at work until the session's next turn starts. Not for a
                                                    turn that ends the work. Run from the session (its
                                                    CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it)
   session list [--json]                            list the sessions Gasho started, with their agents; \"(folder
-                                                   missing)\" (cwdMissing in JSON) marks one whose folder is gone
+                                                   missing)\" (cwdMissing in JSON) marks one whose folder is gone, and
+                                                   \"(question)\", \"(permission)\" or \"(plan)\" one that waits for
+                                                   the person's answer, of any agent. In JSON, asks has what it asks:
+                                                   [{kind, summary, questions, toolName}] (questions as session answer
+                                                   prints them, when kind is question; toolName when it is not)
   session remove <NAME|ID>                         end a session Gasho started and take it away from Gasho (its
                                                    conversation is kept); also one whose folder is gone. Prints
                                                    {sessionId, name, cwd} as JSON";
@@ -987,6 +993,14 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                     .collect();
                 if s.get("cwdMissing") == Some(&Value::Bool(true)) {
                     cols.push("(folder missing)");
+                }
+                let asks = s.get("asks").and_then(Value::as_array).into_iter().flatten();
+                let mut kinds: Vec<&str> = asks.filter_map(|a| text_field(a, "kind")).collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                let mark = format!("({})", kinds.join(", "));
+                if !kinds.is_empty() {
+                    cols.push(&mark);
                 }
                 (io.out)(&cols.join("\t"));
             }

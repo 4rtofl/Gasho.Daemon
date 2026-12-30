@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    CommandResult, DaemonToHub, HookEvent, HubToDaemon, PermissionDecision, ScreenCommand, ScreenLevel,
-    ScreenRefusalKind, ScreenResult, ScreenSession, SenjuInfo, SessionInfo,
+    CommandResult, DaemonToHub, HookEvent, HubToDaemon, PermissionDecision, PermissionRequestInfo, ScreenCommand,
+    ScreenLevel, ScreenRefusalKind, ScreenResult, ScreenSession, SenjuInfo, SessionInfo,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -191,6 +191,11 @@ impl Daemon {
                 s.permission_requests.get_or_insert_with(Vec::new).extend(asked);
             }
         }
+    }
+
+    /// The questions of the screen tools open for the session.
+    pub(crate) fn screen_questions(&self, session_id: &str) -> Vec<PermissionRequestInfo> {
+        self.screen.access.lock().unwrap().questions_of(session_id)
     }
 
     // ---- the messages of the Gasho server ----
