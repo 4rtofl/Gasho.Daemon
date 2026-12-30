@@ -198,6 +198,27 @@ fn a_session_is_told_how_the_rest_of_a_long_reply_is_read() {
     assert!(serde_json::from_value::<Collect>(call).is_ok());
 }
 
+// 4rtofl/Gasho.Daemon#572
+#[test]
+fn a_session_is_told_how_to_take_the_results_as_they_come() {
+    let collect = &list()[2];
+    let wait_for = &collect["inputSchema"]["properties"]["waitFor"];
+    for each in wait_for["enum"].as_array().unwrap() {
+        assert!(
+            serde_json::from_value::<Collect>(json!({ "waitFor": each })).is_ok(),
+            "{each}"
+        );
+    }
+    assert!(serde_json::from_value::<Collect>(json!({ "waitFor": "first" })).is_err());
+    for said in [&collect["description"], &json!(RULE_TEXT)] {
+        let said = said.as_str().unwrap();
+        assert!(
+            said.contains("waitFor") && said.contains("残りの子の ID だけ"),
+            "{said}"
+        );
+    }
+}
+
 // 4rtofl/Gasho.Daemon#551
 #[test]
 fn a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions_can() {

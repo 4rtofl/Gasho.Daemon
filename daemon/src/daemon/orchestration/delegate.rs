@@ -107,6 +107,12 @@ impl Subtasks {
         all.iter().any(|u| u.by == by && u.error.is_none())
     }
 
+    /// Whether one that `by` gave did not start, which is yet to be told (take_unstarted).
+    pub(super) fn failed(&self, by: &str) -> bool {
+        let all = self.unstarted.lock().unwrap();
+        all.iter().any(|u| u.by == by && u.error.is_some())
+    }
+
     /// Those that `by` gave without a session: the name of each, with why it did not start, which is told once (none:
     /// still starting).
     pub(super) fn take_unstarted(&self, by: &str) -> Vec<(String, Option<String>)> {

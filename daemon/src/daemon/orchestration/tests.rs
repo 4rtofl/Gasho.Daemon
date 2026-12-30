@@ -1139,9 +1139,12 @@ async fn a_turn_of_claude_code_that_ended_with_an_error_has_failed_with_what_it_
 /// A subtask of the session SID, on Claude Code.
 const CHILD: &str = "s-2";
 
-/// Has CHILD end its turn with these lines in its transcript.
-fn child_said(d: &Arc<Daemon>, dir: &std::path::Path, lines: &[Value]) {
-    let mut m = ManagedSession::new(CHILD, "t-2", 2, "/work", "調査");
+/// Another one.
+const OTHER: &str = "s-3";
+
+/// The subtask `id` of the session SID, on Claude Code, is in this status.
+fn child_is(d: &Arc<Daemon>, id: &str, status: SessionStatus) {
+    let mut m = ManagedSession::new(id, &format!("t-{id}"), 2, "/work", "調査");
     m.launched_by = Some(SessionParent {
         session_id: SID.into(),
         cwd: "/work".into(),
@@ -1155,15 +1158,20 @@ fn child_said(d: &Arc<Daemon>, dir: &std::path::Path, lines: &[Value]) {
         commander: false,
     });
     d.managed().add(m);
-    let mut info = crate::daemon::new_session_for_tests(CHILD, "/work");
-    info.status = SessionStatus::Idle;
-    d.state.lock().unwrap().tracked.insert(CHILD.into(), info);
+    let mut info = crate::daemon::new_session_for_tests(id, "/work");
+    info.status = status;
+    d.state.lock().unwrap().tracked.insert(id.into(), info);
+}
+
+/// Has CHILD end its turn with these lines in its transcript.
+fn child_said(d: &Arc<Daemon>, dir: &std::path::Path, lines: &[Value]) {
     let project = dir
         .join("claude-dir/projects")
         .join(crate::history::project_dir_name("/work"));
     std::fs::create_dir_all(&project).unwrap();
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     std::fs::write(project.join(format!("{CHILD}.jsonl")), text).unwrap();
+    child_is(d, CHILD, SessionStatus::Idle);
 }
 
 fn line(role: &str, block: Value) -> Value {
@@ -1305,4 +1313,95 @@ async fn a_reply_is_read_on_of_one_subtask_at_a_time() {
         let e = collected(&d, arguments.clone()).await.unwrap_err();
         assert!(e.contains("1 つだけ"), "{arguments}: {e}");
     }
+}
+
+/// How CHILD and OTHER go, and what CHILD answered, as orchestration_collect tells them; and whether that took as long
+/// as the 2 seconds that `arguments` have it wait.
+async fn both_told(d: &Arc<Daemon>, arguments: Value) -> (Value, bool) {
+    let began = std::time::Instant::now();
+    let r = collected(d, arguments).await.unwrap();
+    let waited = began.elapsed() >= std::time::Duration::from_secs(2);
+    let of = |id: &str| {
+        let mut all = r["subtasks"].as_array().unwrap().iter();
+        all.find(|t| t["session"] == id).expect(id).clone()
+    };
+    let (child, other) = (of(CHILD), of(OTHER));
+    (json!([child["status"], child["reply"], other["status"]]), waited)
+}
+
+// 4rtofl/Gasho.Daemon#572
+#[tokio::test]
+async fn waiting_for_any_the_answer_comes_as_one_ends_with_its_reply_while_the_other_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_is(&d, CHILD, SessionStatus::Busy);
+    child_is(&d, OTHER, SessionStatus::Busy);
+    let waiting = tokio::spawn({
+        let d = d.clone();
+        async move { both_told(&d, json!({ "waitFor": "any", "sessions": [CHILD, OTHER] })).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    child_said(&d, dir.path(), &turn_ending_with("調べました。"));
+    // Long before the time that it waits at most is up.
+    let told = tokio::time::timeout(std::time::Duration::from_secs(30), waiting).await;
+    let (told, _) = told.expect("as one ended").unwrap();
+    assert_eq!(told, json!(["done", "調べました。", "working"]));
+}
+
+#[tokio::test]
+async fn with_one_that_has_ended_only_a_call_that_waits_for_any_is_answered_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_said(&d, dir.path(), &turn_ending_with("調べました。"));
+    child_is(&d, OTHER, SessionStatus::Busy);
+    let told = json!(["done", "調べました。", "working"]);
+    for (arguments, waits) in [
+        (json!({ "waitSeconds": 2, "waitFor": "any" }), false),
+        (json!({ "waitSeconds": 2, "waitFor": "all" }), true),
+        (json!({ "waitSeconds": 2 }), true),
+    ] {
+        assert_eq!(
+            both_told(&d, arguments.clone()).await,
+            (told.clone(), waits),
+            "{arguments}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_any_the_answer_comes_when_the_time_is_up_with_none_ended_and_at_once_when_one_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_is(&d, CHILD, SessionStatus::Busy);
+    for (other, status, waits) in [
+        (SessionStatus::Busy, "working", true),
+        (SessionStatus::Waiting, "waiting", false),
+    ] {
+        child_is(&d, OTHER, other);
+        let told = both_told(&d, json!({ "waitSeconds": 2, "waitFor": "any" })).await;
+        assert_eq!(told, (json!(["working", null, status]), waits));
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_any_one_that_could_not_start_is_told_while_another_is_still_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let number = d.subtasks.begin(SID, "起動できない");
+    d.subtasks.begin(SID, "遅い起動");
+    d.subtasks.end(number, Some(&"起動できませんでした。".to_string()));
+    let call = json!({ "waitFor": "any" });
+    let told = tokio::time::timeout(std::time::Duration::from_secs(30), collected(&d, call)).await;
+    assert_eq!(
+        told.expect("at once").unwrap()["subtasks"],
+        json!([
+            { "name": "起動できない", "status": "failed", "error": "起動できませんでした。" },
+            { "name": "遅い起動", "status": "working" },
+        ])
+    );
 }
