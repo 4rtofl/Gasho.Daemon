@@ -291,11 +291,11 @@ pub const Asking = struct {
         return std.mem.join(a, "\n", lines.items);
     }
 
-    fn fake(s: *Asking) Fake {
+    pub fn fake(s: *Asking) Fake {
         return .{ .ctx = s, .key = key, .paste = paste, .ansi = ansi };
     }
 
-    fn deinit(s: *Asking) void {
+    pub fn deinit(s: *Asking) void {
         s.keys.deinit(gpa);
         s.box_text.deinit(gpa);
         for (s.submitted.items) |x| gpa.free(x);

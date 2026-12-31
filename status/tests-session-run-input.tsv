@@ -22,13 +22,13 @@ in_an_ordinary_session_a_text_starting_with_an_exclamation_mark_still_runs_in_th
 an_automation_whose_text_starts_with_an_exclamation_mark_starts_a_session_that_gets_it_as_a_message	unported	automation.add と自動処理の実行（daemon/automations.rs）が Zig 版にまだ無い
 an_automations_text_goes_to_an_ordinary_session_as_a_message_and_its_skill_as_it_is	ported	zig/src/session/input_test.zig "an automations text goes to an ordinary session as a message and its skill as it is"
 an_automations_text_is_typed_only_into_a_box_that_takes_messages	ported	zig/src/session/input_test.zig "an automations text is typed only into a box that takes messages"
-a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_runs	unported	制御ソケットの session.input と予約送信をつないだ後でないと書けない（write side の配線は親）
+a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_runs	ported	zig/src/session/busy_write_test.zig: "a command for the shell from a screen from session send and scheduled still runs"
 a_panel_that_a_command_typed_from_gasho_opens_is_closed_with_esc_and_the_next_input_is_typed	ported	zig/src/session/input_test.zig "a panel that a command typed from gasho opens is closed with esc and the next input is typed"
 a_command_that_opens_no_panel_makes_claude_work_or_asks_for_a_permission_is_left_alone	ported	zig/src/session/input_test.zig "a command that opens no panel makes claude work or asks for a permission is left alone"
 a_panel_that_opens_late_is_closed_before_the_next_input_and_one_opened_in_the_terminal_after_that_is_not	ported	zig/src/session/input_test.zig "a panel that opens late is closed before the next input and one opened in the terminal after that is not"
 a_dialog_that_opens_after_claude_worked_on_a_command_is_not_closed	ported	zig/src/session/input_test.zig "a dialog that opens after claude worked on a command is not closed"
 the_question_about_resuming_the_conversation_is_not_closed_as_a_commands_panel	ported	zig/src/session/input_test.zig "the question about resuming the conversation is not closed as a commands panel"
 a_rename_is_typed_as_rename_and_one_still_waiting_is_replaced	ported	zig/src/session/input_test.zig "a rename is typed as rename and one still waiting is replaced"
-a_rename_that_waits_while_clear_gives_the_session_a_new_id_waits_under_the_new_id	unported	/clear の id 付け替え（follow_new_ids）と rename は launch.zig の範囲
+a_rename_that_waits_while_clear_gives_the_session_a_new_id_waits_under_the_new_id	ported	zig/src/session/busy_write_test.zig: "a rename that waits while clear gives the session a new id waits under the new id"
 the_sessions_list_the_inputs_waiting_one_can_be_cancelled_and_the_first_is_typed_next	ported	zig/src/session/input_test.zig "the sessions list the inputs waiting one can be cancelled and the first is typed next"
 while_replies_are_to_be_simple_the_hook_of_a_message_tells_claude_so_and_what_is_typed_is_the_message	ported	zig/src/session/input_test.zig "while replies are to be simple the hook of a message tells claude so and what is typed is the message"

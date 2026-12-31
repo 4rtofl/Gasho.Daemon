@@ -1076,8 +1076,8 @@ fn latest(a: Allocator, list: []const []const u8, x: []const u8) Allocator.Error
 
 /// Claude Code's commands that open a panel in its terminal and wait there for the person.
 pub const PANEL_COMMANDS = [19][]const u8{
-    "help",  "status",        "permissions",      "allowed-tools", "theme",     "memory", "hooks",   "rewind",    "checkpoint", "undo",
-    "skills", "release-notes", "privacy-settings", "feedback",      "ide",       "mobile", "ios",     "android",   "workflows",
+    "help",   "status",        "permissions",      "allowed-tools", "theme", "memory", "hooks", "rewind",  "checkpoint", "undo",
+    "skills", "release-notes", "privacy-settings", "feedback",      "ide",   "mobile", "ios",   "android", "workflows",
 };
 
 /// …and those that open one only when nothing follows them.

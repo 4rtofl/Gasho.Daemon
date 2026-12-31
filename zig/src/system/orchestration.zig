@@ -107,7 +107,7 @@ pub const Subtask = struct {
 
     /// Whether what its agent is allowed besides its mode would let it go further than the session that gave it.
     pub fn confined(s: Subtask) bool {
-        return s.foreign and @intFromEnum(s.access) < @intFromEnum(Access.auto);
+        return s.foreign and @backingInt(s.access) < @backingInt(Access.auto);
     }
 
     /// What its Claude Code is started with. `--restricted` leaves out the settings of the person and of the folder,

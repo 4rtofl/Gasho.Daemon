@@ -25,7 +25,7 @@ const Test = @import("daemon_test.zig").Test;
 const io = testing.io;
 const gpa = testing.allocator;
 
-const SID = "11111111-2222-3333-4444-666666666666";
+pub const SID = "11111111-2222-3333-4444-666666666666";
 fn repeat(comptime s: []const u8, comptime n: usize) []const u8 {
     return comptime blk: {
         @setEvalBranchQuota(1_000_000);
@@ -41,7 +41,7 @@ const RULE = repeat("─", 50);
 
 const TypedKey = union(enum) { key: []const u8, paste: []const u8 };
 
-const Question = struct {
+pub const Question = struct {
     /// "dismiss" when asked of a running session, "resume" when asked as it is resumed.
     esc: []const u8,
     on_resume: bool,
@@ -80,8 +80,12 @@ fn boxRows(a: Allocator, text: []const u8) ![]const []const u8 {
 
 const BOX_ROWS = 20;
 
+/// The rows of the /model picker, and the efforts it goes through.
+const MODELS = [_][]const u8{ "Default (recommended)  Sonnet 5.5 · Efficient", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5" };
+const EFFORTS = [_][]const u8{ "Low", "Medium", "High", "xHigh", "Max" };
+
 /// Claude Code 2.1.322's prompt box, as far as the daemon sees and drives it.
-const Fake = struct {
+pub const Fake = struct {
     arena: std.heap.ArenaAllocator,
     mutex: Io.Mutex = .init,
     box: std.ArrayList(u8) = .empty,
@@ -111,44 +115,76 @@ const Fake = struct {
     reads: usize = 0,
     unreadable_on_enter: bool = false,
     unreadable: bool = false,
+    /// Read into `read_then` as each text is pasted (managed.json, say).
+    read_at_paste: ?[]const u8 = null,
+    read_then: std.ArrayList([]const u8) = .empty,
+    /// The next paste goes in, and the terminal says it failed.
+    paste_fails: bool = false,
+    /// The /model picker: open, the row of its cursor, and what it has chosen.
+    picker: bool = false,
+    cursor: usize = 3,
+    model: usize = 3,
+    effort: usize = 1,
+    picker_effort: usize = 1,
+    fast: bool = false,
+    /// The permission mode under the box, and those Shift+Tab goes round.
+    mode: []const u8 = "auto",
+    modes: []const []const u8 = &.{ "auto", "manual", "acceptEdits", "plan" },
+    /// The terminal's host is one from before Shift+Tab: it refuses the key.
+    old_host: bool = false,
+    /// Runs as a text is pasted (a tool call that starts meanwhile, say), and what Enter saw of it.
+    on_paste: ?*const fn (ctx: *anyopaque) void = null,
+    on_paste_ctx: *anyopaque = undefined,
 
-    fn a(f: *Fake) Allocator {
+    pub fn a(f: *Fake) Allocator {
         return f.arena.allocator();
     }
 
-    fn of(ctx: *anyopaque) *Fake {
+    pub fn of(ctx: *anyopaque) *Fake {
         return @ptrCast(@alignCast(ctx));
     }
 
-    fn lock(f: *Fake) void {
+    pub fn lock(f: *Fake) void {
         f.mutex.lockUncancelable(io);
     }
 
-    fn unlock(f: *Fake) void {
+    pub fn unlock(f: *Fake) void {
         f.mutex.unlock(io);
     }
 
-    fn dupe(f: *Fake, s: []const u8) []const u8 {
+    pub fn dupe(f: *Fake, s: []const u8) []const u8 {
         return f.a().dupe(u8, s) catch unreachable;
     }
 
-    fn add(f: *Fake, list: *std.ArrayList([]const u8), s: []const u8) void {
+    pub fn add(f: *Fake, list: *std.ArrayList([]const u8), s: []const u8) void {
         list.append(f.a(), f.dupe(s)) catch unreachable;
     }
 
-    fn setBox(f: *Fake, s: []const u8) void {
+    pub fn setBox(f: *Fake, s: []const u8) void {
         f.box.clearRetainingCapacity();
         f.box.appendSlice(f.a(), s) catch unreachable;
     }
 
-    fn pump(f: *Fake) void {
+    pub fn pump(f: *Fake) void {
         while (true) {
             if (util.nowMs() < f.busy_until) return;
             if (f.pending) |text| {
                 f.pending = null;
                 f.box.clearRetainingCapacity();
+                if (std.mem.eql(u8, text, "/model")) {
+                    f.picker = true;
+                    f.cursor = f.model;
+                    f.picker_effort = f.effort;
+                    continue;
+                }
                 f.add(&f.conversation, std.fmt.allocPrint(f.a(), "❯ {s}", .{text}) catch unreachable);
-                f.add(&f.submitted, text);
+                if (std.mem.startsWith(u8, text, "/fast ")) {
+                    f.fast = std.mem.eql(u8, text["/fast ".len..], "on");
+                    f.add(&f.conversation, if (f.fast) "  ⎿  Fast mode ON" else "  ⎿  Fast mode OFF");
+                } else if (std.mem.eql(u8, text, "/plan")) {
+                    f.mode = "plan";
+                    f.add(&f.conversation, "  ⎿  Enabled plan mode");
+                } else f.add(&f.submitted, text);
                 continue;
             }
             if (f.queue.items.len == 0) return;
@@ -160,25 +196,25 @@ const Fake = struct {
                     f.shell = true;
                     f.box.appendSlice(f.a(), t[1..]) catch unreachable;
                 } else f.box.appendSlice(f.a(), t) catch unreachable,
-                .key => |k| if (f.question != null) f.questionKey(k) else f.key(k),
+                .key => |k| if (f.question != null) f.questionKey(k) else if (f.picker) f.pickerKey(k) else f.key(k),
             }
         }
     }
 
-    fn writeState(f: *Fake, file: ?[]const u8, status: []const u8, waiting_for: ?[]const u8) void {
+    pub fn writeState(f: *Fake, file: ?[]const u8, status: []const u8, waiting_for: ?[]const u8) void {
         const path = file orelse return;
         const w = if (waiting_for) |x| std.fmt.allocPrint(f.a(), "\"{s}\"", .{x}) catch unreachable else "null";
         const text = std.fmt.allocPrint(f.a(), "{{\"pid\":{d},\"sessionId\":\"{s}\",\"status\":\"{s}\",\"waitingFor\":{s}}}", .{ std.c.getpid(), SID, status, w }) catch unreachable;
         fs.write(io, path, text, .{}) catch unreachable;
     }
 
-    fn openPanel(f: *Fake, opens: Opens, command: []const u8) void {
+    pub fn openPanel(f: *Fake, opens: Opens, command: []const u8) void {
         const escs: u32 = if (opens == .panel) opens.panel else 1;
         f.writeState(f.file, "waiting", if (opens == .permission) "permission prompt" else "dialog open");
         f.open = .{ .opens = opens, .command = f.dupe(command), .escs = escs };
     }
 
-    fn key(f: *Fake, k: []const u8) void {
+    pub fn key(f: *Fake, k: []const u8) void {
         f.add(&f.pressed, k);
         if (f.open) |*o| {
             if (std.mem.eql(u8, k, "Esc")) {
@@ -255,6 +291,13 @@ const Fake = struct {
                     _ = f.above.orderedRemove(i);
                 } else i += 1;
             }
+        } else if (std.mem.eql(u8, k, "Shift Tab")) {
+            for (f.modes, 0..) |m, i| {
+                if (std.mem.eql(u8, m, f.mode)) {
+                    f.mode = f.modes[(i + 1) % f.modes.len];
+                    break;
+                }
+            }
         } else if (std.mem.eql(u8, k, "0") and f.hasAbove("Dismiss")) {
             f.above.clearRetainingCapacity();
         } else if (k.len == 1) {
@@ -262,17 +305,69 @@ const Fake = struct {
         }
     }
 
-    fn hasAbove(f: *Fake, needle: []const u8) bool {
+    pub fn pickerKey(f: *Fake, k: []const u8) void {
+        f.add(&f.pressed, k);
+        if (std.mem.eql(u8, k, "s")) {
+            f.model = f.cursor;
+            f.effort = f.picker_effort;
+            f.picker = false;
+            f.add(&f.conversation, "❯ /model");
+            const effort = std.ascii.allocLowerString(f.a(), EFFORTS[f.effort]) catch unreachable;
+            var name = std.mem.splitSequence(u8, MODELS[f.model], "  ");
+            f.add(&f.conversation, std.fmt.allocPrint(f.a(), "  ⎿  Set model to {s} for this session only with {s} effort", .{ name.first(), effort }) catch unreachable);
+        } else if (std.mem.eql(u8, k, "Esc")) {
+            f.picker = false;
+            f.add(&f.conversation, "❯ /model");
+            f.add(&f.conversation, "  ⎿  Kept model as X");
+        } else if (std.mem.eql(u8, k, "Up")) {
+            f.cursor -|= 1;
+        } else if (std.mem.eql(u8, k, "Down")) {
+            f.cursor = @min(f.cursor + 1, MODELS.len - 1);
+        } else if (std.mem.eql(u8, k, "Right")) {
+            f.picker_effort = @min(f.picker_effort + 1, EFFORTS.len - 1);
+        } else if (std.mem.eql(u8, k, "Left")) {
+            f.picker_effort -|= 1;
+        }
+    }
+
+    pub fn pickerScreen(f: *Fake, al: Allocator, lines: *std.ArrayList([]const u8)) !void {
+        try lines.appendSlice(al, &.{ repeat("▔", 50), "   Select model" });
+        for (MODELS, 0..) |m, i| {
+            try lines.append(al, try std.fmt.allocPrint(al, "   {s} {d}.  {s}{s}", .{
+                @as([]const u8, if (i == f.cursor) "❯" else " "),
+                i + 1,
+                m,
+                @as([]const u8, if (i == f.model) " ✔" else ""),
+            }));
+        }
+        try lines.appendSlice(al, &.{
+            "       ▸   More models",
+            try std.fmt.allocPrint(al, "   ◐ {s} effort ←/→ to adjust", .{EFFORTS[f.picker_effort]}),
+            "   Enter to set as default · s to use this",
+            "   session only · Esc to cancel",
+        });
+    }
+
+    pub fn footer(f: *Fake) []const u8 {
+        if (f.fast) return "  ↯ ? for shortcuts";
+        if (std.mem.eql(u8, f.mode, "manual")) return "  ⏸ manual mode on · ? for shortcuts";
+        if (std.mem.eql(u8, f.mode, "acceptEdits")) return "  ⏵⏵ accept edits on (shift+tab to cycle)";
+        if (std.mem.eql(u8, f.mode, "plan")) return "  ⏸ plan mode on (shift+tab to cycle)";
+        if (std.mem.eql(u8, f.mode, "bypassPermissions")) return "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
+        return "  ⏵⏵ auto mode on (shift+tab to cycle)";
+    }
+
+    pub fn hasAbove(f: *Fake, needle: []const u8) bool {
         for (f.above.items) |l| if (std.mem.indexOf(u8, l, needle) != null) return true;
         return false;
     }
 
-    fn openQuestion(f: *Fake, q: Question) void {
+    pub fn openQuestion(f: *Fake, q: Question) void {
         f.question = q;
         f.writeState(f.registry, "waiting", "dialog open");
     }
 
-    fn questionKey(f: *Fake, k: []const u8) void {
+    pub fn questionKey(f: *Fake, k: []const u8) void {
         f.add(&f.question_keys, k);
         const q = &(f.question orelse return);
         const enter = std.mem.eql(u8, k, "Enter");
@@ -292,7 +387,7 @@ const Fake = struct {
     }
 
     /// screen::tests::resume_screen.
-    fn resumeScreen(al: Allocator, on_resume: bool, numbered: bool, esc: []const u8) ![]const u8 {
+    pub fn resumeScreen(al: Allocator, on_resume: bool, numbered: bool, esc: []const u8) ![]const u8 {
         const x = if (on_resume) "❯" else " ";
         const y = if (on_resume) " " else "❯";
         const one = if (numbered) "1. " else "";
@@ -308,7 +403,7 @@ const Fake = struct {
             " Enter to confirm · Esc to {s}\n", .{ repeat("▔", 50), x, one, y, two, esc });
     }
 
-    fn ansi(f: *Fake, al: Allocator) ![]const u8 {
+    pub fn ansi(f: *Fake, al: Allocator) ![]const u8 {
         f.pump();
         if (f.question) |q| return resumeScreen(al, q.on_resume, !std.mem.eql(u8, q.esc, "dismiss"), q.esc);
         var lines: std.ArrayList([]const u8) = .empty;
@@ -344,6 +439,10 @@ const Fake = struct {
             }
             return std.mem.join(al, "\n", lines.items);
         }
+        if (f.picker) {
+            try f.pickerScreen(al, &lines);
+            return std.mem.join(al, "\n", lines.items);
+        }
         try lines.appendSlice(al, f.above.items);
         const mark = if (f.shell) "!" else "❯";
         var rows: std.ArrayList([]const u8) = .empty;
@@ -366,16 +465,16 @@ const Fake = struct {
             } else try lines.append(al, RULE);
         }
         try lines.appendSlice(al, rows.items[hidden..]);
-        try lines.appendSlice(al, &.{ RULE, "  ⏵⏵ auto mode on (shift+tab to cycle)", "" });
+        try lines.appendSlice(al, &.{ RULE, f.footer(), "" });
         return std.mem.join(al, "\n", lines.items);
     }
 
     // The terminal.
 
-    fn start(_: *anyopaque, _: Allocator, _: terminal.TerminalStart, why: *Why) terminal.Error!i64 {
+    pub fn start(_: *anyopaque, _: Allocator, _: terminal.TerminalStart, why: *Why) terminal.Error!i64 {
         return why.fail(gpa, "no", .{});
     }
-    fn screenOf(ctx: *anyopaque, al: Allocator, _: []const u8, why: *Why) terminal.Error!Screen {
+    pub fn screenOf(ctx: *anyopaque, al: Allocator, _: []const u8, why: *Why) terminal.Error!Screen {
         const f = of(ctx);
         f.lock();
         defer f.unlock();
@@ -386,37 +485,44 @@ const Fake = struct {
         }
         return readScreen(al, try f.ansi(al));
     }
-    fn keys(ctx: *anyopaque, al: Allocator, _: []const u8, list: []const []const u8, why: *Why) terminal.Error!void {
+    pub fn keys(ctx: *anyopaque, al: Allocator, _: []const u8, list: []const []const u8, why: *Why) terminal.Error!void {
         const f = of(ctx);
         f.lock();
         defer f.unlock();
         var entered = false;
         for (list) |k| {
+            if (f.old_host and std.mem.eql(u8, k, "Shift Tab")) return why.fail(al, "unknown key", .{});
             f.queue.append(f.a(), .{ .key = f.dupe(k) }) catch unreachable;
             entered = entered or std.mem.eql(u8, k, "Enter");
         }
         f.pump();
         if (f.enter_fails and entered) return why.fail(al, "send-keys timed out", .{});
     }
-    fn paste(ctx: *anyopaque, _: Allocator, _: []const u8, text: []const u8, _: *Why) terminal.Error!void {
+    pub fn paste(ctx: *anyopaque, al: Allocator, _: []const u8, text: []const u8, why: *Why) terminal.Error!void {
         const f = of(ctx);
         f.lock();
         defer f.unlock();
+        if (f.read_at_paste) |file| f.add(&f.read_then, fs.readFile(f.a(), io, file) catch unreachable);
+        if (f.paste_fails) {
+            f.paste_fails = false;
+            return why.fail(al, "paste timed out", .{});
+        }
         f.queue.append(f.a(), .{ .paste = f.dupe(text) }) catch unreachable;
         f.pump();
+        if (f.on_paste) |hook| hook(f.on_paste_ctx);
     }
-    fn kill(_: *anyopaque, _: Allocator, _: []const u8) terminal.Error!void {}
-    fn live(_: *anyopaque, _: Allocator) terminal.Error![]const terminal.Named {
+    pub fn kill(_: *anyopaque, _: Allocator, _: []const u8) terminal.Error!void {}
+    pub fn live(_: *anyopaque, _: Allocator) terminal.Error![]const terminal.Named {
         return &.{};
     }
-    fn hello(_: *anyopaque, _: Allocator, _: []const u8) terminal.Error!?terminal.HostHello {
+    pub fn hello(_: *anyopaque, _: Allocator, _: []const u8) terminal.Error!?terminal.HostHello {
         return null;
     }
-    fn zellij(_: *anyopaque, _: Allocator) terminal.Error![]const []const u8 {
+    pub fn zellij(_: *anyopaque, _: Allocator) terminal.Error![]const []const u8 {
         return &.{};
     }
-    fn useZellij(_: *anyopaque, _: []const u8) terminal.Error!void {}
-    fn inOwnScope(_: *anyopaque, _: Allocator, _: []const u8, command: []const []const u8) terminal.Error![]const []const u8 {
+    pub fn useZellij(_: *anyopaque, _: []const u8) terminal.Error!void {}
+    pub fn inOwnScope(_: *anyopaque, _: Allocator, _: []const u8, command: []const []const u8) terminal.Error![]const []const u8 {
         return command;
     }
 
@@ -435,12 +541,12 @@ const Fake = struct {
 };
 
 /// A daemon whose terminal is the fake Claude Code and whose session is idle (its Claude Code is this process).
-const World = struct {
+pub const World = struct {
     t: Test,
     f: Fake,
     l: *launched.Launched,
 
-    fn init(w: *World) !void {
+    pub fn init(w: *World) !void {
         try w.t.init(.{});
         w.f = .{ .arena = .init(gpa) };
         const script = try w.t.path("claude-bin", .{});
@@ -458,69 +564,69 @@ const World = struct {
         try w.l.managed.add(m);
     }
 
-    fn deinit(w: *World) void {
+    pub fn deinit(w: *World) void {
         w.t.d.tasks.cancel(io);
         w.l.destroy();
         w.t.deinit();
         w.f.arena.deinit();
     }
 
-    fn al(w: *World) Allocator {
+    pub fn al(w: *World) Allocator {
         return w.t.alloc();
     }
 
-    fn registryFile(w: *World) ![]const u8 {
+    pub fn registryFile(w: *World) ![]const u8 {
         return w.t.path("claude/sessions/{d}.json", .{std.c.getpid()});
     }
 
-    fn registry(w: *World, status_: []const u8, waiting_for: ?[]const u8) !void {
+    pub fn registry(w: *World, status_: []const u8, waiting_for: ?[]const u8) !void {
         w.f.writeState(try w.registryFile(), status_, waiting_for);
     }
 
-    fn status(w: *World, s: []const u8) !void {
+    pub fn status(w: *World, s: []const u8) !void {
         try w.registry(s, null);
     }
 
-    fn send(w: *World, request: []const u8, text: []const u8) !protocol.CommandResult {
+    pub fn send(w: *World, request: []const u8, text: []const u8) !protocol.CommandResult {
         return input.input(w.l, w.al(), request, SID, text, .{}, &.{});
     }
 
-    fn flush(w: *World) !void {
+    pub fn flush(w: *World) !void {
         _ = try input.flushInput(w.l, w.al(), SID);
     }
 
-    fn typeIn(w: *World, text: []const u8, entered: bool, keep: bool) !input.TypeResult {
+    pub fn typeIn(w: *World, text: []const u8, entered: bool, keep: bool) !input.TypeResult {
         var why: Why = .{};
         return input.typeInput(w.l, w.al(), "z", text, entered, keep, null, &why);
     }
 
-    fn settled(w: *World) void {
+    pub fn settled(w: *World) void {
         w.l.lock();
         defer w.l.unlock();
         _ = w.l.settle_until.remove(gpa, SID);
     }
 
-    fn pending(w: *World) usize {
+    pub fn pending(w: *World) usize {
         w.l.lock();
         defer w.l.unlock();
         return w.l.managed.pending(SID);
     }
 
-    fn submitted(w: *World) []const []const u8 {
+    pub fn submitted(w: *World) []const []const u8 {
         w.f.lock();
         defer w.f.unlock();
         w.f.pump();
         return w.f.submitted.items;
     }
 
-    fn ran(w: *World) []const []const u8 {
+    pub fn ran(w: *World) []const []const u8 {
         w.f.lock();
         defer w.f.unlock();
         w.f.pump();
         return w.f.ran.items;
     }
 
-    fn escs(w: *World) usize {
+    pub fn escs(w: *World) usize {
         var n: usize = 0;
         for (w.f.pressed.items) |k| n += @intFromBool(std.mem.eql(u8, k, "Esc"));
         return n;

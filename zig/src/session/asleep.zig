@@ -1538,4 +1538,5 @@ fn comeBackWithTools(l: *Launched, a: Allocator, id: []const u8) !?[]const u8 {
 
 test {
     _ = @import("asleep_test.zig");
+    _ = @import("asleep_run_test.zig");
 }

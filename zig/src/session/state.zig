@@ -190,6 +190,9 @@ pub const Central = struct {
     /// The sessions that Claude Code's files name in place of the tracked ones, by the tracked one.
     moved: std.array_hash_map.String([]const u8) = .empty,
     watching: bool = false,
+    /// The ids of `moved` (those named in place) that the last refresh to end had found before it read `claude
+    /// agents`: it has followed them.
+    moved_listed: std.array_hash_map.String(void) = .empty,
     /// The tracked sessions whose file had the name `claude agents --json` listed, the last time it listed them.
     named_in_file: std.array_hash_map.String(void) = .empty,
     unlisted: std.array_hash_map.String(Unlisted) = .empty,
@@ -263,6 +266,7 @@ pub const Central = struct {
             gpa.free(v);
         }
         c.moved.deinit(gpa);
+        freeKeys(gpa, &c.moved_listed);
         for (c.named_in_file.keys()) |k| gpa.free(k);
         c.named_in_file.deinit(gpa);
         for (c.unlisted.keys()) |k| gpa.free(k);
@@ -682,13 +686,20 @@ pub const Central = struct {
         while (true) {
             try c.refresh_now.wait(c.io);
             c.refresh_now.reset();
+            var followed: std.array_hash_map.String(void) = .empty;
             {
                 c.lock();
                 defer c.unlock();
                 c.refresh_pending = false;
                 c.refresh_running = true;
                 c.started += 1;
+                for (c.moved.values()) |v| {
+                    if (followed.contains(v)) continue;
+                    const key = c.gpa.dupe(u8, v) catch continue;
+                    followed.put(c.gpa, key, {}) catch c.gpa.free(key);
+                }
             }
+            errdefer freeKeys(c.gpa, &followed);
             c.refresh() catch |e| switch (e) {
                 error.Canceled => return error.Canceled,
                 else => log("refresh failed {t}", .{e}),
@@ -696,6 +707,8 @@ pub const Central = struct {
             c.lock();
             defer c.unlock();
             c.refresh_running = false;
+            freeKeys(c.gpa, &c.moved_listed);
+            c.moved_listed = followed;
             c.ended += 1;
             c.ended_one.broadcast(c.io);
         }
@@ -862,6 +875,12 @@ pub const Central = struct {
         if (relist) c.scheduleRefresh(.zero);
     }
 
+    fn freeKeys(gpa: Allocator, set: *std.array_hash_map.String(void)) void {
+        for (set.keys()) |k| gpa.free(k);
+        set.deinit(gpa);
+        set.* = .empty;
+    }
+
     fn clearMoved(c: *Central) void {
         for (c.moved.keys(), c.moved.values()) |k, v| {
             c.gpa.free(k);
@@ -883,6 +902,13 @@ pub const Central = struct {
         const e = c.moved.fetchSwapRemove(id) orelse return;
         c.gpa.free(e.key);
         c.gpa.free(e.value);
+    }
+
+    /// The session's file names `to` in place of `from`: the next refresh follows it.
+    pub fn noteMoved(c: *Central, from: []const u8, to: []const u8) Allocator.Error!void {
+        c.lock();
+        defer c.unlock();
+        try c.putMoved(from, to);
     }
 
     fn putMoved(c: *Central, from: []const u8, to: []const u8) Allocator.Error!void {
@@ -998,6 +1024,7 @@ pub const Central = struct {
         write_side.readScreens(c, null);
         try reading_zig.countTokens(c, null);
         c.emitSessions();
+        write_side.flushWaitingInputs(c);
         c.lock();
         defer c.unlock();
         c.listed_last = true;

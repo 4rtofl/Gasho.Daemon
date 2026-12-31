@@ -84,4 +84,11 @@ comptime {
 comptime {
     _ = @import("input.zig");
     _ = @import("input_test.zig");
+    _ = @import("busy_write_test.zig");
+    _ = @import("screens_read_test.zig");
+    _ = @import("conversation_write_test.zig");
+}
+
+comptime {
+    _ = @import("launch_test.zig");
 }
