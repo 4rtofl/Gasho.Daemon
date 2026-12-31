@@ -82,3 +82,9 @@ test("the release builds the tests' components when it runs the tests, and as CI
   assert.equal(theirs.length, 2);
   for (const step of theirs) assert.deepEqual(run(component), run(step));
 });
+
+test("Chusai runs the tests with their components, in the one command", () => {
+  const { verify } = JSON.parse(read(".github/chusai.json")) as { verify: string[] };
+  const tests = verify.filter((c) => c.includes("cargo test"));
+  assert.deepEqual(tests, ["sh scripts/probes.sh cargo test --workspace --locked"]);
+});
