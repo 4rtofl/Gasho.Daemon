@@ -259,17 +259,18 @@ export class Scene {
    * A request to gasho-daemon's hook port (POST /hooks by default, as Claude Code's hooks send them), recorded with its
    * answer under "hooks" unless `record` is false.
    */
-  async hook(d: Daemon, body: unknown, opts: { path?: string; headers?: Record<string, string>; record?: boolean; signal?: AbortSignal; tcp?: boolean } = {}) {
+  async hook(d: Daemon, body: unknown, opts: { path?: string; headers?: Record<string, string>; record?: boolean; signal?: AbortSignal; tcp?: boolean; method?: string } = {}) {
     const headers = { "content-type": "application/json", ...opts.headers };
     const p = opts.path ?? "/hooks";
+    const method = opts.method ?? "POST";
     let res: Response;
     try {
       const data = typeof body === "string" ? body : JSON.stringify(body);
       // As the hooks of sessions gasho-daemon starts send them: to its socket. `tcp`: to the port, which takes only what
       // the sessions an older gasho-daemon started send.
       res = opts.tcp
-        ? await fetch(`http://127.0.0.1:${d.hookPort}${p}`, { method: "POST", headers, body: data, signal: opts.signal })
-        : await socketPost(path.join(d.stateDir, `hooks-${d.hookPort}.sock`), p, headers, data, opts.signal);
+        ? await fetch(`http://127.0.0.1:${d.hookPort}${p}`, { method, headers, body: method === "GET" ? undefined : data, signal: opts.signal })
+        : await socketPost(path.join(d.stateDir, `hooks-${d.hookPort}.sock`), p, headers, data, opts.signal, method);
     } catch (e) {
       // Given up by the scenario, as Claude Code gives up a hook (closes the connection).
       if (!opts.signal?.aborted) throw e;
