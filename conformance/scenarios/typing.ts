@@ -163,6 +163,8 @@ scenario("typing.test.ts:499", "the name from the first message never empties a 
 
 scenario("typing.test.ts:520", "a session renamed from Gasho before its first message keeps that name", async (s) => {
   const { d, c } = await s.connected();
+  // An empty list of them is told or not by the moment the conversation is read.
+  s.unsteady = ["tokenHours"];
   const id = await s.launched(d, c, undefined, {
     sessionFile: true,
     titled: true,
