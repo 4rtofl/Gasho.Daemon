@@ -2,4 +2,314 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-pub fn main() void {}
+//! gasho-daemon (main.rs): the commands. `run` is core/daemon.zig; the others are here or in the files they are of.
+//! What is not ported ends with `unported: <command>`.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const env_file = @import("base/env_file.zig");
+const fs = @import("base/fs.zig");
+const http = @import("base/http.zig");
+const js = @import("base/js.zig");
+const json = @import("base/json.zig");
+const log = @import("base/log.zig").log;
+const util = @import("base/util.zig");
+const Why = @import("base/why.zig").Why;
+const embed = @import("embed");
+const config = @import("core/config.zig");
+const control = @import("core/control.zig");
+const daemon = @import("core/daemon.zig");
+const hooks = @import("core/hooks.zig");
+const settings = @import("core/settings.zig");
+
+const usage_text = @embedFile("core/usage.txt");
+
+/// What every command gets.
+const Command = struct {
+    arena: Allocator,
+    gpa: Allocator,
+    io: Io,
+    args: []const []const u8,
+    /// What says why it failed, printed to stderr.
+    why: Why = .{},
+    /// The registration code of the environment, for `register` and `install`.
+    env_code: ?[]const u8 = null,
+
+    fn fail(c: *Command, comptime format: []const u8, args: anytype) error{ Failed, OutOfMemory } {
+        return c.why.fail(c.arena, format, args);
+    }
+
+    /// The command to suggest: this program.
+    fn program(c: *Command) ![]const u8 {
+        return std.process.executablePathAlloc(c.io, c.arena) catch |e| return c.fail("could not tell where this gasho-daemon is: {t}", .{e});
+    }
+
+    fn usage(c: *Command) error{ Failed, OutOfMemory } {
+        const name = c.program() catch return error.Failed;
+        var text = try std.mem.replaceOwned(u8, c.arena, std.mem.trimEnd(u8, usage_text, "\n"), "{command}", name);
+        text = try std.mem.replaceOwned(u8, c.arena, text, "{path}", try config.credentialsPath(c.arena));
+        c.why.text = text;
+        return error.Failed;
+    }
+
+    fn option(c: *const Command, name: []const u8) ?[]const u8 {
+        for (c.args, 0..) |a, i| if (std.mem.eql(u8, a, name)) {
+            return if (i + 1 < c.args.len) c.args[i + 1] else null;
+        };
+        return null;
+    }
+
+    fn flag(c: *const Command, name: []const u8) bool {
+        for (c.args) |a| if (std.mem.eql(u8, a, name)) return true;
+        return false;
+    }
+
+    /// The state folder: beside the registration.
+    fn stateDir(c: *Command) ![]const u8 {
+        return std.fs.path.dirname(try config.credentialsPath(c.arena)) orelse "";
+    }
+
+    fn print(c: *Command, comptime format: []const u8, args: anytype) !void {
+        try writeAll(1, try std.fmt.allocPrint(c.arena, format, args));
+    }
+};
+
+fn writeAll(fd: std.c.fd_t, bytes: []const u8) error{Failed}!void {
+    var left = bytes;
+    while (left.len > 0) {
+        const n = std.c.write(fd, left.ptr, left.len);
+        if (n <= 0) return error.Failed;
+        left = left[@intCast(n)..];
+    }
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    const arena = init.arena.allocator();
+    const all = try init.minimal.args.toSlice(arena);
+    var c: Command = .{ .arena = arena, .gpa = init.gpa, .io = init.io, .args = if (all.len > 0) all[1..] else all };
+    return dispatch(&c) catch |e| {
+        const text: []const u8 = switch (e) {
+            error.OutOfMemory => "out of memory",
+            else => if (c.why.text.len > 0) c.why.text else @errorName(e),
+        };
+        writeAll(2, text) catch {};
+        writeAll(2, "\n") catch {};
+        return 1;
+    };
+}
+
+fn dispatch(c: *Command) anyerror!u8 {
+    const name: []const u8 = if (c.args.len > 0) c.args[0] else "run";
+    // agy runs it at each write of a file, and lets the write through if it fails: before anything that could.
+    if (std.mem.eql(u8, name, "antigravity-hook")) @panic("unported: antigravity-hook");
+    // The daemon's own settings, read by every command; a value set in the shell wins.
+    {
+        const file = try std.fs.path.join(c.arena, &.{ try c.stateDir(), "daemon.env" });
+        var why: Why = .{};
+        env_file.load(c.arena, c.io, file, &why) catch |e| switch (e) {
+            error.OutOfMemory => return e,
+            error.Failed => {
+                writeAll(2, try std.fmt.allocPrint(c.arena, "could not read {s}: {s}\n", .{ file, why.text })) catch {};
+            },
+        };
+    }
+    c.env_code = try config.takeCode(c.arena);
+
+    const commands = .{
+        .{ "register", register },
+        .{ "run", run },
+        .{ "hooks", hooksCommand },
+        .{ "session", session },
+        .{ "worktree", worktree },
+        .{ "setting", setting },
+        .{ "version", version },
+        .{ "--version", version },
+    };
+    inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
+    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "attach", "automation", "account", "update", "mcp", "acp-relay", "mock-agent", "wasm-check" }) |unported| {
+        if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
+    }
+    return c.usage();
+}
+
+fn version(c: *Command) !u8 {
+    try c.print("{s}\n", .{daemon.version});
+    return 0;
+}
+
+fn setting(c: *Command) !u8 {
+    const said = try settings.command(c.arena, c.io, try c.stateDir(), c.args[1..], &c.why);
+    try c.print("{s}\n", .{said});
+    return 0;
+}
+
+fn hostname(arena: Allocator) ![]const u8 {
+    var buf: [256]u8 = @splat(0);
+    if (std.c.gethostname(&buf, buf.len) != 0) return "";
+    const end = std.mem.findScalar(u8, &buf, 0) orelse buf.len;
+    return util.utf8Lossy(arena, try arena.dupe(u8, buf[0..end]));
+}
+
+fn register(c: *Command) !u8 {
+    const server = c.option("--server") orelse return c.usage();
+    const code = c.option("--code") orelse c.env_code orelse return c.usage();
+    const name = c.option("--name") orelse util.getenv("GASHO_MACHINE") orelse try hostname(c.arena);
+    const creds = try config.register(c.arena, c.io, server, code, name, c.flag("--allow-http"), &c.why);
+    const file = try config.credentialsPath(c.arena);
+    config.saveCredentials(c.arena, c.io, file, creds) catch |e| return c.fail("{s}: {t}", .{ file, e });
+    try c.print("registered \"{s}\" ({s}) with {s}\n", .{ creds.name, creds.machine_id, creds.server });
+    try c.print("saved to {s}\n", .{file});
+    if (try config.httpNotice(c.arena, creds.server)) |notice| try c.print("{s}\n", .{notice});
+    // unported: the service of an installed version is started here (installer.rs).
+    return 0;
+}
+
+fn run(c: *Command) !u8 {
+    var why: Why = .{};
+    if (util.raiseOpenFiles(c.arena, &why)) |raised| {
+        if (raised) |r| log("raised the limit of open files from {d} to {d}", .{ r.from, r.to });
+    } else |e| switch (e) {
+        error.OutOfMemory => return e,
+        error.Failed => log("could not raise the limit of open files: {s}", .{why.text}),
+    }
+    const signals = daemon.watchSignals();
+    const creds = try config.loadCredentials(c.arena, c.io, try config.credentialsPath(c.arena), &c.why);
+    const cfg = try config.loadConfig(c.arena, creds, &c.why);
+    var ca = try http.bundleFromPem(c.gpa, c.io, embed.cacert_pem);
+    defer ca.deinit(c.gpa);
+    const d = try daemon.Daemon.create(c.gpa, c.io, cfg);
+    defer d.destroy();
+    return d.run(&ca, signals);
+}
+
+fn hooksCommand(c: *Command) !u8 {
+    const action: []const u8 = if (c.args.len > 1) c.args[1] else "";
+    const secret = if (util.getenv(hooks.secret_env)) |s| (if (s.len > 0) s else null) else null;
+    // Claude Code runs this at each hook and reads what it prints as the hook's answer.
+    if (std.mem.eql(u8, action, "relay")) {
+        if (c.args.len < 3) return c.usage();
+        var buf: [4096]u8 = undefined;
+        var stdin = Io.File.stdin().readerStreaming(c.io, &buf);
+        const input = stdin.interface.allocRemaining(c.arena, .unlimited) catch "";
+        const socket = try hooks.relaySocket(c.arena, c.args[2], util.getenv(hooks.socket_env), try c.stateDir());
+        if (socket) |s| if (hooks.relay(c.arena, c.io, s, input, secret)) |reply| writeAll(1, reply) catch {};
+        return 0;
+    }
+    const port = try config.hookPort(c.arena, &c.why);
+    // unported: the program of an installed version is `current`'s (install.rs's lasting_program).
+    const program = try c.program();
+    if (std.mem.eql(u8, action, "print")) {
+        const value = try json.from(c.arena, .{ .hooks = try hooks.hooksConfig(c.arena, program, port) });
+        try c.print("{s}\n", .{try js.stringifyPretty(c.arena, value)});
+    } else if (std.mem.eql(u8, action, "install")) {
+        const file = if (c.option("--settings")) |f|
+            try util.resolve(c.arena, f)
+        else
+            try std.fs.path.join(c.arena, &.{ util.homeDir(), ".claude", "settings.json" });
+        const backup = try hooks.installHooks(c.arena, c.io, file, program, port, &c.why);
+        const said = if (backup.len == 0) "" else try std.fmt.allocPrint(c.arena, " (backup: {s})", .{backup});
+        try c.print("installed Gasho hooks into {s}{s}\n", .{ file, said });
+        // The hooks send the secret they find when they run, as a rule in daemon.env: Claude Code's environment seldom
+        // has it.
+        const env = try std.fs.path.join(c.arena, &.{ try c.stateDir(), "daemon.env" });
+        if (secret) |s| {
+            const there = try env_file.valueIn(c.arena, c.io, env, hooks.secret_env);
+            if (there == null or !std.mem.eql(u8, there.?, s))
+                try c.print("note: the hooks send the {s} of {s} when they run, and it is not there; write it there\n", .{ hooks.secret_env, env });
+        } else try c.print("note: {s} is not set, so the hooks send no secret\n", .{hooks.secret_env});
+    } else return c.usage();
+    return 0;
+}
+
+// ---- `session` and `worktree`: what they need of this process ---------------------------------------------------
+
+const Cli = struct {
+    c: *Command,
+    socket: []const u8,
+
+    fn of(ctx: *anyopaque) *Cli {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn request(ctx: *anyopaque, arena: Allocator, req: json.Value, why: *Why) control.Error!json.Value {
+        return requestIn(ctx, arena, req, control.request_wait, why);
+    }
+
+    fn requestIn(ctx: *anyopaque, arena: Allocator, req: json.Value, timeout: Io.Duration, why: *Why) control.Error!json.Value {
+        const cli = of(ctx);
+        return control.controlRequest(arena, cli.c.io, cli.socket, req, timeout, why);
+    }
+
+    fn readFile(ctx: *anyopaque, arena: Allocator, path: []const u8, why: *Why) control.Error![]const u8 {
+        return fs.readText(arena, of(ctx).c.io, path) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            error.InvalidUtf8 => return why.fail(arena, "{s}: stream did not contain valid UTF-8", .{path}),
+            else => return why.fail(arena, "{s}: {s}", .{ path, try @import("base/why.zig").osError(arena, e) }),
+        };
+    }
+
+    fn readStdin(ctx: *anyopaque, arena: Allocator, why: *Why) control.Error![]const u8 {
+        var buf: [4096]u8 = undefined;
+        var stdin = Io.File.stdin().readerStreaming(of(ctx).c.io, &buf);
+        const text = stdin.interface.allocRemaining(arena, .unlimited) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return why.fail(arena, "{t}", .{e}),
+        };
+        if (!std.unicode.utf8ValidateSlice(text)) return why.fail(arena, "stream did not contain valid UTF-8", .{});
+        return text;
+    }
+
+    fn out(_: *anyopaque, text: []const u8) void {
+        writeAll(1, text) catch {};
+        writeAll(1, "\n") catch {};
+    }
+
+    fn note(_: *anyopaque, text: []const u8) void {
+        writeAll(2, text) catch {};
+        writeAll(2, "\n") catch {};
+    }
+
+    fn sleep(ctx: *anyopaque, duration: Io.Duration) Io.Cancelable!void {
+        return of(ctx).c.io.sleep(duration, .awake);
+    }
+
+    fn resolve(_: *anyopaque, arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+        return util.resolve(arena, path);
+    }
+
+    fn init(c: *Command) !Cli {
+        return .{ .c = c, .socket = try control.controlSocketOf(c.arena, try c.stateDir()) };
+    }
+};
+
+fn session(c: *Command) !u8 {
+    var cli: Cli = try .init(c);
+    try control.sessionCommand(c.arena, c.io, c.args[1..], &.{
+        .context = &cli,
+        .request = Cli.request,
+        .read_file = Cli.readFile,
+        .read_stdin = Cli.readStdin,
+        .out = Cli.out,
+        .note = Cli.note,
+        .sleep = Cli.sleep,
+        .caller_session_id = control.callerSessionId({}, control.processEnv),
+        .rename_wait = .fromSeconds(60),
+        // session.list no longer waits for `claude agents --json`: the name given is seen as soon as Claude Code writes
+        // it in its file.
+        .poll = .fromMilliseconds(250),
+    }, &c.why);
+    return 0;
+}
+
+fn worktree(c: *Command) !u8 {
+    var cli: Cli = try .init(c);
+    try control.worktreeCommand(c.arena, c.args[1..], &.{
+        .context = &cli,
+        .request = Cli.requestIn,
+        .out = Cli.out,
+        .resolve = Cli.resolve,
+    }, &c.why);
+    return 0;
+}

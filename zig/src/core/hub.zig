@@ -39,6 +39,8 @@ pub const Event = union(enum) {
     message: *Incoming,
     /// The Gasho server rejected the registration: no reconnecting. Owned by the gpa.
     rejected: []const u8,
+    /// Not the connection's: the daemon is to end with this code (a signal, an update).
+    quit: u8,
 };
 
 pub const Incoming = struct {
@@ -145,7 +147,7 @@ pub const Hub = struct {
         while ((h.events.getUncancelable(h.io, &buffer, 0) catch 0) == 1) switch (buffer[0]) {
             .message => |m| m.deinit(),
             .rejected => |r| h.gpa.free(r),
-            .ready => {},
+            .ready, .quit => {},
         };
         h.gpa.destroy(h);
     }

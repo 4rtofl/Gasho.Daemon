@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
 const Daemon = @import("../core/daemon.zig").Daemon;
 const hub = @import("../core/hub.zig");
+const protocol = @import("../proto/protocol.zig");
 
 /// This area's state, a field of Daemon. It has its own lock.
 pub const State = struct {};
@@ -31,6 +32,14 @@ pub fn stop(d: *Daemon) void {
 
 pub fn deinit(d: *Daemon) void {
     _ = d;
+}
+
+/// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities). What it points
+/// to is in `arena`. Only what has been ported is claimed.
+pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonToHub, "capabilities")) !void {
+    _ = d;
+    _ = arena;
+    _ = c;
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).

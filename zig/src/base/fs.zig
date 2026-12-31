@@ -119,9 +119,16 @@ pub fn tmpWithExtension(arena: Allocator, path: []const u8, ext: []const u8) All
     return std.fmt.allocPrint(arena, "{s}.{s}", .{ path[0 .. name_at + stem_len], ext });
 }
 
-/// The whole file.
+/// The whole file, read to its end: the size a file says is not trusted (those of /proc say 0).
 pub fn readFile(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    return Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
+    const file = try Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader = file.readerStreaming(io, &buffer);
+    return reader.interface.allocRemaining(gpa, .unlimited) catch |e| switch (e) {
+        error.ReadFailed => return reader.err.?,
+        else => |other| return other,
+    };
 }
 
 /// Null when the file is not there.
@@ -267,4 +274,11 @@ test "a temporary folder is removed" {
     try write(io, try std.fmt.bufPrint(buf[256..], "{s}/x", .{path}), "x", .{});
     t.deinit();
     try std.testing.expect(!exists(io, path));
+}
+
+test "a file of /proc, which says it is empty, is read" {
+    if (@import("builtin").os.tag != .linux) return;
+    const text = try readFile(std.testing.allocator, std.testing.io, "/proc/meminfo");
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.startsWith(u8, text, "MemTotal:"));
 }

@@ -11,6 +11,9 @@ const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
 const Daemon = @import("../core/daemon.zig").Daemon;
 const hub = @import("../core/hub.zig");
+const hooks = @import("../core/hooks.zig");
+const log = @import("../base/log.zig").log;
+const protocol = @import("../proto/protocol.zig");
 
 /// This area's state, a field of Daemon. It has its own lock.
 pub const State = struct {};
@@ -31,6 +34,14 @@ pub fn stop(d: *Daemon) void {
 
 pub fn deinit(d: *Daemon) void {
     _ = d;
+}
+
+/// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities). What it points
+/// to is in `arena`. Only what has been ported is claimed.
+pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonToHub, "capabilities")) !void {
+    _ = d;
+    _ = arena;
+    _ = c;
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
@@ -82,6 +93,15 @@ pub fn onControl(d: *Daemon, arena: Allocator, op: []const u8, req: json.Value) 
     _ = d;
     _ = arena;
     _ = req;
-    for ([_][]const u8{ "session.launch", "session.fork", "session.input", "session.rename", "session.wait", "session.answer", "session.list", "session.remove", "schedule.create", "schedule.list", "schedule.cancel" }) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control " ++ "session");
+    for ([_][]const u8{ "session.launch", "session.fork", "session.input", "session.rename", "session.wait", "session.answer", "session.list", "session.remove", "worktree.name", "schedule.create", "schedule.list", "schedule.cancel" }) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control " ++ "session");
+    return null;
+}
+
+/// What the hook server passes on (daemon.rs's start_hooks). Called from the connection's task. The answer of a held
+/// request, or null.
+pub fn onHook(d: *Daemon, arena: Allocator, received: hooks.Received) ?hooks.Hold {
+    _ = d;
+    _ = arena;
+    log("unported: a {t} of a session was not taken", .{received});
     return null;
 }

@@ -1,0 +1,173 @@
+usage: {command} <command>
+  install [--server URL --code CODE [--name NAME] [--allow-http]]
+                                                   install this release in a folder of its own and keep it running
+                                                   (a systemd user service on Linux, a launchd agent on macOS),
+                                                   taking over from the version installed; install.sh runs it
+  register --server URL --code CODE [--name NAME] [--allow-http]
+                                                   register this working server with the Gasho server; an http URL of
+                                                   a public IP address only with --allow-http
+  run                                              start the daemon
+  doctor                                           check what the daemon needs on this machine
+  service install                                  write the file that keeps the installed version running again,
+                                                   and restart it
+  service print                                    print the file that keeps the daemon running
+  hooks print                                      print the hooks to add to Claude Code settings
+  hooks install [--settings FILE]                  merge the hooks into FILE (default ~/.claude/settings.json)
+  hooks relay URL                                  pass a hook (JSON on stdin) to the daemon at URL and print its
+                                                   answer; the hooks' command
+  antigravity-hooks print                          print the entry Gasho puts into agy's hooks file
+  antigravity-hooks install                        put it into ~/.gemini/config/hooks.json (GASHO_AGY_HOOKS_FILE to
+                                                   change), also after uninstall or when it was turned off; the daemon
+                                                   puts it in by itself when it starts a session of Antigravity
+  antigravity-hooks uninstall                      take it out, and keep the daemon from putting it back
+  antigravity-hook                                 answer agy's PreToolUse (JSON on stdin): asks about a file written
+                                                   outside the session's folder; the hook's command
+  attach [NAME]                                    show the terminal of a session Gasho started, and type into it
+                                                   (Ctrl+] leaves it running); without NAME, list the terminals
+  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--tables] [--g2rusl] [--prompt TEXT | --prompt-file FILE | --prompt -]
+                                                   start a session in DIR (as Gasho does) and wait for it; with a
+                                                   prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
+                                                   "name" is the name Claude Code lists it under (ListAgents). With
+                                                   --name, the session is renamed to NAME first; without it, Gasho names
+                                                   it after its first message later, so its name changes then.
+                                                   --trust answers Claude Code's "trust this folder?" with yes.
+                                                   --agent codex starts Codex instead of Claude Code (it has no terminal),
+                                                   --agent antigravity Antigravity CLI (agy acp; no terminal either),
+                                                   --agent qwen Qwen Code (qwen --acp).
+                                                   --effort starts it with that effort level, in place of the default
+                                                   chosen in Gasho: Claude Code takes low, medium, high, xhigh or max,
+                                                   Codex those its model offers, Antigravity the same as Claude Code (the
+                                                   nearest thinking level its model has), Qwen Code the same or none
+                                                   (thinking off). Any other level is an error, and
+                                                   nothing starts (nor with a gasho-daemon too old to know --effort).
+                                                   --model starts it with that model, in place of the default chosen in
+                                                   Gasho: for Claude Code an alias such as sonnet, or a model's name such
+                                                   as claude-sonnet-5-5 (claude --model); for Codex, Antigravity and Qwen
+                                                   Code the id of a model the agent offers here (with the account it
+                                                   starts with). With a model the agent does not offer, or a gasho-daemon
+                                                   too old to know it, nothing starts.
+                                                   --chrome starts it with Claude in Chrome (claude --chrome): it can
+                                                   drive the person's Chrome (on this machine, or on another computer
+                                                   whose Claude extension is signed in to the same account)
+                                                   --account starts Claude Code with that saved account (its id, as
+                                                   Gasho's account list has it: "home" or a UUID) in place of the
+                                                   default
+                                                   --no-screen starts it without the screen tools, which a session
+                                                   is otherwise given while Gasho has a Senju (also when it is woken,
+                                                   opened again or forked)
+                                                   --tables gives it the tables of a reply (data-table, and the rule
+                                                   to write a table with it), as a session started from Gasho Canary
+                                                   is given them; a session started from one that has them has them
+                                                   too (also when it is woken, opened again or forked)
+                                                   --g2rusl gives it the interactive cards of a reply (g2_guide and
+                                                   g2_check, and the rule to place a card with them), and is kept and
+                                                   passed on as --tables is
+  session fork <NAME|ID> [--name NAME] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
+                                                   copy a session Gasho started, with its conversation so far, into a
+                                                   new one in the same folder (as Gasho's fork does), and wait for it;
+                                                   with a prompt, type it in. --chrome gives the copy Claude in Chrome
+                                                   (a fork of a session that has it has it anyway). Prints {sessionId,
+                                                   name, cwd, terminal, forkOf} as JSON
+  session send <NAME|ID> (--text TEXT | --file FILE | -) [--at TIME]
+                                                   type a message into a session Gasho started (while it works, a
+                                                   command such as /compact or !ls waits until it has ended).
+                                                   --at keeps it and types it at TIME instead (2026-12-18T09:00+09:00;
+                                                   without the offset, in this machine's time zone), also with no
+                                                   screen open.
+                                                   Prints {sessionId, name, scheduledId, sendAt} as JSON then
+  session scheduled [--json]                       list the messages kept to send at a time, and those that could not
+                                                   be sent (failed, with why)
+  session unschedule <ID>                          take back a message kept to send at a time (its id, as session
+                                                   scheduled lists it), or a failed one from the list
+  session answer <NAME|ID> [--id ID] [--answer TEXT]...
+                                                   print the question Claude asks in a session Gasho started, as JSON:
+                                                   {sessionId, name, id, questions: [{question, header, options:
+                                                   [{label, description}], multiSelect}]}. With --answer, answer it:
+                                                   once for each of its questions, in their order, by an option's label
+                                                   or in words of one's own (for a multiSelect question, its labels
+                                                   joined with ", "). --id: only while it is still that question.
+                                                   Neither a permission nor a plan to approve is answered (an error),
+                                                   nor a session of another agent (session list --json has what it
+                                                   asks)
+  session wait --for TEXT --then TEXT              said by a session's agent as it ends a turn to go on later by itself:
+                                                   what it waits for, and what it does then. Gasho's screen shows the
+                                                   turn as still at work until the session's next turn starts. Not for a
+                                                   turn that ends the work. Run from the session (its
+                                                   CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it)
+  session list [--json]                            list the sessions Gasho started, with their agents; "(folder
+                                                   missing)" (cwdMissing in JSON) marks one whose folder is gone, and
+                                                   "(question)", "(permission)" or "(plan)" one that waits for
+                                                   the person's answer, of any agent. In JSON, asks has what it asks:
+                                                   [{kind, summary, questions, toolName}] (questions as session answer
+                                                   prints them, when kind is question; toolName when it is not)
+  session remove <NAME|ID>                         end a session Gasho started and take it away from Gasho (its
+                                                   conversation is kept); also one whose folder is gone. Prints
+                                                   {sessionId, name, cwd} as JSON
+  worktree remove <DIR> [--force]                  remove a worktree with the sessions in it, as Gasho's screen does:
+                                                   its sessions end first; with uncommitted changes or commits no remote
+                                                   has, nothing is removed (unless --force). The branch is kept. Prints
+                                                   {path, branch, ended: [{sessionId, name}]} as JSON
+  worktree name <DIR> (<NAME> | --clear)           give the worktree DIR is in a name, which Gasho's sidebar shows in
+                                                   place of its branch (quote a name with spaces or "#"), or take it away
+                                                   (--clear). The Gasho server keeps the names, so the daemon must be
+                                                   connected to it. Prints {path, name} as JSON
+  automation list                                  list the automations as JSON (a draft has "draft": true
+                                                   and no trigger, folder nor prompt; "emoji" is its emoji)
+  automation add --name NAME [--emoji EMOJI] --on EVENT [CONDITIONS] (--worktree | --cwd DIR) [--chrome] (--prompt TEXT | --prompt-file FILE | --prompt -)
+                                                   add an automation: on EVENT, start a session in the worktree that has
+                                                   the pull request's branch, or in the folder of the session that
+                                                   stopped (--worktree), or in DIR, and send it the prompt with {number},
+                                                   {repo}, {branch}, {url}, {author} and {title} filled in; on session,
+                                                   {session} (the id), {cwd} and {title}. EVENT and its CONDITIONS:
+                                                     review    [--author LOGIN] [--state approved|changes_requested|commented] [--body TEXT]
+                                                     checks    [--conclusion success|failure]
+                                                     comment   [--comment-on issue|pr] [--author LOGIN] [--body TEXT]
+                                                     schedule  --at HH:MM [--days sun,mon,tue,wed,thu,fri,sat]
+                                                     review-request [--reviewer LOGIN|@me] [--author LOGIN]
+                                                     session   --in DIR [--state question|ended] [--body TEXT]
+                                                   --repo OWNER/NAME: the repository on GitHub (default: the current
+                                                   folder's). --body: the text has it in it. review-request: a review
+                                                   requested of a person on a pull request, each time it is requested
+                                                   (not of a team); --reviewer: of whom (@me: the one gh is logged in
+                                                   as), --author: who opened the pull request. session: a session of
+                                                   Claude Code that Gasho started in DIR, or below it, stopped, once for
+                                                   each question or turn; question: it asks one (session answer answers
+                                                   it), ended: its turn ended (not with session wait); --body: in the
+                                                   question or the last reply. Not a permission it waits for, nor the
+                                                   sessions automations start. --chrome starts the
+                                                   session with Claude in Chrome (as session launch --chrome).
+                                                   --emoji: one emoji, shown in place of the name. Prints it as JSON
+  automation edit <ID|NAME> [OPTIONS]              change what the options of add say (an empty value takes a condition
+                                                   or the emoji away, --chrome=false takes Claude in Chrome away); it
+                                                   starts on the events from then on. A draft (made from Gasho's
+                                                   Reactions) is given --on, --worktree or --cwd, and the prompt at
+                                                   once: it is a draft no more, and enabled
+  automation pause <ID|NAME>                       pause it: it starts nothing until resumed
+  automation resume <ID|NAME>                      resume it: it starts on the events from then on
+  automation remove <ID|NAME>                      remove it (its runs stay)
+  automation runs [<ID|NAME>] [--limit N]          what they started or let pass, the latest first, as JSON
+  account list                                     list Claude Code's accounts as JSON: an API connection says its
+                                                   name and model, never its URL nor its key
+  account add-api --name NAME --url URL --model MODEL [--context-tokens N] (--key-file FILE | --key-stdin)
+                                                   save an API connection (an Anthropic-compatible API at URL, with the
+                                                   API key read from FILE or standard input) as an account of Claude
+                                                   Code; `session launch --account ID` starts a session with it. URL is
+                                                   https, or http to this machine, a private or a Tailscale address.
+                                                   --context-tokens: the model's context window. Prints it as JSON
+  account remove <ID>                              remove an API connection with its key; refused while a session, also
+                                                   a hibernated one, runs with it
+  update [VERSION]                                 update the gasho-daemon that runs as a service to VERSION (default:
+                                                   the latest release, unless it is older than the one that runs),
+                                                   as Gasho's screen does, and wait until it runs
+                                                   and is confirmed (0), or failed or went back (1), or is not settled (2)
+  setting list                                     list the settings of this working server and whether each is on
+  setting on NAME | setting off NAME               turn a setting on or off (codex-acp, acp-relay); kept in the
+                                                   state folder, it holds from the next session started
+  mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
+                                                   set_steps, g2_guide, g2_check); the sessions Gasho starts are given it
+  version                                          print the version
+
+install and register take the code from GASHO_CODE too, when there is no --code.
+The registration is stored in {path} (GASHO_DAEMON_CONFIG to change).
+Settings such as GASHO_HOOK_SECRET can go in daemon.env beside it (NAME=value per line); every command reads it.
+The hooks send GASHO_HOOK_SECRET (if set) as daemon.env has it when they run; the daemon checks it.
