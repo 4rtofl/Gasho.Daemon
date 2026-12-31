@@ -145,6 +145,47 @@ priv fn answer_skills(mut d: gasho.daemon.Daemon, request_id: str, session_id: s
     command_result(mut d, request_id, move result)
 }
 
+// ---- past conversations --------------------------------------------------------------------------------------------
+
+struct HistoryJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    request_id: str
+    claude_dir: str
+    folder: str
+    subfolders: bool
+    open: Set<str>
+}
+
+priv fn history_work(move job: HistoryJob) needs { std.sys.Fs, gasho.c.C } {
+    let HistoryJob { post, request_id, claude_dir, folder, subfolders, open } = move job
+    let found = gasho.sessions.history.past_conversations(claude_dir, folder, subfolders, open, gasho.sessions.history.HISTORY_LIMIT)
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.History { request_id: request_id, conversations: move found }), { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn history_lost(move job: HistoryJob) {
+    let HistoryJob { post, request_id: _, claude_dir: _, folder: _, subfolders: _, open: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// session.history: the conversations of a folder that no session has open (asleep.rs history).
+pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, cwd: str, subfolders: bool) needs { std.sys.Fs, std.sys.Threads, gasho.c.C } {
+    let open: Set<str> = Set.new()
+    for t in d.sessions.tracked {
+        let _ = open.insert(t.session_id.clone())
+    }
+    let job = HistoryJob { post: gasho.rt.post(l), request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }
+    let _ = gasho.rt.spawn(mut l, move job, history_work, history_lost)
+}
+
+pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
+    note_unported(mut d, "the past conversations of Codex and Antigravity (codex_history, antigravity_history)")
+    let none: Vec<gasho.proto.PastConversation> = []
+    let result = ok_result()
+    result.history = .Some(gasho.sessions.history.merged(move conversations, none, gasho.sessions.history.HISTORY_LIMIT))
+    command_result(mut d, request_id, move result)
+}
+
 // ---- the plan's usage ----------------------------------------------------------------------------------------------
 
 struct UsageJob {

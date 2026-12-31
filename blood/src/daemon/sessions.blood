@@ -234,6 +234,10 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             skills(mut d, mut l, q.request_id.clone(), q.session_id.clone())
             .None
         }
+        .SessionHistory(q) => {
+            history(mut d, mut l, q.request_id.clone(), q.cwd.clone(), q.subfolders == .Some(true))
+            .None
+        }
         .SessionPin(q) => {
             let result = pin(mut d, q.session_id, q.pinned)
             d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: q.request_id.clone(), result: move result }))
@@ -272,7 +276,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
     match m {
-        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionHistory(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) => true
+        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) => true
         _ => false
     }
 }
@@ -291,6 +295,8 @@ pub enum Event {
     Claude { read: u64, info: ClaudeInfo }
     /// The keys that answer Claude Code's dialog were pressed, or not (see sessions_busy_answer.blood).
     Driven { task: DriveTask, outcome: Drove }
+    /// The past conversations of a folder were read (see history).
+    History { request_id: str, conversations: Vec<gasho.proto.PastConversation> }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
@@ -298,6 +304,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Listed { rows, error } => refreshed_with(mut d, mut l, move rows, move error)
         .FirstRead { session_id, file, followed } => first_read_done(mut d, mut l, session_id, file, move followed)
         .Usage { account, run, asked, error } => usage_done(mut d, account, run, move asked, error)
+        .History { request_id, conversations } => history_done(mut d, request_id, move conversations)
         .Titled { session_id, turn, run, title, log } => title_done(mut d, session_id, move turn, run, move title, move log)
         .Claude { read, info } => claude_seen(mut d, read, move info)
         .Driven { task, outcome } => driven(mut d, mut l, move task, move outcome)

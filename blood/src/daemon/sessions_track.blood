@@ -605,10 +605,15 @@ struct ClaudeJob {
 }
 
 priv fn claude_output(bin: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let o = gasho.proc.Run { cwd: gasho.util.tmp_dir(), timeout_ms: 10000u64, max_buffer: 10485760u64, env: .None }
+    // The environment the sessions get (not gasho-daemon's own), in gasho-daemon's folder, in a group of its own
+    // (accounts.rs command).
+    let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), ["NO_COLOR=1".clone()])
+    let o = gasho.proc.Run { timeout_ms: 10000u64, max_buffer: 10485760u64, env: .Some(env), own_group: true }
     match try { gasho.proc.run(bin, args, o)? } {
         .Ok(ran) => .Ok(ran.stdout.clone())
-        .Err(e) => .Err(e.stdout.clone())
+        .Err(e) => {
+            .Err(e.stdout.clone())
+        }
     }
 }
 
