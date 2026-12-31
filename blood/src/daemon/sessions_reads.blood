@@ -26,6 +26,7 @@ priv fn command_result(mut d: gasho.daemon.Daemon, request_id: str, move result:
 /// Answers what waited.
 pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move w: Waiter) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move w {
+        .Files { msg } => gasho.daemon.files.serve(mut d, mut l, move msg)
         .Page { request_id, session_id, before, limit, turns } => answer_page(mut d, mut l, request_id, session_id, before, limit, turns)
         .Skills { request_id, session_id } => answer_skills(mut d, request_id, session_id)
         .List { id, fresh } => answer_list(mut d, mut l, id, fresh)

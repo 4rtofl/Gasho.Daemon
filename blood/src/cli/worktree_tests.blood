@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.cli
+
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.split(" ") { out.push(w.clone()) }
+    out
+}
+
+/// "request wait" or the error.
+priv fn asked(args: Vec<str>) -> str {
+    match worktree_ask(args, "/here") {
+        .Ok(a) => "${a.request} ${a.wait_ms}"
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn said(op: str, answer: str) -> str {
+    let v: gasho.json.Value = match try gasho.json.parse(answer) { .Ok(x) => x.clone(), .Err(_) => .Null }
+    match worktree_said(op, v) {
+        .Ok(out) => out.clone()
+        .Err(e) => "error: $e"
+    }
+}
+
+// Rust: control::worktree_remove_sends_the_folder_as_an_absolute_path_waits_long_enough_and_prints_what_it_removed_or_why_not
+test "worktree remove sends the folder as an absolute path, waits long enough, and prints what it removed or why not" {
+    assert asked(words("remove 79")) == "{\"op\":\"worktree.remove\",\"path\":\"/here/79\"} 180000"
+    assert asked(words("remove --force /repo-wt/79")) == "{\"op\":\"worktree.remove\",\"path\":\"/repo-wt/79\",\"force\":true} 180000"
+    let removed = said("remove", "{\"ok\":true,\"ended\":[\"id-1\"],\"path\":\"/repo-wt/79\",\"branch\":\"feat/79\",\"endedSessions\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}")
+    assert removed == "{\n  \"path\": \"/repo-wt/79\",\n  \"branch\": \"feat/79\",\n  \"ended\": [\n    {\n      \"sessionId\": \"id-1\",\n      \"name\": \"impl-79\"\n    }\n  ]\n}"
+    assert said("remove", "{\"ok\":false,\"error\":\"この worktree には未コミットの変更が 2 件あるため、削除していません。\"}").contains("未コミットの変更が 2 件")
+    let e = said("remove", "{\"ok\":false,\"error\":\"終了できないセッションがあるため、worktree は削除していません：id-2\",\"endedSessions\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}")
+    assert e == "error: 終了できないセッションがあるため、worktree は削除していません：id-2\n(ended meanwhile: impl-79)"
+    assert asked(words("remove")).contains("needs one folder")
+    assert asked(words("remove a b")).contains("needs one folder")
+    assert asked(words("remove a --branch")).contains("does not take --branch")
+    let usage = asked(words("list"))
+    assert usage.starts_with("usage:") && usage.contains("worktree remove")
+}
+
+// Rust: control::worktree_name_sends_the_folder_as_an_absolute_path_with_one_name_or_clear_and_prints_the_worktrees_folder
+test "worktree name sends the folder as an absolute path with one name or --clear, and prints the worktree's folder" {
+    let named: Vec<str> = ["name".clone(), "src".clone(), "#255 name".clone()]
+    assert asked(named) == "{\"op\":\"worktree.name\",\"path\":\"/here/src\",\"name\":\"#255 name\"} 120000"
+    assert asked(words("name --clear /repo-wt/255")) == "{\"op\":\"worktree.name\",\"path\":\"/repo-wt/255\"} 120000"
+    assert said("name", "{\"ok\":true,\"path\":\"/repo-wt/255\",\"name\":\"#255 name\"}") == "{\n  \"path\": \"/repo-wt/255\",\n  \"name\": \"#255 name\"\n}"
+    assert said("name", "{\"ok\":true,\"path\":\"/repo-wt/255\"}") == "{\n  \"path\": \"/repo-wt/255\"\n}"
+    assert said("name", "{\"ok\":false,\"error\":\"Gasho サーバーにつながっていません。\"}").contains("つながっていません")
+    assert asked(words("name a")).contains("the folder and one name")
+}

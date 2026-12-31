@@ -143,6 +143,8 @@ pub struct Only {
 
 /// What waits for a refresh or for a transcript to be read; `serve` answers it.
 pub enum Waiter {
+    /// A request of the files' part (git, files, media) that waits to know the session.
+    Files { msg: gasho.proto.HubToDaemon }
     /// transcript.get.
     Page { request_id: str, session_id: str, before: Option<i64>, limit: i64, turns: bool }
     /// session.skills.
@@ -276,7 +278,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
     match m {
-        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) => true
+        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .LaunchDefaults(_) | .AgentDefaults(_) => true
         _ => false
     }
 }
@@ -318,8 +320,8 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     if !d.sessions.can_launch { gasho.util.log("no pseudo-terminal on this machine; sessions cannot be started from Gasho") }
     d.sessions.models = gasho.sessions.models.read_models(d.cfg.state_dir)
     note_unported(mut d, "load_managed, start_scheduled, automations, hibernation, the browsers' sweep and the clean-up of the temporary folders of daemon.rs's run")
-    refresh_folders(mut d)
-    refresh_repos(mut d, true)
+    refresh_folders(mut d, mut l)
+    gasho.daemon.files.refresh_repos(mut d, mut l, true, .None)
     refresh_claude(mut d, mut l)
     watch_sessions(mut d, mut l)
     let poll = d.cfg.poll_interval_ms
@@ -354,8 +356,8 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         "sessions.tails" => { let _ = poll_tails_of(mut d, mut l, .None) }
         "sessions.after_hook" => read_due_now(mut d, mut l, arg)
         "sessions.first_wait" => give_up_waiting(mut d, mut l, arg)
-        "sessions.folders" => refresh_folders(mut d)
-        "sessions.registered" => refresh_repos(mut d, false)
+        "sessions.folders" => refresh_folders(mut d, mut l)
+        "sessions.registered" => gasho.daemon.files.refresh_repos(mut d, mut l, false, .None)
         "sessions.claude" => refresh_claude(mut d, mut l)
         "sessions.memory" => emit_memory(mut d)
         "sessions.tool_release" => release_timer(mut d, arg)
@@ -496,7 +498,7 @@ pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
             listed_now(mut d, mut l, id, fresh)
         }
         _ => {
-            // unported: control session.launch, fork, input, rename, remove, schedule.*, worktree.* (launch.rs)
+            // unported: control session.launch, fork, input, rename, remove, schedule.* (launch.rs)
             note_unported(mut d, "control $op")
             .Some(gasho.control.failure("unported: $op"))
         }

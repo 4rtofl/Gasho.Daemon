@@ -34,6 +34,23 @@ pub fn command_name() -> str needs { std.sys.Fs } {
     }
 }
 
+/// `gasho-daemon worktree …`, asked of the daemon that runs on this machine.
+priv fn worktree(args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let ask = match gasho.cli.worktree_ask(args, gasho.util.current_dir()) {
+        .Ok(a) => a.clone()
+        .Err(e) => { fail Failed { message: e.clone() } }
+    }
+    let socket = gasho.control.socket_of(state_dir())
+    let answer: gasho.json.Value = match try gasho.control.request(socket, ask.request, ask.wait_ms) {
+        .Ok(v) => v.clone()
+        .Err(e) => { fail Failed { message: e.message.clone() } }
+    }
+    match gasho.cli.worktree_said(ask.op, answer) {
+        .Ok(out) => out_line(out)
+        .Err(e) => { fail Failed { message: e.clone() } }
+    }
+}
+
 /// The value after the option `name`.
 priv fn option(args: Vec<str>, name: str) -> Option<str> {
     for i in 0..args.len() {
@@ -82,9 +99,9 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
         }
         fail Failed { message: "usage: gasho-daemon\n$SESSION_USAGE" }
     } else if name == "worktree" {
-        // unported: worktree remove, worktree name
-        if second == "remove" || second == "name" { fail Failed { message: "unported: worktree $second" } }
-        fail Failed { message: "usage: gasho-daemon\n$WORKTREE_USAGE" }
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        worktree(rest)?
     } else if name == "setting" {
         let rest: Vec<str> = Vec.new()
         for i in 1..args.len() { rest.push(args[i].clone()) }

@@ -2,42 +2,711 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// git, GitHub, folders, repositories and files (daemon/reads.rs, repos.rs, github_refs.rs, files.rs).
-// Owned by the task "git・GitHub・ファイル": write what is unported here.
+// git, GitHub, folders, repositories and files, as the daemon answers them (daemon/reads.rs, asleep.rs, launch.rs's
+// worktree removal and naming). What runs git, gh or reads files is done on a thread, which posts back an Event.
 
 namespace gasho.daemon.files
 
-pub struct State {}
+const NO_SESSION: str = "このセッションは見つかりません。"
+const NOT_SHOWN: str = "この会話で Claude が送ったファイルでも、添付したファイルでも、セッションのフォルダーの中のファイルでもありません。"
+const NOT_CONNECTED: str = "Gasho サーバーにつながっていません。worktree の名前は Gasho サーバーに保存するので、つながってから試してください。"
+const NAMING_SILENT: str = "Gasho サーバーが答えませんでした。worktree の名前を保存できない古い版かもしれません（Gasho の「端末」の画面から更新できます）。"
+const NAMING_WAIT_MS: u64 = 10000u64
 
-pub fn new() -> State {
-    State {}
+/// Who is answered when a request is done: the Gasho server, or a connection of the control socket (with what its
+/// answer says besides the result).
+pub enum Asker {
+    Hub { request_id: str }
+    Control { id: u64, path: str, branch: Option<str>, name: Option<str> }
+}
+
+/// A worktree's name asked of the Gasho server, not yet answered. None: nobody waits (a removed worktree's name).
+struct Naming {
+    request_id: str
+    asker: Option<Asker>
+}
+
+pub struct State {
+    pub repos: gasho.repos.RegisteredRepos
+    pub refs: gasho.ghrefs.Refs
+    /// The folders of the clones going on.
+    pub cloning: Set<str>
+    /// The latest read asked of the registered repositories and of the folders' ones: an earlier one that ends later
+    /// is dropped.
+    pub repos_read: u64
+    pub folders_read: u64
+    /// The periodic read of the registered repositories runs.
+    pub periodic: bool
+    namings: Vec<Naming>
+}
+
+pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let repos = gasho.repos.new(gasho.util.join(cfg.state_dir, "repos.json"))
+    repos.load()
+    State { repos: move repos, refs: gasho.ghrefs.refs(), cloning: Set.new(), repos_read: 0u64, folders_read: 0u64, periodic: false, namings: Vec.new() }
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
-    match m {
-        .GitGraphGet(_) | .DirGet(_) | .FileGet(_) | .MediaGet(_) | .FileWrite(_) | .GithubRefs(_) | .FolderCreate(_) | .RepoClone(_) | .RepoRegister(_) | .RepoUnregister(_) | .RepoCloneable(_) => {
-            // unported: git, github, folders, repositories and files (daemon/reads.rs, repos.rs, github_refs.rs, files.rs).
-            gasho.daemon.unported(mut d, m)
-            .None
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move m {
+        .GitGraphGet(q) => with_folder(mut d, mut l, q.session_id.clone(), .GitGraphGet(move q))
+        .DirGet(q) => with_folder(mut d, mut l, q.session_id.clone(), .DirGet(move q))
+        .FileGet(q) => with_folder(mut d, mut l, q.session_id.clone(), .FileGet(move q))
+        .FileWrite(q) => with_folder(mut d, mut l, q.session_id.clone(), .FileWrite(move q))
+        .MediaGet(q) => media_get(mut d, mut l, move q)
+        .GithubRefs(q) => github_refs(mut d, mut l, move q)
+        .FolderCreate(q) => run(mut d, mut l, .Folder { request_id: q.request_id.clone(), parent: q.parent.clone(), name: q.name.clone() })
+        .RepoClone(q) => clone_asked(mut d, mut l, move q)
+        .RepoRegister(q) => run(mut d, mut l, .Register { request_id: q.request_id.clone(), path: gasho.util.resolve(q.path) })
+        .RepoUnregister(q) => {
+            let logged = unregistered(mut d, q.path)
+            say_all(mut d, move logged)
+            let answer = ok_of(q.request_id.clone(), gasho.proto.CommandResult { ok: true })
+            refresh_repos(mut d, mut l, true, .Some(move answer))
         }
-        _ => .Some(move m)
+        .RepoCloneable(q) => run(mut d, mut l, .Cloneable { request_id: q.request_id.clone(), gh: d.cfg.gh_bin.clone() })
+        .WorktreeRemove(q) => {
+            let pushed: Vec<str> = match q.pushed { .Some(p) => p.clone(), .None => Vec.new() }
+            let force = q.force == .Some(true)
+            remove_worktree(mut d, mut l, .Hub { request_id: q.request_id.clone() }, q.path.clone(), q.branch.clone(), force, move pushed)
+        }
+        .WorktreeNameResult(q) => name_result(mut d, q.request_id, q.result.clone())
+        other => { return .Some(move other) }
     }
+    .None
 }
 
 /// What this part's threads post back to the main loop (gasho.daemon.Event.Files). Add variants here.
 pub enum Event {
-    Nothing
+    /// An answer for the Gasho server, with what is logged before it.
+    Answer { msg: gasho.proto.DaemonToHub, logged: Vec<str> }
+    Refs { serial: u64, read: Result<gasho.ghrefs.ReadItems, gasho.ghrefs.RefsFailed> }
+    Cloned { request_id: str, dir: str, repo: str, result: Result<str, str> }
+    Registered { request_id: str, found: Result<str, str> }
+    Read { read: u64, periodic: bool, registry: gasho.repos.RegisteredRepos, repos: Vec<gasho.proto.RegisteredRepo>, then: Option<gasho.proto.DaemonToHub> }
+    FolderRepos { read: u64, repos: Vec<gasho.proto.FolderRepo> }
+    /// The worktree asked to be removed was looked at.
+    Checked { asker: Asker, checked: Result<gasho.worktrees.RemovableWorktree, gasho.proto.CommandResult>, force: bool, pushed: Vec<str>, branch: Option<str> }
+    Removed { asker: Asker, w: gasho.worktrees.RemovableWorktree, result: Result<Option<str>, gasho.proto.CommandResult>, force: bool, branch: Option<str> }
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
-    match move e {
-        .Nothing => {}
+/// What a thread of this part does.
+enum Work {
+    Dir { request_id: str, session_id: str, root: str, path: str }
+    File { request_id: str, session_id: str, root: str, path: str, encoding: Option<str> }
+    Write { request_id: str, root: str, path: str, content: str, base_hash: Option<str>, create: bool }
+    Media { request_id: str, file: str, path: str, offset: i64, length: i64 }
+    Graph { request_id: str, session_id: str, repo: Option<str>, cwd: str }
+    Refs { gh: str, serial: u64, keys: Vec<gasho.ghrefs.RefKey> }
+    Folder { request_id: str, parent: str, name: str }
+    Clone { request_id: str, gh: str, repo: str, target: gasho.folders.CloneTarget }
+    Cloneable { request_id: str, gh: str }
+    Register { request_id: str, path: str }
+    ReadRepos { read: u64, periodic: bool, fresh: bool, registry: gasho.repos.RegisteredRepos, then: Option<gasho.proto.DaemonToHub> }
+    FolderRepos { read: u64, folders: Vec<str> }
+    Check { asker: Asker, path: str, branch: Option<str>, force: bool, pushed: Vec<str> }
+    Remove { asker: Asker, w: gasho.worktrees.RemovableWorktree, force: bool, pushed: Vec<str>, branch: Option<str> }
+}
+
+struct Job {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    work: Work
+}
+
+priv fn run(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move work: Work) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let job = Job { post: gasho.rt.post(l), work: move work }
+    if !gasho.rt.spawn(mut l, move job, thread, lost) { d.hub.notes.push("could not start a thread of the files' part") }
+}
+
+priv fn lost(move job: Job) {
+    let Job { post, work: _ } = move job
+    gasho.rt.done(move post)
+}
+
+priv fn thread(move job: Job) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, gasho.c.C } {
+    let Job { post, work } = move job
+    // An arena of the thread's own: it cannot be handed to it.
+    let event: Event = provide { std.mem.Arena } { done(move work) }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Files(move event), { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn result_of(ok: bool) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: ok }
+}
+
+priv fn failed(error: str) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { error: .Some(error.clone()), ok: false }
+}
+
+priv fn ok_of(request_id: str, move result: gasho.proto.CommandResult) -> gasho.proto.DaemonToHub {
+    gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: move result })
+}
+
+priv fn answer(move msg: gasho.proto.DaemonToHub) -> Event {
+    Event.Answer { msg: move msg, logged: Vec.new() }
+}
+
+priv fn done(move work: Work) -> Event needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match move work {
+        .Dir { request_id, session_id, root, path } => {
+            let dir: Option<gasho.proto.DirListing> = .None
+            let error: Option<str> = .None
+            match gasho.files.list_dir(root, path) {
+                .Ok(v) => dir = .Some(v.clone())
+                .Err(e) => error = .Some(e.error.clone())
+            }
+            answer(gasho.proto.DaemonToHub.Dir(gasho.proto.DaemonToHubDir { dir: move dir, error: move error, path: path.clone(), request_id: request_id.clone(), session_id: session_id.clone() }))
+        }
+        .File { request_id, session_id, root, path, encoding } => {
+            let file: Option<gasho.proto.FileContent> = .None
+            let error: Option<str> = .None
+            match gasho.files.read_file_at(root, path, encoding) {
+                .Ok(v) => file = .Some(v.clone())
+                .Err(e) => error = .Some(e.error.clone())
+            }
+            answer(gasho.proto.DaemonToHub.File(gasho.proto.DaemonToHubFile { error: move error, file: move file, path: path.clone(), request_id: request_id.clone(), session_id: session_id.clone() }))
+        }
+        .Write { request_id, root, path, content, base_hash, create } => {
+            let logged: Vec<str> = []
+            let result = match gasho.files.write_file_at(root, path, content, base_hash, create) {
+                .Ok(written) => {
+                    let verb = if create { "made" } else { "wrote" }
+                    logged.push("$verb ${gasho.util.join(root, path)} (${written.size} bytes)")
+                    let r = result_of(true)
+                    r.written = .Some(written.clone())
+                    r
+                }
+                .Err(e) => {
+                    let r = failed(e.error)
+                    if e.conflict { r.conflict = .Some(true) }
+                    r
+                }
+            }
+            Event.Answer { msg: ok_of(request_id, move result), logged: move logged }
+        }
+        .Media { request_id, file, path, offset, length } => {
+            let msg = match gasho.media.read_media_part(file, offset, length) {
+                .Ok(part) => {
+                    // `file` is where a link leads, which can have any name.
+                    let p = part.clone()
+                    p.mime = gasho.media.mime_of(path)
+                    gasho.proto.DaemonToHubMedia { error: .None, media: .Some(move p), not_found: .None, request_id: request_id.clone() }
+                }
+                .Err(e) => gasho.proto.DaemonToHubMedia { error: .Some(e.error.clone()), media: .None, not_found: if e.not_found { .Some(true) } else { .None }, request_id: request_id.clone() }
+            }
+            answer(gasho.proto.DaemonToHub.Media(move msg))
+        }
+        .Graph { request_id, session_id, repo, cwd } => {
+            let graph: Option<gasho.proto.GitGraph> = .None
+            let error: Option<str> = .None
+            match repo_dir(cwd, repo) {
+                .Err(e) => error = .Some(e.clone())
+                .Ok(dir) => {
+                    let github = gasho.git.github_repo_of(dir)
+                    match try gasho.gitgraph.read_git_graph(dir) {
+                        .Ok(g) => {
+                            let found = g.clone()
+                            found.github = move github
+                            graph = .Some(move found)
+                        }
+                        .Err(e) => error = .Some(graph_error(e.message))
+                    }
+                }
+            }
+            answer(gasho.proto.DaemonToHub.GitGraph(gasho.proto.DaemonToHubGitGraph { error: move error, graph: move graph, repo: repo.clone(), request_id: request_id.clone(), session_id: session_id.clone() }))
+        }
+        .Refs { gh, serial, keys } => Event.Refs { serial: serial, read: gasho.ghrefs.fetch(gh, keys.clone()) }
+        .Folder { request_id, parent, name } => {
+            let logged: Vec<str> = []
+            let result = match gasho.folders.create_folder(parent, name) {
+                .Ok(path) => {
+                    logged.push("made the folder $path")
+                    let r = result_of(true)
+                    r.path = .Some(path.clone())
+                    r
+                }
+                .Err(e) => failed(e)
+            }
+            Event.Answer { msg: ok_of(request_id, move result), logged: move logged }
+        }
+        .Clone { request_id, gh, repo, target } => {
+            let result = gasho.folders.run_clone(gh, target, gasho.folders.CLONE_TIMEOUT_MS)
+            Event.Cloned { request_id: request_id.clone(), dir: target.dir.clone(), repo: repo.clone(), result: move result }
+        }
+        .Cloneable { request_id, gh } => {
+            let logged: Vec<str> = []
+            let result = match gasho.folders.cloneable_repos(gh, gasho.folders.CLONEABLE_TIMEOUT_MS) {
+                .Ok(repos) => {
+                    let r = result_of(true)
+                    r.cloneable = .Some(repos.clone())
+                    r
+                }
+                .Err(e) => {
+                    logged.push("could not list the repositories gh can clone: $e")
+                    failed(e)
+                }
+            }
+            Event.Answer { msg: ok_of(request_id, move result), logged: move logged }
+        }
+        .Register { request_id, path } => Event.Registered { request_id: request_id.clone(), found: gasho.repos.folder_repo(path) }
+        .ReadRepos { read, periodic, fresh, registry, then } => {
+            let r = registry.clone()
+            let repos = r.read(fresh)
+            Event.Read { read: read, periodic: periodic, registry: move r, repos: move repos, then: then.clone() }
+        }
+        .FolderRepos { read, folders } => Event.FolderRepos { read: read, repos: gasho.repos.folders_repos(folders.clone()) }
+        .Check { asker, path, branch, force, pushed } => {
+            let checked = check(path, branch, force, pushed.clone())
+            Event.Checked { asker: move asker, checked: move checked, force: force, pushed: pushed.clone(), branch: branch.clone() }
+        }
+        .Remove { asker, w, force, pushed, branch } => {
+            // Counted again: the sessions of the worktree may have changed it while they ended.
+            let result: Result<Option<str>, gasho.proto.CommandResult> = match changes_refusal(w.path, force, pushed.clone()) {
+                .Some(r) => .Err(move r)
+                .None => match gasho.worktrees.remove_worktree(w, force, branch.is_some()) {
+                    .Ok(warning) => .Ok(warning.clone())
+                    .Err(e) => .Err(failed(e))
+                }
+            }
+            Event.Removed { asker: move asker, w: w.clone(), result: move result, force: force, branch: branch.clone() }
+        }
     }
 }
 
+/// The folder of a session's repository: its own folder, or `repo` inside it, only one found inside the folder.
+priv fn repo_dir(cwd: str, repo: Option<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let wanted = match repo { .Some(r) => r.clone(), .None => { return .Ok(cwd.clone()) } }
+    if gasho.git.nested_repos(cwd) is .Some(found) {
+        for r in found {
+            if r.path == wanted { return .Ok(gasho.util.join(cwd, r.path)) }
+        }
+    }
+    .Err("このリポジトリは見つかりません。".clone())
+}
+
+priv fn graph_error(text: str) -> str needs { gasho.c.C } {
+    if gasho.config.lower(text).contains("not a git repository") { return "このフォルダーは Git のリポジトリではありません。".clone() }
+    "Git の情報を読めませんでした：${text.split("\n")[0]}"
+}
+
+/// Why the worktree `top` is not removed for what would be lost, if anything.
+priv fn changes_refusal(top: str, force: bool, pushed: Vec<str>) -> Option<gasho.proto.CommandResult> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if force { return .None }
+    match gasho.worktrees.worktree_changes(top, pushed) {
+        .Ok(changes) => match gasho.worktrees.changes_problem(changes) {
+            .Some(problem) => {
+                let r = failed(problem)
+                r.changes = .Some(changes.clone())
+                .Some(move r)
+            }
+            .None => .None
+        }
+        .Err(e) => .Some(failed(e))
+    }
+}
+
+priv fn check(path: str, branch: Option<str>, force: bool, pushed: Vec<str>) -> Result<gasho.worktrees.RemovableWorktree, gasho.proto.CommandResult> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let w = match gasho.worktrees.removable_worktree(path) {
+        .Ok(w) => w.clone()
+        .Err(e) => { return .Err(failed(e)) }
+    }
+    if branch is .Some(b) {
+        if w.branch != .Some(b.clone()) { return .Err(failed("ブランチ $b は、この worktree が checkout しているブランチではありません。")) }
+    }
+    if changes_refusal(w.path, force, pushed) is .Some(r) { return .Err(r.clone()) }
+    .Ok(move w)
+}
+
+/// The folder of a session is needed: a request about one not known yet waits for the first refresh.
+priv fn with_folder(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, move m: gasho.proto.HubToDaemon) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if gasho.daemon.sessions.known_folder(d, session_id).is_none() && !d.sessions.refreshed {
+        gasho.daemon.sessions.wait_first_refresh(mut d, mut l, .Files { msg: move m })
+    } else {
+        serve(mut d, mut l, move m)
+    }
+}
+
+/// A request held for the first refresh, or one that need not wait for it.
+pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move m {
+        .GitGraphGet(q) => match gasho.daemon.sessions.known_folder(d, q.session_id) {
+            .Some(cwd) => run(mut d, mut l, .Graph { request_id: q.request_id.clone(), session_id: q.session_id.clone(), repo: q.repo.clone(), cwd: cwd.clone() })
+            .None => d.hub.send(gasho.proto.DaemonToHub.GitGraph(gasho.proto.DaemonToHubGitGraph { error: .Some(NO_SESSION.clone()), graph: .None, repo: q.repo.clone(), request_id: q.request_id.clone(), session_id: q.session_id.clone() }))
+        }
+        .DirGet(q) => match gasho.daemon.sessions.known_folder(d, q.session_id) {
+            .Some(root) => run(mut d, mut l, .Dir { request_id: q.request_id.clone(), session_id: q.session_id.clone(), root: root.clone(), path: q.path.clone() })
+            .None => d.hub.send(gasho.proto.DaemonToHub.Dir(gasho.proto.DaemonToHubDir { dir: .None, error: .Some(NO_SESSION.clone()), path: q.path.clone(), request_id: q.request_id.clone(), session_id: q.session_id.clone() }))
+        }
+        .FileGet(q) => match gasho.daemon.sessions.known_folder(d, q.session_id) {
+            .Some(root) => run(mut d, mut l, .File { request_id: q.request_id.clone(), session_id: q.session_id.clone(), root: root.clone(), path: q.path.clone(), encoding: q.encoding.clone() })
+            .None => d.hub.send(gasho.proto.DaemonToHub.File(gasho.proto.DaemonToHubFile { error: .Some(NO_SESSION.clone()), file: .None, path: q.path.clone(), request_id: q.request_id.clone(), session_id: q.session_id.clone() }))
+        }
+        .FileWrite(q) => match gasho.daemon.sessions.known_folder(d, q.session_id) {
+            .Some(root) => run(mut d, mut l, .Write { request_id: q.request_id.clone(), root: root.clone(), path: q.path.clone(), content: q.content.clone(), base_hash: q.base_hash.clone(), create: q.create == .Some(true) })
+            .None => d.hub.send(ok_of(q.request_id, failed(NO_SESSION)))
+        }
+        .MediaGet(q) => media_answer(mut d, mut l, move q)
+        other => { let _ = other }
+    }
+}
+
+/// The session started from Gasho that runs under `session_id`, or that had it before /clear: its place in managed.
+priv fn managed_at(d: gasho.daemon.Daemon, session_id: str) -> Option<u64> {
+    for i in 0..d.sessions.managed.len() {
+        if d.sessions.managed[i].session_id == session_id { return .Some(i) }
+    }
+    for i in 0..d.sessions.managed.len() {
+        if d.sessions.managed[i].previous_ids.contains(session_id) { return .Some(i) }
+    }
+    .None
+}
+
+/// The attachment folders whose files a session's conversation may show: those of a session started from Gasho, by
+/// any id it has had. None for any other session.
+priv fn attachment_dirs(d: gasho.daemon.Daemon, session_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if managed_at(d, session_id) is .Some(i) {
+        out.push(gasho.util.join(d.cfg.attachments_dir, d.sessions.managed[i].session_id))
+        for id in d.sessions.managed[i].previous_ids { out.push(gasho.util.join(d.cfg.attachments_dir, id)) }
+    }
+    out
+}
+
+/// The folder of the session as far as it is known: of one not followed yet, the folder it was started in.
+priv fn media_folder(d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
+    if gasho.daemon.sessions.known_folder(d, session_id) is .Some(f) { return .Some(f.clone()) }
+    if managed_at(d, session_id) is .Some(i) { return .Some(d.sessions.managed[i].cwd.clone()) }
+    .None
+}
+
+priv fn file_in_folders(d: gasho.daemon.Daemon, session_id: str, path: str) -> Option<Result<str, gasho.media.MediaFailed>> needs { std.sys.Fs } {
+    let dirs = attachment_dirs(d, session_id)
+    if media_folder(d, session_id) is .Some(f) { dirs.push(f.clone()) }
+    gasho.media.file_in(dirs, path)
+}
+
+/// media.get. Only a file in the session's folder, one the user attached, or one its conversation sent.
+priv fn media_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move q: gasho.proto.HubToDaemonMediaGet) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // What is known without a wait first: the Gasho server asks for a file part by part.
+    if file_in_folders(d, q.session_id, q.path).is_none() && !d.sessions.refreshed {
+        gasho.daemon.sessions.wait_first_refresh(mut d, mut l, .Files { msg: .MediaGet(move q) })
+    } else {
+        media_answer(mut d, mut l, move q)
+    }
+}
+
+priv fn media_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move q: gasho.proto.HubToDaemonMediaGet) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let found: Option<Result<str, gasho.media.MediaFailed>> = file_in_folders(d, q.session_id, q.path)
+    if found is .None {
+        let sent = gasho.daemon.sessions.sent_file(d, q.session_id, q.path)
+        if sent == .Some(true) {
+            found = .Some(.Ok(q.path.clone()))
+        } else {
+            let known = sent.is_some() || media_folder(d, q.session_id).is_some()
+            let why: str = if known { NOT_SHOWN.clone() } else { NO_SESSION.clone() }
+            found = .Some(.Err(gasho.media.MediaFailed { error: why, not_found: !known }))
+        }
+    }
+    match move found {
+        .Some(.Ok(file)) => run(mut d, mut l, .Media { request_id: q.request_id.clone(), file: file.clone(), path: q.path.clone(), offset: q.offset, length: q.length })
+        .Some(.Err(e)) => d.hub.send(gasho.proto.DaemonToHub.Media(gasho.proto.DaemonToHubMedia { error: .Some(e.error.clone()), media: .None, not_found: if e.not_found { .Some(true) } else { .None }, request_id: q.request_id.clone() }))
+        .None => {}
+    }
+}
+
+// ---- github.refs ----------------------------------------------------------------------------------------------------
+
+priv fn now_ms_monotonic() -> i64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() / 1000000u64).to_i64()
+}
+
+priv fn refs_answer(mut d: gasho.daemon.Daemon, a: gasho.ghrefs.Answer) needs { std.sys.Stdio, std.sys.Clock } {
+    let result = match a.result {
+        .Ok(read) => {
+            let r = result_of(true)
+            r.github_refs = .Some(read.clone())
+            r
+        }
+        .Err(e) => {
+            gasho.util.log("could not read GitHub's issues and pull requests: ${e.message}")
+            let r = failed(e.message)
+            r.github_error = .Some(e.kind)
+            r
+        }
+    }
+    d.hub.send(ok_of(a.request_id, move result))
+}
+
+priv fn github_refs(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move q: gasho.proto.HubToDaemonGithubRefs) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let asking = gasho.ghrefs.read(mut d.files.refs, q.request_id, q.refs.clone(), now_ms_monotonic())
+    let gasho.ghrefs.Asking { answer: at_once, run: ask } = move asking
+    if at_once is .Some(a) { refs_answer(mut d, a) }
+    if ask is .Some(r) { run(mut d, mut l, .Refs { gh: d.cfg.gh_bin.clone(), serial: r.serial, keys: r.keys.clone() }) }
+}
+
+// ---- folders and repositories ---------------------------------------------------------------------------------------
+
+priv fn clone_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move q: gasho.proto.HubToDaemonRepoClone) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    gasho.util.log("cloning ${q.repo} into ${q.parent}")
+    let why = ""
+    match gasho.folders.clone_target(q.parent, q.repo, q.name.clone()) {
+        .Ok(target) => {
+            if d.files.cloning.contains(target.dir) {
+                why = gasho.folders.taken(target)
+            } else {
+                d.files.cloning.insert(target.dir.clone())
+                run(mut d, mut l, .Clone { request_id: q.request_id.clone(), gh: d.cfg.gh_bin.clone(), repo: q.repo.clone(), target: target.clone() })
+                return
+            }
+        }
+        .Err(e) => why = e.clone()
+    }
+    gasho.util.log("could not clone ${q.repo}: $why")
+    d.hub.send(ok_of(q.request_id, failed(why)))
+}
+
+priv fn say_all(mut d: gasho.daemon.Daemon, move lines: Vec<str>) needs { std.sys.Stdio, std.sys.Clock } {
+    for line in lines { gasho.util.log(line) }
+}
+
+/// The lines to log for what was taken out of the registry.
+priv fn unregistered(mut d: gasho.daemon.Daemon, repo: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    d.files.repos.unregister(repo)
+    Vec.new()
+}
+
+/// Reads the registered repositories again, each with git (`fresh`) or only those whose files changed, and sends
+/// `then` once read. The periodic read is skipped while the last one runs.
+pub fn refresh_repos(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fresh: bool, move then: Option<gasho.proto.DaemonToHub>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let periodic = !fresh
+    if periodic {
+        if d.files.periodic { return }
+        d.files.periodic = true
+    }
+    d.files.repos_read += 1
+    run(mut d, mut l, .ReadRepos { read: d.files.repos_read, periodic: periodic, fresh: fresh, registry: d.files.repos.clone(), then: move then })
+}
+
+/// Reads the repositories of the folders a session can be launched in (git runs in each), and again when asked.
+pub fn refresh_folder_repos(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, folders: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    d.files.folders_read += 1
+    run(mut d, mut l, .FolderRepos { read: d.files.folders_read, folders: folders.clone() })
+}
+
+// ---- worktrees ------------------------------------------------------------------------------------------------------
+
+/// Removes a worktree as worktree.remove does (launch.rs remove_worktree).
+priv fn remove_worktree(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move asker: Asker, path: str, branch: Option<str>, force: bool, move pushed: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    run(mut d, mut l, .Check { asker: move asker, path: path.clone(), branch: branch.clone(), force: force, pushed: move pushed })
+}
+
+/// The sessions of managed.json whose folder is in `top` that are not in memory: hibernated ones are not read yet by
+/// this daemon, and removing their folder would leave them without it.
+priv fn unread_sessions_in(d: gasho.daemon.Daemon, top: str) -> u64 needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(gasho.util.join(d.cfg.state_dir, "managed.json")) { .Some(t) => t, .None => { return 0u64 } }
+    let v = match try gasho.json.parse(text) { .Ok(v) => v.clone(), .Err(_) => { return 1u64 } }
+    let all = match v.get("sessions") { .Some(s) => s.clone(), .None => v.clone() }
+    let n: u64 = 0
+    match all {
+        .Arr(a) => for m in a {
+            let cwd = m.str_at("cwd") ?? "".clone()
+            let id = m.str_at("sessionId") ?? "".clone()
+            let known = false
+            for k in d.sessions.managed { if k.session_id == id { known = true } }
+            if !known && gasho.util.is_inside(cwd, top) { n += 1 }
+        }
+        _ => {}
+    }
+    n
+}
+
+priv fn checked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move asker: Asker, move found: Result<gasho.worktrees.RemovableWorktree, gasho.proto.CommandResult>, force: bool, move pushed: Vec<str>, branch: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let w = match move found {
+        .Ok(w) => move w
+        .Err(r) => {
+            reply(mut d, move asker, move r)
+            return
+        }
+    }
+    if asker is .Control { .. } { asker = control_of(move asker, w.path, w.branch.clone()) }
+    let inside: u64 = unread_sessions_in(d, w.path)
+    for s in d.sessions.managed { if gasho.util.is_inside(s.cwd, w.path) { inside += 1 } }
+    for s in d.sessions.tracked {
+        let managed = false
+        for m in d.sessions.managed { if m.session_id == s.session_id { managed = true } }
+        if !managed && gasho.util.is_inside(s.cwd, w.path) { inside += 1 }
+    }
+    if inside > 0 {
+        // unported: ending and removing the sessions in the worktree (launch.rs end and remove). Nothing is removed.
+        reply(mut d, move asker, failed("unported: ending the $inside session(s) in this worktree; the worktree was not removed."))
+        return
+    }
+    run(mut d, mut l, .Remove { asker: move asker, w: move w, force: force, pushed: move pushed, branch: branch.clone() })
+}
+
+priv fn control_of(move asker: Asker, path: str, branch: Option<str>) -> Asker {
+    match move asker {
+        .Control { id, path: _, branch: _, name } => .Control { id: id, path: path.clone(), branch: branch.clone(), name: name.clone() }
+        other => move other
+    }
+}
+
+priv fn removed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move asker: Asker, w: gasho.worktrees.RemovableWorktree, move result: Result<Option<str>, gasho.proto.CommandResult>, force: bool, branch: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let warning = match move result {
+        .Ok(warning) => move warning
+        .Err(r) => {
+            reply(mut d, move asker, move r)
+            return
+        }
+    }
+    let and_branch: str = match branch { .Some(b) => if warning.is_none() { " and branch $b" } else { "".clone() }, .None => "".clone() }
+    let forced: str = if force { " (forced)".clone() } else { "".clone() }
+    gasho.util.log("removed worktree ${w.path}$and_branch$forced")
+    if warning is .Some(text) { gasho.util.log(text) }
+    gasho.daemon.sessions.forget_folder(mut d, w.path)
+    // A worktree made later in the same folder is another one: it does not get this one's name.
+    if d.hub.connected() { name_worktree(mut d, mut l, w.path, .None, .None) }
+    refresh_repos(mut d, mut l, true, .None)
+    gasho.daemon.sessions.refresh_folders(mut d, mut l)
+    let r = result_of(true)
+    r.ended = .Some(Vec.new())
+    r.warning = move warning
+    reply(mut d, move asker, move r)
+}
+
+/// Asks the Gasho server, which keeps the names of worktrees, to name the one whose top folder is `top` (or to take its
+/// name away).
+priv fn name_worktree(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, top: str, name: Option<str>, move asker: Option<Asker>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if !d.hub.connected() {
+        if asker is .Some(a) { reply(mut d, move a, failed(NOT_CONNECTED)) }
+        return
+    }
+    let request_id = gasho.managed.random_uuid()
+    d.files.namings.push(Naming { request_id: request_id.clone(), asker: move asker })
+    gasho.rt.after(mut l, "files.naming", request_id, NAMING_WAIT_MS, 0u64)
+    d.hub.send(gasho.proto.DaemonToHub.WorktreeName(gasho.proto.DaemonToHubWorktreeName { name: name.clone(), path: top.clone(), request_id: request_id.clone() }))
+}
+
+priv fn take_naming(mut d: gasho.daemon.Daemon, request_id: str) -> Option<Naming> {
+    for i in 0..d.files.namings.len() {
+        if d.files.namings[i].request_id == request_id {
+            return match try d.files.namings.remove(i) { .Ok(n) => .Some(move n), .Err(_) => .None }
+        }
+    }
+    .None
+}
+
+priv fn name_result(mut d: gasho.daemon.Daemon, request_id: str, move result: gasho.proto.CommandResult) needs { std.sys.Stdio, std.sys.Clock } {
+    let naming = match take_naming(mut d, request_id) { .Some(n) => move n, .None => { return } }
+    let Naming { request_id: _, asker } = move naming
+    if asker is .Some(a) { reply(mut d, move a, move result) }
+}
+
+/// Answers whoever asked.
+priv fn reply(mut d: gasho.daemon.Daemon, move asker: Asker, move result: gasho.proto.CommandResult) {
+    match move asker {
+        .Hub { request_id } => d.hub.send(ok_of(request_id, move result))
+        .Control { id, path, branch, name } => {
+            let ok = result.ok
+            let v = gasho.proto.CommandResult.write(result)
+            v.set_str("path", path)
+            if branch is .Some(b) { v.set_str("branch", b) }
+            if name is .Some(n) { if ok { v.set_str("name", n) } }
+            d.answer_control(id, gasho.json.write(v))
+        }
+    }
+}
+
+/// An operation of the control socket (worktree.*). The answer is one line of JSON; None when it is given later.
+pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if op != "worktree.remove" && op != "worktree.name" { return .Some(gasho.control.failure("unknown op: $op")) }
+    let path = match request.str_at("path") { .Some(p) => p, .None => { return .Some(gasho.control.failure("path must be a string")) } }
+    if op == "worktree.remove" {
+        let force = match request.get("force") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+        let forced: str = if force { " (forced)".clone() } else { "".clone() }
+        gasho.util.log("worktree.remove of $path$forced from the control socket")
+        remove_worktree(mut d, mut l, .Control { id: id, path: path.clone(), branch: .None, name: .None }, path, .None, force, Vec.new())
+        return .None
+    }
+    if request.get("name").is_some() && request.str_at("name").is_none() { return .Some(gasho.control.failure("name must be a string")) }
+    let name = request.str_at("name")
+    if !path.starts_with("/") { return .Some(gasho.control.failure("フォルダーを絶対パスで指定してください。")) }
+    let real = match try gasho.fsx.canonical(path) { .Ok(r) => r.clone(), .Err(_) => { return .Some(gasho.control.failure("フォルダーがありません：$path")) } }
+    let top: str = match gasho.git.worktree_of(real) { .Some(w) => w.path.clone(), .None => real.clone() }
+    let shown: Option<str> = match name {
+        .Some(n) => {
+            let t = gasho.js.trim(n)
+            if t.is_empty() { .None } else { .Some(move t) }
+        }
+        .None => .None
+    }
+    let asker = Asker.Control { id: id, path: top.clone(), branch: .None, name: move shown }
+    name_worktree(mut d, mut l, top, request.str_at("name"), .Some(move asker))
+    .None
+}
+
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move e {
+        .Answer { msg, logged } => {
+            say_all(mut d, move logged)
+            d.hub.send(move msg)
+        }
+        .Refs { serial, read } => {
+            let answers = gasho.ghrefs.finished(mut d.files.refs, serial, read, now_ms_monotonic())
+            for a in answers { refs_answer(mut d, a) }
+        }
+        .Cloned { request_id, dir, repo, result } => {
+            let _ = d.files.cloning.remove(dir)
+            let r = match result {
+                .Ok(path) => {
+                    gasho.util.log("cloned $repo into $path")
+                    let r = result_of(true)
+                    r.path = .Some(path.clone())
+                    r
+                }
+                .Err(why) => {
+                    gasho.util.log("could not clone $repo: $why")
+                    failed(why)
+                }
+            }
+            d.hub.send(ok_of(request_id, move r))
+        }
+        .Registered { request_id, found } => match found {
+            .Ok(repo) => {
+                let _ = d.files.repos.add(repo)
+                let r = result_of(true)
+                r.path = .Some(repo.clone())
+                let msg = ok_of(request_id, move r)
+                refresh_repos(mut d, mut l, true, .Some(move msg))
+            }
+            .Err(why) => d.hub.send(ok_of(request_id, failed(why)))
+        }
+        .Read { read, periodic, registry, repos, then } => {
+            if periodic { d.files.periodic = false }
+            if read == d.files.repos_read {
+                d.files.repos.adopt(move registry)
+                d.sessions.registered_repos = move repos
+                gasho.daemon.sessions.emit_repos(mut d)
+            }
+            if then is .Some(msg) { d.hub.send(msg.clone()) }
+        }
+        .FolderRepos { read, repos } => {
+            if read == d.files.folders_read { gasho.daemon.sessions.folder_repos_read(mut d, move repos) }
+        }
+        .Checked { asker, checked: found, force, pushed, branch } => checked(mut d, mut l, move asker, move found, force, move pushed, branch)
+        .Removed { asker, w, result, force, branch } => removed(mut d, mut l, move asker, w, move result, force, branch)
+    }
+    gasho.daemon.sessions.flush_notes(mut d)
+}
+
 /// A timer of this part: one whose name starts with "files." (gasho.rt.after).
-pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Stdio, std.sys.Clock } {
+    if name != "files.naming" { return }
+    let naming = match take_naming(mut d, arg) { .Some(n) => move n, .None => { return } }
+    let Naming { request_id: _, asker } = move naming
+    if asker is .Some(a) { reply(mut d, move a, failed(NAMING_SILENT)) }
+}
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}

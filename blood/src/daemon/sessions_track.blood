@@ -346,7 +346,7 @@ pub fn kept_unlisted(mut d: gasho.daemon.Daemon, seen: Set<str>, asleep: Set<str
     kept
 }
 
-priv fn update_session(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, row: gasho.sessions.sessions.AgentRow) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+priv fn update_session(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, row: gasho.sessions.sessions.AgentRow) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     let reg: Option<gasho.sessions.sessions.RegistryInfo> = .None
     if row.pid is .Some(pid) {
         if pid != 0 { reg = gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pid) }
@@ -380,7 +380,7 @@ priv fn clone_reg(reg: Option<gasho.sessions.sessions.RegistryInfo>) -> Option<g
 }
 
 /// The GitHub repository of a folder, found again after a while.
-pub fn github_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.GitHubRepo> needs { std.sys.Clock } {
+pub fn github_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.GitHubRepo> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
     let now = std.sys.Clock.now()
     if d.sessions.github.get_view(cwd) is .Some(c) {
         if now - c.at < GITHUB_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => .None } }
@@ -391,7 +391,7 @@ pub fn github_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.Git
     found
 }
 
-pub fn repos_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.SessionRepo>> needs { std.sys.Clock } {
+pub fn repos_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.SessionRepo>> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
     let now = std.sys.Clock.now()
     if d.sessions.repos.get_view(cwd) is .Some(c) {
         if now - c.at < REPOS_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => .None } }
@@ -402,7 +402,7 @@ pub fn repos_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.
     found
 }
 
-priv fn worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Clock } {
+priv fn worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
     let now = std.sys.Clock.now()
     if d.sessions.worktrees.get_view(cwd) is .Some(c) {
         if now - c.at < REPOS_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => Option.None } }
@@ -483,16 +483,14 @@ pub fn emit_memory(mut d: gasho.daemon.Daemon) needs { std.sys.Fs } {
     d.hub.send(gasho.proto.DaemonToHub.Memory(gasho.proto.DaemonToHubMemory { memory: move memory }))
 }
 
-pub fn refresh_folders(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+pub fn refresh_folders(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let cwds: Vec<str> = []
     for t in d.sessions.tracked { cwds.push(t.cwd.clone()) }
     agent_cwds(mut d, mut cwds)
-    let folders = launchable_folders(mut d, gasho.util.home_dir(), cwds)
-    let repos = folders_repos(mut d, folders)
-    if repos_text(repos) != repos_text(d.sessions.folder_repos) {
-        d.sessions.folder_repos = move repos
-        emit_capabilities(mut d)
-    }
+    let folders = gasho.repos.launchable_folders(gasho.util.home_dir(), cwds)
+    // Not waited for (git runs in every folder), and read again also when the folders are the same: their repositories
+    // gain and lose worktrees.
+    gasho.daemon.files.refresh_folder_repos(mut d, mut l, folders)
     if folders.len() == d.sessions.folders.len() {
         let same = true
         for i in 0..folders.len() {
@@ -505,18 +503,18 @@ pub fn refresh_folders(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sy
     plugins_folders_changed(mut d)
 }
 
+/// The repositories of the launchable folders were read.
+pub fn folder_repos_read(mut d: gasho.daemon.Daemon, move repos: Vec<gasho.proto.FolderRepo>) {
+    if repos_text(repos) != repos_text(d.sessions.folder_repos) {
+        d.sessions.folder_repos = move repos
+        emit_capabilities(mut d)
+    }
+}
+
 priv fn repos_text(repos: Vec<gasho.proto.FolderRepo>) -> str {
     let out = ""
     for r in repos { out = "$out${r.path}=${r.worktree_count};" }
     out
-}
-
-/// Reads the registered repositories again, each with git (`fresh`) or only those whose files changed.
-pub fn refresh_repos(mut d: gasho.daemon.Daemon, fresh: bool) {
-    // unported: a periodic read is skipped while the last one runs (the read is git's, of the files' part).
-    let repos = read_registered(mut d, fresh)
-    d.sessions.registered_repos = move repos
-    emit_repos(mut d)
 }
 
 priv const CLAUDE_OPERATIONS: [gasho.proto.AgentOperation; 13] = [.Model, .Effort, .Ultracode, .Fast, .Files, .Fork, .Background, .Skills, .Shell, .Simplify, .Plan, .Goal, .Orchestration]

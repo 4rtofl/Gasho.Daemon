@@ -42,7 +42,7 @@ priv fn config(dir: str, claude_bin: str) -> gasho.config.DaemonConfig {
 }
 
 /// A daemon whose Claude Code folder is `dir/claude`, connected to the Gasho server.
-priv fn daemon(dir: str, claude_bin: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+priv fn daemon(dir: str, claude_bin: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let cfg = config(dir, claude_bin)
     let d = gasho.daemon.new(move cfg)
     d.hub.on_event(.Ready, std.sys.Clock.now())
@@ -66,6 +66,7 @@ priv fn pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
                 .Sessions(x) => on_event(mut d, mut l, move x)
+                .Files(x) => gasho.daemon.files.on_event(mut d, mut l, move x)
                 other => { let _ = other }
             },
             .Timer { name, arg } => {
@@ -1063,7 +1064,7 @@ test "a session that says what it waits for shows it until its next turn starts"
 
 // ---- pins.rs ---------------------------------------------------------------------------------------------------------
 
-priv fn listing(dir: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+priv fn listing(dir: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let d = daemon(dir, "/bin/false")
     d.sessions.refreshed = true
     track(mut d, "s1", "/x")
