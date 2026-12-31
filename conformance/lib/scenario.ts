@@ -418,7 +418,10 @@ export class Scene {
       // A state taken again (see Connection.snapshot) that differs only in what differs every run (a time, say) is
       // the same state: whether it is taken again depends on when gasho-daemon sent it.
       if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
-      if (STATE_PARTY.test(party)) v = v.map((x) => without(x, this.unsteady));
+      if (STATE_PARTY.test(party) && this.unsteady.length > 0) {
+        v = v.map((x) => without(x, this.unsteady));
+        v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
+      }
       out[party] = this.condensed ? v.map(condense) : v;
     }
     return out;
@@ -536,6 +539,9 @@ function withLogs(scene: Scene, e: unknown): Error {
   return new Error(`${e instanceof Error ? e.stack : String(e)}\n${logs}`);
 }
 
+/** What the gasho-daemons of the last run printed. */
+let printed = "";
+
 async function runOnce(fn: (s: Scene) => Promise<void>): Promise<Record<string, unknown>> {
   const scene = new Scene();
   try {
@@ -552,6 +558,7 @@ async function runOnce(fn: (s: Scene) => Promise<void>): Promise<Record<string, 
     });
     for (const c of scene.gashos.flatMap((g) => g.connections)) c.recordTranscripts();
     scene.recordClaude();
+    printed = scene.daemons.map((d) => d.log).join("\n----\n");
     return scene.normalized();
   } catch (e) {
     throw withLogs(scene, e);
@@ -621,6 +628,7 @@ export async function check(sc: Scenario): Promise<Omit<Outcome, "ms">> {
   const actual = path.join(ROOT, ".out", "check", `${sc.id}.json`);
   fs.mkdirSync(path.dirname(actual), { recursive: true });
   fs.writeFileSync(actual, `${canonical({ id: sc.id, title: sc.title, parties: got })}\n`);
+  fs.writeFileSync(actual.replace(/\.json$/, ".daemon.log"), printed);
   const all = differences(want, got).slice(0, 20).map((x) => `  ${x.at}: expected ${clip(canonical(x.expected))}, got ${clip(canonical(x.actual))}`);
   return { id: sc.id, title: sc.title, pass: false, first: shown(d), error: `differs from the recording (all of it: ${actual}):\n${all.join("\n")}` };
 }

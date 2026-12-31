@@ -71,6 +71,7 @@ node conformance/run.ts check --only mcp --out /tmp/x.json
 - `conformance/.out/results.json`（`--out` で変えられる）：`results[]` の 1 件が `{ id, title, pass, ms, first?, error? }`
   - `first`：最初の違い。`at`（記録の中の位置）、`expected`（Rust 版の記録）、`actual`（試した実装）
   - `error`：場面が最後まで進まなかったとき（待っていたメッセージが来ない、時間切れ、daemon が落ちた）。`gasho-daemon` が出した行の末尾が続きます
+- `conformance/.out/check/<グループ>/<名前>.daemon.log`：落ちた場面の gasho-daemon が出した行
 - `conformance/.out/check/<グループ>/<名前>.json`：落ちた場面の、試した実装の記録の全体。`recordings/` の同じ名前のファイルと並べて比べます
 
 ```sh

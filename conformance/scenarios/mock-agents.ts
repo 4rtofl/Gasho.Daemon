@@ -18,7 +18,7 @@ async function mocked(s: Scene) {
   });
   s.condensed = true;
   // A mock's use of its context and its tokens are read at moments of their own.
-  s.unsteady = ["context", "tokens", "tokenHours"];
+  s.unsteady = ["context", "tokens", "tokenHours", "costUSD"];
   return r;
 }
 
@@ -38,7 +38,8 @@ for (const agent of ["claude", "codex", "antigravity"]) {
     scenario(`mock-agents:${agent}-${i}`, `the mock of ${agent}: /mock:${i}`, async (s) => {
       const { d, c } = await mocked(s);
       const id = await launch(s, d, c, agent);
-      await say(s, c, id, `/mock:${i}`);
+      // Not say(): a state taken while it is still working is there in one run and not in another.
+      await c.command({ type: "session.input", sessionId: id, text: `/mock:${i}` }, 30_000);
       // Until the work, what runs in the background and the reading of the context have all ended.
       await s.settle(i === "background" || i === "subagent" || i === "figures" ? 8000 : 3000);
       c.send({ type: "transcript.get", requestId: "t", sessionId: id, limit: 50, turns: true });
