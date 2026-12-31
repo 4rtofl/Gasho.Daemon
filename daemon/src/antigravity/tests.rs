@@ -3298,6 +3298,43 @@ async fn orchestration_switched_off_stays_so_over_a_restart_and_on_again_is_told
     assert!(off(&s));
 }
 
+// The screen asks for them with each input until the session says it has them.
+#[tokio::test]
+async fn inputs_sent_while_the_session_wakes_open_it_once_with_the_orchestration_tools_and_the_last_switch_stays() {
+    for last in [true, false] {
+        let mut s = Setup::new();
+        s.sessions = keyed(&s);
+        let id = hibernated(&s).await;
+        let gate = hold(&s, "session/resume");
+        s.sessions.wake(&id);
+        until(|| s.agy.received("session/resume").len() == 1).await;
+        let input = |text: &'static str, on: bool| {
+            let (me, id) = (s.sessions.clone(), id.clone());
+            tokio::spawn(async move { me.input(&id, said(text), &orchestration(on)).await })
+        };
+        let first = input("任せて", true);
+        until(|| s.sessions.waiting_inputs() == 1).await;
+        let second = input("続けて", last);
+        until(|| s.sessions.waiting_inputs() == 2).await;
+        gate.notify_one();
+        went(&first.await.unwrap());
+        went(&second.await.unwrap());
+        until(|| s.agy.received("session/prompt").len() == 3).await;
+        s.idle(&id).await;
+
+        // As it was, which was under way, then with them.
+        let opened: Vec<Value> = s
+            .agy
+            .received("session/resume")
+            .iter()
+            .map(|m| opened_with(m).0)
+            .collect();
+        assert_eq!(opened, [Value::Null, json!("orchestration")]);
+        assert_eq!(s.sessions.orchestration(&id), Some(last));
+        assert_eq!(s.info(&id).orchestration, last.then_some(true));
+    }
+}
+
 #[tokio::test]
 async fn a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_without_them() {
     let mut s = Setup::new();

@@ -3573,6 +3573,31 @@ fn a_hibernated_session_wakes_with_the_orchestration_tools_an_input_asks_for() {
     });
 }
 
+// Claude Code takes a while to end, and an input to a session that sleeps wakes it.
+#[test]
+fn an_input_sent_while_the_session_ends_to_be_given_the_orchestration_tools_does_not_bring_it_back_without_them() {
+    rt().block_on(async {
+        for (switches, on) in [(Switches::default(), true), (orchestration(false), false)] {
+            let mut s = setup().await;
+            with_mcp(&mut s).await;
+            let d = s.d.clone();
+            let first =
+                tokio::spawn(async move { d.input("r1", SID, "任せて", orchestration(true), Vec::new()).await });
+            until("it is being ended", || {
+                s.d.managed().get(SID).unwrap().hibernated.is_some()
+            })
+            .await;
+            let r = s.d.input("r2", SID, "続けて", switches, Vec::new()).await;
+            assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+            went(&first.await.unwrap());
+            assert_eq!(s.term.entered()[0], "任せて");
+            assert_eq!(s.term.t().started.len(), 1);
+            assert!(has_tools(&s, 0));
+            assert_eq!(s.d.orchestration(SID), Some(on));
+        }
+    });
+}
+
 #[test]
 fn orchestration_switched_off_stays_so_when_the_session_wakes_after_a_restart_and_on_again_is_told_once() {
     rt().block_on(async {

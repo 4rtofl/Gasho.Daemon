@@ -4843,3 +4843,62 @@ async fn a_thread_with_work_in_the_background_is_not_loaded_again_for_the_orches
     assert!(t.server.called("thread/unsubscribe").is_empty());
     assert_eq!(t.server.called("turn/start").len(), 2);
 }
+
+// The screen asks for them with each input until the session says it has them.
+#[tokio::test]
+async fn inputs_that_waited_are_given_the_orchestration_tools_once_and_do_not_undo_switching_them_off() {
+    for off in [false, true] {
+        let mut t = Setup::new();
+        t.sessions = keyed(&t);
+        t.launch().await;
+        went(&t.sessions.input(THREAD, said("一つめ")).await);
+        for text in ["任せて", "続けて"] {
+            let r = t.sessions.input(THREAD, orchestration(text, true)).await;
+            assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+        }
+        let idle = || {
+            t.server
+                .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        };
+        idle();
+        until("one left", 5000, || t.info().pending_inputs.map(|p| p.0) == Some(1)).await;
+        if off {
+            went(&t.sessions.input(THREAD, orchestration("やめて", false)).await);
+        }
+        idle();
+        until("the second", 5000, || t.server.called("turn/start").len() == 3).await;
+        let turns = t.server.called("turn/start");
+        assert_eq!(
+            [text_of_input(&turns[1]), text_of_input(&turns[2])],
+            ["任せて", "続けて"]
+        );
+        assert_eq!(t.server.called("thread/unsubscribe").len(), 1);
+        assert_eq!((loaded_with(&t).len(), rules_told(&t).len()), (1, 1));
+        assert_eq!(t.sessions.orchestration(THREAD), Some(!off));
+    }
+}
+
+#[tokio::test]
+async fn an_input_that_waited_is_not_said_to_go_without_the_orchestration_tools_the_thread_has() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    t.launch().await;
+    went(&t.sessions.input(THREAD, orchestration("任せて", true)).await);
+    t.server.notify(
+        "item/started",
+        json!({ "turnId": "turn-1", "item": { "type": "commandExecution", "id": "c1", "command": "npm run dev", "status": "inProgress" } }),
+    );
+    finish_turn(&t, "turn-1").await;
+    until("the work", 5000, || t.info().background.is_some_and(|b| b.len() == 1)).await;
+    let serial = {
+        let mut inner = t.sessions.lock();
+        let thread = inner.threads.get_mut(THREAD).unwrap();
+        thread.queue.push_back(orchestration("続けて", true));
+        thread.serial
+    };
+    let sent = t.sessions.flush(THREAD.into(), serial).await;
+    assert!(sent.refused.is_none() && sent.left.is_empty(), "{:?}", sent.left);
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "続けて");
+    assert_eq!(t.server.called("thread/unsubscribe").len(), 1);
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
+}
