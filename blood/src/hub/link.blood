@@ -1,0 +1,309 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The thread that holds the WebSocket to the Gasho server: hello first, again after a wait when the connection is lost
+// (1 s, doubling to 30 s), the server followed when it moved.
+
+namespace gasho.hub
+
+/// A connection not open within this is given up.
+const OPEN_WITHIN_MS: u64 = 30000
+/// A connection nothing came from for this long is given up.
+const SILENT_FOR_MS: u64 = 90000
+const CLOSE_INVALID_CREDENTIALS: u16 = 4001
+
+/// The main thread's end of the connection.
+pub linear struct Link {
+    cmd: std.sync.Sink<str>
+    wake: std.os.Fd
+}
+
+/// What the thread starts with.
+pub struct Port {
+    url: str
+    hello: str
+    /// The Gasho server of daemon.json, asked where it went when the URL does not open as one; "" for none.
+    server: str
+    cmd: std.sync.Channel<str>
+    wake: std.os.Fd
+    post: gasho.rt.Post<gasho.daemon.Event>
+}
+
+/// Starts the connection to `url` (the WebSocket's), saying `hello` first. `server`: where to ask when the Gasho server
+/// moved, "" when the URL was named by GASHO_HUB_URL.
+pub fn connect(mut l: gasho.rt.Loop<gasho.daemon.Event>, url: str, hello: str, server: str) -> Link needs { std.sys.Unix, std.sys.Net, std.sys.Threads, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.native.Native, gasho.c.C } fails { std.sys.IoError } {
+    let (rx, tx) = std.sys.Unix.pair_nonblocking()?
+    let ch = std.sync.Channel.unbounded<str>()
+    let sink = ch.sink()
+    let port = Port { url: url.clone(), hello: hello.clone(), server: server.clone(), cmd: ch, wake: rx, post: gasho.rt.post(l) }
+    let _ = gasho.rt.spawn(mut l, move port, run, lost_port)
+    Link { cmd: sink, wake: tx }
+}
+
+priv fn lost_port(move p: Port) needs { std.sys.Net } {
+    let Port { url: _, hello: _, server: _, cmd, wake, post } = move p
+    cmd.close_drain({ move t => let _ = t })
+    std.sys.Net.close_quiet(move wake)
+    gasho.rt.done(move post)
+}
+
+/// Hands what the outbox and the notes of `h` hold to the thread and the log.
+pub fn Link.flush(l: Link, mut h: Hub) needs { std.sys.Net, std.sys.Stdio, std.sys.Clock } {
+    for n in h.notes { gasho.util.log(n) }
+    h.notes.clear()
+    if h.outbox.len() == 0 { return }
+    for t in h.outbox {
+        match l.cmd.try_send(t.clone()) {
+            .Ok(_) => {}
+            .Err(e) => {
+                match move e {
+                    .Full { item } => { let _ = item }
+                    .Closed { item } => { let _ = item }
+                }
+            }
+        }
+    }
+    h.outbox.clear()
+    l.poke()
+}
+
+priv fn Link.poke(l: Link) needs { std.sys.Net } {
+    let byte: Vec<u8> = [1]
+    let _ = try std.sys.Net.send(l.wake, byte)
+}
+
+/// Ends the connection; the thread ends soon after.
+pub fn Link.close(move l: Link) needs { std.sys.Net } {
+    // An empty text is the order to end.
+    match l.cmd.try_send("".clone()) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+    l.poke()
+    let Link { cmd, wake } = move l
+    cmd.release()
+    std.sys.Net.close_quiet(move wake)
+}
+
+priv struct Ended {
+    opened: bool
+    was_ready: bool
+    code: u16
+    reason: str
+    /// The order to end came.
+    stop: bool
+}
+
+/// The message of `text`, or None for one that cannot be read. Settings of the orchestration that cannot be read stand
+/// for none, so that Gasho's own are used.
+pub fn message_of(text: str) -> Option<gasho.proto.HubToDaemon> {
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return .None } }
+    let kind = v.str_at("type") ?? "".clone()
+    match try gasho.proto.HubToDaemon.read(move v) {
+        .Ok(m) => { return .Some(move m) }
+        .Err(_) => {}
+    }
+    if kind != "orchestration.settings" { return .None }
+    match try gasho.json.parse("{\"type\":\"orchestration.settings\",\"settings\":{}}") {
+        .Ok(v) => match try gasho.proto.HubToDaemon.read(move v) {
+            .Ok(m) => .Some(move m)
+            .Err(_) => .None
+        }
+        .Err(_) => .None
+    }
+}
+
+priv fn tell(post: gasho.rt.Post<gasho.daemon.Event>, move e: Event) needs { gasho.c.C } {
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Hub(move e), { move x => let _ = x })
+}
+
+priv fn say(line: str) needs { std.sys.Stdio, std.sys.Clock } {
+    gasho.util.log(line)
+}
+
+/// Drops what waits to be sent. True when the order to end is among it.
+priv fn drop_waiting(cmd: std.sync.Channel<str>, wake: std.os.Fd) -> bool needs { std.sys.Net } {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(wake, mut bytes, 256) {
+            .Ok(n) => if n < 256 { break },
+            .Err(_) => break,
+        }
+        bytes.clear()
+    }
+    loop {
+        match cmd.try_recv() {
+            .Ok(t) => if t == "" { return true },
+            .Err(_) => { return false }
+        }
+    }
+}
+
+/// Waits `ms`; true when the order to end came.
+priv fn pause(cmd: std.sync.Channel<str>, wake: std.os.Fd, ms: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = gasho.net.after_ms(ms)
+    let poller = match try std.sys.Poll.open() { .Ok(p) => p, .Err(_) => { return true } }
+    let _ = try std.sys.Poll.register_fd(mut poller, wake.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))
+    let stop = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        let events: Vec<std.sys.PollEvent> = Vec.new()
+        let _ = try std.sys.Poll.wait(mut poller, mut events, .Some(until - now))
+        if drop_waiting(cmd, wake) {
+            stop = true
+            break
+        }
+    }
+    try std.sys.Poll.close(mut poller)
+    stop
+}
+
+/// What comes and goes on one connection until it ends.
+priv fn talk(mut ws: gasho.ws.Socket, p: Port, target: str, mut ready: bool, moved: str) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let gone_at = gasho.net.after_ms(SILENT_FOR_MS)
+    ws.watch(p.wake.borrow())?
+    ws.send_text(p.hello)?
+    loop {
+        loop {
+            match ws.next()? {
+                .Nothing => break
+                .Text(text) => {
+                    let msg = match message_of(text) { .Some(m) => m, .None => { continue } }
+                    let welcome = match msg { .Welcome => true, _ => false }
+                    if welcome {
+                        if drop_waiting(p.cmd, p.wake) { return Ended { opened: true, was_ready: ready, code: 1006u16, reason: "", stop: true } }
+                        ready = true
+                        say("hub: connected to $target")
+                        if moved != "" {
+                            say("hub: the Gasho server moved from ${p.server} to $moved")
+                            tell(p.post, .Moved(moved.clone()))
+                        }
+                        tell(p.post, .Ready)
+                    } else {
+                        tell(p.post, .Message(move msg))
+                    }
+                }
+                .Close { code, reason } => {
+                    return Ended { opened: true, was_ready: ready, code: code, reason: reason.clone(), stop: false }
+                }
+                _ => {}
+            }
+        }
+        match ws.wait(gone_at)? {
+            .Timeout => {
+                say("hub: nothing came from $target for ${SILENT_FOR_MS / 1000} seconds")
+                return Ended { opened: true, was_ready: ready, code: 1006u16, reason: "", stop: false }
+            }
+            .Socket => {
+                gone_at = gasho.net.after_ms(SILENT_FOR_MS)
+                if !ws.fill()? { return Ended { opened: true, was_ready: ready, code: 1006u16, reason: "", stop: false } }
+            }
+            .Wake => {
+                let bytes = std.bytes.Bytes.new()
+                let _ = try std.sys.Net.recv_upto(p.wake, mut bytes, 256)
+                loop {
+                    match p.cmd.try_recv() {
+                        .Ok(t) => {
+                            if t == "" { return Ended { opened: true, was_ready: ready, code: 1000u16, reason: "", stop: true } }
+                            if ready {
+                                ws.send_text(t)?
+                                tell(p.post, .Sent(t.len()))
+                            }
+                        }
+                        .Err(_) => break
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn run(move port: Port) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.native.Native, gasho.c.C } {
+    let p = move port
+    let url = p.url.clone()
+    let server = p.server.clone()
+    let backoff: u64 = 1000
+    // A server named by /.well-known/gasho-hub that is being tried: its URL and its WebSocket's.
+    let trying = ""
+    let trying_ws = ""
+    let told = ""
+    loop {
+        let target = if trying == "" { url.clone() } else { trying_ws.clone() }
+        let ended = Ended { opened: false, was_ready: false, code: 1006u16, reason: "", stop: false }
+        let ready = false
+        match try gasho.ws.open(target, gasho.net.after_ms(OPEN_WITHIN_MS)) {
+            .Ok(socket) => {
+                let ws = move socket
+                ended.opened = true
+                match try talk(mut ws, p, target, mut ready, trying) {
+                    .Ok(e) => ended = move e
+                    .Err(_) => ended.was_ready = ready
+                }
+                ws.close()
+            }
+            .Err(_) => {}
+        }
+        if ended.was_ready {
+            backoff = 1000
+            told = ""
+            if trying != "" {
+                server = trying.clone()
+                url = trying_ws.clone()
+                trying = ""
+            }
+            say("hub: disconnected (${ended.code} ${ended.reason})")
+        }
+        tell(p.post, .Gone)
+        if ended.stop { break }
+        // The Gasho server that was named did not take the daemon: back to the URL in daemon.json, which is left as it
+        // is.
+        let named_failed = !ended.was_ready && trying != ""
+        if named_failed {
+            say("hub: $trying did not take this machine (${ended.code} ${ended.reason}); trying $url again")
+            trying = ""
+        } else if !ended.opened && server != "" {
+            match gasho.config.discover_hub(server) {
+                .Ok(found) => {
+                    match try gasho.config.daemon_url(found) {
+                        .Ok(ws) => if ws != url {
+                            say("hub: $server says the Gasho server is at $found")
+                            trying = found.clone()
+                            trying_ws = ws.clone()
+                            continue
+                        },
+                        .Err(_) => {}
+                    }
+                }
+                .Err(no) => {
+                    match no {
+                        .NotFollowed { to, why } => {
+                            let now = "$to ${gasho.config.why(why)}"
+                            if told != now {
+                                say("hub: $server names $to as the Gasho server, which gasho-daemon does not go to by itself (${gasho.config.why(why)}); check the Gasho server's URL and register this machine again: gasho-daemon register --server <url> --code <code>")
+                                told = now.clone()
+                            }
+                        }
+                        .NoAnswer(_) => {}
+                    }
+                }
+            }
+        }
+        if ended.code == CLOSE_INVALID_CREDENTIALS && !named_failed {
+            tell(p.post, .Rejected(if ended.reason == "" { "invalid credentials".clone() } else { ended.reason.clone() }))
+            break
+        }
+        if pause(p.cmd, p.wake, backoff) { break }
+        backoff = if backoff * 2 > 30000 { 30000u64 } else { backoff * 2 }
+    }
+    let Port { url: _, hello: _, server: _, cmd, wake, post } = move p
+    cmd.close_drain({ move t => let _ = t })
+    std.sys.Net.close_quiet(move wake)
+    gasho.rt.done(move post)
+}

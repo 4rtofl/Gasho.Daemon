@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The connection to the Gasho server (hub_client.rs), as the main thread sees it. `send` only puts a message in the
+// outbox: handlers need no services to answer. The main loop hands the outbox to the connection's thread (link.blood).
+
+namespace gasho.hub
+
+/// While there is no connection, at most this many hooks are kept, and as many of what was gained.
+pub const MAX_QUEUED: u64 = 500
+/// The most bytes of a message; the Gasho server closes the connection on a longer one.
+pub const MAX_MESSAGE: u64 = 16711680
+pub const ANSWER_TOO_LARGE: str = "答えが大きすぎます（JSON にして 15MB まで）。"
+
+/// What the connection's thread tells the main loop.
+pub enum Event {
+    /// welcome: the connection takes messages.
+    Ready
+    Message(gasho.proto.HubToDaemon)
+    /// The connection is gone.
+    Gone
+    /// A message of this many bytes was written.
+    Sent(u64)
+    /// The Gasho server moved: the registration is to hold this URL.
+    Moved(str)
+    /// The Gasho server rejected this machine. The thread has ended.
+    Rejected(str)
+}
+
+/// The answer to a command the daemon asked itself (see `ask`).
+pub struct Answered {
+    pub request_id: str
+    pub result: gasho.proto.CommandResult
+}
+
+pub struct Hub {
+    ready: bool
+    /// When the connection that is up was made (std.sys.Clock.now).
+    since: u64
+    /// Bytes on their way.
+    pending: u64
+    /// Messages for the connection's thread.
+    outbox: Vec<str>
+    /// Hooks sent while there was no connection.
+    queue: Vec<str>
+    /// What was gained before the first connection; None once that was sent.
+    gained: Option<Vec<str>>
+    /// request ids whose command.result is the daemon's own.
+    asks: Vec<str>
+    /// The answers to them, for the main loop to take.
+    pub answered: Vec<Answered>
+    /// Lines for the log.
+    pub notes: Vec<str>
+}
+
+pub fn new() -> Hub {
+    Hub { ready: false, since: 0u64, pending: 0u64, outbox: Vec.new(), queue: Vec.new(), gained: .Some(Vec.new()), asks: Vec.new(), answered: Vec.new(), notes: Vec.new() }
+}
+
+/// Bytes on their way to the Gasho server.
+pub fn Hub.pending(h: Hub) -> u64 {
+    h.pending
+}
+
+pub fn Hub.connected(h: Hub) -> bool {
+    h.ready
+}
+
+/// How long the connection has been up, in nanoseconds; None without one. `now` is std.sys.Clock.now().
+pub fn Hub.connected_for(h: Hub, now: u64) -> Option<u64> {
+    if !h.ready { return .None }
+    .Some(if now > h.since { now - h.since } else { 0u64 })
+}
+
+/// The command.result of `request_id` comes to `answered` instead of going to the Gasho server.
+pub fn Hub.ask(mut h: Hub, request_id: str) {
+    h.asks.push(request_id.clone())
+}
+
+pub fn Hub.send(mut h: Hub, move m: gasho.proto.DaemonToHub) {
+    if h.asks.len() > 0 {
+        match m {
+            .CommandResult(c) => {
+                for i in 0..h.asks.len() {
+                    if h.asks[i] == c.request_id {
+                        let _ = try h.asks.swap_remove(i)
+                        h.answered.push(Answered { request_id: c.request_id.clone(), result: c.result.clone() })
+                        return
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if h.ready {
+        let text = gasho.json.write(gasho.proto.DaemonToHub.write(m))
+        if text.len() <= MAX_MESSAGE {
+            h.pending += text.len()
+            h.outbox.push(text)
+            return
+        }
+        let kind = gasho.proto.DaemonToHub.tag(m)
+        let instead = error_in_place_of(m)
+        let what = if instead.is_some() { "an error goes instead" } else { "it is dropped" }
+        h.notes.push("hub: a message ($kind) of ${text.len()} bytes is too large for the Gasho server: $what")
+        if instead is .Some(e) { h.send(e.clone()) }
+    } else if gasho.proto.DaemonToHub.tag(m) == "hook" {
+        h.queue.push(gasho.json.write(gasho.proto.DaemonToHub.write(m)))
+        if h.queue.len() > MAX_QUEUED {
+            let _ = try h.queue.remove(0)
+        }
+    }
+}
+
+/// What a row gained: sent like any message, but kept until the first connection (the Gasho server never gets it
+/// otherwise).
+pub fn Hub.send_gained(mut h: Hub, move m: gasho.proto.DaemonToHub) {
+    let text = gasho.json.write(gasho.proto.DaemonToHub.write(m))
+    if h.gained is .Some(kept) {
+        let all = kept.clone()
+        all.push(text)
+        let size: u64 = 0
+        for t in all { size += t.len() }
+        while all.len() > MAX_QUEUED || size > MAX_MESSAGE {
+            let first = try all.remove(0)
+            match first {
+                .Ok(f) => { size -= f.len() }
+                .Err(_) => break
+            }
+        }
+        h.gained = .Some(move all)
+    } else {
+        h.send(m)
+    }
+}
+
+/// Sends what waited for the connection: what was gained first, then the hooks.
+pub fn Hub.flush_queued(mut h: Hub) {
+    if h.gained is .Some(kept) {
+        for t in kept { h.push_text(t) }
+    }
+    h.gained = .None
+    for t in h.queue { h.push_text(t) }
+    h.queue.clear()
+}
+
+priv fn Hub.push_text(mut h: Hub, text: str) {
+    if h.ready && text.len() <= MAX_MESSAGE {
+        h.pending += text.len()
+        h.outbox.push(text.clone())
+    }
+}
+
+/// What the thread told of the connection itself. A message is for the daemon.
+pub fn Hub.on_event(mut h: Hub, e: Event, now: u64) {
+    match e {
+        .Ready => {
+            h.ready = true
+            h.since = now
+            h.pending = 0
+            h.outbox.clear()
+        }
+        .Gone => { h.ready = false }
+        .Sent(n) => { h.pending = if h.pending > n { h.pending - n } else { 0u64 } }
+        .Rejected(_) => { h.ready = false }
+        .Message(_) => {}
+        .Moved(_) => {}
+    }
+}
+
+priv fn is_answer(tag: str) -> bool {
+    for k in ["plugin.response", "plugin.view.tree", "plugin.view.result", "git.graph", "dir", "file", "media", "usage"] {
+        if tag == k { return true }
+    }
+    false
+}
+
+/// The message that says an answer was too large, in place of it; None for a message nobody waits for.
+priv fn error_in_place_of(m: gasho.proto.DaemonToHub) -> Option<gasho.proto.DaemonToHub> {
+    let tag = gasho.proto.DaemonToHub.tag(m)
+    let written = gasho.proto.DaemonToHub.write(m)
+    let keep = gasho.json.object_new()
+    keep.set("type", gasho.json.text(tag))
+    for key in ["requestId", "sessionId", "repo", "path", "account", "agent"] {
+        if written.get(key) is .Some(v) { keep.set(key, v.clone()) }
+    }
+    if tag == "command.result" {
+        let result = gasho.json.object_new()
+        result.set("ok", gasho.json.Value.Bool(false))
+        result.set("error", gasho.json.text(ANSWER_TOO_LARGE))
+        keep.set("result", move result)
+    } else if tag == "transcript.page" {
+        keep.set("entries", gasho.json.Value.Arr(Vec.new()))
+        keep.set("start", gasho.json.Value.UInt(0u64))
+        keep.set("total", gasho.json.Value.UInt(0u64))
+        keep.set("error", gasho.json.text(ANSWER_TOO_LARGE))
+    } else if is_answer(tag) {
+        keep.set("error", gasho.json.text(ANSWER_TOO_LARGE))
+    } else {
+        return .None
+    }
+    match try gasho.proto.DaemonToHub.read(move keep) {
+        .Ok(x) => .Some(move x)
+        .Err(_) => .None
+    }
+}

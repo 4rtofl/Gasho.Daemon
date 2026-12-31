@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Everything that reaches the main loop. What a thread of a feature got back is the variant of that feature, whose type
+// the feature's own file holds: a new kind of event is added there, not here.
+
+namespace gasho.daemon
+
+pub enum Event {
+    Hub(gasho.hub.Event)
+}

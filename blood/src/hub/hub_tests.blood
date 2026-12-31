@@ -1,0 +1,142 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.hub
+
+/// The text of the masked frame at the start of the connection, shorter than 126 bytes.
+priv fn read_frame(c: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    loop {
+        let v = rx.view_of()
+        if v.len() >= 2 {
+            let n = (v[1] & 0x7fu8).to_u64()
+            if v.len() >= 6 + n {
+                let text = std.slice.to_vec(v[6..(6 + n)])
+                for i in 0..text.len() {
+                    text[i] = text[i] ^ v[2 + i % 4]
+                }
+                return std.text.from_utf8_lossy(text)
+            }
+        }
+        if std.sys.Net.recv_upto(c, mut rx, 1)? == 0 { return "closed" }
+    }
+}
+
+priv fn send_frame(c: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let head: Vec<u8> = [0x81, text.len().to_u8()]
+    std.sys.Net.send(c, head)?
+    std.sys.Net.send(c, std.bytes.of_str(text))?
+}
+
+struct Server {
+    listener: std.os.Fd
+    heard: std.sync.Sink<str>
+}
+
+priv fn fake_hub(move s: Server) needs { std.sys.Net } {
+    let Server { listener, heard } = move s
+    try {
+        let c = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move c)
+        let rx = std.bytes.Bytes.new()
+        while gasho.http.find_head_end(rx.view_of()).is_none() {
+            if std.sys.Net.recv_upto(c, mut rx, 1)? == 0 { break }
+        }
+        let head = std.text.from_utf8_lossy(rx.view_of())
+        let key = ""
+        for line in std.text.split(head, "\r\n") {
+            let l = line.clone()
+            if l.starts_with("Sec-WebSocket-Key: ") { key = l[19..l.len()].clone() }
+        }
+        let accept = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+        std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"))?
+        let _ = heard.try_send(read_frame(c)?)
+        send_frame(c, "{\"type\":\"welcome\"}")?
+        send_frame(c, "{\"type\":\"sessions.get\"}")?
+        let _ = heard.try_send(read_frame(c)?)
+        let bye: Vec<u8> = [0x88, 0x04, 0x0f, 0xa1, 'n', 'o']
+        std.sys.Net.send(c, bye)?
+        let tail = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(c, mut tail, 64)?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    std.sys.Net.close_quiet(move listener)
+    heard.release()
+}
+
+priv fn lost_server(move s: Server) needs { std.sys.Net } {
+    let Server { listener, heard } = move s
+    std.sys.Net.close_quiet(move listener)
+    heard.release()
+}
+
+priv fn drive(mut l: gasho.rt.Loop<gasho.daemon.Event>, url: str) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Threads, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C } {
+    let seen = std.bytes.Bytes.new()
+    let link = match try connect(mut l, url, "{\"type\":\"hello\"}", "") { .Ok(k) => k, .Err(_) => { return "no link" } }
+    let hub = new()
+    gasho.rt.after(mut l, "give up", "", 5000, 0)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match e {
+                .Hub(e) => {
+                    hub.on_event(e, std.sys.Clock.now())
+                    match e {
+                        .Ready => {
+                            seen.push_str("ready;")
+                            let m = match try gasho.json.parse("{\"type\":\"command.result\",\"requestId\":\"r1\",\"result\":{\"ok\":true}}") {
+                                .Ok(v) => try gasho.proto.DaemonToHub.read(move v)
+                                .Err(_) => { break }
+                            }
+                            if m is .Ok(m) { hub.send(m.clone()) }
+                        }
+                        .Message(m) => seen.push_str("${kind_name(m)};")
+                        .Gone => seen.push_str("gone;")
+                        .Sent(_) => seen.push_str("sent;")
+                        .Moved(_) => {}
+                        .Rejected(why) => {
+                            seen.push_str("rejected $why;pending ${hub.pending()}")
+                            break
+                        }
+                    }
+                }
+            },
+            .Timer { .. } => break,
+            _ => {}
+        }
+        link.flush(mut hub)
+    }
+    link.close()
+    std.text.from_utf8_lossy(seen.view_of())
+}
+
+priv fn kind_name(m: gasho.proto.HubToDaemon) -> str {
+    match m {
+        .SessionsGet => "sessions.get".clone()
+        _ => "other".clone()
+    }
+}
+
+test "the connection says hello, takes and sends messages, and ends when the machine is rejected" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => {
+            gasho.rt.close(move l, { move e => let _ = e })
+            assert false
+            return
+        } }
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        let heard = std.sync.Channel.unbounded<str>()
+        assert gasho.rt.spawn(mut l, Server { listener: listener, heard: heard.sink() }, fake_hub, lost_server)
+        let seen = drive(mut l, "ws://127.0.0.1:$port/ws/daemon")
+        gasho.rt.close(move l, { move e => let _ = e })
+        assert seen == "ready;sessions.get;sent;gone;rejected no;pending 0"
+        let got: Vec<str> = Vec.new()
+        let _ = heard.drain(mut got)
+        heard.close_drain({ move t => let _ = t })
+        assert got.len() == 2
+        assert got[0] == "{\"type\":\"hello\"}"
+        assert got[1] == "{\"type\":\"command.result\",\"requestId\":\"r1\",\"result\":{\"ok\":true}}"
+    }
+}
