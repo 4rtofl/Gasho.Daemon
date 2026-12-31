@@ -697,13 +697,24 @@ impl Daemon {
     /// saved first. Its temporary folder and attachments stay, for when it comes back. If that cannot be saved, it is
     /// not hibernated: nothing would remember what it needs to come back, and its Claude Code has not been touched yet.
     pub(crate) async fn hibernate(self: &Arc<Self>, id: &str, permission_mode: &str) {
+        self.hibernate_with(id, permission_mode, |_| ()).await;
+    }
+
+    /// `given`: what else it comes back with, set as it is hibernated: an input can wake it from then on, while its
+    /// Claude Code still ends.
+    pub(crate) async fn hibernate_with(
+        self: &Arc<Self>,
+        id: &str,
+        permission_mode: &str,
+        given: impl FnOnce(&mut ManagedSession) + Send,
+    ) {
         let Some(info) = self.tracked_info(id) else { return };
         let c = self.conversation_state(id).await;
         let named = c.as_ref().and_then(|c| c.named_model.clone());
         let banner = c.as_ref().and_then(|c| c.banner_model.clone());
         // From here on inputs wait for it to come back, and nothing is typed into it.
         let model = resume_model(info.model.as_deref(), &[named.as_deref(), banner.as_deref()]);
-        let h = {
+        let hibernated = {
             let mut mg = self.managed();
             let Some(m) = mg.get_mut(id) else { return };
             let effort = info
@@ -711,7 +722,7 @@ impl Daemon {
                 .filter(|e| *e != EffortLevel::Unrecognized)
                 .and_then(|e| word(&e))
                 .or_else(|| m.effort().map(String::from));
-            let h = Hibernated {
+            m.hibernated = Some(Hibernated {
                 at: Int(now_ms()),
                 model,
                 effort,
@@ -719,10 +730,11 @@ impl Daemon {
                 fast: (info.fast == Some(true)).then_some(true),
                 permission_mode: Some(permission_mode.into()),
                 ..Hibernated::default()
-            };
-            m.hibernated = Some(h.clone());
-            h
+            });
+            given(m);
+            m.hibernated.clone()
         };
+        let Some(h) = hibernated else { return };
         let d = self.clone();
         let id_owned = id.to_string();
         let ended: BoxFuture<'static, ()> = Box::pin(async move {

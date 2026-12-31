@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::daemon::Daemon;
 use crate::hibernate::{HibernateFacts, SWITCH_IN_TURN, SWITCH_NO_MODE, SWITCH_OLD_TERMINAL, switch_refused};
+use crate::launch::error;
 use crate::log;
 use crate::managed::ManagedSession;
 use crate::orchestration::Switched;
@@ -79,14 +80,19 @@ impl Daemon {
         let unused = !followed && find_transcript(&self.cfg.claude_dir, id).await.is_none();
         // Between the two, it would show as one that sleeps.
         let _starting = self.launched.starting.begin(&cwd);
-        self.hibernate(id, mode).await;
-        {
-            let mut mg = self.managed();
-            let m = mg.get_mut(id).ok_or(NOT_HIBERNATED)?;
-            m.hibernated.as_mut().ok_or(NOT_HIBERNATED)?.unused = unused.then_some(true);
+        self.hibernate_with(id, mode, |m| {
+            if let Some(h) = m.hibernated.as_mut() {
+                h.unused = unused.then_some(true);
+            }
             m.give_orchestration();
-        }
-        let woken = self.wake(id).await;
+        })
+        .await;
+        let hibernated = self.managed().get(id).is_some_and(|m| m.hibernated.is_some());
+        let woken = if hibernated {
+            self.wake(id).await
+        } else {
+            error(NOT_HIBERNATED)
+        };
         if woken.ok {
             log!("{} ({id}) goes on with the orchestration tools", self.session_label(id));
             return Ok(());

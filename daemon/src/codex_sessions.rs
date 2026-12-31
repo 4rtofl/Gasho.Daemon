@@ -2994,7 +2994,7 @@ impl CodexSessions {
         let me = self.clone();
         Box::pin(async move {
             let mut out = Sent::default();
-            let (rpc, input, cwd, started, simplify) = {
+            let (rpc, input, gives, cwd, started, simplify) = {
                 let mut inner = me.lock();
                 let rpc = inner.threads.get(&id).and_then(|t| inner.rpc_of(&t.account));
                 let Some(t) = inner.thread(&id, serial) else {
@@ -3019,12 +3019,13 @@ impl CodexSessions {
                     t.info.simplify = on.then_some(true);
                 }
                 let simplify = t.info.simplify == Some(true);
-                (rpc, input, t.info.cwd.clone(), t.turns_started, simplify)
+                // Not again when an input before it, which waited too, was given them: it asks for nothing more then,
+                // nor does it undo what the person switched since.
+                let gives = input.orchestration == Some(true) && !t.tools.orchestration;
+                (rpc, input, gives, t.info.cwd.clone(), t.turns_started, simplify)
             };
             me.save().await;
-            if input.orchestration == Some(true)
-                && let Err(why) = me.give_orchestration(&rpc, &id, serial).await
-            {
+            if gives && let Err(why) = me.give_orchestration(&rpc, &id, serial).await {
                 log!("could not give Codex's thread {id} the orchestration tools {why}");
                 out.left.push((SwitchField::Orchestration, not_given(&why)));
                 // Not even loaded again without them: the input waits until it is.

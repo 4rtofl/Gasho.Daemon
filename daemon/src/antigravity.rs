@@ -3287,26 +3287,39 @@ impl AgySessions {
                 self.o.flavor.name
             ));
         }
-        // Waking already, without them.
-        if self.lock().session(id, serial).is_some_and(|s| s.opening.is_some()) {
-            let _ = self.ensure(id).await;
-        }
-        let rpc = {
+        // The session's before anything is waited for: an input that comes in meanwhile does not open it once more for
+        // them, and can switch them off.
+        let waking = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
-            if s.turn.is_some() || !s.pending.is_empty() || s.sending || s.shell.is_some() {
-                return Err(WORKING.into());
+            if s.saved.tools.orchestration {
+                return Ok(());
             }
             s.saved.tools.orchestration = true;
             s.saved.orchestration_late = true;
-            s.hibernated = true;
-            s.saved.relay = None;
-            s.rpc.take()
+            s.opening.is_some()
         };
-        if let Some(rpc) = rpc {
-            self.let_go(id, rpc, false).await;
-        }
-        let opened = self.ensure(id).await;
+        let reopen = async {
+            // Without them.
+            if waking {
+                let _ = self.ensure(id).await;
+            }
+            let rpc = {
+                let mut inner = self.lock();
+                let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+                if s.turn.is_some() || !s.pending.is_empty() || s.sending || s.shell.is_some() {
+                    return Err(WORKING.to_string());
+                }
+                s.hibernated = true;
+                s.saved.relay = None;
+                s.rpc.take()
+            };
+            if let Some(rpc) = rpc {
+                self.let_go(id, rpc, false).await;
+            }
+            self.ensure(id).await
+        };
+        let opened = reopen.await;
         if opened.is_err() {
             if let Some(s) = self.lock().session(id, serial) {
                 s.saved.tools.orchestration = false;
