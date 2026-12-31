@@ -459,7 +459,13 @@ const Parser = struct {
     }
 
     fn literal(p: *Parser, word: []const u8, v: Value) ParseError!Value {
-        if (!std.mem.startsWith(u8, p.text[p.at..], word)) return p.fail("expected ident", p.at + 1);
+        // Where the first byte that differs is, as serde_json says it: "not json" fails at column 2.
+        const rest = p.text[p.at..];
+        const same = std.mem.findDiff(u8, rest, word) orelse word.len;
+        if (same < word.len) {
+            if (same == rest.len) return p.fail("EOF while parsing a value", p.text.len);
+            return p.fail("expected ident", p.at + same + 1);
+        }
         p.at += word.len;
         return v;
     }
@@ -607,4 +613,7 @@ test "errors are worded as serde_json's" {
     try std.testing.expectError(error.Syntax, parseWith(arena.allocator(), "{\"a\":}", &d));
     try std.testing.expectEqualStrings("expected value", d.reason);
     try std.testing.expectEqual(@as(usize, 6), d.column);
+    try std.testing.expectError(error.Syntax, parseWith(arena.allocator(), "not json", &d));
+    try std.testing.expectEqualStrings("expected ident", d.reason);
+    try std.testing.expectEqual(@as(usize, 2), d.column);
 }
