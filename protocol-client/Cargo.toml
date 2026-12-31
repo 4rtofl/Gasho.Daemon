@@ -9,6 +9,10 @@ edition = "2024"
 publish = false
 description = "The types of the messages between a screen's app and gasho-hub, made from Gasho.Daemon's protocol/schema/protocol.ts"
 
+[lib]
+# The comments of the generated types are the prose of protocol.ts: what is indented in it is no example in Rust.
+doctest = false
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
