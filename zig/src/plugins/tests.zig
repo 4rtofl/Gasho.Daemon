@@ -17,3 +17,6 @@ comptime {
     _ = @import("host/send.zig");
     _ = @import("host/check.zig");
 }
+comptime {
+    _ = @import("host/host_tests.zig");
+}
