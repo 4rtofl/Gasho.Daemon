@@ -13,4 +13,6 @@ test {
     _ = @import("github.zig");
     _ = @import("folders.zig");
     _ = @import("github_refs.zig");
+    _ = @import("worktrees.zig");
+    _ = @import("repos.zig");
 }
