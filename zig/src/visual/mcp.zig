@@ -26,8 +26,8 @@ pub const KEY_ENV = "GASHO_SCREEN_KEY";
 pub const SOCKET_ENV = "GASHO_SCREEN_SOCKET";
 pub const TOOL_TIMEOUT_S: i64 = 2 * (60 + 35) + 20;
 pub const SCREEN_NAMES = [_][]const u8{
-    "screen_screenshot", "screen_zoom", "screen_click", "screen_type_text", "screen_key",
-    "screen_scroll",     "screen_move", "screen_drag",  "screen_devices",   "screen_wait",
+    "screen_screenshot", "screen_zoom",  "screen_click", "screen_type_text", "screen_key",
+    "screen_scroll",     "screen_move",  "screen_drag",  "screen_devices",   "screen_wait",
 };
 /// g2.rs.
 pub const G2_NAMES = [_][]const u8{ "g2_guide", "g2_check" };
@@ -185,9 +185,9 @@ pub const Tools = struct {
     pub fn toJson(self: Tools, arena: Allocator) Allocator.Error!json.Value {
         var v = json.empty_object;
         const fields = [_]struct { []const u8, bool }{
-            .{ "visuals", self.visuals },    .{ "steps", self.steps },
-            .{ "tables", self.table },       .{ "g2rusl", self.g2rusl },
-            .{ "noScreen", self.no_screen }, .{ "orchestration", self.orchestration },
+            .{ "visuals", self.visuals },             .{ "steps", self.steps },
+            .{ "tables", self.table },                .{ "g2rusl", self.g2rusl },
+            .{ "noScreen", self.no_screen },          .{ "orchestration", self.orchestration },
         };
         for (fields) |f| if (f[1]) try json.put(arena, &v, f[0], .{ .bool = true });
         return v;
@@ -198,9 +198,9 @@ pub const Tools = struct {
         if (v != .object) return null;
         var t: Tools = .{};
         const fields = [_]struct { []const u8, *bool }{
-            .{ "visuals", &t.visuals },    .{ "steps", &t.steps },
-            .{ "tables", &t.table },       .{ "g2rusl", &t.g2rusl },
-            .{ "noScreen", &t.no_screen }, .{ "orchestration", &t.orchestration },
+            .{ "visuals", &t.visuals },     .{ "steps", &t.steps },
+            .{ "tables", &t.table },        .{ "g2rusl", &t.g2rusl },
+            .{ "noScreen", &t.no_screen },  .{ "orchestration", &t.orchestration },
         };
         for (fields) |f| if (v.get(f[0])) |x| switch (x) {
             .bool => |b| f[1].* = b,

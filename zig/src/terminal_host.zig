@@ -25,7 +25,7 @@ extern "c" fn signal(sig: c_int, handler: usize) usize;
 
 pub fn main(init: std.process.Init.Minimal) u8 {
     // A write to a connection that was closed, or to a log on a full disk, only fails (Rust's std does the same).
-    _ = signal(@backingInt(std.c.SIG.PIPE), 1); // SIG_IGN
+    _ = signal(@intFromEnum(std.c.SIG.PIPE), 1); // SIG_IGN
     const gpa = std.heap.c_allocator;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -116,6 +116,6 @@ fn runHost(gpa: std.mem.Allocator, arena: std.mem.Allocator, config_file: []cons
 
     while (true) {
         var sig: c_int = 0;
-        if (sigwait(&signals, &sig) == 0 and sig == @backingInt(std.c.SIG.TERM)) h.shutdown("SIGTERM");
+        if (sigwait(&signals, &sig) == 0 and sig == @intFromEnum(std.c.SIG.TERM)) h.shutdown("SIGTERM");
     }
 }

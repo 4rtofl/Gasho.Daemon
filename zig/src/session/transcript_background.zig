@@ -19,8 +19,8 @@ const Kind = p.BackgroundTaskKind;
 /// The tools whose calls can start work that runs in the background, and what that work is.
 fn backgroundKind(tool: []const u8) ?Kind {
     const table = [_]struct { []const u8, Kind }{
-        .{ "Bash", .shell },  .{ "PowerShell", .shell }, .{ "Monitor", .monitor },
-        .{ "Agent", .agent }, .{ "Task", .agent },       .{ "Workflow", .workflow },
+        .{ "Bash", .shell }, .{ "PowerShell", .shell }, .{ "Monitor", .monitor },
+        .{ "Agent", .agent }, .{ "Task", .agent },      .{ "Workflow", .workflow },
     };
     for (table) |t| {
         if (std.mem.eql(u8, t[0], tool)) return t[1];

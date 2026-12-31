@@ -335,9 +335,9 @@ test "the models of claude code s initialize reply are the accounts catalog in i
     const stdout = try std.fmt.allocPrint(a, "{s}\n{s}\n{s}\n", .{ other, try reply(a, MODELS_2_1_353), other });
     const catalog = (try catalogOf(a, stdout)).?;
     const values = [_][]const u8{
-        "default",          "opus",                      "fable",           "sonnet",            "haiku",
-        "claude-fable-5-1", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-5",     "claude-fable-5",
-        "claude-opus-4-8",  "claude-opus-4-7",           "claude-opus-4-6", "claude-mythos-5-2", "claude-mythos-5-1",
+        "default",         "opus",              "fable",             "sonnet",            "haiku",
+        "claude-fable-5-1", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-5",   "claude-fable-5",
+        "claude-opus-4-8", "claude-opus-4-7",   "claude-opus-4-6",   "claude-mythos-5-2", "claude-mythos-5-1",
     };
     try testing.expectEqual(values.len, catalog.len);
     for (values, catalog) |v, m| try testing.expectEqualStrings(v, m.value);

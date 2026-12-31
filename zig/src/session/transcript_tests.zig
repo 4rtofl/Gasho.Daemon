@@ -791,10 +791,8 @@ test "a character of several bytes where ultracodes on or off would be leaves ul
 
 test "ultracode on and off are read without regard to case" {
     const cases = [_]struct { []const u8, bool }{
-        .{ "Ultracode on", true },   .{ "Ultracode off", false }, .{ "ULTRACODE ON", true },
-        .{ "ultracode Off", false },
-        .{ "Ultracode on—", true },
-        .{ "Ultracode off—", false },
+        .{ "Ultracode on", true },  .{ "Ultracode off", false },  .{ "ULTRACODE ON", true },
+        .{ "ultracode Off", false }, .{ "Ultracode on—", true }, .{ "Ultracode off—", false },
     };
     for (cases) |case| {
         var c: Ctx = .init();

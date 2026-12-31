@@ -276,7 +276,7 @@ pub const Terminals = struct {
             if (child) |*c| if (c.tryWait()) |status| {
                 failed = switch (status) {
                     .exited => |code| try std.fmt.allocPrint(arena, "it exited (code {d})", .{code}),
-                    .signal => |sig| try std.fmt.allocPrint(arena, "it exited (signal {d})", .{@backingInt(sig)}),
+                    .signal => |sig| try std.fmt.allocPrint(arena, "it exited (signal {d})", .{@intFromEnum(sig)}),
                     else => "it exited",
                 };
                 break;

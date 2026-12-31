@@ -605,7 +605,7 @@ pub const Host = struct {
         }
         const s: u32 = @bitCast(status);
         h.exit = if (std.c.W.IFSIGNALED(s))
-            .{ .code = 0, .signal = @intCast(@backingInt(std.c.W.TERMSIG(s))) }
+            .{ .code = 0, .signal = @intCast(@intFromEnum(std.c.W.TERMSIG(s))) }
         else
             .{ .code = std.c.W.EXITSTATUS(s), .signal = 0 };
         h.exited.store(1, .release);

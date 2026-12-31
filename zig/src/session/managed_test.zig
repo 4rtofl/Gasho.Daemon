@@ -120,9 +120,9 @@ test "clean env keeps only what claude code and zellij need" {
     const Env = struct {
         fn get(_: void, name: [:0]const u8) ?[]const u8 {
             const list = [_][2][]const u8{
-                .{ "HOME", "/home/rg" }, .{ "PATH", "/usr/bin" },            .{ "USER", "rg" },
-                .{ "CLAUDECODE", "1" },  .{ "CLAUDE_CODE_SESSION_ID", "x" }, .{ "ZELLIJ_SESSION_NAME", "main" },
-                .{ "ZELLIJ", "0" },      .{ "GASHO_HOOK_SECRET", "secret" },
+                .{ "HOME", "/home/rg" },                   .{ "PATH", "/usr/bin" },       .{ "USER", "rg" },
+                .{ "CLAUDECODE", "1" },                    .{ "CLAUDE_CODE_SESSION_ID", "x" }, .{ "ZELLIJ_SESSION_NAME", "main" },
+                .{ "ZELLIJ", "0" },                        .{ "GASHO_HOOK_SECRET", "secret" },
             };
             for (list) |e| if (std.mem.eql(u8, e[0], name)) return e[1];
             return null;
@@ -344,12 +344,8 @@ test "safe file name keeps letters of any script and the extension and nothing t
     defer arena.deinit();
     const a = arena.allocator();
     const cases = [_][2][]const u8{
-        .{ "画面 1.png", "画面_1.png" },
-        .{ "../../etc/passwd", "passwd" },
-        .{ "..\\secret.txt", "secret.txt" },
-        .{ ".env", "env" },
-        .{ "a;b|c$(d).sh", "a_b_c_d_.sh" },
-        .{ "", "file" },
+        .{ "画面 1.png", "画面_1.png" },  .{ "../../etc/passwd", "passwd" }, .{ "..\\secret.txt", "secret.txt" },
+        .{ ".env", "env" },               .{ "a;b|c$(d).sh", "a_b_c_d_.sh" }, .{ "", "file" },
         // Written in decomposed form (as macOS names files), it is saved composed.
         .{ "か\u{3099}.txt", "が.txt" },
     };

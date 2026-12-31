@@ -245,8 +245,7 @@ test "keys are sent as a terminal sends them, the arrows in the program's cursor
     const normal = [_][2][]const u8{
         .{ "Enter", "\r" },    .{ "Esc", "\x1b" },    .{ "Backspace", "\x7f" }, .{ "Shift Tab", "\x1b[Z" },
         .{ "Ctrl u", "\x15" }, .{ "Ctrl c", "\x03" }, .{ "Down", "\x1b[B" },    .{ "s", "s" },
-        .{ "0", "0" },
-        .{ "あ", "あ" },
+        .{ "0", "0" },         .{ "あ", "あ" },
     };
     for (normal) |n| try expect(n[1], keyBytes(n[0], false, &buf).?);
     try expect("\x1bOB", keyBytes("Down", true, &buf).?);
