@@ -20,7 +20,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 確かめたこと
 
-- `sh test.sh`：67 件すべて通る（TZ=Asia/Tokyo）。`--asan` は 48 件の時点で流し、漏れの報告なし。そのあとに足した試験は asan で流していない
+- `sh test.sh` と `sh test.sh --asan`：67 件すべて通り（TZ=Asia/Tokyo）、漏れの報告なし
 - asan つきの開発用ビルドで、下の場面の起動から拒否による終了まで流し、漏れの報告なし
 - 突き合わせの試験（`exp/rewrite-conformance`）はまだ push されていないので、一時フォルダーを HOME にして Rust 版のリリースビルドと並べた
   - `version`・`setting`・`worktree`・`session`・知らないコマンド：出力と終了コードが一致
