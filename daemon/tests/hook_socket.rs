@@ -376,26 +376,76 @@ fn a_second_gasho_daemon_with_the_same_state_folder_does_not_start_and_the_first
     let other = Other::start();
     let home = Home::new("second", other.port);
     let _first = home.run();
+    refused(&home, home.command(&["run"]));
+    assert!(UnixStream::connect(home.socket()).is_ok());
+}
+
+/// Runs `run`, `gasho-daemon run` while another gasho-daemon has the state folder, to its end; returns its log.
+fn refused(home: &Home, mut run: Command) -> String {
     let log = home.dir.join("log-of-the-second");
     let out = std::fs::File::create(&log).unwrap();
-    let mut second = Running {
-        child: home
-            .command(&["run"])
-            .stdin(Stdio::null())
-            .stderr(out.try_clone().unwrap())
-            .stdout(out)
-            .spawn()
-            .unwrap(),
-        log,
-    };
+    let child = run
+        .stdin(Stdio::null())
+        .stderr(out.try_clone().unwrap())
+        .stdout(out)
+        .spawn()
+        .unwrap();
+    let mut second = Running { child, log };
     let status = until("the second gasho-daemon's end", || second.child.try_wait().unwrap());
-    assert!(!status.success());
-    assert!(
-        second.log().contains("another gasho-daemon answers on"),
-        "{}",
-        second.log()
-    );
-    assert!(UnixStream::connect(home.socket()).is_ok());
+    let log = second.log();
+    assert!(!status.success(), "{log}");
+    assert!(log.contains("another gasho-daemon answers on"), "{log}");
+    log
+}
+
+// 4rtofl/Gasho.Epic#2093
+#[test]
+fn a_second_gasho_daemon_ends_before_it_reads_the_sessions_of_codex_and_one_alone_goes_on_with_them() {
+    let home = Home::new("codex", free_port());
+    let mut first = home.run_past_its_hooks();
+    let threads = home.state().join("codex-threads.json");
+    // A codex that writes down what it is run with, for all but the first gasho-daemon.
+    let (codex, asked) = (home.dir.join("codex"), home.dir.join("codex-asked"));
+    std::fs::write(
+        &codex,
+        format!("#!/bin/sh\necho \"$@\" >>'{}'\nexit 1\n", asked.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let run = || {
+        let mut c = home.command(&["run"]);
+        c.env("GASHO_CODEX_BIN", &codex);
+        c
+    };
+
+    // Whoever reads this one says in the log that it is no list.
+    std::fs::write(&threads, "{}").unwrap();
+    let log = refused(&home, run());
+    assert!(!log.contains("codex-threads.json"), "it read them:\n{log}");
+
+    // A session in the middle of a turn: whoever loads it connects to the app-server.
+    let kept = json!([{ "threadId": SID, "cwd": home.dir, "launchedAt": 1, "turn": true }]).to_string();
+    std::fs::write(&threads, &kept).unwrap();
+    let log = refused(&home, run());
+    assert_eq!(std::fs::read_to_string(&threads).unwrap(), kept, "{log}");
+    assert!(!asked.exists(), "it ran codex:\n{log}");
+
+    // The first is gone, its socket left behind: the next one goes on with the session.
+    first.end();
+    let log = home.dir.join("log-of-the-next");
+    let out = std::fs::File::create(&log).unwrap();
+    let child = run()
+        .stdin(Stdio::null())
+        .stderr(out.try_clone().unwrap())
+        .stdout(out)
+        .spawn()
+        .unwrap();
+    let _next = Running { child, log };
+    until("the app-server asked for", || {
+        std::fs::read_to_string(&asked)
+            .is_ok_and(|a| a.contains("app-server daemon start"))
+            .then_some(())
+    });
 }
 
 /// What gasho-daemon answers on its control socket to what `gasho-daemon update` asks.
