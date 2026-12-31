@@ -1,0 +1,1759 @@
+{
+  "id": "senju/devices",
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--remote-control=one",
+          "--settings",
+          "<text of 604 characters, sha256 948edb6c829d9b4b>",
+          "--plugin-dir",
+          "<claude-plugin>",
+          "--append-system-prompt",
+          "<text of 1789 characters, sha256 d51dea03cc632aed>",
+          "--mcp-config={\"mcpServers\":{\"gasho\":{\"command\":\"<dir-1>/layout/current/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"visuals,steps,screen\"],\"env\":{\"GASHO_SCREEN_KEY\":\"<uuid-1>\",\"GASHO_SCREEN_SOCKET\":\"<dir-1>/state/control.sock\"}}}}",
+          "<text of 342 characters, sha256 c739507a2e1dcf99>"
+        ],
+        "cwd": "<dir-1>/work",
+        "env": {
+          "CLAUDE_CODE_TMPDIR": "<dir-1>/claude-tmp/<claude-tmp-1>",
+          "COLORTERM": "truecolor",
+          "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "PWD": "<dir-1>/work",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "keys": "\u001b[B\r",
+        "pid": "<claude-1>",
+        "tty": true
+      }
+    ],
+    "claude:probes": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      },
+      {
+        "args": [
+          "auth",
+          "status",
+          "--json"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      }
+    ],
+    "facts": [
+      {
+        "server": {
+          "args": [
+            "mcp",
+            "--tools",
+            "visuals,steps,screen"
+          ],
+          "env": [
+            "GASHO_SCREEN_KEY",
+            "GASHO_SCREEN_SOCKET"
+          ]
+        }
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "out": {
+          "devices": [
+            {
+              "commands": [
+                "screenshot",
+                "zoom",
+                "click",
+                "type_text",
+                "key",
+                "scroll",
+                "move",
+                "drag"
+              ],
+              "connected": true,
+              "id": "d1",
+              "name": "senju d1",
+              "platform": "x11",
+              "policy": "ask",
+              "screens": [
+                {
+                  "height": 800,
+                  "id": "main",
+                  "primary": true,
+                  "width": 1280
+                }
+              ],
+              "version": "1.0.0"
+            },
+            {
+              "commands": [
+                "screenshot",
+                "zoom",
+                "click",
+                "type_text",
+                "key",
+                "scroll",
+                "move",
+                "drag"
+              ],
+              "connected": true,
+              "id": "d2",
+              "name": "senju d2",
+              "platform": "x11",
+              "policy": "ask",
+              "screens": [
+                {
+                  "height": 800,
+                  "id": "main",
+                  "primary": true,
+                  "width": 1280
+                }
+              ],
+              "stopped": true,
+              "version": "1.0.0"
+            },
+            {
+              "commands": [
+                "screenshot",
+                "zoom",
+                "click",
+                "type_text",
+                "key",
+                "scroll",
+                "move",
+                "drag"
+              ],
+              "connected": true,
+              "id": "d3",
+              "name": "senju d3",
+              "needsHuman": "lock",
+              "platform": "x11",
+              "policy": "ask",
+              "screens": [
+                {
+                  "height": 800,
+                  "id": "main",
+                  "primary": true,
+                  "width": 1280
+                }
+              ],
+              "version": "1.0.0"
+            },
+            {
+              "commands": [
+                "screenshot",
+                "zoom",
+                "click",
+                "type_text",
+                "key",
+                "scroll",
+                "move",
+                "drag"
+              ],
+              "connected": false,
+              "id": "d4",
+              "name": "senju d4",
+              "platform": "x11",
+              "policy": "ask",
+              "screens": [
+                {
+                  "height": 800,
+                  "id": "main",
+                  "primary": true,
+                  "width": 1280
+                }
+              ],
+              "version": "1.0.0"
+            },
+            {
+              "commands": [
+                "screenshot",
+                "zoom",
+                "click",
+                "type_text",
+                "key",
+                "scroll",
+                "move",
+                "drag"
+              ],
+              "connected": true,
+              "id": "d5",
+              "name": "senju d5",
+              "platform": "x11",
+              "policy": "off",
+              "screens": [
+                {
+                  "height": 800,
+                  "id": "main",
+                  "primary": true,
+                  "width": 1280
+                }
+              ],
+              "version": "1.0.0"
+            },
+            {
+              "commands": [
+                "screenshot",
+                "zoom",
+                "click",
+                "type_text",
+                "key",
+                "scroll",
+                "move",
+                "drag"
+              ],
+              "connected": true,
+              "id": "d6",
+              "name": "senju d6",
+              "platform": "x11",
+              "policy": "operate",
+              "screens": [
+                {
+                  "height": 800,
+                  "id": "main",
+                  "primary": true,
+                  "width": 1280
+                }
+              ],
+              "version": "1.0.0"
+            },
+            {
+              "commands": [
+                "screenshot",
+                "zoom",
+                "click",
+                "type_text",
+                "key",
+                "scroll",
+                "move",
+                "drag"
+              ],
+              "connected": true,
+              "id": "d7",
+              "name": "senju d7",
+              "platform": "x11",
+              "policy": "view",
+              "screens": [
+                {
+                  "height": 800,
+                  "id": "main",
+                  "primary": true,
+                  "width": 1280
+                }
+              ],
+              "version": "1.0.0"
+            }
+          ],
+          "type": "senju"
+        }
+      },
+      {
+        "out": {
+          "cwd": "<dir-1>/work",
+          "name": "one",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-2>"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.devices",
+            "sessionId": "<uuid-2>",
+            "summary": "端末の一覧",
+            "toolName": "screen_devices"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d2: 撮る → 断られた（止まっている）",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d3: 撮る → 断られた（人の操作を待っている）",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d4: 撮る → 断られた（つながっていない）",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d5: 撮る → 断られた（使わせない設定）",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "type": "click",
+            "x": -1,
+            "y": 5
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-3>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-3>",
+          "result": {
+            "text": "did click"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.click",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 押す (-1, 5) → 済み",
+            "toolName": "screen_click"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "text": "",
+            "type": "type_text"
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-4>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-4>",
+          "result": {
+            "text": "did type_text"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.type_text",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 打つ「」 → 済み",
+            "toolName": "screen_type_text"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "screen": "nope",
+            "type": "screenshot"
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-5>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-5>",
+          "result": {
+            "image": {
+              "data": "aGVsbG8=",
+              "height": 800,
+              "mime": "image/png",
+              "width": 1280
+            },
+            "text": "shot"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 撮る → 済み",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
+            "claude": {
+              "accounts": [
+                {
+                  "cvp": false,
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            },
+            "codex": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            }
+          },
+          "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "fast",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "qwen": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal"
+              ],
+              "status": "unknown"
+            }
+          },
+          "canAddApiAccount": true,
+          "canAutomations": true,
+          "canBrowser": true,
+          "canCancelInput": true,
+          "canEnd": true,
+          "canFollowHub": true,
+          "canLaunch": true,
+          "canLaunchAgentModel": true,
+          "canLaunchG2rusl": true,
+          "canLaunchOrchestration": true,
+          "canLaunchTables": true,
+          "canListCloneable": true,
+          "canListSkills": true,
+          "canManageAccounts": true,
+          "canManageAntigravityAccounts": true,
+          "canPickAccount": true,
+          "canPickAntigravityAccount": true,
+          "canPickCodexAccount": true,
+          "canPinSessions": true,
+          "canReactions": true,
+          "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
+          "canReadFileEncodings": true,
+          "canReadGitHubRefs": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "canScheduleMessages": true,
+          "canSenju": true,
+          "canSwitchAccount": true,
+          "canTakePluginCaller": true,
+          "canTerminal": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "fast",
+            "files",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "orchestrationDefaults": {
+            "limits": {
+              "commander": 95,
+              "worker": 90
+            },
+            "models": [
+              {
+                "agent": "claude",
+                "model": "fable",
+                "note": "Claude でいちばん能力が高い。要求の高い推論と、何時間も続くエージェントの作業に向く",
+                "tags": [
+                  "難しい推論",
+                  "長時間の作業",
+                  "深い調査"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "opus",
+                "note": "長く続くコーディングと知識労働に向く。大きなリファクタリングや、画像を多く使う作業もこなす",
+                "tags": [
+                  "複雑なコード",
+                  "大きなリファクタリング",
+                  "画像の読み取り"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "sonnet",
+                "note": "速さと賢さの釣り合いがよい。範囲のはっきりしたコーディングやバグの修正に向く",
+                "tags": [
+                  "範囲の決まったコード",
+                  "バグの修正",
+                  "データの分析"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "haiku",
+                "note": "いちばん速く安い。量の多い作業や、小さく分けた作業に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "分類・抽出"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.3-astra",
+                "note": "Codex でいちばん能力が高い。要求の高いコーディング・アプリ作り・調査に向き、モックアップからの画面作りもこなす",
+                "tags": [
+                  "複雑なコード",
+                  "アプリ作り",
+                  "画面作り",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-sol",
+                "note": "速い。日常のコーディングと作業に向く",
+                "tags": [
+                  "高速",
+                  "日常のコード",
+                  "文章",
+                  "計画"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-astra",
+                "note": "前の世代の Astra。複雑なコーディングと調査に向く",
+                "tags": [
+                  "複雑なコード",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-astra",
+                "note": "前の世代の Astra。複雑なコーディングと専門の作業に向く",
+                "tags": [
+                  "複雑なコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-sol",
+                "note": "前の世代の Sol。日常のコーディングと作業に向く",
+                "tags": [
+                  "日常のコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-terra",
+                "note": "効率がよい。画像の読み取りと画面の操作が得意",
+                "tags": [
+                  "高効率",
+                  "画像の読み取り",
+                  "画面の操作"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-luna",
+                "note": "速く安い。範囲の決まった作業や、量の多い要約・抽出に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "要約・抽出"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-carbon",
+                "note": "Gemini でいちばん能力が高い。長く続くソフトウェア開発と知識労働に向く",
+                "tags": [
+                  "長時間の作業",
+                  "複雑なコード",
+                  "知識労働"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-neon",
+                "note": "日々の要求の高い作業に向く。リポジトリ全体の編集・デバッグ・リファクタリングをこなす",
+                "tags": [
+                  "リポジトリ全体の編集",
+                  "デバッグ",
+                  "リファクタリング"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "note": "速い。日々の作業をすばやく片付けるのに向く",
+                "tags": [
+                  "高速",
+                  "日常の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-helium",
+                "note": "速く効率がよい。範囲を絞った作業や、並列に分けた小さな作業に向く",
+                "tags": [
+                  "高速",
+                  "高効率",
+                  "並列の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-pro-orchestrator",
+                "note": "計画の Gemini 4 Carbon と速い実行の Gemini 4 Hydrogen を組にして動く。長く続く作業に向く",
+                "tags": [
+                  "長時間の作業",
+                  "計画と実行の分担"
+                ]
+              }
+            ],
+            "roles": [
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コード調査",
+                "recommended": {
+                  "effort": "low"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計",
+                "recommended": {
+                  "effort": "high"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計レビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-sol"
+                  }
+                ],
+                "name": "実装",
+                "recommended": {
+                  "effort": "medium",
+                  "hard": "xhigh"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コードレビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "UI・フロントエンド"
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "haiku"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-luna"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-helium"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-hydrogen"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  }
+                ],
+                "name": "軽量作業"
+              }
+            ]
+          },
+          "profiles": [
+            "chat"
+          ],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "curl -fsSL http://127.0.0.1:9/releases/install.sh | sh",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.31",
+          "plugins": [],
+          "type": "plugin.status",
+          "wasmApi": "2.3"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "managed": true,
+              "name": "one",
+              "pid": "<claude-1>",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "<uuid-2>",
+              "startedAt": "<time>",
+              "status": "idle",
+              "terminal": "gasho-one-<terminal-1>",
+              "ultracode": false
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "automations": [],
+          "type": "automations"
+        }
+      },
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "screen"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 0,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "画面の道具（screen_*）は、Gasho に登録した端末（Senju）の画面を撮り、押し、文字を打つ。座標は撮った画像の画素のまま渡す。操作の答えには、落ち着いてから撮り直した画面が付く。断られたら、答えの文のとおりにし、同じ呼び出しを繰り返さない。",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "端末の画面を撮る。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_screenshot",
+                "title": "画面を撮る"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "画面の一部を拡大して撮る。小さな字を読むとき。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "height": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "width": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_zoom",
+                "title": "画面の一部を拡大する"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) を押す。",
+                "inputSchema": {
+                  "properties": {
+                    "button": {
+                      "enum": [
+                        "left",
+                        "right",
+                        "middle"
+                      ],
+                      "type": "string"
+                    },
+                    "count": {
+                      "description": "2 でダブルクリック",
+                      "type": "integer"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_click",
+                "title": "押す"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "キーボードのフォーカスのある所に文字を打つ。先に欄を押す。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "text": {
+                      "description": "日本語も、そのまま打つ",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_type_text",
+                "title": "文字を打つ"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "キーを同時に押す。",
+                "inputSchema": {
+                  "properties": {
+                    "count": {
+                      "description": "押す回数",
+                      "type": "integer"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "keys": {
+                      "description": "ctrl+s、Return、alt+Tab など",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "keys"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_key",
+                "title": "キーを押す"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) でスクロールする。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "dx": {
+                      "description": "右が正（ノッチ）",
+                      "type": "integer"
+                    },
+                    "dy": {
+                      "description": "下が正（ノッチ）",
+                      "type": "integer"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "dx",
+                    "dy"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_scroll",
+                "title": "スクロールする"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "押さずに (x, y) へ動かす。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_move",
+                "title": "ポインターを動かす"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) で押して (toX, toY) で離す。",
+                "inputSchema": {
+                  "properties": {
+                    "button": {
+                      "enum": [
+                        "left",
+                        "right",
+                        "middle"
+                      ],
+                      "type": "string"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "toX": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "toY": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "toX",
+                    "toY"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_drag",
+                "title": "ドラッグする"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "画面を見せる端末（Senju）と画面、このセッションの許可の一覧。画像は無い。",
+                "inputSchema": {
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_devices",
+                "title": "端末の一覧"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "アプリを待つ（30 秒まで）。撮らない。",
+                "inputSchema": {
+                  "properties": {
+                    "seconds": {
+                      "description": "待つ秒数",
+                      "maximum": 30,
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_wait",
+                "title": "待つ"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 493 characters, sha256 d8fdff7919845b75>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "端末「nope」は Gasho に登録されていません。screen_devices で一覧を見て、id を device に渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "senju d2の Senju は、止めるスイッチで止められています。利用者が戻すまで、画面は使えません。もう一度呼ばずに、利用者に伝えます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "senju d3は、人の操作を待っています（lock）。自分ではやり直さず、利用者にこの操作を頼みます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "senju d4の Senju が Gasho につながっていません。利用者に、その機械で Senju が動いているかを確かめてもらいます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "senju d5は、Gasho の端末の設定で「使わせない」になっています。使うには、利用者に設定を変えてもらいます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 8,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "Senju が 2 つ以上あります。screen_devices で一覧を見て、使う端末の id を device に渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "did click",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 10,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "引数が違います：missing field `x`",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 11,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "did type_text",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 12,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "data": "aGVsbG8=",
+                "mimeType": "image/png",
+                "type": "image"
+              },
+              {
+                "text": "senju d6の画面 1280x800 画素。座標は、この画像の画素のまま渡す（左上が原点）。\nshot",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      }
+    ]
+  },
+  "title": "screen_devices and the refusals: unknown device, stopped, needs a human, off, not connected, bad arguments"
+}

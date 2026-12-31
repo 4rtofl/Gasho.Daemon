@@ -1,0 +1,173 @@
+{
+  "id": "mcp/g2-check-mock",
+  "parties": {
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "g2rusl"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:ngyurf]\n\nカードを出せない画面には、次の文が出ます。\n\nどの案で進めますか\n案（返事に書いてください）\n  ・A 今の形のまま出す：今日中。見出しの「＋」は次の Issue に回す\n  ・B 見出しをそろえてから出す：1〜2 日。WIT の部品を足す\n  ・C いったん止める\n  ・その他",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "ngyurf",
+              "words": "どの案で進めますか\n案（返事に書いてください）\n  ・A 今の形のまま出す：今日中。見出しの「＋」は次の Issue に回す\n  ・B 見出しをそろえてから出す：1〜2 日。WIT の部品を足す\n  ・C いったん止める\n  ・その他"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:nftbnq]\n\nカードを出せない画面には、次の文が出ます。\n\n歯車の比と回る速さ\n［絵：左 12 枚、右 24 枚の歯車がかみ合って回る］\n左の歯：12 枚\n右の歯：24 枚\n右の歯車（左は 1 分に 20 回）：10.0 回/分\n回す：動いている",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "nftbnq",
+              "words": "歯車の比と回る速さ\n［絵：左 12 枚、右 24 枚の歯車がかみ合って回る］\n左の歯：12 枚\n右の歯：24 枚\n右の歯車（左は 1 分に 20 回）：10.0 回/分\n回す：動いている"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:r0v6yv]\n\nカードを出せない画面には、次の文が出ます。\n\nGPUI#636 の今\n［レビュー中］\n—\nCI — / —：進行中",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "r0v6yv",
+              "words": "GPUI#636 の今\n［レビュー中］\n—\nCI — / —：進行中"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:eqf5fx]\n\nカードを出せない画面には、次の文が出ます。\n\n1 日の CI の合計\n1 日の PR の実行：30 回（仮）\nそのうち Draft：40 %（仮）\n今：17 時間 30 分\nDraft で darwin を止めると：13 時間 54 分\n減る割合：21%\n合計 = 各ジョブの分の和 × 回数。darwin は Draft の割合だけ引く\n出どころ：見本の数",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "eqf5fx",
+              "words": "1 日の CI の合計\n1 日の PR の実行：30 回（仮）\nそのうち Draft：40 %（仮）\n今：17 時間 30 分\nDraft で darwin を止めると：13 時間 54 分\n減る割合：21%\n合計 = 各ジョブの分の和 × 回数。darwin は Draft の割合だけ引く\n出どころ：見本の数"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:uxcxq9]\n\nカードを出せない画面には、次の文が出ます。\n\nDNA の二重らせん\n［立体：2 本の鎖がねじれて並ぶ、DNA の二重らせん］\n1 段のねじれ：34 度\nひと回りする段：10.6 段\n対の組み合わせは A-T、G-C、T-A、C-G の 4 通り。色は 2 種類に分けて見せている\n回す：動いている\n出どころ：1 段 34 度は、よく見られる B 型の値",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "uxcxq9",
+              "words": "DNA の二重らせん\n［立体：2 本の鎖がねじれて並ぶ、DNA の二重らせん］\n1 段のねじれ：34 度\nひと回りする段：10.6 段\n対の組み合わせは A-T、G-C、T-A、C-G の 4 通り。色は 2 種類に分けて見せている\n回す：動いている\n出どころ：1 段 34 度は、よく見られる B 型の値"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 1227 characters, sha256 778ab70d91639323>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "89qbwx",
+              "words": "<text of 1149 characters, sha256 15f522c917e6e5d3>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T01 5:29 「m」という名前はありません。\n    5 |   <Value label=\"2 倍\" value={m * 2} />\n      |                   　         ^\n  直し方：先に data・state・let で宣言します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T01",
+                  "column": 29,
+                  "excerpt": "  <Value label=\"2 倍\" value={m * 2} />",
+                  "excerpt_from": 0,
+                  "hint": "先に data・state・let で宣言します",
+                  "length": 1,
+                  "level": "error",
+                  "line": 5,
+                  "message": "「m」という名前はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      }
+    ]
+  },
+  "title": "g2_check of every card of mock"
+}

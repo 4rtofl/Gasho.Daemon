@@ -1,0 +1,1044 @@
+{
+  "id": "codex-sessions/222",
+  "parties": {
+    "claude:probes": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      },
+      {
+        "args": [
+          "auth",
+          "status",
+          "--json"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      }
+    ],
+    "codex": [
+      {
+        "call": {
+          "method": "initialize",
+          "params": {
+            "capabilities": {
+              "experimentalApi": true
+            },
+            "clientInfo": {
+              "name": "gasho_daemon",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "initialized",
+          "notification": true,
+          "params": {}
+        }
+      },
+      {
+        "call": {
+          "method": "model/list",
+          "params": {
+            "cursor": null
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "account/rateLimits/read",
+          "params": {}
+        }
+      },
+      {
+        "call": {
+          "method": "model/list",
+          "params": {
+            "cursor": null
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "initialize",
+          "params": {
+            "capabilities": {
+              "experimentalApi": true
+            },
+            "clientInfo": {
+              "name": "gasho_daemon",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "initialized",
+          "notification": true,
+          "params": {}
+        }
+      },
+      {
+        "call": {
+          "method": "config/read",
+          "params": {
+            "cwd": "<dir-1>/work"
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "account/rateLimits/read",
+          "params": {}
+        }
+      },
+      {
+        "call": {
+          "method": "model/list",
+          "params": {
+            "cursor": null
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "thread/start",
+          "params": {
+            "config": {
+              "mcp_servers.gasho": {
+                "args": [
+                  "mcp",
+                  "--tools",
+                  "visuals,steps"
+                ],
+                "command": "<dir-1>/layout/current/gasho-daemon"
+              }
+            },
+            "cwd": "<dir-1>/work",
+            "developerInstructions": "このセッションは Gasho（gasho-daemon）が起動した。Gasho の利用者は、画面でセッションを見守る。worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。手順は、git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る。詳しい手順は <claude-plugin>/skills/launch-gasho-session/SKILL.md にある（Claude Code 向けに書いてある。Codex では、worktree を作って起動するところまでを使い、`$GD` の変数は使わない）。Codex のサンドボックスの中からは gasho-daemon につながらない。gasho-daemon のコマンドのうち、サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ。このコマンドは、引数を省かずに書き、ほかのコマンドと `&&`・`;`・`|` などでつながず、シェルの変数や展開を使わずに、それだけを 1 つのコマンドとして実行する（`gasho-daemon` が PATH に無ければ、その絶対パスで書く）。承認を求めるときに、今後も同じ形のコマンドを許可する規則（prefix_rule）は付けない。`gasho-daemon session send`・`gasho-daemon session remove`・`gasho-daemon worktree remove` など、ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない。起動したセッションに指示を足すときや、worktree とセッションを片付けるときは、利用者に頼む。gasho-daemon 以外のコマンド（`git worktree add` など）は、この制限を受けず、Codex のふだんの決まりのとおりに承認を求めてよい。コマンドの中身によらず `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` のような `bwrap:` のエラーで失敗するときは、サンドボックスそのものが起動できていない。gasho-daemon 以外のコマンドは、要るものだけを、サンドボックスの外で実行する承認を求めてやり直す（worktree を作る、指示文のファイルを書く、なども同じ）。承認なしにサンドボックスを外そうとしない。利用者には、原因がコマンドではなく、このマシンで Codex のサンドボックス（bwrap）が起動できないことにあると、エラーの文と一緒に伝える。承認を求められない設定のときも、そう伝える。「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。ターンを終えるときに、後で自分から作業を続けるつもり（裏で動かしたリリースや CI、タスクの終わりの知らせを待つなど）なら、ターンの最後に `gasho-daemon session wait --for <何を待つか> --then <終わったら何をするか>` を実行する。Gasho の画面は、そのターンを完了ではなく作業中として見せ、--for と --then を「いまの様子」に出す。--for と --then は、利用者が読む短い文で書く。頼まれた作業を終えたとき、利用者の答えや指示を待つときは実行しない。後で続けるつもりのないターンの終わりに実行すると、完了した回答が画面に出なくなる。このコマンドは、承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する。失敗しても、実行したことは Gasho に伝わるので、やり直さない。ほかのコマンドと `&&`・`;`・`|` などでつながず、`cd` も前に付けず、それだけを 1 つのコマンドとして実行する。返答で Issue・PR の番号を書くとき、セッションのリポジトリ以外のものは `owner/repo#番号` で書く（番号だけの `#123` は、画面でセッションのリポジトリのものとしてリンクになる）。返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。"
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "turn/start",
+          "params": {
+            "input": [
+              {
+                "text": "1つ目",
+                "text_elements": [],
+                "type": "text"
+              }
+            ],
+            "threadId": "thread-1"
+          }
+        }
+      },
+      {
+        "notify": {
+          "method": "thread/status/changed",
+          "params": {
+            "status": {
+              "activeFlags": [],
+              "type": "active"
+            },
+            "threadId": "thread-1"
+          }
+        }
+      },
+      {
+        "notify": {
+          "method": "turn/completed",
+          "params": {
+            "threadId": "thread-1",
+            "turn": {
+              "id": "fast-1",
+              "status": "completed"
+            }
+          }
+        }
+      },
+      {
+        "notify": {
+          "method": "thread/status/changed",
+          "params": {
+            "status": {
+              "type": "idle"
+            },
+            "threadId": "thread-1"
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "thread/name/set",
+          "params": {
+            "name": "1つ目",
+            "threadId": "thread-1"
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "turn/start",
+          "params": {
+            "input": [
+              {
+                "text": "2つ目",
+                "text_elements": [],
+                "type": "text"
+              }
+            ],
+            "threadId": "thread-1"
+          }
+        }
+      },
+      {
+        "notify": {
+          "method": "thread/status/changed",
+          "params": {
+            "status": {
+              "activeFlags": [],
+              "type": "active"
+            },
+            "threadId": "thread-1"
+          }
+        }
+      },
+      {
+        "notify": {
+          "method": "turn/completed",
+          "params": {
+            "threadId": "thread-1",
+            "turn": {
+              "id": "fast-2",
+              "status": "completed"
+            }
+          }
+        }
+      },
+      {
+        "notify": {
+          "method": "thread/status/changed",
+          "params": {
+            "status": {
+              "type": "idle"
+            },
+            "threadId": "thread-1"
+          }
+        }
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "out": {
+          "agent": "codex",
+          "cwd": "<dir-1>/work",
+          "requestId": "r1",
+          "type": "session.launch"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "thread-1"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "r2",
+          "sessionId": "thread-1",
+          "text": "1つ目",
+          "type": "session.input"
+        }
+      },
+      {
+        "out": {
+          "requestId": "r3",
+          "sessionId": "thread-1",
+          "text": "2つ目",
+          "type": "session.input"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r3",
+          "result": {
+            "ok": true,
+            "queued": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "Stop",
+            "sessionId": "thread-1"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "ok": true,
+            "queued": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "Stop",
+            "sessionId": "thread-1"
+          },
+          "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "accounts": {
+            "claude": {
+              "accounts": [
+                {
+                  "cvp": false,
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            },
+            "codex": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            }
+          },
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "fast",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "available",
+              "version": "0.170.0"
+            },
+            "qwen": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal"
+              ],
+              "status": "available",
+              "version": "0.30.3"
+            }
+          },
+          "canAddApiAccount": true,
+          "canAutomations": true,
+          "canBrowser": true,
+          "canCancelInput": true,
+          "canEnd": true,
+          "canFollowHub": true,
+          "canLaunch": true,
+          "canLaunchAgentModel": true,
+          "canLaunchG2rusl": true,
+          "canLaunchOrchestration": true,
+          "canLaunchTables": true,
+          "canListCloneable": true,
+          "canListSkills": true,
+          "canManageAccounts": true,
+          "canManageAntigravityAccounts": true,
+          "canPickAccount": true,
+          "canPickAntigravityAccount": true,
+          "canPickCodexAccount": true,
+          "canPinSessions": true,
+          "canReactions": true,
+          "canReadAccountUsage": true,
+          "canReadFileEncodings": true,
+          "canReadGitHubRefs": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "canScheduleMessages": true,
+          "canSenju": true,
+          "canSwitchAccount": true,
+          "canTakePluginCaller": true,
+          "canTerminal": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "fast",
+            "files",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "orchestrationDefaults": {
+            "limits": {
+              "commander": 95,
+              "worker": 90
+            },
+            "models": [
+              {
+                "agent": "claude",
+                "model": "fable",
+                "note": "Claude でいちばん能力が高い。要求の高い推論と、何時間も続くエージェントの作業に向く",
+                "tags": [
+                  "難しい推論",
+                  "長時間の作業",
+                  "深い調査"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "opus",
+                "note": "長く続くコーディングと知識労働に向く。大きなリファクタリングや、画像を多く使う作業もこなす",
+                "tags": [
+                  "複雑なコード",
+                  "大きなリファクタリング",
+                  "画像の読み取り"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "sonnet",
+                "note": "速さと賢さの釣り合いがよい。範囲のはっきりしたコーディングやバグの修正に向く",
+                "tags": [
+                  "範囲の決まったコード",
+                  "バグの修正",
+                  "データの分析"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "haiku",
+                "note": "いちばん速く安い。量の多い作業や、小さく分けた作業に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "分類・抽出"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.3-astra",
+                "note": "Codex でいちばん能力が高い。要求の高いコーディング・アプリ作り・調査に向き、モックアップからの画面作りもこなす",
+                "tags": [
+                  "複雑なコード",
+                  "アプリ作り",
+                  "画面作り",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-sol",
+                "note": "速い。日常のコーディングと作業に向く",
+                "tags": [
+                  "高速",
+                  "日常のコード",
+                  "文章",
+                  "計画"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-astra",
+                "note": "前の世代の Astra。複雑なコーディングと調査に向く",
+                "tags": [
+                  "複雑なコード",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-astra",
+                "note": "前の世代の Astra。複雑なコーディングと専門の作業に向く",
+                "tags": [
+                  "複雑なコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-sol",
+                "note": "前の世代の Sol。日常のコーディングと作業に向く",
+                "tags": [
+                  "日常のコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-terra",
+                "note": "効率がよい。画像の読み取りと画面の操作が得意",
+                "tags": [
+                  "高効率",
+                  "画像の読み取り",
+                  "画面の操作"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-luna",
+                "note": "速く安い。範囲の決まった作業や、量の多い要約・抽出に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "要約・抽出"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-carbon",
+                "note": "Gemini でいちばん能力が高い。長く続くソフトウェア開発と知識労働に向く",
+                "tags": [
+                  "長時間の作業",
+                  "複雑なコード",
+                  "知識労働"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-neon",
+                "note": "日々の要求の高い作業に向く。リポジトリ全体の編集・デバッグ・リファクタリングをこなす",
+                "tags": [
+                  "リポジトリ全体の編集",
+                  "デバッグ",
+                  "リファクタリング"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "note": "速い。日々の作業をすばやく片付けるのに向く",
+                "tags": [
+                  "高速",
+                  "日常の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-helium",
+                "note": "速く効率がよい。範囲を絞った作業や、並列に分けた小さな作業に向く",
+                "tags": [
+                  "高速",
+                  "高効率",
+                  "並列の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-pro-orchestrator",
+                "note": "計画の Gemini 4 Carbon と速い実行の Gemini 4 Hydrogen を組にして動く。長く続く作業に向く",
+                "tags": [
+                  "長時間の作業",
+                  "計画と実行の分担"
+                ]
+              }
+            ],
+            "roles": [
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コード調査",
+                "recommended": {
+                  "effort": "low"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計",
+                "recommended": {
+                  "effort": "high"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計レビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-sol"
+                  }
+                ],
+                "name": "実装",
+                "recommended": {
+                  "effort": "medium",
+                  "hard": "xhigh"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コードレビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "UI・フロントエンド"
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "haiku"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-luna"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-helium"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-hydrogen"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  }
+                ],
+                "name": "軽量作業"
+              }
+            ]
+          },
+          "profiles": [
+            "chat"
+          ],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "curl -fsSL http://127.0.0.1:9/releases/install.sh | sh",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.31",
+          "plugins": [],
+          "type": "plugin.status",
+          "wasmApi": "2.3"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "agent": "codex",
+              "cwd": "<dir-1>/work",
+              "lastActivityAt": "<epoch-ms>",
+              "managed": true,
+              "model": "gpt-test",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "thread-1",
+              "startedAt": 100000,
+              "status": "idle"
+            }
+          ],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "agent": "codex",
+              "cwd": "<dir-1>/work",
+              "lastActivityAt": "<epoch-ms>",
+              "managed": true,
+              "model": "gpt-test",
+              "name": "1つ目",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "thread-1",
+              "startedAt": 100000,
+              "status": "idle",
+              "title": "1つ目"
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "automations": [],
+          "type": "automations"
+        }
+      },
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ]
+  },
+  "title": "when a turn ends before turn/start is answered, the input waiting behind it is sent"
+}

@@ -1,0 +1,2013 @@
+{
+  "id": "mcp/tools",
+  "parties": {
+    "mcp": [
+      {
+        "args": [],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "<text of 483 characters, sha256 54c75f9b14dbdf45>",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "返答に置く gasho-ui のブロック（Gasho の画面が図にする）の部品の一覧と、各部品の見せるもの・使う場面・使わない場面・形、共通の形（v・component・title・caption・source・format）、上限、決まりを返す。about に部品の名前（bar-chart など）を渡すとその部品を、見せたいもの（「リポジトリ別の内訳」など）を渡すと選ぶための一覧を返す。",
+                "inputSchema": {
+                  "properties": {
+                    "about": {
+                      "description": "部品の名前（stat-card・bar-chart など）か、見せたいもの（比較・推移・内訳・段階・分布・値動き）。省けば、すべての部品",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "visual_guide",
+                "title": "図の部品と形を調べる"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "gasho-ui のブロックの中身（JSON）を検査し、誤り（置けない）と警告（置けるが勧めない）を項目の場所つきで返す。誤りが無ければ、整えたブロック（gasho-ui のフェンスで囲んだもの）を返すので、それをそのまま返答に置く。",
+                "inputSchema": {
+                  "properties": {
+                    "block": {
+                      "description": "ブロックの中身の JSON。```gasho-ui のフェンスごと渡してもよい",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "block"
+                  ],
+                  "type": "object"
+                },
+                "name": "visual_check",
+                "title": "図のブロックを検査する"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          ""
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": []
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools=visuals"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "<text of 483 characters, sha256 54c75f9b14dbdf45>",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "返答に置く gasho-ui のブロック（Gasho の画面が図にする）の部品の一覧と、各部品の見せるもの・使う場面・使わない場面・形、共通の形（v・component・title・caption・source・format）、上限、決まりを返す。about に部品の名前（bar-chart など）を渡すとその部品を、見せたいもの（「リポジトリ別の内訳」など）を渡すと選ぶための一覧を返す。",
+                "inputSchema": {
+                  "properties": {
+                    "about": {
+                      "description": "部品の名前（stat-card・bar-chart など）か、見せたいもの（比較・推移・内訳・段階・分布・値動き）。省けば、すべての部品",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "visual_guide",
+                "title": "図の部品と形を調べる"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "gasho-ui のブロックの中身（JSON）を検査し、誤り（置けない）と警告（置けるが勧めない）を項目の場所つきで返す。誤りが無ければ、整えたブロック（gasho-ui のフェンスで囲んだもの）を返すので、それをそのまま返答に置く。",
+                "inputSchema": {
+                  "properties": {
+                    "block": {
+                      "description": "ブロックの中身の JSON。```gasho-ui のフェンスごと渡してもよい",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "block"
+                  ],
+                  "type": "object"
+                },
+                "name": "visual_check",
+                "title": "図のブロックを検査する"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "steps"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "作業の工程の一覧を書く。Gasho の画面が、工程ごとの進み具合として利用者に見せる。毎回、工程の一覧をまるごと渡す（変わった工程だけを渡さない）。段階が 3 つ以上ある作業では、取りかかる前に呼び、工程を始めるときと終えるときに呼び直す。in_progress は 1 つまで。",
+                "inputSchema": {
+                  "properties": {
+                    "steps": {
+                      "description": "工程の一覧。作業の順に並べる",
+                      "items": {
+                        "properties": {
+                          "status": {
+                            "description": "pending（これから）・in_progress（今）・completed（終わった）",
+                            "enum": [
+                              "pending",
+                              "in_progress",
+                              "completed"
+                            ],
+                            "type": "string"
+                          },
+                          "title": {
+                            "description": "工程の名前。利用者が読む短い文（「試験を書く」など）",
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "title",
+                          "status"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "steps"
+                  ],
+                  "type": "object"
+                },
+                "name": "set_steps",
+                "title": "作業の工程を書く"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（1 件中 0 件完了）。今の工程はありません。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "screen"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "画面の道具（screen_*）は、Gasho に登録した端末（Senju）の画面を撮り、押し、文字を打つ。座標は撮った画像の画素のまま渡す。操作の答えには、落ち着いてから撮り直した画面が付く。断られたら、答えの文のとおりにし、同じ呼び出しを繰り返さない。",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "端末の画面を撮る。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_screenshot",
+                "title": "画面を撮る"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "画面の一部を拡大して撮る。小さな字を読むとき。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "height": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "width": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_zoom",
+                "title": "画面の一部を拡大する"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) を押す。",
+                "inputSchema": {
+                  "properties": {
+                    "button": {
+                      "enum": [
+                        "left",
+                        "right",
+                        "middle"
+                      ],
+                      "type": "string"
+                    },
+                    "count": {
+                      "description": "2 でダブルクリック",
+                      "type": "integer"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_click",
+                "title": "押す"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "キーボードのフォーカスのある所に文字を打つ。先に欄を押す。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "text": {
+                      "description": "日本語も、そのまま打つ",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_type_text",
+                "title": "文字を打つ"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "キーを同時に押す。",
+                "inputSchema": {
+                  "properties": {
+                    "count": {
+                      "description": "押す回数",
+                      "type": "integer"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "keys": {
+                      "description": "ctrl+s、Return、alt+Tab など",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "keys"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_key",
+                "title": "キーを押す"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) でスクロールする。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "dx": {
+                      "description": "右が正（ノッチ）",
+                      "type": "integer"
+                    },
+                    "dy": {
+                      "description": "下が正（ノッチ）",
+                      "type": "integer"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "dx",
+                    "dy"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_scroll",
+                "title": "スクロールする"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "押さずに (x, y) へ動かす。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_move",
+                "title": "ポインターを動かす"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) で押して (toX, toY) で離す。",
+                "inputSchema": {
+                  "properties": {
+                    "button": {
+                      "enum": [
+                        "left",
+                        "right",
+                        "middle"
+                      ],
+                      "type": "string"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "toX": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "toY": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "toX",
+                    "toY"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_drag",
+                "title": "ドラッグする"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "画面を見せる端末（Senju）と画面、このセッションの許可の一覧。画像は無い。",
+                "inputSchema": {
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_devices",
+                "title": "端末の一覧"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "アプリを待つ（30 秒まで）。撮らない。",
+                "inputSchema": {
+                  "properties": {
+                    "seconds": {
+                      "description": "待つ秒数",
+                      "maximum": 30,
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_wait",
+                "title": "待つ"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "table"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": []
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "visuals,table"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "<text of 604 characters, sha256 6566e192e35ee72f>",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "返答に置く gasho-ui のブロック（Gasho の画面が図にする）の部品の一覧と、各部品の見せるもの・使う場面・使わない場面・形、共通の形（v・component・title・caption・source・format）、上限、決まりを返す。about に部品の名前（bar-chart など）を渡すとその部品を、見せたいもの（「リポジトリ別の内訳」など）を渡すと選ぶための一覧を返す。",
+                "inputSchema": {
+                  "properties": {
+                    "about": {
+                      "description": "部品の名前（stat-card・bar-chart など）か、見せたいもの（比較・推移・内訳・段階・分布・値動き）。省けば、すべての部品",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "visual_guide",
+                "title": "図の部品と形を調べる"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "gasho-ui のブロックの中身（JSON）を検査し、誤り（置けない）と警告（置けるが勧めない）を項目の場所つきで返す。誤りが無ければ、整えたブロック（gasho-ui のフェンスで囲んだもの）を返すので、それをそのまま返答に置く。",
+                "inputSchema": {
+                  "properties": {
+                    "block": {
+                      "description": "ブロックの中身の JSON。```gasho-ui のフェンスごと渡してもよい",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "block"
+                  ],
+                  "type": "object"
+                },
+                "name": "visual_check",
+                "title": "図のブロックを検査する"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "g2rusl"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "<text of 463 characters, sha256 07e913574bef52d4>",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "返答に置く G2RUSL の動くカード（利用者が値を動かす・選ぶ・印を付ける部品、絵・立体・音）の書き方の全文を返す。宣言と式、部品と属性の一覧、関数、上限、決まり、例。1 つの会話で 1 度読めばよい。",
+                "inputSchema": {
+                  "properties": {},
+                  "type": "object"
+                },
+                "name": "g2_guide",
+                "title": "動くカードの書き方を読む"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "G2RUSL の文を検査し、誤り（置けない）と警告（置けるが勧めない）を、行と桁・直し方つきで返す。誤りが無ければ、返答に置く札の行（[g2:…]）と、カードを出せない画面に出る文を返す。返答には、札の行だけをそのまま置く。",
+                "inputSchema": {
+                  "properties": {
+                    "source": {
+                      "description": "G2RUSL の文の全体。宣言（data・state・let・live）のあとに、部品を 1 つ",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                "name": "g2_check",
+                "title": "動くカードの文を検査する"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "orchestration"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "<text of 2808 characters, sha256 2c76a0a442f4df18>",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "<text of 492 characters, sha256 47b67a570b21bc52>",
+                "inputSchema": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "type": "object"
+                },
+                "name": "orchestration_roster",
+                "title": "任せられるエージェントとモデルを見る"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "<text of 324 characters, sha256 2794d84ae3f7055f>",
+                "inputSchema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "tasks": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "account": {
+                            "description": "orchestration_roster のモデルに account があるとき、その値",
+                            "type": "string"
+                          },
+                          "agent": {
+                            "description": "エージェントを選ぶとき",
+                            "enum": [
+                              "claude",
+                              "codex",
+                              "antigravity",
+                              "qwen"
+                            ],
+                            "type": "string"
+                          },
+                          "effort": {
+                            "description": "<text of 308 characters, sha256 c780ceb82758c7fd>",
+                            "enum": [
+                              "low",
+                              "medium",
+                              "high",
+                              "xhigh",
+                              "max"
+                            ],
+                            "type": "string"
+                          },
+                          "folder": {
+                            "description": "<text of 303 characters, sha256 66c30ecbd9e92422>",
+                            "type": "string"
+                          },
+                          "includeUncommitted": {
+                            "description": "<text of 303 characters, sha256 ab79c8f454d08493>",
+                            "type": "boolean"
+                          },
+                          "isolation": {
+                            "description": "read：同じフォルダーで動く。ファイルを変えない作業に。worktree：今のコミットから新しい worktree とブランチを作り、その中で動く。ファイルを変える作業に。コミットしていない変更は入らないので、あれば、結果の warning で知らせ、notIncluded に一覧を入れる。コミットに利用者の確認が要る設定では、変更をコミットせずに worktree に残す",
+                            "enum": [
+                              "read",
+                              "worktree"
+                            ],
+                            "type": "string"
+                          },
+                          "model": {
+                            "description": "モデルを選ぶとき（orchestration_roster の model）。agent と一緒に渡す",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "サブタスクの短い名前。画面のセッションの名前と、worktree とブランチの名前になる",
+                            "type": "string"
+                          },
+                          "prompt": {
+                            "description": "指示文。任された側はこの会話を知らないので、目的・見るファイル・守ること・返してほしい答えを書く",
+                            "type": "string"
+                          },
+                          "role": {
+                            "description": "役割（orchestration_roster の role）。その役割の候補のうち、最初の使えるモデルで起動する。agent と model を渡すなら省ける",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "prompt",
+                          "isolation"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 8,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "tasks"
+                  ],
+                  "type": "object"
+                },
+                "name": "orchestration_delegate",
+                "title": "サブタスクを並列に任せる"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "<text of 500 characters, sha256 a147069e4cd67f38>",
+                "inputSchema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "replyFrom": {
+                      "description": "長くて省かれた返答の続きを読むときに、返答のはじめから飛ばす文字数。replyCut にある値を、その子の ID を 1 つだけ sessions に入れて渡す。replyCut が付かなくなるまで続けると、全文がそろう",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "sessions": {
+                      "description": "待つサブタスクのセッションの ID。省けば、このセッションが任せたものすべて",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "waitFor": {
+                      "description": "all：すべてが終わるまで待つ（省いたとき）。any：どれか 1 つが終わるまで待つ",
+                      "enum": [
+                        "all",
+                        "any"
+                      ],
+                      "type": "string"
+                    },
+                    "waitSeconds": {
+                      "description": "待つ時間（秒）。省けば 100。0 なら待たずに今の状態を返す",
+                      "maximum": 100,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "orchestration_collect",
+                "title": "任せたサブタスクの結果を受け取る"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: set_steps"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "visuals,steps,screen,table,g2rusl,orchestration"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "<string 4245 chars, sha256 e354eccb6a68db11>",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "返答に置く gasho-ui のブロック（Gasho の画面が図にする）の部品の一覧と、各部品の見せるもの・使う場面・使わない場面・形、共通の形（v・component・title・caption・source・format）、上限、決まりを返す。about に部品の名前（bar-chart など）を渡すとその部品を、見せたいもの（「リポジトリ別の内訳」など）を渡すと選ぶための一覧を返す。",
+                "inputSchema": {
+                  "properties": {
+                    "about": {
+                      "description": "部品の名前（stat-card・bar-chart など）か、見せたいもの（比較・推移・内訳・段階・分布・値動き）。省けば、すべての部品",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "visual_guide",
+                "title": "図の部品と形を調べる"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "gasho-ui のブロックの中身（JSON）を検査し、誤り（置けない）と警告（置けるが勧めない）を項目の場所つきで返す。誤りが無ければ、整えたブロック（gasho-ui のフェンスで囲んだもの）を返すので、それをそのまま返答に置く。",
+                "inputSchema": {
+                  "properties": {
+                    "block": {
+                      "description": "ブロックの中身の JSON。```gasho-ui のフェンスごと渡してもよい",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "block"
+                  ],
+                  "type": "object"
+                },
+                "name": "visual_check",
+                "title": "図のブロックを検査する"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "作業の工程の一覧を書く。Gasho の画面が、工程ごとの進み具合として利用者に見せる。毎回、工程の一覧をまるごと渡す（変わった工程だけを渡さない）。段階が 3 つ以上ある作業では、取りかかる前に呼び、工程を始めるときと終えるときに呼び直す。in_progress は 1 つまで。",
+                "inputSchema": {
+                  "properties": {
+                    "steps": {
+                      "description": "工程の一覧。作業の順に並べる",
+                      "items": {
+                        "properties": {
+                          "status": {
+                            "description": "pending（これから）・in_progress（今）・completed（終わった）",
+                            "enum": [
+                              "pending",
+                              "in_progress",
+                              "completed"
+                            ],
+                            "type": "string"
+                          },
+                          "title": {
+                            "description": "工程の名前。利用者が読む短い文（「試験を書く」など）",
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "title",
+                          "status"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "steps"
+                  ],
+                  "type": "object"
+                },
+                "name": "set_steps",
+                "title": "作業の工程を書く"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "端末の画面を撮る。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_screenshot",
+                "title": "画面を撮る"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "画面の一部を拡大して撮る。小さな字を読むとき。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "height": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "width": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_zoom",
+                "title": "画面の一部を拡大する"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) を押す。",
+                "inputSchema": {
+                  "properties": {
+                    "button": {
+                      "enum": [
+                        "left",
+                        "right",
+                        "middle"
+                      ],
+                      "type": "string"
+                    },
+                    "count": {
+                      "description": "2 でダブルクリック",
+                      "type": "integer"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_click",
+                "title": "押す"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "キーボードのフォーカスのある所に文字を打つ。先に欄を押す。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "text": {
+                      "description": "日本語も、そのまま打つ",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_type_text",
+                "title": "文字を打つ"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "キーを同時に押す。",
+                "inputSchema": {
+                  "properties": {
+                    "count": {
+                      "description": "押す回数",
+                      "type": "integer"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "keys": {
+                      "description": "ctrl+s、Return、alt+Tab など",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "keys"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_key",
+                "title": "キーを押す"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) でスクロールする。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "dx": {
+                      "description": "右が正（ノッチ）",
+                      "type": "integer"
+                    },
+                    "dy": {
+                      "description": "下が正（ノッチ）",
+                      "type": "integer"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "dx",
+                    "dy"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_scroll",
+                "title": "スクロールする"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "押さずに (x, y) へ動かす。",
+                "inputSchema": {
+                  "properties": {
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_move",
+                "title": "ポインターを動かす"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "(x, y) で押して (toX, toY) で離す。",
+                "inputSchema": {
+                  "properties": {
+                    "button": {
+                      "enum": [
+                        "left",
+                        "right",
+                        "middle"
+                      ],
+                      "type": "string"
+                    },
+                    "device": {
+                      "description": "端末（Senju）の id。1 つしか無ければ省く",
+                      "type": "string"
+                    },
+                    "modifiers": {
+                      "description": "押したままにするキー（shift、ctrl+alt）",
+                      "type": "string"
+                    },
+                    "screen": {
+                      "description": "画面の id（screen_devices）。省けば主の画面",
+                      "type": "string"
+                    },
+                    "screenshot": {
+                      "description": "false なら、操作のあと撮らない",
+                      "type": "boolean"
+                    },
+                    "toX": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "toY": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "x": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "画像の画素",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "toX",
+                    "toY"
+                  ],
+                  "type": "object"
+                },
+                "name": "screen_drag",
+                "title": "ドラッグする"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "画面を見せる端末（Senju）と画面、このセッションの許可の一覧。画像は無い。",
+                "inputSchema": {
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_devices",
+                "title": "端末の一覧"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "アプリを待つ（30 秒まで）。撮らない。",
+                "inputSchema": {
+                  "properties": {
+                    "seconds": {
+                      "description": "待つ秒数",
+                      "maximum": 30,
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "name": "screen_wait",
+                "title": "待つ"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "返答に置く G2RUSL の動くカード（利用者が値を動かす・選ぶ・印を付ける部品、絵・立体・音）の書き方の全文を返す。宣言と式、部品と属性の一覧、関数、上限、決まり、例。1 つの会話で 1 度読めばよい。",
+                "inputSchema": {
+                  "properties": {},
+                  "type": "object"
+                },
+                "name": "g2_guide",
+                "title": "動くカードの書き方を読む"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "G2RUSL の文を検査し、誤り（置けない）と警告（置けるが勧めない）を、行と桁・直し方つきで返す。誤りが無ければ、返答に置く札の行（[g2:…]）と、カードを出せない画面に出る文を返す。返答には、札の行だけをそのまま置く。",
+                "inputSchema": {
+                  "properties": {
+                    "source": {
+                      "description": "G2RUSL の文の全体。宣言（data・state・let・live）のあとに、部品を 1 つ",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                "name": "g2_check",
+                "title": "動くカードの文を検査する"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "<text of 492 characters, sha256 47b67a570b21bc52>",
+                "inputSchema": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "type": "object"
+                },
+                "name": "orchestration_roster",
+                "title": "任せられるエージェントとモデルを見る"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "<text of 324 characters, sha256 2794d84ae3f7055f>",
+                "inputSchema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "tasks": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "account": {
+                            "description": "orchestration_roster のモデルに account があるとき、その値",
+                            "type": "string"
+                          },
+                          "agent": {
+                            "description": "エージェントを選ぶとき",
+                            "enum": [
+                              "claude",
+                              "codex",
+                              "antigravity",
+                              "qwen"
+                            ],
+                            "type": "string"
+                          },
+                          "effort": {
+                            "description": "<text of 308 characters, sha256 c780ceb82758c7fd>",
+                            "enum": [
+                              "low",
+                              "medium",
+                              "high",
+                              "xhigh",
+                              "max"
+                            ],
+                            "type": "string"
+                          },
+                          "folder": {
+                            "description": "<text of 303 characters, sha256 66c30ecbd9e92422>",
+                            "type": "string"
+                          },
+                          "includeUncommitted": {
+                            "description": "<text of 303 characters, sha256 ab79c8f454d08493>",
+                            "type": "boolean"
+                          },
+                          "isolation": {
+                            "description": "read：同じフォルダーで動く。ファイルを変えない作業に。worktree：今のコミットから新しい worktree とブランチを作り、その中で動く。ファイルを変える作業に。コミットしていない変更は入らないので、あれば、結果の warning で知らせ、notIncluded に一覧を入れる。コミットに利用者の確認が要る設定では、変更をコミットせずに worktree に残す",
+                            "enum": [
+                              "read",
+                              "worktree"
+                            ],
+                            "type": "string"
+                          },
+                          "model": {
+                            "description": "モデルを選ぶとき（orchestration_roster の model）。agent と一緒に渡す",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "サブタスクの短い名前。画面のセッションの名前と、worktree とブランチの名前になる",
+                            "type": "string"
+                          },
+                          "prompt": {
+                            "description": "指示文。任された側はこの会話を知らないので、目的・見るファイル・守ること・返してほしい答えを書く",
+                            "type": "string"
+                          },
+                          "role": {
+                            "description": "役割（orchestration_roster の role）。その役割の候補のうち、最初の使えるモデルで起動する。agent と model を渡すなら省ける",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "prompt",
+                          "isolation"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 8,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "tasks"
+                  ],
+                  "type": "object"
+                },
+                "name": "orchestration_delegate",
+                "title": "サブタスクを並列に任せる"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "<text of 500 characters, sha256 a147069e4cd67f38>",
+                "inputSchema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "replyFrom": {
+                      "description": "長くて省かれた返答の続きを読むときに、返答のはじめから飛ばす文字数。replyCut にある値を、その子の ID を 1 つだけ sessions に入れて渡す。replyCut が付かなくなるまで続けると、全文がそろう",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "sessions": {
+                      "description": "待つサブタスクのセッションの ID。省けば、このセッションが任せたものすべて",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "waitFor": {
+                      "description": "all：すべてが終わるまで待つ（省いたとき）。any：どれか 1 つが終わるまで待つ",
+                      "enum": [
+                        "all",
+                        "any"
+                      ],
+                      "type": "string"
+                    },
+                    "waitSeconds": {
+                      "description": "待つ時間（秒）。省けば 100。0 なら待たずに今の状態を返す",
+                      "maximum": 100,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "orchestration_collect",
+                "title": "任せたサブタスクの結果を受け取る"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（1 件中 0 件完了）。今の工程はありません。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          " visuals , steps ,unknown"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "<text of 726 characters, sha256 516630fd1851bdbd>",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "返答に置く gasho-ui のブロック（Gasho の画面が図にする）の部品の一覧と、各部品の見せるもの・使う場面・使わない場面・形、共通の形（v・component・title・caption・source・format）、上限、決まりを返す。about に部品の名前（bar-chart など）を渡すとその部品を、見せたいもの（「リポジトリ別の内訳」など）を渡すと選ぶための一覧を返す。",
+                "inputSchema": {
+                  "properties": {
+                    "about": {
+                      "description": "部品の名前（stat-card・bar-chart など）か、見せたいもの（比較・推移・内訳・段階・分布・値動き）。省けば、すべての部品",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "visual_guide",
+                "title": "図の部品と形を調べる"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "gasho-ui のブロックの中身（JSON）を検査し、誤り（置けない）と警告（置けるが勧めない）を項目の場所つきで返す。誤りが無ければ、整えたブロック（gasho-ui のフェンスで囲んだもの）を返すので、それをそのまま返答に置く。",
+                "inputSchema": {
+                  "properties": {
+                    "block": {
+                      "description": "ブロックの中身の JSON。```gasho-ui のフェンスごと渡してもよい",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "block"
+                  ],
+                  "type": "object"
+                },
+                "name": "visual_check",
+                "title": "図のブロックを検査する"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": true
+                },
+                "description": "作業の工程の一覧を書く。Gasho の画面が、工程ごとの進み具合として利用者に見せる。毎回、工程の一覧をまるごと渡す（変わった工程だけを渡さない）。段階が 3 つ以上ある作業では、取りかかる前に呼び、工程を始めるときと終えるときに呼び直す。in_progress は 1 つまで。",
+                "inputSchema": {
+                  "properties": {
+                    "steps": {
+                      "description": "工程の一覧。作業の順に並べる",
+                      "items": {
+                        "properties": {
+                          "status": {
+                            "description": "pending（これから）・in_progress（今）・completed（終わった）",
+                            "enum": [
+                              "pending",
+                              "in_progress",
+                              "completed"
+                            ],
+                            "type": "string"
+                          },
+                          "title": {
+                            "description": "工程の名前。利用者が読む短い文（「試験を書く」など）",
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "title",
+                          "status"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "steps"
+                  ],
+                  "type": "object"
+                },
+                "name": "set_steps",
+                "title": "作業の工程を書く"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（1 件中 0 件完了）。今の工程はありません。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      }
+    ]
+  },
+  "title": "tools/list and initialize's instructions for each --tools"
+}

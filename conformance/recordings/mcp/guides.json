@@ -1,0 +1,557 @@
+{
+  "id": "mcp/guides",
+  "parties": {
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "visuals"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 使える部品\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 stat-card\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 bar-chart\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 donut-chart\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 interactive-area-chart\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 funnel-chart\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：data-table\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 8,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：比較\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：推移\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 10,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：内訳\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 11,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：段階\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 12,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：分布\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 13,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：値動き\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 14,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：リポジトリ別の内訳\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 15,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 見せたいもの：nothing-like-it\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 16,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 使える部品\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n### activity-heatmap（Activity Heatmap）\n- 見せるもの：日ごとの多い少ない（暦）\n- 使う場面：長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。\n- 使わない場面：正確な値の比較（色は数段しかない）。期間が数日しかない。\n- 形：{ \"unit\": \"コミット\", \"days\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }\n\n### traffic-card（Traffic Card）\n- 見せるもの：時間ごとの合計と、その出どころの内訳\n- 使う場面：日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。\n- 使わない場面：内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。\n- 形：{ \"channels\": [{ \"id\", \"label\" }], \"ranges\": [{ \"id\", \"label\", \"points\": [{ \"label\", \"values\": { \"<id>\": 数 } }] }] }\n\n### earnings（Earnings）\n- 見せるもの：金額の合計・推移・出どころ\n- 使う場面：お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。\n- 使わない場面：金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。\n- 形：{ \"currency\"?, \"goodWhen\"?, \"periods\": [{ \"id\", \"label\", \"previous\"?, \"trend\": [数], \"sources\": [{ \"id\", \"label\", \"amount\", \"change\"? }] }] }\n\n### candlestick-chart（Candlestick Chart）\n- 見せるもの：価格の値動き（始値・高値・安値・終値・出来高）\n- 使う場面：株価・暗号資産・為替など、OHLC に意味があるデータ。\n- 使わない場面：OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。\n- 形：{ \"symbol\", \"name\"?, \"currency\"?, \"bars\": [{ \"time\": \"YYYY-MM-DD\", \"open\", \"high\", \"low\", \"close\", \"volume\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 17,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 bar-chart\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "visuals,table"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4214 chars, sha256 b27f158cfd963dec>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 stat-card\n\n### stat-card（Stat Card）\n- 見せるもの：答えの中心になる数（1〜4 個）と、その増減\n- 使う場面：結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。\n- 使わない場面：内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。\n- 形：{ \"stats\": [{ \"label\", \"value\", \"trend\"?, \"previous\"?, \"goodWhen\"?, \"period\"? }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n- 表（data-table）は、列 8 つ・行 500・セル（行 × 列）2000 まで\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 bar-chart\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n- 表（data-table）は、列 8 つ・行 500・セル（行 × 列）2000 まで\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 donut-chart\n\n### donut-chart（Donut Chart）\n- 見せるもの：全体の中の割合（上限に対する使用量なら semi）\n- 使う場面：合計に意味があり、項目が 5 個までの内訳。\n- 使わない場面：項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。\n- 形：{ \"variant\"?: \"donut\" | \"semi\", \"data\": [{ \"label\", \"value\" }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n- 表（data-table）は、列 8 つ・行 500・セル（行 × 列）2000 まで\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 interactive-area-chart\n\n### interactive-area-chart（Interactive Area Chart）\n- 見せるもの：1 つの量の推移を、期間を切り替えて\n- 使う場面：1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。\n- 使わない場面：複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。\n- 形：{ \"ranges\": { \"<期間>\": [{ \"date\": \"YYYY-MM-DD\", \"value\" }] }, \"defaultRange\"?, \"goodWhen\"? }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n- 表（data-table）は、列 8 つ・行 500・セル（行 × 列）2000 まで\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 funnel-chart\n\n### funnel-chart（Funnel Chart）\n- 見せるもの：段階を進むごとの減り方\n- 使う場面：各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。\n- 使わない場面：順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。\n- 形：{ \"stages\": [{ \"label\", \"value\" }] }（進む順に）\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n- 表（data-table）は、列 8 つ・行 500・セル（行 × 列）2000 まで\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 data-table\n\n### data-table（Data Table）\n- 見せるもの：行と列の表。画面で並べ替え・検索・「さらに表示」ができ、列に数の推移（小さな線）と増減を出せる\n- 使う場面：表にするもの（ファイルの一覧・試験の結果・PR の一覧・数の比較）は、行が少なくても data-table で書く。Markdown の表は、セルが文章で表の部品では読みにくいとき（説明の長い比較など）だけに使う。\n- 使わない場面：セルが長い文章の比較（→ Markdown の表）。1 つの量の推移だけ（→ interactive-area-chart）。列が 8 つ・行が 500・セルが 2000 を超える（分けるか、まとめる）。\n- 形：{ \"columns\": [{ \"key\", \"label\", \"type\": \"text\" | \"number\" | \"sparkline\" | \"delta\", \"primary\"?: true, \"format\"?, \"goodWhen\"? }], \"rows\": [{ \"<key>\": 値 }], \"defaultSort\"?: { \"key\", \"dir\"?: \"asc\" | \"desc\" } }。列の種類：text は文字列か数、number は数（format で表記）、sparkline は数の配列（推移。format で表記）、delta は増減の百分率の数（3.2 で +3.2%。goodWhen で良し悪し、省けば up）。format を省けばブロックの format。primary は行の名前の列（省けば最初の列）。行に無い key は空のセル。defaultSort は text・number・delta の列で、dir を省けば asc\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n- 表（data-table）は、列 8 つ・行 500・セル（行 × 列）2000 まで\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 8,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4297 chars, sha256 519190ab90fb3737>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4297 chars, sha256 ae9edef6e1ee5cd7>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 10,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4297 chars, sha256 96a6b115ee11570e>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 11,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4297 chars, sha256 cbe9f1ddbd9e3a15>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 12,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4297 chars, sha256 bc7a66f9438370bc>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 13,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4298 chars, sha256 076ab6b1d430f538>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 14,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4304 chars, sha256 5438b13d979f1a30>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 15,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4310 chars, sha256 e7e5bf39940b0c57>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 16,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 4214 chars, sha256 b27f158cfd963dec>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 17,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "# 部品 bar-chart\n\n### bar-chart（Bar Chart）\n- 見せるもの：項目ごとの量の比較（stacked なら合計と内訳）\n- 使う場面：リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。\n- 使わない場面：負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。\n- 形：{ \"variant\"?: \"grouped\" | \"stacked\", \"series\": [{ \"key\", \"label\" }], \"data\": [{ \"label\", \"<key>\": 数 }] }\n\n## 共通の形\n\n```gasho-ui\n{ \"v\": 1, \"component\": \"<部品>\", \"title\"?, \"caption\"?, \"source\"?, \"format\"?, …部品ごとの項目 }\n```\n- v：形の版。1（省けば 1）\n- component：部品の名前\n- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る\n- format：数の表記。{ \"style\"?: \"number\" | \"percent\" | \"currency\" | \"duration\", \"unit\"?: \"件\"（8 文字まで）, \"currency\"?: \"JPY\"（ISO 4217。style が currency のとき。既定は JPY）, \"digits\"?: 0〜6, \"compact\"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける\n- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。\"up\"・\"down\"・\"neither\"（earnings は up・down）。費用や所要時間、失敗の数は \"down\"\n- 日付は \"YYYY-MM-DD\" で書く\n\n## 上限\n- JSON は 64 KB まで、点は 2000 個まで\n- 系列（棒の系列・ドーナツの項目・出どころ）は 8 個まで。小さいものは「その他」にまとめる\n- 表（data-table）は、列 8 つ・行 500・セル（行 × 列）2000 まで\n\n## 決まり\n- 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n- 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n- 数が 3 つ以下なら、図にせず文で書く\n- JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n- 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n- 返答では使えない部品：live-line-chart・pull-to-refresh\n",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "g2rusl"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<string 16042 chars, sha256 cf44e1614fd8d651>",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      }
+    ]
+  },
+  "title": "visual_guide for every part and every thing to show, with and without the tables, and g2_guide"
+}
