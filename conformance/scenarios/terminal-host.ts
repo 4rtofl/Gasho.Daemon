@@ -32,7 +32,8 @@ scenario("terminal-host:usage", "no arguments, --version, a config that is not t
   fs.writeFileSync(path.join(d, "nof.json"), JSON.stringify({ name: "n", socket: path.join(d, "s"), file: "/nonexistent", cwd: d, cols: 10, rows: 5 }));
   // It listens and its program ends at about the same time: the lines it prints, in either order.
   const r = await hostCommand(d, [path.join(d, "nof.json")], "");
-  s.fact("no program", { ...r, stdout: r.stdout.split("\n").sort() });
+  // Without their times first: those would decide the order.
+  s.fact("no program", { ...r, stdout: r.stdout.split("\n").map((l) => l.replace(/^\S+Z /, "")).sort() });
 });
 
 const HOOK_INPUTS = [
