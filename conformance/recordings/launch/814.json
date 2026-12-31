@@ -828,29 +828,6 @@
               "account": "home",
               "cwd": "<dir-1>/cloned",
               "kind": "interactive",
-              "managed": true,
-              "name": "s",
-              "pid": "<claude-1>",
-              "prLinks": [],
-              "queuedInputs": [],
-              "rcMode": "none",
-              "sessionId": "<uuid-1>",
-              "startedAt": "<time>",
-              "status": "idle",
-              "terminal": "gasho-s-<terminal-2>",
-              "ultracode": false
-            }
-          ],
-          "type": "sessions"
-        }
-      },
-      {
-        "in": {
-          "sessions": [
-            {
-              "account": "home",
-              "cwd": "<dir-1>/cloned",
-              "kind": "interactive",
               "lastActivityAt": "<epoch-ms>",
               "managed": true,
               "model": "Opus 5.5",

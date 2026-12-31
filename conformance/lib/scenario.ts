@@ -418,6 +418,9 @@ export class Scene {
       // A state taken again (see Connection.snapshot) that differs only in what differs every run (a time, say) is
       // the same state: whether it is taken again depends on when gasho-daemon sent it.
       if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
+      // What is read from a session's conversation appears once gasho-daemon has read it, and whether a state was taken
+      // before that depends on timing: a state whose next one only adds these is left out.
+      if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === v.length - 1 || !onlyAdds(x, v[i + 1], FROM_CONVERSATION));
       if (STATE_PARTY.test(party) && this.unsteady.length > 0) {
         v = v.map((x) => without(x, this.unsteady));
         v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
@@ -495,6 +498,18 @@ function byType(parties: Map<string, unknown[]>): [string, unknown[]][] {
 const STATE_PARTY = /:(sessions|capabilities|plugin\.status)$/;
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+const FROM_CONVERSATION = ["lastActivityAt", "model", "tokens", "tokenHours"];
+
+/** Whether `b` is `a` with some of the keys `added` that `a` lacks, and nothing else is different. */
+function onlyAdds(a: unknown, b: unknown, added: string[]): boolean {
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return canonical(a) === canonical(b);
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => onlyAdds(x, b[i], added));
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+  return [...keys].every((k) => (added.includes(k) && !(k in x)) || (k in x && k in y && onlyAdds(x[k], y[k], added)));
+}
 
 /** A value without the keys `left`, wherever they are. */
 function without(v: unknown, left: string[]): unknown {
