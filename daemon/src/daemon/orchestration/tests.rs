@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use super::super::Daemon;
 use super::super::trial::tests::{make, make_with};
 use super::collect::{State, state_by, state_of};
-use super::delegate::{self, Giver, Pick, Place, folder_name, message};
+use super::delegate::{
+    self, AgyRepos, Giver, Pick, Place, agy_repos_of, agy_version_ok, folder_name, in_git_worktree, message,
+};
 use super::limits::KnownLimits;
 use super::{Offer, model_of};
 use crate::accounts::{Agent, ApiConn, HOME};
@@ -728,7 +730,7 @@ fn a_subtasks_worktree_has_a_name_that_git_and_every_file_system_take_and_its_me
 // 4rtofl/Gasho.Daemon#551
 #[test]
 fn only_a_session_that_leaves_its_folder_without_asking_gives_subtasks_in_another() {
-    let giver = |agent: AgentKind, access: Access, foreign: bool| Giver {
+    let giver = |agent: AgentKind, access: Access, foreign: bool, agy_repos: AgyRepos| Giver {
         at: SessionParent {
             session_id: SID.into(),
             cwd: "/w".into(),
@@ -737,19 +739,145 @@ fn only_a_session_that_leaves_its_folder_without_asking_gives_subtasks_in_anothe
         access,
         foreign,
         elsewhere: false,
+        agy_repos,
     };
+    let all_agy = [
+        AgyRepos::Allowed,
+        AgyRepos::OldOrUnknownVersion,
+        AgyRepos::Strict,
+        AgyRepos::AskOrDenyRules,
+        AgyRepos::UnreadableSettings,
+    ];
     for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity] {
         for access in [Access::Read, Access::Ask, Access::Edit, Access::Auto] {
-            let leaves = access == Access::Auto && agent != AgentKind::Antigravity;
-            assert_eq!(
-                giver(agent, access, false).leaves_its_folder(),
-                leaves,
-                "{agent:?} {access:?}"
-            );
-            // One that went on with the work of another agent's.
-            assert!(!giver(agent, access, true).leaves_its_folder());
+            for in_repo in [false, true] {
+                for agy_repos in all_agy {
+                    let leaves = access == Access::Auto
+                        && (agent != AgentKind::Antigravity || (in_repo && agy_repos == AgyRepos::Allowed));
+                    assert_eq!(
+                        giver(agent, access, false, agy_repos).leaves_its_folder(in_repo),
+                        leaves,
+                        "{agent:?} {access:?} in_repo={in_repo} {agy_repos:?}"
+                    );
+                    // One that went on with the work of another agent's.
+                    assert!(!giver(agent, access, true, agy_repos).leaves_its_folder(in_repo));
+                }
+            }
         }
     }
+}
+
+#[test]
+fn antigravity_leaves_its_folder_for_repos_only_from_1_6_7_and_without_strict_or_ask_deny_settings() {
+    for (version, ok) in [
+        (Some("1.6.7"), true),
+        (Some("1.6.8"), true),
+        (Some("1.6.10"), true),
+        (Some("1.7.0"), true),
+        (Some("2.0.0"), true),
+        (Some("1.6.7.1"), true),
+        (Some("1.6.6"), false),
+        (Some("1.5.25"), false),
+        (Some("0.9.9"), false),
+        (Some("1.6"), false),
+        (Some("1.6.7-rc1"), false),
+        (Some(""), false),
+        (Some("abc"), false),
+        (None, false),
+    ] {
+        assert_eq!(agy_version_ok(version), ok, "{version:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    // Missing settings.json uses agy's defaults, which allow work inside a git repository from 1.6.7.
+    assert_eq!(agy_repos_of(Some("1.6.7"), &settings), AgyRepos::Allowed);
+    assert_eq!(agy_repos_of(Some("1.6.6"), &settings), AgyRepos::OldOrUnknownVersion);
+    assert_eq!(agy_repos_of(None, &settings), AgyRepos::OldOrUnknownVersion);
+
+    for (text, expected) in [
+        (r#"{}"#, AgyRepos::Allowed),
+        (
+            r#"{ "toolPermission": "request-review", "permissions": { "allow": ["command(ls)"], "ask": [], "deny": [] } }"#,
+            AgyRepos::Allowed,
+        ),
+        (r#"{ "toolPermission": "always-proceed" }"#, AgyRepos::Allowed),
+        (r#"{ "toolPermission": null, "permissions": null }"#, AgyRepos::Allowed),
+        (r#"{ "toolPermission": "strict" }"#, AgyRepos::Strict),
+        (
+            r#"{ "permissions": { "ask": ["write_file(*)"] } }"#,
+            AgyRepos::AskOrDenyRules,
+        ),
+        (
+            r#"{ "permissions": { "deny": ["command(rm *)"] } }"#,
+            AgyRepos::AskOrDenyRules,
+        ),
+        ("not json", AgyRepos::UnreadableSettings),
+        ("[]", AgyRepos::UnreadableSettings),
+        ("null", AgyRepos::UnreadableSettings),
+        (r#"{ "toolPermission": 1 }"#, AgyRepos::UnreadableSettings),
+        (r#"{ "permissions": "bad" }"#, AgyRepos::UnreadableSettings),
+        (r#"{ "permissions": { "ask": "bad" } }"#, AgyRepos::UnreadableSettings),
+    ] {
+        std::fs::write(&settings, text).unwrap();
+        assert_eq!(agy_repos_of(Some("1.6.7"), &settings), expected, "{text}");
+    }
+    // Unreadable settings.json (a directory or broken symlink in its place) is refused too.
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    assert_eq!(agy_repos_of(Some("1.6.7"), &settings), AgyRepos::UnreadableSettings);
+    std::fs::remove_dir(&settings).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("missing.json"), &settings).unwrap();
+    assert_eq!(agy_repos_of(Some("1.6.7"), &settings), AgyRepos::UnreadableSettings);
+}
+
+#[tokio::test]
+async fn in_git_worktree_accepts_work_trees_and_rejects_git_dirs_and_submodule_git_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (repo, sub_src, plain) = (root.join("repo"), root.join("sub-src"), root.join("plain"));
+    for d in [&repo, &sub_src, &plain] {
+        std::fs::create_dir(d).unwrap();
+    }
+    let run_git = |cwd: &std::path::Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "{args:?}");
+    };
+    for r in [&repo, &sub_src] {
+        run_git(r, &["init", "--quiet", "--initial-branch=main"]);
+        run_git(r, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    }
+    run_git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            &sub_src.to_string_lossy(),
+            "mod",
+        ],
+    );
+    let sub_objects = repo.join(".git/modules/mod/objects");
+    let link_to_git = repo.join("link-to-git");
+    std::os::unix::fs::symlink(&sub_objects, &link_to_git).unwrap();
+    let link_to_plain = repo.join("link-to-plain");
+    std::os::unix::fs::symlink(&plain, &link_to_plain).unwrap();
+
+    assert!(in_git_worktree(&repo).await);
+    assert!(in_git_worktree(&repo.join("mod")).await);
+    assert!(!in_git_worktree(&plain).await);
+    assert!(!in_git_worktree(&repo.join(".git")).await);
+    assert!(!in_git_worktree(&repo.join(".git/modules/mod")).await);
+    assert!(!in_git_worktree(&sub_objects).await);
+    assert!(!in_git_worktree(&link_to_git).await);
+    assert!(!in_git_worktree(&link_to_plain).await);
 }
 
 // 4rtofl/Gasho.Daemon#551: codex-acp takes no config of a session.

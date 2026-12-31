@@ -211,18 +211,392 @@ async fn a_session_that_asks_before_it_leaves_its_folder_gives_no_other_one() {
         assert_eq!(worktrees_in(&t.other).len(), 1);
     }
 
-    // Antigravity asks before it writes outside of its folder in its auto mode too.
+    // Antigravity in auto mode (from 1.6.7) still asks outside a git repository.
     let mut f = Fixture::with_qwen();
     f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
     let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
     d.refresh_qwen().await;
     let (_, key) = giver(&f, &d, &mut sent).await;
     let other = f.tmp.path().to_string_lossy();
     let told = delegated(&d, &key, json!([task("read", json!({ "folder": other }))])).await;
     assert!(
+        told[0]["error"].as_str().unwrap().contains("git リポジトリの外"),
+        "{}",
+        told[0]
+    );
+}
+
+#[tokio::test]
+async fn an_antigravity_session_in_auto_mode_gives_subtasks_in_another_git_repository_but_not_outside() {
+    let mut f = Fixture::with_qwen();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let root = std::fs::canonicalize(f.tmp.path()).unwrap();
+    let other = root.join("other");
+    let sub = other.join("crate");
+    let sub_src = root.join("sub-src");
+    let plain = root.join("plain");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir(&sub_src).unwrap();
+    std::fs::create_dir(&plain).unwrap();
+    let other_str = other.to_string_lossy().into_owned();
+    let sub_str = sub.to_string_lossy().into_owned();
+    let sub_src_str = sub_src.to_string_lossy().into_owned();
+    repository_in(&other_str);
+    repository_in(&sub_src_str);
+    commit_in(
+        &other_str,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            &sub_src_str,
+            "mod",
+        ],
+    );
+    let sub_mod = other.join("mod");
+    let sub_objects = other.join(".git/modules/mod/objects");
+    let link_to_sub_objects = other.join("link-to-git");
+    std::os::unix::fs::symlink(&sub_objects, &link_to_sub_objects).unwrap();
+
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
+    d.refresh_qwen().await;
+    let (_, key) = giver(&f, &d, &mut sent).await;
+
+    let allowed = delegated(
+        &d,
+        &key,
+        json!([
+            task("read", json!({ "folder": other_str })),
+            task("read", json!({ "folder": sub_str })),
+            task("read", json!({ "folder": sub_mod.to_string_lossy() })),
+            task("worktree", json!({ "folder": other_str })),
+        ]),
+    )
+    .await;
+
+    assert_eq!(
+        (&allowed[0]["status"], &allowed[0]["folder"]),
+        (&json!("started"), &json!(other_str)),
+        "{}",
+        allowed[0]
+    );
+    assert_eq!(
+        (&allowed[1]["status"], &allowed[1]["folder"]),
+        (&json!("started"), &json!(sub_str)),
+        "{}",
+        allowed[1]
+    );
+    assert_eq!(
+        (&allowed[2]["status"], &allowed[2]["folder"]),
+        (&json!("started"), &json!(sub_mod.to_string_lossy())),
+        "{}",
+        allowed[2]
+    );
+    assert_eq!(allowed[3]["status"], "started", "{}", allowed[3]);
+    let wt = allowed[3]["folder"].as_str().unwrap();
+    assert_eq!(worktrees_in(&other_str), [other_str.as_str(), wt]);
+    assert_eq!(worktrees(&f).len(), 1);
+
+    let refused = delegated(
+        &d,
+        &key,
+        json!([
+            task("read", json!({ "folder": plain.to_string_lossy() })),
+            task("read", json!({ "folder": other.join(".git").to_string_lossy() })),
+            task("read", json!({ "folder": sub_objects.to_string_lossy() })),
+            task("read", json!({ "folder": link_to_sub_objects.to_string_lossy() })),
+            // An Antigravity child is still refused in an untrusted folder.
+            task("read", json!({ "folder": other_str, "agent": "antigravity" })),
+        ]),
+    )
+    .await;
+
+    for t in &refused[..4] {
+        assert_eq!(t["status"], "failed", "{t}");
+        assert!(t["error"].as_str().unwrap().contains("git リポジトリの外"), "{t}");
+    }
+    assert_eq!(refused[4]["status"], "failed", "{}", refused[4]);
+    assert!(
+        refused[4]["error"].as_str().unwrap().contains("Antigravity"),
+        "{}",
+        refused[4]
+    );
+
+    // Benign settings.json (non-strict, empty ask/deny) still allows delegation to a git repository.
+    let agy_dir = f.tmp.path().join("agy-home").join(crate::accounts::AGY_DIR);
+    std::fs::create_dir_all(&agy_dir).unwrap();
+    std::fs::write(
+        agy_dir.join("settings.json"),
+        r#"{ "toolPermission": "request-review", "permissions": { "allow": ["command(ls)"], "ask": [], "deny": [] } }"#,
+    )
+    .unwrap();
+    let told = delegated(&d, &key, json!([task("read", json!({ "folder": other_str }))])).await;
+    assert_eq!(told[0]["status"], "started", "{}", told[0]);
+}
+
+#[tokio::test]
+async fn an_antigravity_session_does_not_leave_its_folder_when_agy_is_old_unknown_strict_has_ask_or_deny_or_unreadable()
+{
+    let mut f = Fixture::with_qwen();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let other = std::fs::canonicalize(f.tmp.path()).unwrap().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other_str = other.to_string_lossy().into_owned();
+    repository_in(&other_str);
+
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.refresh_qwen().await;
+    let (parent, key) = giver(&f, &d, &mut sent).await;
+    let agy_dir = f.tmp.path().join("agy-home").join(crate::accounts::AGY_DIR);
+    let settings = agy_dir.join("settings.json");
+
+    // Older than 1.6.7 (Fixture defaults to 1.5.25), 1.6.6, and unknown version.
+    for version in [Some("1.5.25"), Some("1.6.6"), None] {
+        d.state.lock().unwrap().antigravity.as_mut().unwrap().version = version.map(String::from);
+        let told = delegated(
+            &d,
+            &key,
+            json!([
+                task("read", json!({ "folder": other_str })),
+                task("worktree", json!({ "folder": other_str })),
+            ]),
+        )
+        .await;
+        for t in &told {
+            assert_eq!(t["status"], "failed", "{version:?}: {t}");
+            assert!(t["error"].as_str().unwrap().contains("1.6.7"), "{version:?}: {t}");
+        }
+    }
+
+    // 1.6.7 with strict toolPermission, ask/deny rules, invalid JSON, or unreadable settings.json.
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
+    std::fs::create_dir_all(&agy_dir).unwrap();
+    for (body, why) in [
+        (r#"{ "toolPermission": "strict" }"#, "strict"),
+        (r#"{ "permissions": { "ask": ["write_file(*)"] } }"#, "ask"),
+        (r#"{ "permissions": { "deny": ["command(rm *)"] } }"#, "deny"),
+        ("{ not json", "settings.json"),
+    ] {
+        std::fs::write(&settings, body).unwrap();
+        let told = delegated(&d, &key, json!([task("read", json!({ "folder": other_str }))])).await;
+        assert_eq!(told[0]["status"], "failed", "{body}: {}", told[0]);
+        assert!(told[0]["error"].as_str().unwrap().contains(why), "{body}: {}", told[0]);
+    }
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    let told = delegated(&d, &key, json!([task("read", json!({ "folder": other_str }))])).await;
+    assert_eq!(told[0]["status"], "failed", "{}", told[0]);
+    assert!(
+        told[0]["error"].as_str().unwrap().contains("settings.json"),
+        "{}",
+        told[0]
+    );
+    std::fs::remove_dir(&settings).unwrap();
+
+    // Non-auto Antigravity (e.g. plan mode) still refuses even with 1.6.7 and default settings.
+    let switches = Switches {
+        plan: Some(true),
+        ..Switches::default()
+    };
+    went(&d.input("plan", &parent, "計画", switches, Vec::new()).await);
+    until(|| d.antigravity.access(&parent) == Access::Read).await;
+    let told = delegated(&d, &key, json!([task("read", json!({ "folder": other_str }))])).await;
+    assert_eq!(told[0]["status"], "failed", "{}", told[0]);
+    assert!(
         told[0]["error"].as_str().unwrap().contains("フォルダーの外"),
         "{}",
         told[0]
+    );
+    assert_eq!(worktrees_in(&other_str).len(), 1);
+}
+
+#[tokio::test]
+async fn an_antigravity_session_checks_its_own_accounts_settings_json() {
+    let mut f = Fixture::with_qwen();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let other = std::fs::canonicalize(f.tmp.path()).unwrap().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other_str = other.to_string_lossy().into_owned();
+    repository_in(&other_str);
+
+    let (d, mut sent) = with_agy_accounts(&f);
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
+    d.refresh_qwen().await;
+
+    // Home has no settings.json, while AGY_A has its own strict settings.json.
+    let acc_a_settings = f
+        .tmp
+        .path()
+        .join("accounts/antigravity")
+        .join(AGY_A)
+        .join(crate::accounts::AGY_DIR)
+        .join("settings.json");
+    std::fs::write(&acc_a_settings, r#"{ "toolPermission": "strict" }"#).unwrap();
+
+    let launch_giver = async |req: &str, account: Option<&str>, sent: &mut UnboundedReceiver<String>| {
+        let mut launch = json!({
+            "type": "session.launch",
+            "requestId": req,
+            "cwd": f.folder,
+            "agent": "antigravity",
+            "orchestration": true,
+        });
+        if let Some(account) = account {
+            launch["account"] = json!(account);
+        }
+        let r = ask(&d, sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+        assert_eq!(r["ok"], true, "{r}");
+        f.agy.received("session/new").last().unwrap()["params"]["mcpServers"][0]["env"][0]["value"].clone()
+    };
+
+    let key_a = launch_giver("giver-a", Some(AGY_A), &mut sent).await;
+    let key_b = launch_giver("giver-b", Some(AGY_B), &mut sent).await;
+
+    let refused = delegated(&d, &key_a, json!([task("read", json!({ "folder": other_str }))])).await;
+    assert_eq!(refused[0]["status"], "failed", "{}", refused[0]);
+    assert!(
+        refused[0]["error"].as_str().unwrap().contains("strict"),
+        "{}",
+        refused[0]
+    );
+
+    let allowed = delegated(&d, &key_b, json!([task("read", json!({ "folder": other_str }))])).await;
+    assert_eq!(allowed[0]["status"], "started", "{}", allowed[0]);
+
+    // Switching the default account after launch does not change the HOME of an already running agy:
+    // both a session launched without specifying an account and one whose saved account is None keep
+    // checking the account their running process started with (AGY_A, strict), not the new default (AGY_B).
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_A).await,
+        Ok(true)
+    );
+    let key_default = launch_giver("giver-default", None, &mut sent).await;
+    let opts = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (unsaved_id, _) = d
+        .antigravity
+        .start(&f.folder, None, None, None, None, None, false, &opts, None)
+        .await
+        .unwrap();
+    d.bind_screen_key("unsaved-key", &unsaved_id);
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_B).await,
+        Ok(true)
+    );
+    for key in [&key_default, &json!("unsaved-key")] {
+        let refused = delegated(&d, key, json!([task("read", json!({ "folder": other_str }))])).await;
+        assert_eq!(refused[0]["status"], "failed", "{key}: {}", refused[0]);
+        assert!(
+            refused[0]["error"].as_str().unwrap().contains("strict"),
+            "{key}: {}",
+            refused[0]
+        );
+    }
+
+    // Even with saved.account == None, the session is tracked as using AGY_A, refuses delegation if AGY_A is removed
+    // while its process is still alive, and is stopped on move_account.
+    assert!(d.antigravity.sessions_with_account(AGY_A).contains(&unsaved_id));
+    assert!(
+        d.accounts
+            .logout(crate::accounts::Agent::Antigravity, AGY_A)
+            .await
+            .is_ok()
+    );
+    let refused = delegated(
+        &d,
+        &json!("unsaved-key"),
+        json!([task("read", json!({ "folder": other_str }))]),
+    )
+    .await;
+    assert_eq!(refused[0]["status"], "failed", "{}", refused[0]);
+    assert!(
+        refused[0]["error"].as_str().unwrap().contains("読めないため"),
+        "{}",
+        refused[0]
+    );
+    d.antigravity.move_account(AGY_A, Some(AGY_B.into())).await;
+    until(|| {
+        d.antigravity
+            .sessions()
+            .into_iter()
+            .find(|s| s.session_id == unsaved_id)
+            .is_some_and(|s| s.hibernation.is_some())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reattached_antigravity_relay_keeps_checking_the_account_it_started_with() {
+    let mut f = Fixture::with_nothing_set();
+    let qwen = f.tmp.path().join("qwen");
+    crate::util::write_program(&qwen, "#!/bin/sh\necho 0.20.1\n");
+    f.qwen = qwen.to_string_lossy().into_owned();
+    TEST_AGY.lock().unwrap().push((f.qwen.clone(), f.agy.clone()));
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let other = std::fs::canonicalize(f.tmp.path()).unwrap().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other_str = other.to_string_lossy().into_owned();
+    repository_in(&other_str);
+
+    let (d, _sent) = with_agy_accounts(&f);
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
+    let acc_a_settings = f
+        .tmp
+        .path()
+        .join("accounts/antigravity")
+        .join(AGY_A)
+        .join(crate::accounts::AGY_DIR)
+        .join("settings.json");
+    std::fs::write(&acc_a_settings, r#"{ "toolPermission": "strict" }"#).unwrap();
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_A).await,
+        Ok(true)
+    );
+    let opts = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (id, _) = d
+        .antigravity
+        .start(&f.folder, None, None, None, None, None, false, &opts, None)
+        .await
+        .unwrap();
+    assert_eq!(f.relays().len(), 1);
+
+    // Restart gasho-daemon so it reattaches to the live relay, then switch the default to AGY_B.
+    d.exit().await;
+    drop(d);
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
+    d.refresh_qwen().await;
+    d.antigravity.load().await;
+    assert_eq!(d.antigravity.access(&id), Access::Auto);
+    d.bind_screen_key("relay-key", &id);
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_B).await,
+        Ok(true)
+    );
+    let refused = delegated(
+        &d,
+        &json!("relay-key"),
+        json!([task("read", json!({ "folder": other_str }))]),
+    )
+    .await;
+    assert_eq!(refused[0]["status"], "failed", "{}", refused[0]);
+    assert!(
+        refused[0]["error"].as_str().unwrap().contains("strict"),
+        "{}",
+        refused[0]
     );
 }
 

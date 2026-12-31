@@ -908,6 +908,18 @@ impl Accounts {
         self.dir(Agent::Claude, id).join("settings.json")
     }
 
+    /// The user's settings of Antigravity's account `id` (`settings.json` under its HOME's `.gemini/antigravity-cli`;
+    /// an account's own folder links entries to "home" unless it has one of its own).
+    pub(crate) fn agy_settings(&self, id: &str) -> PathBuf {
+        let home = if id == HOME {
+            self.home_dir(Agent::Antigravity)
+        } else {
+            let name = self.folder_names(Agent::Antigravity, id).pop();
+            self.dir(Agent::Antigravity, name.as_deref().unwrap_or(id))
+        };
+        home.join(AGY_DIR).join("settings.json")
+    }
+
     /// Whether a process of `agent` can run with the account `id` now, and why not, for the person (without its
     /// folder or its key): an API connection whose key cannot be read, or an account the CLI last said is logged out.
     /// One whose state is not known yet is tried.

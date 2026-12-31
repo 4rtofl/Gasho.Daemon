@@ -263,7 +263,18 @@ fn a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions
     assert!(RULE_TEXT.contains("別のリポジトリ"), "{RULE_TEXT}");
     let folder = &list()[1]["inputSchema"]["properties"]["tasks"]["items"]["properties"]["folder"];
     let said = folder["description"].as_str().unwrap();
-    for word in ["別のリポジトリ", "絶対パス", "auto", "danger-full-access"] {
+    for word in [
+        "別のリポジトリ",
+        "絶対パス",
+        "auto",
+        "danger-full-access",
+        "git リポジトリ",
+        "Antigravity の auto",
+        "1.6.7",
+        ".git",
+        "strict",
+        "ask・deny",
+    ] {
         assert!(said.contains(word), "{said}");
     }
 }

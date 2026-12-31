@@ -200,20 +200,25 @@ pub(super) fn acp_parts(
     };
     let account_env = {
         let daemon = daemon.clone();
-        move |account: Option<&str>| {
-            daemon()
-                .map(|d| {
-                    if codex {
-                        // The account's CODEX_HOME, as Codex's app-server is started with (codex.rs).
-                        let id = account
-                            .map(String::from)
-                            .unwrap_or_else(|| d.accounts.default_id(crate::accounts::Agent::Codex));
-                        d.accounts.prepare(crate::accounts::Agent::Codex, &id)
-                    } else {
-                        d.agy_env(account)
+        move |account: Option<&str>| -> Result<Vec<(String, String)>, String> {
+            let Some(d) = daemon() else {
+                return Ok(Vec::new());
+            };
+            if codex {
+                // The account's CODEX_HOME, as Codex's app-server is started with (codex.rs).
+                let id = account
+                    .map(String::from)
+                    .unwrap_or_else(|| d.accounts.default_id(crate::accounts::Agent::Codex));
+                Ok(d.accounts.prepare(crate::accounts::Agent::Codex, &id))
+            } else {
+                match account {
+                    Some(id) if d.accounts.has(crate::accounts::Agent::Antigravity, id) => {
+                        Ok(d.accounts.prepare(crate::accounts::Agent::Antigravity, id))
                     }
-                })
-                .unwrap_or_default()
+                    Some(_) => Err("このアカウントは保存されていません。".into()),
+                    None => Ok(d.agy_env(None)),
+                }
+            }
         }
     };
     // The agent a session runs, and the environment of its account (also in the command's).
@@ -238,7 +243,7 @@ pub(super) fn acp_parts(
             } else {
                 vec!["acp".to_string()]
             };
-            let account_env = if qwen { Vec::new() } else { account_env(account) };
+            let account_env = if qwen { Vec::new() } else { account_env(account)? };
             let env = agent_env(flavor.kind, own_clean_env().into_iter().collect(), &account_env, chat);
             Ok((
                 AgentCommand {
@@ -360,6 +365,11 @@ pub(super) fn acp_parts(
             command: Arc::new(move |cwd, chat, account, instructions| {
                 commands(cwd, chat, account, instructions).map(|(c, _)| c)
             }),
+        }),
+        resolve_account: (flavor.kind == AgentKind::Antigravity).then(|| {
+            let daemon = daemon.clone();
+            Arc::new(move |account: Option<&str>| daemon().map(|d| d.agy_account(account)).unwrap_or_default())
+                as crate::antigravity::ResolveAccount
         }),
         describe: {
             let daemon = daemon.clone();
@@ -804,7 +814,7 @@ impl Daemon {
                 parent,
                 chat,
                 options,
-                account.map(|_| picked),
+                (!qwen).then_some(picked),
             )
             .await
         {
