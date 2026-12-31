@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-//! What a member that is not known of a union holds beside its tag (`{ type: "future"; path: "/x" }`): passed by, so that
-//! the member reads as `Unrecognized`. protogen names this for the unions whose members hold one value (`--open`).
+//! What a member of a union holds beside its tag, where it holds nothing in this version: passed by, so that a member not
+//! known reads as `Unrecognized` (`{ type: "future"; path: "/x" }`), and a known one as itself when a newer peer adds to it
+//! (`{ type: "worktree"; path: "/x" }`). protogen names this for the unions whose members hold one value (`--open`).
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 

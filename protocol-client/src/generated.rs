@@ -1548,11 +1548,13 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationEventKind {
 #[serde(tag = "type", content = "path")]
 pub enum AutomationFolder {
     #[serde(rename = "worktree")]
+    #[serde(deserialize_with = "crate::open::anything")]
     Worktree,
     #[serde(rename = "path")]
     Path(::std::string::String),
     /// A value this version does not know (sent by a newer peer): read, never written.
-    #[serde(other, skip_serializing, deserialize_with = "crate::open::anything")]
+    #[serde(other, skip_serializing)]
+    #[serde(deserialize_with = "crate::open::anything")]
     Unrecognized,
 }
 impl ::std::convert::From<&Self> for AutomationFolder {
@@ -18496,6 +18498,7 @@ impl ::std::convert::From<&PluginEvent> for PluginEvent {
 #[serde(tag = "tag", content = "val")]
 pub enum PluginEventValue {
     #[serde(rename = "none")]
+    #[serde(deserialize_with = "crate::open::anything")]
     None,
     #[serde(rename = "text")]
     Text(::std::string::String),
@@ -20756,6 +20759,7 @@ pub enum PluginMenuEntry {
     #[serde(rename = "text")]
     Text(PluginMenuText),
     #[serde(rename = "divider")]
+    #[serde(deserialize_with = "crate::open::anything")]
     Divider,
 }
 impl ::std::convert::From<&Self> for PluginMenuEntry {
@@ -21795,6 +21799,7 @@ pub enum PluginPart {
     #[serde(rename = "section")]
     Section(PluginSection),
     #[serde(rename = "divider")]
+    #[serde(deserialize_with = "crate::open::anything")]
     Divider,
     #[serde(rename = "text")]
     Text(PluginText),
@@ -22702,6 +22707,7 @@ pub enum PluginPart2 {
     #[serde(rename = "card")]
     Card(PluginCard),
     #[serde(rename = "divider")]
+    #[serde(deserialize_with = "crate::open::anything")]
     Divider,
     #[serde(rename = "text")]
     Text(PluginText2),

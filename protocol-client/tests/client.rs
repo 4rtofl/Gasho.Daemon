@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use gasho_client_protocol::{
-    AutomationFolder, AutomationTrigger, ClientToHub, HubToClient, Int, MachineInfo, PluginTree2, ServerInfo,
-    SessionStatus,
+    AutomationFolder, AutomationTrigger, ClientToHub, HubToClient, Int, MachineInfo, PluginPart2, PluginTree2,
+    ServerInfo, SessionStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -184,6 +184,31 @@ fn a_value_or_a_member_not_known_inside_a_message_is_unrecognized_alone() {
         serde_json::from_value::<AutomationFolder>(without).unwrap(),
         AutomationFolder::Unrecognized
     );
+}
+
+#[test]
+fn what_is_added_to_a_member_that_held_nothing_is_passed_by() {
+    let with_folder = |folder: Value| {
+        let mut m = snapshot();
+        m["machines"][0]["automations"][0]["folder"] = folder;
+        m
+    };
+    let known = with_folder(json!({"type": "worktree"}));
+    let read = hub_to_client(with_folder(json!({"type": "worktree", "path": {"x": [1, null]}})));
+    assert_eq!(read, hub_to_client(known.clone()));
+    let written = serde_json::to_value(&read).unwrap();
+    assert_eq!(as_javascript(&written), as_javascript(&known));
+    // Whichever of the two comes first.
+    for text in [
+        r#"{"type": "worktree", "path": "/w"}"#,
+        r#"{"path": "/w", "type": "worktree"}"#,
+    ] {
+        let read: AutomationFolder = serde_json::from_str(text).unwrap();
+        assert_eq!(read, AutomationFolder::Worktree, "{text}");
+    }
+    let read: PluginPart2 = serde_json::from_value(json!({"tag": "divider", "val": {"x": 1}})).unwrap();
+    assert_eq!(read, PluginPart2::Divider);
+    assert_eq!(hub_to_client(json!({"type": "pong", "x": 1})), HubToClient::Pong);
 }
 
 #[test]
