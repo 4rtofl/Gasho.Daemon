@@ -3344,6 +3344,201 @@ fn a_switch_is_told_always_and_answered_only_for_gashos_sessions() {
     });
 }
 
+// ---- an account logged out while a session has it (4rtofl/Gasho.Epic#2155) ----
+
+/// An account no longer saved, which a session may still have.
+const GONE: &str = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+
+/// The account ACCOUNT is logged out, as account.logout with `force` does while a session has it.
+async fn logged_out(s: &Setup) {
+    s.d.accounts
+        .logout(crate::accounts::Agent::Claude, ACCOUNT)
+        .await
+        .unwrap();
+    assert!(!s.d.accounts.has(crate::accounts::Agent::Claude, ACCOUNT));
+    assert_eq!(s.d.accounts.default_id(crate::accounts::Agent::Claude), "home");
+}
+
+#[test]
+fn a_hibernated_session_whose_account_was_logged_out_goes_to_the_default_account_and_goes_on_with_it() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        logged_out(&s).await;
+        // An input would wake it, and it says why it does not.
+        assert!(input(&s.d, SID, "続きをお願いします").await.ok);
+        waking(&s.d).await;
+        let shown = s.shown().unwrap();
+        assert!(shown["resumeError"].as_str().unwrap().contains("ログアウト"), "{shown}");
+        // It still tells the account that is gone: the screen lets the default one be picked by that.
+        assert_eq!(shown["account"], ACCOUNT);
+
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(s.term.t().started.is_empty());
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+        assert_eq!(s.shown().unwrap()["account"], "home");
+
+        // Resumed, the same conversation goes on with it as the same session, and takes the input.
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きをお願いします")
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_hibernated_session_whose_account_is_gone_goes_on_with_one_that_is_not_the_default() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(GONE.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), Some(account_dir(&s)));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_was_logged_out_goes_on_with_the_default_account() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["account"], ACCOUNT);
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(signalled(&s.first.1));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_is_gone_stays_hibernated_and_says_why_when_the_one_picked_cannot_start() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.term.t().fail_once = true;
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(!r.ok, "{r:?}");
+        let said = r.error.unwrap_or_default();
+        assert!(said.contains("端末を用意できませんでした"), "{said}");
+        assert!(said.contains("元のアカウントはログアウトされている"), "{said}");
+        assert!(s.term.t().started.is_empty());
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        // The session shows why the one picked did not start.
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(
+            shown["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("端末を用意できませんでした"),
+            "{shown}"
+        );
+
+        // It can be picked again.
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(config_dir(&s, 0), None);
+    });
+}
+
+#[test]
+fn a_switch_to_the_account_a_session_runs_with_is_refused_running_or_hibernated() {
+    // The session's own account, the default, and the one asked for. Without its own, it runs with the default.
+    for (own, default, asked) in [
+        (Some(ACCOUNT), "home", ACCOUNT),
+        (Some("home"), "home", "home"),
+        (None, "home", "home"),
+        (None, ACCOUNT, ACCOUNT),
+    ] {
+        rt().block_on(async {
+            let s = setup().await;
+            switching(&s);
+            s.d.managed().get_mut(SID).unwrap().account = own.map(String::from);
+            if default != "home" {
+                s.d.accounts
+                    .set_default(crate::accounts::Agent::Claude, default)
+                    .await
+                    .unwrap();
+            }
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert!(!signalled(&s.first.1));
+            s.d.hibernate(SID, "auto").await;
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert_eq!(account_of(&s).as_deref(), own);
+        });
+    }
+}
+
+#[test]
+fn a_session_of_an_api_connection_never_leaves_it_though_the_connection_was_removed() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let api = api_account(&s.d).await;
+        let r = s.d.switch_account(SID, &api).await;
+        assert!(r.ok, "{r:?}");
+        s.d.accounts.remove_api(&api).await.unwrap();
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "running, {other}");
+        }
+        // Saving the sessions does not forget it; nor does a restart.
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "hibernated, {other}");
+        }
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.save_managed().await;
+        for other in ["home", ACCOUNT] {
+            let r = d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "restarted, {other}");
+        }
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(d.managed().get(SID).unwrap().account.as_deref(), Some(api.as_str()));
+    });
+}
+
 /// The autoMemoryDirectory the `n`th Claude Code started was given, if any.
 fn memory_dir(s: &Setup, n: usize) -> Option<String> {
     let args = s.term.t().started[n].args.clone();

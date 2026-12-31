@@ -26,11 +26,13 @@ pub(super) const API_STAYS: &str =
     "API 接続で動いている会話は、ほかのアカウントへ切り替えられません（会話の中身を、別の接続先へ送らないため）。";
 pub(super) const NOT_LOGGED_IN: &str = "そのアカウントはログインしていません。ログインしてから切り替えてください。";
 pub(super) const NOT_HIBERNATED: &str = "セッションを休止できなかったため、アカウントを切り替えていません。";
+/// After why the account picked did not start.
+const OWN_GONE: &str = " 元のアカウントはログアウトされているため、セッションは休止したままです。もう一度、アカウントを選んで切り替えてください。";
 pub(super) const NOT_SWITCHED: &str = "アカウントを切り替えられなかったため、元のアカウントで再開しました。";
 
 impl Daemon {
     /// session.switchAccount: what is refused is refused before the session is touched; once it is hibernated, it comes
-    /// back with `account`, or with the account it had if it cannot.
+    /// back with `account`, or with the account it had if it cannot (it stays hibernated when that was logged out).
     pub(crate) async fn switch_account(self: &Arc<Self>, session_id: &str, account: &str) -> CommandResult {
         if self.codex.has(session_id) || self.acp_has(session_id) {
             return error(NOT_CLAUDE);
@@ -43,11 +45,13 @@ impl Daemon {
         else {
             return error(NOT_GASHOS);
         };
-        let from = self.claude_account_of(&id);
+        // Its own is no longer saved (logged out): claude_account_of would give the default, which it does not run with.
+        let gone = had.as_deref().filter(|a| !self.accounts.has(Agent::Claude, a));
+        let from = self.claude_account_of(&id).filter(|_| gone.is_none());
         if from.as_deref() == Some(account) {
             return error(SAME_ACCOUNT);
         }
-        if from.as_deref().is_some_and(|a| self.accounts.is_api(a)) {
+        if gone.or(from.as_deref()).is_some_and(|a| self.accounts.was_api(a)) {
             return error(API_STAYS);
         }
         if let Err(e) = self.account_to_start(None, Some(account), None) {
@@ -91,7 +95,12 @@ impl Daemon {
             "{} ({id}) could not go on with another account: {why}",
             self.session_label(&id)
         );
+        let gone = gone.is_some();
         self.set_account(&id, had).await;
+        // Nothing to go back to: it stays hibernated, and shows why the one picked did not start.
+        if gone {
+            return error(format!("アカウントを切り替えられませんでした。{why}{OWN_GONE}"));
+        }
         let back = self.wake(&id).await;
         if back.ok {
             return error(format!("{NOT_SWITCHED}{why}"));

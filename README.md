@@ -117,6 +117,8 @@ secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step �
 
 `current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。そのあと、この置き換えを持つ版（下の「hook の受け口」）に更新すると、起動したときに relay の hook に戻ります。
 
+同じ state のフォルダーで動く gasho-daemon は 1 つだけです。起動の初めに `daemon.lock` のロックを取り、プロセスが終わるまで持ちます。取られていれば、`GASHO_HOOK_PORT` が違っても、ほかの記録を読まずに終わります。ファイルは残りますが、消さないでください（消すと、2 つが同時に動けてしまいます）。
+
 ### hook の受け口（4rtofl/Gasho.Epic#1425）
 
 Claude Code の hook と status line の報告は、state のフォルダーの Unix socket `hooks-<番号>.sock`（番号は `GASHO_HOOK_PORT`、既定は 7741）で受けます。フォルダーは 0700、socket は 0600 で、持ち主だけが使えます。中を流れるのは、これまでと同じ HTTP です（`hooks.rs`）。

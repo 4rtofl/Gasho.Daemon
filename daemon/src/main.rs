@@ -541,6 +541,41 @@ fn run_from_service_copy(layout: &Layout) {
     }
 }
 
+/// Takes the state folder for this gasho-daemon until its process ends, however it ends: the lock of a file there,
+/// which stays when gasho-daemon ends (removed, two started at once could each lock a file of their own). What
+/// gasho-daemon starts does not get the file (std opens it close-on-exec). Err: another gasho-daemon has the folder.
+/// Where it cannot be locked, gasho-daemon goes on without, and says so in the log. A version before the lock is found
+/// by its sockets (Daemon::start_hooks).
+fn lock_state(state_dir: &Path) -> Result<(), String> {
+    use std::fs::TryLockError;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = state_dir.join("daemon.lock");
+    let locked = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(TryLockError::Error)
+        .and_then(|file| file.try_lock().map(|()| file));
+    match locked {
+        // Never closed: the lock goes with the process.
+        Ok(file) => std::mem::forget(file),
+        Err(TryLockError::WouldBlock) => {
+            return Err(format!(
+                "another gasho-daemon runs with this state folder ({} is locked)",
+                path.display()
+            ));
+        }
+        Err(TryLockError::Error(e)) => log!(
+            "cannot lock {}: {e}; another gasho-daemon with this state folder may not be noticed",
+            path.display()
+        ),
+    }
+    Ok(())
+}
+
 /// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
 /// is taken from before the start is counted, so that one right after it is not taken for a failure.
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
@@ -586,6 +621,11 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         };
         let creds = load_credentials(&credentials_path()).map_err(failed)?;
         let mut cfg = load_config(&creds).map_err(failed)?;
+        // Before anything of the state folder is read or changed: another gasho-daemon may be at it.
+        if let Err(e) = lock_state(&cfg.state_dir) {
+            log!("cannot start: {}", failed(e));
+            return Ok(ExitCode::FAILURE);
+        }
         // The mock agents in place of the real ones, when asked for (mock_agents.rs).
         let args: Vec<String> = std::env::args().skip(1).collect();
         if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {

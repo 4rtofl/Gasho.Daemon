@@ -116,6 +116,16 @@ impl Subtask {
         self.isolation == Isolation::Read
     }
 
+    /// Whether it changes files without asking.
+    fn writes(&self) -> bool {
+        !self.reads_only() && self.access >= Access::Edit
+    }
+
+    /// Whether codex_params goes by what the person has said of the trust of its repository.
+    pub fn needs_repo(&self) -> bool {
+        self.writes() && !self.elsewhere
+    }
+
     /// Whether what its agent is allowed besides its mode would let it go further than the session that gave it.
     pub fn confined(&self) -> bool {
         self.foreign && self.access < Access::Auto
@@ -151,16 +161,18 @@ impl Subtask {
     }
 
     /// Gives the params of thread/start, thread/resume or thread/fork its sandbox and approvals. `cwd`: the folder of the
-    /// thread. `config`: the answer to config/read, which names the MCP servers a confined one goes without (Codex runs
-    /// them outside its sandbox).
-    pub fn codex_params(&self, cwd: &str, config: &Value, params: &mut Value) {
-        let writes = !self.reads_only() && self.access >= Access::Edit;
+    /// thread; `repo`: what else than it Codex goes by the trust of (needs_repo, codex_sessions.rs's repo_trusted_for).
+    /// `config`: the answer to config/read, which names the MCP servers a confined one goes without (Codex runs them outside
+    /// its sandbox), and the folders the person has said to trust or not.
+    pub fn codex_params(&self, cwd: &str, repo: Option<&str>, config: &Value, params: &mut Value) {
+        let writes = self.writes();
         params["sandbox"] = json!(if writes { "workspace-write" } else { "read-only" });
         params["approvalPolicy"] = json!(if self.reads_only() { "never" } else { "on-request" });
-        if self.elsewhere {
-            // Codex (0.180.0) saves a folder it is to write in as trusted, unless it is told of its trust, and then
-            // goes by the config, the hooks and the rules there. It looks at each folder up to the top of the
-            // repository by itself. What is told here is not saved.
+        if self.elsewhere || (self.needs_repo() && !trust_is_said(cwd, repo, config)) {
+            // Codex (0.180.0) saves the repository of a folder it is to write in as trusted, unless it is told of its
+            // trust, and then goes by the config, the hooks and the rules there: whether to trust it is the person's to
+            // say. It looks at each folder up to the top of the repository by itself. What is told here is not saved.
+            // Untrusted, it goes without the AGENTS.md there too.
             let folders = Path::new(cwd).ancestors();
             let untrusted = folders.map(|f| (f.to_string_lossy().into_owned(), json!({ "trust_level": "untrusted" })));
             config_of(params)["projects"] = untrusted.collect();
@@ -197,6 +209,15 @@ impl Subtask {
             _ => "default",
         }
     }
+}
+
+/// Whether the person has told Codex to trust `cwd` or not, by `config` (the answer to config/read): as Codex (0.180.0)
+/// looks it up when a thread starts, by the folder itself, else by `repo`.
+fn trust_is_said(cwd: &str, repo: Option<&str>, config: &Value) -> bool {
+    let projects = config.pointer("/config/projects");
+    let said = |folder: &str| projects?.get(folder);
+    let project = said(cwd).or_else(|| said(repo?));
+    project.and_then(|p| p.get("trust_level")).is_some_and(Value::is_string)
 }
 
 /// `config` of the params of a thread, made when they have none.
