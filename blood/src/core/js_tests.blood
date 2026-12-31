@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.js
+
+priv fn value(json: str) -> gasho.json.Value {
+    match try gasho.json.parse(json) {
+        .Ok(v) => v
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+// Rust: stringify_as_javascript
+test "stringify as javascript" {
+    let v = value("{\"b\":1.0,\"2\":\"x\",\"a\":[1e2,null,true],\"1\":\"\\u0001\\n\",\"10\":0.5}")
+    assert stringify(v) == "{\"1\":\"\\u0001\\n\",\"2\":\"x\",\"10\":0.5,\"b\":1,\"a\":[100,null,true]}"
+    assert stringify(value("\"日本\\\"\"")) == "\"日本\\\"\""
+    assert string_of(value("[1,null,\"a\",[2,3]]")) == "1,,a,2,3"
+    assert string_of(value("{\"a\":1}")) == "[object Object]"
+}
+
+priv fn parses(s: str, ms: i64) -> bool needs { std.sys.Clock } {
+    (date_parse(s) ?? -1) == ms
+}
+
+// Rust: dates_as_date_parse
+test "dates as date parse" {
+    provide { std.sys.Clock.Live } {
+        assert parses("2026-12-01T09:30:00.123Z", 1796117400123)
+        assert parses("2026-12-01T09:30:00Z", 1796117400000)
+        assert parses("2026-12-01T18:30:00.123456+09:00", 1796117400123)
+        assert parses("2026-12-01T09:30Z", 1796117400000)
+        assert parses("2026-12-01", 1796083200000)
+        assert parses("2026-12", 1796083200000)
+        assert parses("1970-01-01T00:00:00.5Z", 500)
+        for bad in ["2026-02-30T00:00:00Z", "not a date", "", "2026-12-01T25:00:00Z", "2026-12-01T09:30:00.Z"] {
+            assert date_parse(bad).is_none()
+        }
+    }
+}
+
+// Rust: blanks_as_javascript
+test "blanks as javascript" {
+    assert trim("\u{feff} a \u{3000}") == "a"
+    assert !is_space(0x85u32)
+}

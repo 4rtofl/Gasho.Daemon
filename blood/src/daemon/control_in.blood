@@ -46,6 +46,10 @@ pub fn on_control_socket(mut control: Vec<gasho.listen.Listener>, mut l: gasho.r
 
 priv fn serve_control(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
     let news = match s.ready(mut l, token) { .Some(n) => n, .None => { return } }
+    if s.is_held(news.id) {
+        if news.ended { s.answer(mut l, news.id, std.bytes.of_str("")) }
+        return
+    }
     let received = s.received(news.id)
     let end: Option<u64> = .None
     for i in 0..received.len() {
@@ -57,7 +61,13 @@ priv fn serve_control(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.d
     let reply = if received.len() > MAX_REQUEST {
         gasho.control.failure("the request is too long")
     } else if end is .Some(n) {
-        gasho.daemon.on_control(mut d, std.text.from_utf8_lossy(received[0..n]))
+        match gasho.daemon.on_control(mut d, mut l, news.id, std.text.from_utf8_lossy(received[0..n])) {
+            .Some(line) => line.clone()
+            .None => {
+                s.hold(news.id)
+                return
+            }
+        }
     } else {
         // Closed before a whole line.
         if news.ended { s.answer(mut l, news.id, std.bytes.of_str("")) }
@@ -67,15 +77,16 @@ priv fn serve_control(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.d
     s.answer(mut l, news.id, std.bytes.of_str(text))
 }
 
-/// The answer to one request, as a line of JSON.
-pub fn on_control(mut d: Daemon, line: str) -> str {
+/// The answer to one request, as a line of JSON; None when it is given later.
+pub fn on_control(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, line: str) -> Option<str> {
     let request = match try gasho.json.parse(line) {
         .Ok(v) => v
-        .Err(e) => { return gasho.control.failure(e.message) }
+        .Err(e) => { return .Some(gasho.control.failure(e.message)) }
     }
     let op = request.str_at("op") ?? "".clone()
-    // unported: the operations of the control socket (session.*, worktree.*, account.*, automation.*, update,
-    // daemon.status)
-    d.hub.notes.push("unported: control $op")
-    gasho.control.failure("unported: $op")
+    if op.starts_with("session.") || op.starts_with("worktree.") {
+        gasho.daemon.sessions.on_control(mut d, mut l, id, op, request)
+    } else {
+        gasho.daemon.accounts.on_control(mut d, mut l, id, op, request)
+    }
 }

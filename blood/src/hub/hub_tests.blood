@@ -101,6 +101,7 @@ priv fn drive(mut l: gasho.rt.Loop<gasho.daemon.Event>, url: str) -> str needs {
                         }
                     }
                 }
+                _ => {}
             },
             .Timer { .. } => break,
             _ => {}

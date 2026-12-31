@@ -161,3 +161,26 @@ test "a registration that is a link is saved in the file it links to" {
         }
     }
 }
+
+// Rust: the_gasho_servers_new_url_is_kept_with_the_same_token_and_machine, credentials_round_trip_in_the_ts_form
+test "the new url of the server is kept, in the form the TypeScript version wrote" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cfg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/sub/daemon.json"
+        save_credentials(file, Credentials { server: "http://box:7740", machine_id: "m1", token: "secret", name: "ubuntu" })?
+        assert std.sys.Fs.read_text(file)? == "{\n  \"server\": \"http://box:7740\",\n  \"machineId\": \"m1\",\n  \"token\": \"secret\",\n  \"name\": \"ubuntu\"\n}\n"
+        move_server(file, "m1", "http://box:7742")?
+        let moved = load_credentials(file)?
+        assert moved.server == "http://box:7742" && moved.token == "secret"
+        assert mode_of(file)? == 0o600u32
+        // Registered again meanwhile: that registration is left alone.
+        let refused = try move_server(file, "m0", "http://elsewhere:7742")
+        assert refused.is_err()
+        assert load_credentials(file)?.server == "http://box:7742"
+        std.sys.write_text(file, "{\"server\":\"s\",\"machineId\":\"m\",\"token\":\"t\"}")?
+        assert load_credentials(file)?.name == ""
+        std.sys.write_text(file, "{\"server\":\"s\",\"machineId\":\"m\"}")?
+        assert load_of(file).contains("incomplete")
+    }
+}

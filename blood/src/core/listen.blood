@@ -94,6 +94,13 @@ pub fn Listener.hold(mut s: Listener, id: u64) {
     }
 }
 
+pub fn Listener.is_held(s: Listener, id: u64) -> bool {
+    match s.index(id) {
+        .Some(i) => s.conns[i].held
+        .None => false
+    }
+}
+
 /// Sends `answer` (when the connection is still there) and closes it.
 pub fn Listener.answer<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.rt.Loop<E>, id: u64, answer: [u8]) needs { std.sys.Net, std.sys.Poll } {
     if s.index(id) is .Some(i) {

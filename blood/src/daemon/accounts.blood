@@ -14,7 +14,7 @@ pub fn new() -> State {
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
     match m {
         .AccountLoginStart(_) | .AccountLoginCode(_) | .AccountLoginCancel(_) | .AccountLogout(_) | .AccountDefaultSet(_) | .AccountApiAdd(_) | .AutomationSet(_) | .AutomationRuns(_) | .AutomationCreate(_) | .AutomationEdit(_) | .AutomationRemove(_) | .AutomationRun(_) | .AutomationChat(_) | .OrchestrationSettings(_) | .DaemonUpdate(_) => {
             // unported: the accounts, the automations, the orchestration and updates (accounts.rs, automations.rs, daemon/orchestration, self_update.rs).
@@ -23,4 +23,29 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Op
         }
         _ => .Some(move m)
     }
+}
+
+/// What this part's threads post back to the main loop (gasho.daemon.Event.Accounts). Add variants here.
+pub enum Event {
+    Nothing
+}
+
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
+    match move e {
+        .Nothing => {}
+    }
+}
+
+/// A timer of this part: one whose name starts with "accounts." (gasho.rt.after).
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+
+/// The connection to the Gasho server was made.
+pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}
+
+/// An operation of the control socket (account.*, automation.*, update, daemon.status). The answer is one line of JSON; None when it is given later with
+/// `d.answer_control(id, line)`.
+pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> {
+    // unported: control account.*, automation.*, update, daemon.status
+    d.hub.notes.push("unported: control $op")
+    .Some(gasho.control.failure("unported: $op"))
 }

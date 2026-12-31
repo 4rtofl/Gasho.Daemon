@@ -14,6 +14,23 @@ pub fn new() -> State {
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
     .Some(move m)
 }
+
+/// What this part's threads post back to the main loop (gasho.daemon.Event.Antigravity). Add variants here.
+pub enum Event {
+    Nothing
+}
+
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
+    match move e {
+        .Nothing => {}
+    }
+}
+
+/// A timer of this part: one whose name starts with "antigravity." (gasho.rt.after).
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+
+/// The connection to the Gasho server was made.
+pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}

@@ -6,19 +6,42 @@
 
 namespace gasho.daemon
 
-pub fn on_message(mut d: Daemon, move m: gasho.proto.HubToDaemon) {
+pub fn on_message(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) {
     // The screen tools first: an answer to one of their questions is theirs, whichever agent the session runs.
-    let m = match gasho.daemon.screen.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
-    let m = match gasho.daemon.accounts.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
-    let m = match gasho.daemon.codex.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
-    let m = match gasho.daemon.antigravity.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
-    let m = match gasho.daemon.files.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
-    let m = match gasho.daemon.sessions.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
-    let m = match gasho.daemon.plugins.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
-    let m = match gasho.daemon.shells.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.screen.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.accounts.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.codex.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.antigravity.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.files.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.sessions.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.plugins.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.shells.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
     match m {
         // unported: hub.features (what this Gasho server takes: sessions.changed, plugin.hub)
         .HubFeatures(_) => unported(mut d, m),
         _ => {}
     }
+}
+
+pub fn on_part_ready(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {
+    gasho.daemon.sessions.on_ready(mut d, mut l)
+    gasho.daemon.codex.on_ready(mut d, mut l)
+    gasho.daemon.antigravity.on_ready(mut d, mut l)
+    gasho.daemon.files.on_ready(mut d, mut l)
+    gasho.daemon.plugins.on_ready(mut d, mut l)
+    gasho.daemon.screen.on_ready(mut d, mut l)
+    gasho.daemon.accounts.on_ready(mut d, mut l)
+    gasho.daemon.shells.on_ready(mut d, mut l)
+}
+
+/// A timer is its part's: the name starts with the part's name and a dot.
+pub fn on_timer(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {
+    if name.starts_with("sessions.") { gasho.daemon.sessions.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("codex.") { gasho.daemon.codex.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("antigravity.") { gasho.daemon.antigravity.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("files.") { gasho.daemon.files.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("plugins.") { gasho.daemon.plugins.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("screen.") { gasho.daemon.screen.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("accounts.") { gasho.daemon.accounts.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("shells.") { gasho.daemon.shells.on_timer(mut d, mut l, name, arg) }
 }

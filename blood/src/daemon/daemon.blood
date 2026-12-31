@@ -24,6 +24,24 @@ pub struct Daemon {
     pub screen: gasho.daemon.screen.State
     pub accounts: gasho.daemon.accounts.State
     pub shells: gasho.daemon.shells.State
+    /// Answers of held hooks and of control requests, sent by the loop after what is being handled.
+    pub hook_replies: Vec<Reply>
+    pub control_replies: Vec<Reply>
+}
+
+/// The answer to what came on connection `id`.
+pub struct Reply {
+    pub id: u64
+    pub body: str
+}
+
+/// Answers a held hook ("" for an empty answer).
+pub fn Daemon.answer_hook(mut d: Daemon, id: u64, body: str) {
+    d.hook_replies.push(Reply { id: id, body: body.clone() })
+}
+
+pub fn Daemon.answer_control(mut d: Daemon, id: u64, line: str) {
+    d.control_replies.push(Reply { id: id, body: line.clone() })
 }
 
 pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon {
@@ -39,6 +57,8 @@ pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon {
         screen: gasho.daemon.screen.new()
         accounts: gasho.daemon.accounts.new()
         shells: gasho.daemon.shells.new()
+        hook_replies: Vec.new()
+        control_replies: Vec.new()
     }
 }
 
@@ -102,19 +122,28 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         match gasho.rt.next(mut l) {
             .Event(e) => match e {
                 .Hub(e) => {
-                    if on_hub_event(mut state.daemon, e) {
+                    if on_hub_event(mut state.daemon, mut l, e) {
                         code = 1
                         break
                     }
                 }
+                .Sessions(e) => gasho.daemon.sessions.on_event(mut state.daemon, mut l, e.clone()),
+                .Codex(e) => gasho.daemon.codex.on_event(mut state.daemon, mut l, e.clone()),
+                .Antigravity(e) => gasho.daemon.antigravity.on_event(mut state.daemon, mut l, e.clone()),
+                .Files(e) => gasho.daemon.files.on_event(mut state.daemon, mut l, e.clone()),
+                .Plugins(e) => gasho.daemon.plugins.on_event(mut state.daemon, mut l, e.clone()),
+                .Screen(e) => gasho.daemon.screen.on_event(mut state.daemon, mut l, e.clone()),
+                .Accounts(e) => gasho.daemon.accounts.on_event(mut state.daemon, mut l, e.clone()),
+                .Shells(e) => gasho.daemon.shells.on_event(mut state.daemon, mut l, e.clone()),
             },
-            .Timer { .. } => {}
+            .Timer { name, arg } => gasho.daemon.on_timer(mut state.daemon, mut l, name, arg),
             .Signal(_) => break,
             .Ready(token) => {
                 gasho.daemon.on_hook_socket(mut hooks, mut l, mut state.daemon, token)
                 gasho.daemon.on_control_socket(mut control, mut l, mut state.daemon, token)
             }
         }
+        gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
         link.flush(mut state.daemon.hub)
     }
     link.flush(mut state.daemon.hub)
@@ -128,11 +157,11 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
 }
 
 /// True when the daemon is to end: the Gasho server rejected this machine.
-priv fn on_hub_event(mut d: Daemon, e: gasho.hub.Event) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn on_hub_event(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, e: gasho.hub.Event) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     d.hub.on_event(e, std.sys.Clock.now())
     match e {
-        .Ready => on_ready(mut d),
-        .Message(m) => gasho.daemon.on_message(mut d, m.clone()),
+        .Ready => on_ready(mut d, mut l),
+        .Message(m) => gasho.daemon.on_message(mut d, mut l, m.clone()),
         .Moved(server) => moved(d, server),
         .Rejected(reason) => {
             gasho.util.log("the Gasho server rejected this machine ($reason). Its registration was revoked or is unknown;")
@@ -144,10 +173,12 @@ priv fn on_hub_event(mut d: Daemon, e: gasho.hub.Event) -> bool needs { std.sys.
     false
 }
 
-priv fn on_ready(mut d: Daemon) {
+priv fn on_ready(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {
     // unported: what is sent on each connection (sessions, capabilities, automations, schedules, repos, token days,
     // memory, plugin status)
     d.hub.notes.push("unported: the state that is sent on connection (sessions, capabilities and the rest)")
+    gasho.daemon.on_part_ready(mut d, mut l)
+    // Hook events kept while disconnected go after the sessions they are of.
     d.hub.flush_queued()
 }
 

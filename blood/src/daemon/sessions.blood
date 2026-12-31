@@ -14,7 +14,7 @@ pub fn new() -> State {
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
     match m {
         .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionPin(_) | .SessionFork(_) | .SessionRemove(_) | .SessionHistory(_) | .SessionSkills(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .PermissionAnswer(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) | .TranscriptGet(_) | .UsageGet(_) | .SessionsGet => {
             // unported: the sessions: launching, input, hibernation, transcripts and tokens (launch.rs, daemon/busy.rs, asleep.rs, transcript.rs).
@@ -23,4 +23,49 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Op
         }
         _ => .Some(move m)
     }
+}
+
+/// What this part's threads post back to the main loop (gasho.daemon.Event.Sessions). Add variants here.
+pub enum Event {
+    Nothing
+}
+
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
+    match move e {
+        .Nothing => {}
+    }
+}
+
+/// A timer of this part: one whose name starts with "sessions." (gasho.rt.after).
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+
+/// The connection to the Gasho server was made.
+pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}
+
+/// A hook of Claude Code, after it was passed on to the Gasho server. To hold its answer (a question, a permission
+/// request) give false: the answer then goes with `d.answer_hook(id, body)`.
+pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, p: gasho.json.Value) -> bool {
+    // unported: holding questions and permission requests (daemon/busy.rs), and what a hook changes of a session
+    true
+}
+
+/// A held hook's connection was closed before it was answered (Claude Code gave up on it).
+pub fn on_hook_dropped(mut d: gasho.daemon.Daemon, id: u64) {}
+
+pub fn on_status_line(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) {
+    d.hub.notes.push("unported: the status line of a session")
+}
+
+/// What is told with a message about to reach Claude (POST /prompt): the body of the answer, "" for none.
+pub fn on_prompt(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) -> str {
+    d.hub.notes.push("unported: what is told with a prompt")
+    ""
+}
+
+/// An operation of the control socket (session.*, worktree.*). The answer is one line of JSON; None when it is given later with
+/// `d.answer_control(id, line)`.
+pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> {
+    // unported: control session.*, worktree.*
+    d.hub.notes.push("unported: control $op")
+    .Some(gasho.control.failure("unported: $op"))
 }

@@ -63,6 +63,13 @@ pub fn on_hook_socket(mut h: HookListeners, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, via: gasho.hooks.Via, mut rejected_at: u64, token: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let news = match s.ready(mut l, token) { .Some(n) => n, .None => { return } }
+    if s.is_held(news.id) {
+        if news.ended {
+            gasho.daemon.sessions.on_hook_dropped(mut d, news.id)
+            s.answer(mut l, news.id, std.bytes.of_str(""))
+        }
+        return
+    }
     let received = s.received(news.id)
     let req = match gasho.hooks.parse(received, gasho.hooks.MAX_BODY) {
         .Request(r) => r
@@ -88,25 +95,45 @@ priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.dae
         }
         .Take { kind, payload, note } => {
             if note != "" { gasho.util.log(note) }
-            if payload is .Some(p) { take(mut d, kind, p) }
-            gasho.hooks.answer(200u16, true, "")
+            let body = ""
+            if payload is .Some(p) {
+                match kind {
+                    .Hook => {
+                        if gasho.hooks.summarize(p, gasho.time.now_ms()) is .Some(ev) {
+                            // unported: asking the plugins' daemon parts about a Stop (plugins)
+                            let _ = d.relay.pass(mut d.hub, ev.clone(), false)
+                        }
+                        if !gasho.daemon.sessions.on_hook(mut d, mut l, news.id, p) {
+                            s.hold(news.id)
+                            return
+                        }
+                    }
+                    .StatusLine => gasho.daemon.sessions.on_status_line(mut d, mut l, p),
+                    .Prompt => body = gasho.daemon.sessions.on_prompt(mut d, mut l, p),
+                }
+            }
+            gasho.hooks.answer(200u16, true, body)
         }
     }
     s.answer(mut l, news.id, answer.view_of())
 }
 
-priv fn take(mut d: Daemon, kind: gasho.hooks.Kind, p: gasho.json.Value) needs { std.sys.Clock } {
-    match kind {
-        .Hook => {
-            // unported: holding questions and permission requests (daemon/busy.rs), and the state a hook changes of a
-            // session
-            if gasho.hooks.summarize(p, gasho.time.now_ms()) is .Some(ev) {
-                let _ = d.relay.pass(mut d.hub, ev.clone(), false)
-            }
+/// Sends the answers of held hooks and control requests.
+pub fn flush_replies(mut h: HookListeners, mut control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
+    for r in d.hook_replies {
+        let answer = gasho.hooks.answer(200u16, true, r.body)
+        for i in 0..h.listeners.len() {
+            h.listeners[i].answer(mut l, r.id, answer.view_of())
         }
-        .StatusLine => d.hub.notes.push("unported: the status line of a session"),
-        .Prompt => d.hub.notes.push("unported: what is told with a prompt"),
     }
+    d.hook_replies.clear()
+    for r in d.control_replies {
+        let line = "${r.body}\n"
+        for i in 0..control.len() {
+            control[i].answer(mut l, r.id, std.bytes.of_str(line))
+        }
+    }
+    d.control_replies.clear()
 }
 
 pub fn close_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, move h: HookListeners, move control: Vec<gasho.listen.Listener>) needs { std.sys.Net, std.sys.Poll } {

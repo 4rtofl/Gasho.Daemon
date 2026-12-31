@@ -9,4 +9,12 @@ namespace gasho.daemon
 
 pub enum Event {
     Hub(gasho.hub.Event)
+    Sessions(gasho.daemon.sessions.Event)
+    Codex(gasho.daemon.codex.Event)
+    Antigravity(gasho.daemon.antigravity.Event)
+    Files(gasho.daemon.files.Event)
+    Plugins(gasho.daemon.plugins.Event)
+    Screen(gasho.daemon.screen.Event)
+    Accounts(gasho.daemon.accounts.Event)
+    Shells(gasho.daemon.shells.Event)
 }
