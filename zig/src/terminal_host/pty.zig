@@ -62,7 +62,7 @@ fn settings() std.c.termios {
     const cc = &t.cc;
     const set = struct {
         fn f(c: *@TypeOf(t.cc), v: std.c.V, x: u8) void {
-            c[@intFromEnum(v)] = x;
+            c[@backingInt(v)] = x;
         }
     }.f;
     set(cc, .EOF, 4);

@@ -1,0 +1,13 @@
+what_the_plugins_give_gh_is_allowed	ported	zig/src/plugins/daemon/gh_args/tests.zig「what the plugins give gh is allowed」
+what_changes_github_is_refused_in_read	ported	zig/src/plugins/daemon/gh_args/tests.zig「what changes github is refused in read」
+what_is_not_listed_is_refused	ported	zig/src/plugins/daemon/gh_args/tests.zig「what is not listed is refused」
+flags_are_read_as_gh_reads_them	ported	zig/src/plugins/daemon/gh_args/tests.zig「flags are read as gh reads them」
+another_host_is_refused	ported	zig/src/plugins/daemon/gh_args/tests.zig「another host is refused」
+files_stdin_and_the_environment_are_refused	ported	zig/src/plugins/daemon/gh_args/tests.zig「files stdin and the environment are refused」
+a_write_of_the_api_names_its_method_and_plain_fields	ported	zig/src/plugins/daemon/gh_args/tests.zig「a write of the api names its method and plain fields」
+a_graphql_document_is_read_for_its_operations	ported	zig/src/plugins/daemon/gh_args/tests.zig「a graphql document is read for its operations」
+a_graphql_request_has_one_query_and_plain_variables	ported	zig/src/plugins/daemon/gh_args/tests.zig「a graphql request has one query and plain variables」
+a_mutation_behind_a_string_that_ends_elsewhere_is_refused	ported	zig/src/plugins/daemon/gh_args/tests.zig「a mutation behind a string that ends elsewhere is refused」
+credentials_of_graphql_are_refused	ported	zig/src/plugins/daemon/gh_args/tests.zig「credentials of graphql are refused」
+only_the_listed_paths_of_the_api_are_allowed	ported	zig/src/plugins/daemon/gh_args/tests.zig「only the listed paths of the api are allowed」
+a_write_names_the_repository_it_changes	ported	zig/src/plugins/daemon/gh_args/tests.zig「a write names the repository it changes」

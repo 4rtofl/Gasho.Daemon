@@ -100,14 +100,14 @@ fn checkFd3(arena: Allocator) error{ Failed, OutOfMemory }!void {
         var st: std.os.linux.Statx = undefined;
         const rc = std.os.linux.statx(3, "", std.os.linux.AT.EMPTY_PATH, .{ .MODE = true, .TYPE = true }, &st);
         if (std.os.linux.errno(rc) != .SUCCESS) {
-            try notOpen(arena, @intFromEnum(std.os.linux.errno(rc)));
+            try notOpen(arena, @backingInt(std.os.linux.errno(rc)));
             return error.Failed;
         }
         mode = st.mode;
     } else {
         var st: std.c.Stat = undefined;
         if (std.c.fstat(3, &st) != 0) {
-            try notOpen(arena, @intFromEnum(std.c.errno(-1)));
+            try notOpen(arena, @backingInt(std.c.errno(-1)));
             return error.Failed;
         }
         mode = st.mode;

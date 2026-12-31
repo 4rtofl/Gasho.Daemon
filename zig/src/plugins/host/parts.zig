@@ -1239,16 +1239,21 @@ pub const HubParts = struct {
 
     fn copyWhat(a: Allocator, what: DrawWhat) Allocator.Error!DrawWhat {
         return switch (what) {
-            .view => |v| .{ .view = .{ .asked = .{
-                .plugin = try a.dupe(u8, v.asked.plugin),
-                .instance = try a.dupe(u8, v.asked.instance),
-                // The job holds a ref of it.
-                .flag = v.asked.flag,
-            }, .context = try copyContext(a, v.context) } },
+            .view => |v| .{
+                .view = .{
+                    .asked = .{
+                        .plugin = try a.dupe(u8, v.asked.plugin),
+                        .instance = try a.dupe(u8, v.asked.instance),
+                        // The job holds a ref of it.
+                        .flag = v.asked.flag,
+                    },
+                    .context = try values.copyContext(a, v.context),
+                },
+            },
             .contributions => |c| .{ .contributions = .{
                 .place = try a.dupe(u8, c.place),
-                .session = if (c.session) |s| try copyDeep(a, s) else null,
-                .worktree = if (c.worktree) |w| try copyDeep(a, w) else null,
+                .session = if (c.session) |s| try values.copyDeep(a, s) else null,
+                .worktree = if (c.worktree) |w| try values.copyDeep(a, w) else null,
             } },
         };
     }
@@ -1457,35 +1462,6 @@ pub const HubParts = struct {
         group.await(h.io) catch {};
     }
 };
-
-fn copyDeep(a: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
-    const T = @TypeOf(value);
-    switch (@typeInfo(T)) {
-        .@"struct" => |s| {
-            var out: T = value;
-            inline for (s.field_names) |name| @field(out, name) = try copyDeep(a, @field(value, name));
-            return out;
-        },
-        .optional => return if (value) |v| try copyDeep(a, v) else null,
-        .pointer => |p| {
-            if (p.size != .slice) return value;
-            if (p.child == u8) return a.dupe(u8, value);
-            const out = try a.alloc(p.child, value.len);
-            for (out, value) |*to, from| to.* = try copyDeep(a, from);
-            return out;
-        },
-        .array => {
-            var out: T = value;
-            for (&out) |*x| x.* = try copyDeep(a, x.*);
-            return out;
-        },
-        else => return value,
-    }
-}
-
-fn copyContext(a: Allocator, c: values.ViewContext) Allocator.Error!values.ViewContext {
-    return copyDeep(a, c);
-}
 
 /// `dir`, made 0700 with the folders above it.
 fn privateDir(arena: Allocator, io: Io, dir: []const u8, why: *[]const u8) !void {

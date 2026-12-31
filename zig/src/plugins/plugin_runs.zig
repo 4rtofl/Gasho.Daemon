@@ -18,7 +18,7 @@ pub const STOP: Io.Duration = .fromSeconds(5);
 pub const RunSpec = struct {
     program: []const u8,
     /// A later entry of a name wins.
-    env: []const util.EnvVar,
+    env: []const util.EnvVar = &.{},
 };
 
 /// The program's file name, as the log and the person are told it.

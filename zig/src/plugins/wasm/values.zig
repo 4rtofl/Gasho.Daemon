@@ -284,3 +284,32 @@ test "a context tells what changed" {
     v.app.narrow = true;
     try std.testing.expect(!std.mem.eql(u8, one, try v.key(a)));
 }
+
+pub fn copyDeep(a: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .@"struct" => |s| {
+            var out: T = value;
+            inline for (s.field_names) |name| @field(out, name) = try copyDeep(a, @field(value, name));
+            return out;
+        },
+        .optional => return if (value) |v| try copyDeep(a, v) else null,
+        .pointer => |p| {
+            if (p.size != .slice) return value;
+            if (p.child == u8) return a.dupe(u8, value);
+            const out = try a.alloc(p.child, value.len);
+            for (out, value) |*to, from| to.* = try copyDeep(a, from);
+            return out;
+        },
+        .array => {
+            var out: T = value;
+            for (&out) |*x| x.* = try copyDeep(a, x.*);
+            return out;
+        },
+        else => return value,
+    }
+}
+
+pub fn copyContext(a: Allocator, c: ViewContext) Allocator.Error!ViewContext {
+    return copyDeep(a, c);
+}

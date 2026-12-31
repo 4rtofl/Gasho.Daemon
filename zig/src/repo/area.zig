@@ -644,6 +644,7 @@ fn sameStrings(a: []const []const u8, b: []const []const u8) bool {
 fn capabilitiesChanged(ctx: *anyopaque) void {
     const d: *Daemon = @ptrCast(@alignCast(ctx));
     d.emitCapabilities();
+    @import("../plugins/area.zig").foldersChanged(d);
 }
 
 pub fn init(d: *Daemon) !void {

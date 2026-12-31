@@ -23,3 +23,20 @@ comptime {
 comptime {
     _ = @import("host/imports.zig");
 }
+comptime {
+    _ = @import("daemon/gh_args.zig");
+    _ = @import("daemon/assets.zig");
+    _ = @import("daemon/ask.zig");
+    _ = @import("daemon/attachments.zig");
+    _ = @import("daemon/commands.zig");
+    _ = @import("daemon/data_files.zig");
+    _ = @import("daemon/files.zig");
+    _ = @import("daemon/messages.zig");
+    _ = @import("daemon/operations.zig");
+    _ = @import("daemon/run_rules.zig");
+    _ = @import("daemon/imports.zig");
+    _ = @import("daemon/wasm_plugins.zig");
+    _ = @import("daemon/plugins.zig");
+    _ = @import("daemon/plugin_host.zig");
+    _ = @import("daemon/plugin_runs.zig");
+}
