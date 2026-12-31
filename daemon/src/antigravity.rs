@@ -2380,6 +2380,12 @@ impl AgySessions {
         Access::of_acp(mode.as_ref().map(|(current, _)| current.as_str()))
     }
 
+    /// The account of Antigravity the session `id` runs with (`None` for the default), or outer `None` when `id` is
+    /// not a session here.
+    pub fn account(&self, id: &str) -> Option<Option<String>> {
+        self.lock().sessions.get(id).map(|s| s.saved.account.clone())
+    }
+
     /// Whether the session `id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
