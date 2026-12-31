@@ -6,13 +6,14 @@
 //! What is handed out as bytes is freed with `gs_free`.
 
 use std::os::raw::c_void;
+use std::time::Duration;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{self, Term};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::term::{self, Term, TermMode};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Timeout};
 use unicode_normalization::UnicodeNormalization;
 
 /// # Safety
@@ -222,10 +223,22 @@ impl Dimensions for Size {
     }
 }
 
+/// A synchronized update (DECSET 2026) is shown at once, as xterm.js shows it: nothing waits for its end to be read.
+#[derive(Default)]
+struct Unsynced;
+
+impl Timeout for Unsynced {
+    fn set_timeout(&mut self, _: Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
 /// Not thread-safe: its owner locks around it.
 pub struct GsTerm {
     term: Term<Answers>,
-    parser: Processor,
+    parser: Processor<Unsynced>,
 }
 
 #[unsafe(no_mangle)]
@@ -283,35 +296,143 @@ pub unsafe extern "C" fn gs_term_resize(t: *mut GsTerm, cols: u16, rows: u16) {
     });
 }
 
-/// The visible lines, joined by "\n", without their trailing spaces (the host's own readings are to be added by the
-/// terminal-host work, which needs cells' flags).
-///
+// What the screen is read from: the cells as they are. What is made of them is Zig's (terminal_host/screen.zig).
+
+/// The flags of a cell are alacritty's bits, declared again in Zig: these keep the two the same.
+const _: () = assert!(
+    Flags::INVERSE.bits() == 1 << 0
+        && Flags::BOLD.bits() == 1 << 1
+        && Flags::ITALIC.bits() == 1 << 2
+        && Flags::UNDERLINE.bits() == 1 << 3
+        && Flags::WRAPLINE.bits() == 1 << 4
+        && Flags::WIDE_CHAR_SPACER.bits() == 1 << 6
+        && Flags::DIM.bits() == 1 << 7
+        && Flags::HIDDEN.bits() == 1 << 8
+        && Flags::STRIKEOUT.bits() == 1 << 9
+        && Flags::LEADING_WIDE_CHAR_SPACER.bits() == 1 << 10
+        && Flags::DOUBLE_UNDERLINE.bits() == 1 << 11
+        && Flags::UNDERCURL.bits() == 1 << 12
+        && Flags::DOTTED_UNDERLINE.bits() == 1 << 13
+        && Flags::DASHED_UNDERLINE.bits() == 1 << 14
+);
+const _: () = assert!(
+    NamedColor::White as usize == 7
+        && NamedColor::BrightWhite as usize == 15
+        && NamedColor::Foreground as usize == 256
+        && NamedColor::Background as usize == 257
+        && NamedColor::DimBlack as usize == 259
+        && NamedColor::DimWhite as usize == 266
+);
+
+/// A color: the kind in the top byte (0 named, 1 indexed, 2 RGB), the value in the rest.
+fn color(c: Color) -> u32 {
+    match c {
+        Color::Named(n) => n as u32,
+        Color::Indexed(i) => 1 << 24 | u32::from(i),
+        Color::Spec(rgb) => 2 << 24 | u32::from(rgb.r) << 16 | u32::from(rgb.g) << 8 | u32::from(rgb.b),
+    }
+}
+
+#[repr(C)]
+pub struct GsCell {
+    c: u32,
+    fg: u32,
+    bg: u32,
+    flags: u16,
+    zerowidth: u16,
+}
+
+#[repr(C)]
+pub struct GsInfo {
+    cols: u32,
+    rows: u32,
+    history: u32,
+    /// The modes, by the bits below.
+    mode: u32,
+    cursor_line: i32,
+    cursor_column: u32,
+}
+
 /// # Safety
-/// `t` came from gs_term_new; `out_len` is writable.
+/// `t` came from gs_term_new; `out` is writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gs_term_text(t: *const GsTerm, out_len: *mut usize) -> *mut u8 {
+pub unsafe extern "C" fn gs_term_info(t: *const GsTerm, out: *mut GsInfo) {
     // SAFETY: the caller's.
     let term = &unsafe { &*t }.term;
     let grid = term.grid();
-    let mut out = String::new();
-    for line in 0..grid.screen_lines() {
-        let row = &grid[Line(line as i32)];
-        let start = out.len();
-        for column in 0..grid.columns() {
-            let cell = &row[Column(column)];
-            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER) {
-                continue;
-            }
-            out.push(cell.c);
-            if let Some(z) = cell.zerowidth() {
-                out.extend(z);
-            }
-        }
-        out.truncate(start + out[start..].trim_end_matches(' ').len());
-        out.push('\n');
-    }
-    out.pop();
+    let mode = *term.mode();
+    let bits = [
+        TermMode::APP_CURSOR,
+        TermMode::APP_KEYPAD,
+        TermMode::INSERT,
+        TermMode::ORIGIN,
+        TermMode::MOUSE_REPORT_CLICK,
+        TermMode::MOUSE_DRAG,
+        TermMode::MOUSE_MOTION,
+        TermMode::FOCUS_IN_OUT,
+        TermMode::UTF8_MOUSE,
+        TermMode::SGR_MOUSE,
+        TermMode::BRACKETED_PASTE,
+        TermMode::LINE_WRAP,
+        TermMode::SHOW_CURSOR,
+        TermMode::ALT_SCREEN,
+    ];
+    let mode = bits
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| mode.contains(**b))
+        .fold(0u32, |m, (i, _)| m | 1 << i);
+    let at = grid.cursor.point;
     // SAFETY: the caller's.
-    unsafe { give(out.into_bytes(), &mut *out_len) }
+    unsafe {
+        out.write(GsInfo {
+            cols: grid.columns() as u32,
+            rows: grid.screen_lines() as u32,
+            history: grid.history_size() as u32,
+            mode,
+            cursor_line: at.line.0,
+            cursor_column: at.column.0 as u32,
+        })
+    };
 }
 
+/// The cells of line `line` (0 is the first of the screen, those above it negative) into `out`, one for each column.
+///
+/// # Safety
+/// `t` came from gs_term_new; `line` is one the terminal has; `out` holds `len` cells.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gs_term_line(t: *const GsTerm, line: i32, out: *mut GsCell, len: usize) {
+    // SAFETY: the caller's.
+    let grid = unsafe { &*t }.term.grid();
+    let row = &grid[Line(line)];
+    for column in 0..len.min(grid.columns()) {
+        let cell = &row[Column(column)];
+        // SAFETY: the caller's.
+        unsafe {
+            out.add(column).write(GsCell {
+                c: cell.c as u32,
+                fg: color(cell.fg),
+                bg: color(cell.bg),
+                flags: cell.flags.bits(),
+                zerowidth: cell.zerowidth().map_or(0, |z| z.len().min(u16::MAX.into()) as u16),
+            })
+        };
+    }
+}
+
+/// The zero-width characters of a cell into `out`, at most `len` of them.
+///
+/// # Safety
+/// As gs_term_line, and `column` is one the terminal has.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gs_term_zerowidth(t: *const GsTerm, line: i32, column: usize, out: *mut u32, len: usize) {
+    // SAFETY: the caller's.
+    let grid = unsafe { &*t }.term.grid();
+    let Some(z) = grid[Line(line)][Column(column)].zerowidth() else {
+        return;
+    };
+    for (i, c) in z.iter().take(len).enumerate() {
+        // SAFETY: the caller's.
+        unsafe { out.add(i).write(*c as u32) };
+    }
+}

@@ -22,6 +22,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "gasho-plugin-host", .root = "src/plugin_host.zig" },
     };
     const check = b.step("check", "compile without linking (also for another target, e.g. -Dtarget=aarch64-macos)");
+    var host_exe: ?std.Build.LazyPath = null;
     for (exes) |e| {
         const mod = module(b, e.root, target, optimize, embed);
         mod.strip = release;
@@ -30,6 +31,7 @@ pub fn build(b: *std.Build) void {
         mod.linkSystemLibrary("unwind", .{});
         exe.step.dependOn(&shim.step.step);
         b.installArtifact(exe);
+        if (std.mem.eql(u8, e.name, "gasho-terminal-host")) host_exe = exe.getEmittedBin();
         const object = b.addObject(.{ .name = e.name, .root_module = module(b, e.root, target, optimize, embed) });
         check.dependOn(&object.step);
     }
@@ -37,6 +39,10 @@ pub fn build(b: *std.Build) void {
     const test_mod = module(b, "src/tests.zig", target, optimize, embed);
     test_mod.addObjectFile(shim.library);
     test_mod.linkSystemLibrary("unwind", .{});
+    // The terminal host the tests run, unless GASHO_TEST_HOST names another (the Rust one, to compare the two).
+    const paths = b.addOptions();
+    paths.addOptionPath("terminal_host", host_exe.?);
+    test_mod.addImport("test_paths", paths.createModule());
     const tests = b.addTest(.{ .root_module = test_mod, .filters = b.option([]const []const u8, "test-filter", "run only tests whose name contains this") orelse &.{} });
     tests.step.dependOn(&shim.step.step);
     const run_tests = b.addRunArtifact(tests);
