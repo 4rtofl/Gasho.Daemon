@@ -131,6 +131,11 @@ impl Switched {
     }
 }
 
+/// Why an input's `orchestration: true` did not give its session the tools.
+pub fn not_given(why: &str) -> String {
+    format!("オーケストレーションをオンにできませんでした：{why}")
+}
+
 /// The answer to a call while the person has the tools switched off. It says who did and not to call again: a refusal
 /// alone reads as a failure to try again on.
 pub const OFF: &str = "利用者が、このセッションのオーケストレーションをオフにしました。orchestration_* の道具は、利用者がもう一度オンにするまで使えません。同じ呼び出しを繰り返さず、この作業は自分で進めてください。すでに任せた子のセッションは、そのまま動いています。";

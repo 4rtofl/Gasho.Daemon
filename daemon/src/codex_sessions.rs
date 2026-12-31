@@ -48,7 +48,7 @@ use crate::log;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask};
 use crate::orchestration::limits::codex_spent;
-use crate::orchestration::{Switched, Tell};
+use crate::orchestration::{Switched, Tell, not_given};
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
@@ -3030,8 +3030,7 @@ impl CodexSessions {
                 && let Err(why) = me.give_orchestration(&rpc, &id, serial).await
             {
                 log!("could not give Codex's thread {id} the orchestration tools {why}");
-                let why = format!("オーケストレーションをオンにできませんでした：{why}");
-                out.left.push((SwitchField::Orchestration, why));
+                out.left.push((SwitchField::Orchestration, not_given(&why)));
                 // Not even loaded again without them: the input waits until it is.
                 let waits = me.lock().thread(&id, serial).is_some_and(|t| {
                     let waits = t.hibernated.is_some();

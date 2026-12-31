@@ -3151,7 +3151,7 @@ async fn plan_that_cannot_be_switched_is_left_with_why_and_the_text_goes() {
 }
 
 #[tokio::test]
-async fn the_plan_qwen_code_asks_to_go_ahead_with_is_on_its_card_and_allowing_it_leaves_plan() {
+async fn allowing_the_plan_qwen_code_asks_to_go_ahead_with_leaves_plan() {
     let s = Setup::qwen();
     let id = s.launch().await;
     sent(&s, &id, "計画して", &plan(true)).await;
@@ -3171,8 +3171,9 @@ async fn the_plan_qwen_code_asks_to_go_ahead_with_is_on_its_card_and_allowing_it
         }),
     );
     let p = s.waiting(&id).await;
+    // Not as Claude Code's plan, whose card asks for the mode to go on in and what to change: Qwen Code takes neither.
     let card = s.info(&id).permission_requests.unwrap().remove(0);
-    assert_eq!(card.plan.as_deref(), Some("1. 入口を直す"));
+    assert!(card.plan.is_none() && card.input.contains("1. 入口を直す"), "{card:?}");
     assert_eq!(s.sessions.answer(&id, &p, PermissionDecision::Allow, None), None);
     until(|| answer_to(&s, "p1").is_some()).await;
     assert_eq!(
