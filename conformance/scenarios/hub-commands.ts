@@ -56,8 +56,10 @@ scenario("hub-commands:unknown-session", "every command that names a session, a 
     { type: "screen.grant", sessionId: id, device: "d", level: "view" },
     { type: "screen.revoke", sessionId: id, device: "d" },
     { type: "worktree.remove", path: "/nonexistent" },
-    { type: "nope" },
   ]);
+  // A type nobody knows is not answered.
+  c.send({ type: "nope" });
+  await s.settle(1000);
   await s.settle(1500);
 }, { timeout: 180_000 });
 

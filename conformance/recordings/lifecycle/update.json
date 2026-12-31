@@ -118,7 +118,29 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "error": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "error": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out daemon.update": [
       {
         "out": {
           "requestId": "r1",
@@ -127,30 +149,10 @@
         }
       },
       {
-        "in": {
-          "requestId": "r1",
-          "result": {
-            "error": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
         "out": {
           "requestId": "r2",
           "type": "daemon.update",
           "version": "nope"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r2",
-          "result": {
-            "error": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。",
-            "ok": false
-          },
-          "type": "command.result"
         }
       }
     ],
@@ -764,13 +766,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -778,13 +782,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -793,19 +793,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

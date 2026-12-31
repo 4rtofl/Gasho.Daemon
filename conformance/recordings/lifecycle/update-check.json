@@ -678,13 +678,15 @@
         }
       }
     ],
-    "gasho-2:ws-1:setup": [
+    "gasho-2:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho-2:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -692,13 +694,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho-2:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -707,19 +705,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho-2:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho-2:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho-2:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho-2:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"
@@ -1366,13 +1378,15 @@
         }
       }
     ],
-    "gasho-3:ws-1:setup": [
+    "gasho-3:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho-3:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1380,13 +1394,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho-3:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1395,19 +1405,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho-3:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho-3:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho-3:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho-3:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"
@@ -2054,13 +2078,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -2068,13 +2094,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -2083,19 +2105,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

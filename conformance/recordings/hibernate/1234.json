@@ -29,7 +29,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/work",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -51,7 +51,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -70,7 +70,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -102,15 +102,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "name": "新しい名前",
-          "requestId": "r1",
-          "sessionId": "<uuid-2>",
-          "type": "session.rename"
-        }
-      },
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -122,14 +114,6 @@
         }
       },
       {
-        "out": {
-          "requestId": "r2",
-          "sessionId": "<uuid-2>",
-          "text": "前の ID への発言",
-          "type": "session.input"
-        }
-      },
-      {
         "in": {
           "requestId": "r2",
           "result": {
@@ -138,7 +122,9 @@
           },
           "type": "command.result"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
       {
         "in": {
           "sessionId": "<uuid-1>",
@@ -148,9 +134,29 @@
             "index": 1,
             "prompt": "前の ID への発言",
             "ts": "<time>",
-            "uuid": "<uuid-3>"
+            "uuid": "<uuid-2>"
           },
           "type": "transcript.turn"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.input": [
+      {
+        "out": {
+          "requestId": "r2",
+          "sessionId": "<uuid-3>",
+          "text": "前の ID への発言",
+          "type": "session.input"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.rename": [
+      {
+        "out": {
+          "name": "新しい名前",
+          "requestId": "r1",
+          "sessionId": "<uuid-3>",
+          "type": "session.rename"
         }
       }
     ],
@@ -158,6 +164,15 @@
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -179,6 +194,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -223,8 +252,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -248,6 +276,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -747,7 +776,7 @@
               "name": "眠るセッション",
               "prLinks": [],
               "previousSessionIds": [
-                "<uuid-2>"
+                "<uuid-3>"
               ],
               "queuedInputs": [],
               "rcMode": "none",
@@ -778,7 +807,7 @@
               "name": "新しい名前",
               "prLinks": [],
               "previousSessionIds": [
-                "<uuid-2>"
+                "<uuid-3>"
               ],
               "queuedInputs": [],
               "rcMode": "none",
@@ -810,7 +839,7 @@
               "pid": "<claude-2>",
               "prLinks": [],
               "previousSessionIds": [
-                "<uuid-2>"
+                "<uuid-3>"
               ],
               "queuedInputs": [],
               "rcMode": "none",
@@ -832,13 +861,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -846,13 +877,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -861,19 +888,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"
@@ -893,7 +934,7 @@
             "isSidechain": false,
             "role": "user",
             "ts": "<time>",
-            "uuid": "<uuid-3>"
+            "uuid": "<uuid-2>"
           },
           {
             "blocks": [

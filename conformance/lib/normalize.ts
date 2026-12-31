@@ -35,6 +35,8 @@ const SHORT_ID = /^[0-9a-f]{8}$|^[0-9a-f]{16}$|(?<=\/reactions\/|turn-|ID |id ã
 const TERMINAL = /(?<![\w-])(gasho-[\w-]*?-)([0-9a-f]{4})(?![\w-])/g;
 /** The random end of the worktree of a subtask named with one letter (w-1a2b3c). */
 const SUBTASK = /(?<![\w-])([a-z]-)([0-9a-f]{6})(?![\w-])/g;
+/** What the mock agents make at random: the ids of tool calls, of background work and of a login. */
+const MOCK_ID = /toolu_mock_[0-9a-f]+|(?<=<task-id>|tasks\/|ID: |agentId: )[0-9a-f]{9,17}(?![\w-])|MOCK-[0-9A-F]{4}/g;
 /** Milliseconds since 1970 between 2001 and 2286: a time of now, not a count. */
 const isTime = (n: number) => Number.isInteger(n) && n >= 1e12 && n < 1e13;
 
@@ -64,12 +66,15 @@ export class Normalizer {
   string(s: string): string {
     let out = s;
     for (const [raw, name] of this.literals) out = out.split(raw).join(name);
+    out = out.replace(MOCK_ID, (m) => this.placeholder("mock-id", m));
+    out = out.replace(/(?<=-tmp-gdc-)[A-Za-z0-9]{6}(?=-)/g, "<temp>");
     out = out.replace(VAPID_KEY, (m) => this.placeholder("vapid-key", m));
     out = out.replace(UUID, (m) => this.placeholder("uuid", m.toLowerCase()));
     out = out.replace(TOKEN, (m) => this.placeholder("token", m));
     out = out.replace(CODE, (m) => this.placeholder("code", m));
     out = out.replace(ISO_TIME, "<time>");
     out = out.replace(TEMP_DIR, "$1<temp>");
+    out = out.replace(/(?<=\(pid )\d+(?=\))/g, "<pid>");
     out = out.replace(TAB, (m) => this.placeholder("tab", m));
     out = out.replace(SHORT_ID, (m) => this.placeholder("id", m));
     out = out.replace(SUBTASK, (_m, head: string, end: string) => head + this.placeholder("subtask", end));
@@ -88,7 +93,11 @@ export class Normalizer {
     if (Array.isArray(v)) return v.map((x) => this.value(x));
     if (v && typeof v === "object") {
       const out: Record<string, unknown> = {};
-      for (const k of Object.keys(v).sort()) out[this.string(k)] = this.value((v as Record<string, unknown>)[k]);
+      for (const k of Object.keys(v).sort()) {
+        const x = (v as Record<string, unknown>)[k];
+        // A process of its own (one the scenario started is named before this).
+        out[this.string(k)] = k === "pid" && typeof x === "number" ? "<pid>" : this.value(x);
+      }
       return out;
     }
     return v;

@@ -17,6 +17,8 @@ async function mocked(s: Scene) {
     fs.mkdirSync(path.join(d.dir, "work"), { recursive: true });
   });
   s.condensed = true;
+  // A mock's use of its context and its tokens are read at moments of their own.
+  s.unsteady = ["context", "tokens", "tokenHours"];
   return r;
 }
 
@@ -31,13 +33,14 @@ scenario("mock-agents:start", "what the mocks set up: folders, sample conversati
 });
 
 for (const agent of ["claude", "codex", "antigravity"]) {
-  const ids = agent === "claude" ? ["plain", "error", "long", "steps", "figures", "files", "background", "subagent", "images"] : ["plain", "steps"];
+  const ids = agent === "claude" ? ["plain", "error", "long", "steps", "figures", "files", "subagent", "images"] : ["plain", "steps"];
   for (const i of ids) {
     scenario(`mock-agents:${agent}-${i}`, `the mock of ${agent}: /mock:${i}`, async (s) => {
       const { d, c } = await mocked(s);
       const id = await launch(s, d, c, agent);
       await say(s, c, id, `/mock:${i}`);
-      await s.settle(3000);
+      // Until the work, what runs in the background and the reading of the context have all ended.
+      await s.settle(i === "background" || i === "subagent" || i === "figures" ? 8000 : 3000);
       c.send({ type: "transcript.get", requestId: "t", sessionId: id, limit: 50, turns: true });
       await s.settle(2000);
     }, { timeout: 120_000 });

@@ -430,35 +430,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "in": {
-          "sessionId": "<uuid-1>",
-          "turn": {
-            "answer": "fake claude: hello",
-            "endTs": "<time>",
-            "index": 0,
-            "prompt": "hello",
-            "ts": "<time>",
-            "uuid": "<uuid-5>"
-          },
-          "type": "transcript.turn"
-        }
-      },
-      {
-        "in": {
-          "sessionId": "<uuid-1>",
-          "turn": {
-            "answer": "fake claude: from stdin",
-            "endTs": "<time>",
-            "index": 2,
-            "prompt": "from stdin",
-            "ts": "<time>",
-            "uuid": "<uuid-6>"
-          },
-          "type": "transcript.turn"
-        }
-      },
+    "gasho:ws-1 in scheduledMessages": [
       {
         "in": {
           "messages": [
@@ -510,6 +482,36 @@
             }
           ],
           "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
+      {
+        "in": {
+          "sessionId": "<uuid-1>",
+          "turn": {
+            "answer": "fake claude: hello",
+            "endTs": "<time>",
+            "index": 0,
+            "prompt": "hello",
+            "ts": "<time>",
+            "uuid": "<uuid-5>"
+          },
+          "type": "transcript.turn"
+        }
+      },
+      {
+        "in": {
+          "sessionId": "<uuid-1>",
+          "turn": {
+            "answer": "fake claude: from stdin",
+            "endTs": "<time>",
+            "index": 2,
+            "prompt": "from stdin",
+            "ts": "<time>",
+            "uuid": "<uuid-6>"
+          },
+          "type": "transcript.turn"
         }
       }
     ],
@@ -1186,13 +1188,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1200,13 +1204,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1215,19 +1215,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

@@ -542,17 +542,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "key": "k",
-          "model": "m",
-          "name": "from-gasho",
-          "requestId": "r1",
-          "type": "account.api.add",
-          "url": "https://api.example.com"
-        }
-      },
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -564,20 +554,34 @@
         }
       },
       {
-        "out": {
-          "account": "home",
-          "agent": "claude",
-          "requestId": "r2",
-          "type": "account.default.set"
-        }
-      },
-      {
         "in": {
           "requestId": "r2",
           "result": {
             "ok": true
           },
           "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out account.api.add": [
+      {
+        "out": {
+          "key": "k",
+          "model": "m",
+          "name": "from-gasho",
+          "requestId": "r1",
+          "type": "account.api.add",
+          "url": "https://api.example.com"
+        }
+      }
+    ],
+    "gasho:ws-1 out account.default.set": [
+      {
+        "out": {
+          "account": "home",
+          "agent": "claude",
+          "requestId": "r2",
+          "type": "account.default.set"
         }
       }
     ],
@@ -2470,13 +2474,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -2484,13 +2490,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -2499,19 +2501,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

@@ -58,9 +58,9 @@ scenario("typing.test.ts:252", "effort alone is switched on the model in use, an
     replies: [{ text: "確認は？", reply: "確認はこう出ます:\n   ❯ 1. Yes, switch to Haiku 5.5\n     2. No, go back" }],
   });
   await input(c, id, "確認は？");
-  await s.settle(1500);
+  await s.settle(4000);
   await input(c, id, "続けて", { effort: "high" });
-  await s.settle(2000);
+  await s.settle(6000);
 }, { timeout: 180_000 });
 
 scenario("typing.test.ts:335", "while Claude works, a plain text is typed at once; a switch, a file or a command, and the texts behind it, wait until the work has ended", async (s) => {

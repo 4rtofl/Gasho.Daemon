@@ -21,7 +21,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -44,7 +44,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -63,7 +63,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -95,7 +95,15 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in automations": [
+      {
+        "in": {
+          "automations": [],
+          "type": "automations"
+        }
+      }
+    ],
+    "gasho:ws-1 in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -103,36 +111,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "out": {
-          "type": "welcome"
-        }
-      },
-      {
-        "in": {
-          "automations": [],
-          "type": "automations"
-        }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
-      {
-        "in": {
-          "repos": [],
-          "type": "repos"
-        }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1 in memory": [
       {
         "in": {
           "memory": {
@@ -143,10 +124,50 @@
         }
       }
     ],
+    "gasho:ws-1 in repos": [
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      }
+    ],
+    "gasho:ws-1 in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1 in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1 out welcome": [
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
     "gasho:ws-1:capabilities": [
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -170,6 +191,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -215,8 +250,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -240,6 +274,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,

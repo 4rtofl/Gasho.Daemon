@@ -234,9 +234,9 @@ scenario("launch.test.ts:814", "a new session, one opened again and a fork are a
   const { d, c, folder } = await setup(s);
   const id = await started(s, c, folder, "s");
   await input(c, id, "はじめ");
-  await s.settle(1500);
+  await s.settle(4000);
   await s.cli(d, ["session", "fork", "s", "--name", "f"]);
-  await s.settle(1500);
+  await s.settle(4000);
   s.fact("the temporary folder is there", fs.existsSync(claudeTmp(d) ?? "/nonexistent"));
 }, { timeout: 240_000 });
 

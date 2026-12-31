@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-erase",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "a   aaaaa                               \n    bbbb                                \ncc                                      \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Ja   aaaaa\r\n    bbbb\r\ncc\r\n\r\n\r\n\r\n\r\n\u001b[1;9H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Ja   aaaaa\r\n    bbbb\r\ncc\r\n\u001b[1;9H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "a   aaaaa   \n    bbbb    \ncc          \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing erase: screen, and what a viewer is sent on attaching"
+}

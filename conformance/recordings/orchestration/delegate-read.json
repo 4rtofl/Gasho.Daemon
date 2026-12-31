@@ -222,17 +222,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "cwd": "<dir-1>/work",
-          "name": "commander",
-          "orchestration": true,
-          "requestId": "r1",
-          "trust": true,
-          "type": "session.launch"
-        }
-      },
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -242,7 +232,9 @@
           },
           "type": "command.result"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 in hook": [
       {
         "in": {
           "event": {
@@ -295,19 +287,6 @@
       },
       {
         "in": {
-          "sessionId": "<uuid-4>",
-          "turn": {
-            "endTs": "<time>",
-            "index": 0,
-            "prompt": "Gasho の別のセッションから任されたサブタスクです。最後の返答がそのまま任せた側に渡るので、分かったこと・変えたこと・確かめたことを、最後の返答にまとめてください。ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。\n\nhello b",
-            "ts": "<time>",
-            "uuid": "<uuid-6>"
-          },
-          "type": "transcript.turn"
-        }
-      },
-      {
-        "in": {
           "event": {
             "at": "<epoch-ms>",
             "cwd": "<dir-1>/work",
@@ -332,19 +311,6 @@
       },
       {
         "in": {
-          "sessionId": "<uuid-5>",
-          "turn": {
-            "endTs": "<time>",
-            "index": 0,
-            "prompt": "Gasho の別のセッションから任されたサブタスクです。最後の返答がそのまま任せた側に渡るので、分かったこと・変えたこと・確かめたことを、最後の返答にまとめてください。ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。\n\nhello c",
-            "ts": "<time>",
-            "uuid": "<uuid-7>"
-          },
-          "type": "transcript.turn"
-        }
-      },
-      {
-        "in": {
           "event": {
             "at": "<epoch-ms>",
             "cwd": "<dir-1>/work",
@@ -365,6 +331,46 @@
             "summary": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「引き継ぎ」：前のセッションの作業を引き継ぎ、任せてあったサブタスクの結果を受け取る（引き継ぎ先のセッションに、はじめの文で届く）\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで… (+236 chars)"
           },
           "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
+      {
+        "in": {
+          "sessionId": "<uuid-4>",
+          "turn": {
+            "endTs": "<time>",
+            "index": 0,
+            "prompt": "Gasho の別のセッションから任されたサブタスクです。最後の返答がそのまま任せた側に渡るので、分かったこと・変えたこと・確かめたことを、最後の返答にまとめてください。ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。\n\nhello b",
+            "ts": "<time>",
+            "uuid": "<uuid-6>"
+          },
+          "type": "transcript.turn"
+        }
+      },
+      {
+        "in": {
+          "sessionId": "<uuid-5>",
+          "turn": {
+            "endTs": "<time>",
+            "index": 0,
+            "prompt": "Gasho の別のセッションから任されたサブタスクです。最後の返答がそのまま任せた側に渡るので、分かったこと・変えたこと・確かめたことを、最後の返答にまとめてください。ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。\n\nhello c",
+            "ts": "<time>",
+            "uuid": "<uuid-7>"
+          },
+          "type": "transcript.turn"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
+      {
+        "out": {
+          "cwd": "<dir-1>/work",
+          "name": "commander",
+          "orchestration": true,
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
         }
       }
     ],
@@ -2072,13 +2078,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -2086,13 +2094,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -2101,19 +2105,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

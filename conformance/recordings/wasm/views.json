@@ -74,56 +74,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "plugins": [
-            {
-              "hash": "<id-1>",
-              "id": "p1",
-              "run": true,
-              "settings": {
-                "greeting": "hi"
-              },
-              "shared": {
-                "note": 1
-              },
-              "wasm": {
-                "api": "2.0",
-                "components": [
-                  {
-                    "part": "daemon",
-                    "sha256": "68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df",
-                    "size": 739244
-                  }
-                ],
-                "permissions": [
-                  "session.input"
-                ]
-              }
-            }
-          ],
-          "type": "plugins"
-        }
-      },
-      {
-        "out": {
-          "instance": "i1",
-          "plugin": "p1",
-          "requestId": "v1",
-          "type": "plugin.view.render",
-          "view": {
-            "app": {
-              "kind": "web",
-              "narrow": false,
-              "revision": 2,
-              "settings": {}
-            },
-            "id": "ok",
-            "slot": "session-panel"
-          }
-        }
-      },
+    "gasho:ws-1 in plugin.view.tree": [
       {
         "in": {
           "requestId": "v1",
@@ -195,19 +146,34 @@
         }
       },
       {
-        "out": {
-          "event": {
-            "action": "a",
-            "kind": "click",
-            "node": "0",
-            "value": null
+        "in": {
+          "requestId": "c1",
+          "revision": 2,
+          "tree": {
+            "fill": false,
+            "nodes": []
           },
-          "instance": "i1",
-          "plugin": "p1",
-          "requestId": "e1",
-          "type": "plugin.view.event"
+          "type": "plugin.view.tree"
         }
       },
+      {
+        "in": {
+          "error": "このプラグインは、この working server で動いていません。",
+          "requestId": "v2",
+          "type": "plugin.view.tree"
+        }
+      }
+    ],
+    "gasho:ws-1 out plugin.view.close": [
+      {
+        "out": {
+          "instance": "i1",
+          "plugin": "p1",
+          "type": "plugin.view.close"
+        }
+      }
+    ],
+    "gasho:ws-1 out plugin.view.contributions": [
       {
         "out": {
           "app": {
@@ -221,12 +187,41 @@
           "requestId": "c1",
           "type": "plugin.view.contributions"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out plugin.view.event": [
+      {
+        "out": {
+          "event": {
+            "action": "a",
+            "kind": "click",
+            "node": "0",
+            "value": null
+          },
+          "instance": "i1",
+          "plugin": "p1",
+          "requestId": "e1",
+          "type": "plugin.view.event"
+        }
+      }
+    ],
+    "gasho:ws-1 out plugin.view.render": [
       {
         "out": {
           "instance": "i1",
           "plugin": "p1",
-          "type": "plugin.view.close"
+          "requestId": "v1",
+          "type": "plugin.view.render",
+          "view": {
+            "app": {
+              "kind": "web",
+              "narrow": false,
+              "revision": 2,
+              "settings": {}
+            },
+            "id": "ok",
+            "slot": "session-panel"
+          }
         }
       },
       {
@@ -246,23 +241,38 @@
             "slot": "session-panel"
           }
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out plugins": [
       {
-        "in": {
-          "requestId": "c1",
-          "revision": 2,
-          "tree": {
-            "fill": false,
-            "nodes": []
-          },
-          "type": "plugin.view.tree"
-        }
-      },
-      {
-        "in": {
-          "error": "このプラグインは、この working server で動いていません。",
-          "requestId": "v2",
-          "type": "plugin.view.tree"
+        "out": {
+          "plugins": [
+            {
+              "hash": "<id-1>",
+              "id": "p1",
+              "run": true,
+              "settings": {
+                "greeting": "hi"
+              },
+              "shared": {
+                "note": 1
+              },
+              "wasm": {
+                "api": "2.0",
+                "components": [
+                  {
+                    "part": "daemon",
+                    "sha256": "68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df",
+                    "size": 739244
+                  }
+                ],
+                "permissions": [
+                  "session.input"
+                ]
+              }
+            }
+          ],
+          "type": "plugins"
         }
       },
       {
@@ -949,13 +959,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -963,13 +975,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -978,19 +986,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

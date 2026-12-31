@@ -9,6 +9,8 @@
         "cwd": "<dir-1>",
         "env": {
           "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_AGY_BIN": "/bin/false",
+          "GASHO_BROWSER_BIN": "<conformance>/fakes/chromium.ts",
           "GASHO_CLAUDE_BIN": "<conformance>/fakes/claude.ts",
           "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
           "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
@@ -21,9 +23,10 @@
           "GASHO_MACHINE": "ubuntu",
           "GASHO_NPM_BIN": "<conformance>/fakes/npm.ts",
           "GASHO_POLL_MS": "1000",
+          "GASHO_QWEN_BIN": "/bin/false",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TZ": "UTC",
           "USER": "tester",
@@ -192,7 +195,7 @@
         ],
         "code": 1,
         "stderr": "",
-        "stdout": "<text of 886 characters, sha256 06b3233a392d994e>"
+        "stdout": "<text of 978 characters, sha256 6bfd6cf29c0e8f1d>"
       }
     ]
   },

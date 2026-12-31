@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { Daemon, type DaemonOptions, installFiles } from "./daemon.ts";
@@ -42,6 +43,10 @@ export class Scene {
     this.daemons.push(d);
     const n = this.daemons.length;
     this.literals[d.dir] = `<dir-${n}>`;
+    // Its name alone: a session launched there is named after it (in lower case in its terminal's name).
+    this.literals[path.basename(d.dir)] = `<dirname-${n}>`;
+    const lower = path.basename(d.dir).toLowerCase();
+    if (lower !== path.basename(d.dir)) this.literals[lower] = `<dirname-lower-${n}>`;
     if (process.env.CONFORMANCE_TMP) this.literals[process.env.CONFORMANCE_TMP] = "<tmp>";
     this.literals[String(d.hookPort)] = `<hook-port-${n}>`;
     const version = (await d.cli(["version"])).stdout.trim();
@@ -254,12 +259,17 @@ export class Scene {
    * A request to gasho-daemon's hook port (POST /hooks by default, as Claude Code's hooks send them), recorded with its
    * answer under "hooks" unless `record` is false.
    */
-  async hook(d: Daemon, body: unknown, opts: { path?: string; headers?: Record<string, string>; record?: boolean; signal?: AbortSignal } = {}) {
+  async hook(d: Daemon, body: unknown, opts: { path?: string; headers?: Record<string, string>; record?: boolean; signal?: AbortSignal; tcp?: boolean } = {}) {
     const headers = { "content-type": "application/json", ...opts.headers };
     const p = opts.path ?? "/hooks";
     let res: Response;
     try {
-      res = await fetch(`http://127.0.0.1:${d.hookPort}${p}`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body), signal: opts.signal });
+      const data = typeof body === "string" ? body : JSON.stringify(body);
+      // As the hooks of sessions gasho-daemon starts send them: to its socket. `tcp`: to the port, which takes only what
+      // the sessions an older gasho-daemon started send.
+      res = opts.tcp
+        ? await fetch(`http://127.0.0.1:${d.hookPort}${p}`, { method: "POST", headers, body: data, signal: opts.signal })
+        : await socketPost(path.join(d.stateDir, `hooks-${d.hookPort}.sock`), p, headers, data, opts.signal);
     } catch (e) {
       // Given up by the scenario, as Claude Code gives up a hook (closes the connection).
       if (!opts.signal?.aborted) throw e;
@@ -346,6 +356,8 @@ export class Scene {
    * written as it is (pids).
    */
   private patterns: [RegExp, string][] = [
+    // The time in the name of the backup `hooks install` makes.
+    [/(?<=\.gasho-backup-)\d{13}/g, "<epoch-ms>"],
     // The Node.js of this machine (doctor tells it).
     [/(?<=Node\.js +)\d+\.\d+\.\d+/g, "<node>"],
     [/(?<=\/claude-tmp\/)[0-9a-f]{12}(?![0-9a-f])/g, "claude-tmp"],
@@ -395,14 +407,18 @@ export class Scene {
    */
   condensed = false;
 
+  /** Keys left out of the states: what is read at a moment of its own (a mock's context use, say). */
+  unsteady: string[] = [];
+
   normalized(): Record<string, unknown> {
     const n = new Normalizer({ literals: this.literals });
     const out: Record<string, unknown> = {};
-    for (const [party, list] of [...this.rec.parties.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    for (const [party, list] of byType(this.rec.parties)) {
       let v = n.value(this.named(list)) as unknown[];
       // A state taken again (see Connection.snapshot) that differs only in what differs every run (a time, say) is
       // the same state: whether it is taken again depends on when gasho-daemon sent it.
       if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
+      if (STATE_PARTY.test(party)) v = v.map((x) => without(x, this.unsteady));
       out[party] = this.condensed ? v.map(condense) : v;
     }
     return out;
@@ -422,10 +438,64 @@ export class Scene {
   }
 }
 
+/** A POST over a unix socket, answered as fetch answers. */
+function socketPost(socketPath: string, p: string, headers: Record<string, string>, body: string, signal?: AbortSignal): Promise<{ status: number; text(): Promise<string> }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath, path: p, method: "POST", headers, signal, agent: false }, (res) => {
+      let text = "";
+      res.on("data", (d) => (text += String(d)));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text: async () => text }));
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** The answers to requests: they come in the order the work ends in, so they are put in the order they were asked. */
+const ANSWERS = new Set(["command.result", "dir", "file", "media", "git.graph", "transcript.page", "worktree.name", "usage"]);
+
+/**
+ * The parties in order, what was said over a WebSocket with each type of message in a party of its own: gasho-daemon
+ * sends the answers, the turns and the events from tasks of their own, so only the order within a type says anything.
+ */
+function byType(parties: Map<string, unknown[]>): [string, unknown[]][] {
+  const out = new Map<string, unknown[]>();
+  for (const [party, list] of parties) {
+    for (const e of list) {
+      const { in: i, out: o } = (e ?? {}) as { in?: { type?: string }; out?: { type?: string } };
+      const type = /:ws-\d+(:setup)?$/.test(party) ? (i ? i.type : o?.type) : undefined;
+      const key = type ? `${party} ${i ? "in" : "out"} ${type}` : party;
+      out.set(key, [...(out.get(key) ?? []), e]);
+    }
+  }
+  // By the scenario's own "r1", "r2", …; an id made at random says nothing about the order.
+  const asked = (e: unknown) => /^r\d+$/.exec(String((e as { in?: { requestId?: string } }).in?.requestId ?? ""))?.[0] ?? "";
+  const text = (e: unknown) => JSON.stringify(e).replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "");
+  // Components are fetched side by side, and fetched again after a while when that failed: what was fetched, not when.
+  for (const [key, list] of out) {
+    if (!key.endsWith(":http")) continue;
+    const get = (e: unknown) => (e as { req?: { method?: string } }).req?.method === "GET";
+    const fetched = [...new Set(list.filter(get).map((e) => JSON.stringify(e)))].sort();
+    out.set(key, [...list.filter((e) => !get(e)), ...fetched.map((e) => JSON.parse(e) as unknown)]);
+  }
+  for (const [key, list] of out) {
+    if (ANSWERS.has(key.split(" in ")[1] ?? "")) list.sort((a, b) => asked(a).localeCompare(asked(b), "en", { numeric: true }) || text(a).localeCompare(text(b)));
+  }
+  return [...out].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
 /** The parties of the states Connection.snapshot records. */
 const STATE_PARTY = /:(sessions|capabilities|plugin\.status)$/;
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+/** A value without the keys `left`, wherever they are. */
+function without(v: unknown, left: string[]): unknown {
+  if (left.length === 0 || !v || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => without(x, left));
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !left.includes(k)).map(([k, x]) => [k, without(x, left)]));
+}
 
 /** A value with its long strings and lists put as their length and hash (Scene.condensed). */
 function condense(v: unknown): unknown {

@@ -55,3 +55,11 @@ scenario("hooks.test.ts:129", "hook server refuses what a web page in a browser 
   // JSON without Origin, as Claude Code sends it; the type's case and parameters do not matter.
   await s.hook(d, body, { headers: { "content-type": "Application/JSON; charset=utf-8" } });
 });
+
+scenario("hooks:tcp", "the hook port takes only what the sessions an older gasho-daemon started send: the rest is refused", async (s) => {
+  const { d } = await s.connected();
+  for (const p of ["/hooks", "/statusline", "/prompt", "/other"]) {
+    await s.hook(d, { hook_event_name: "Stop", session_id: "s1" }, { tcp: true, path: p });
+    await s.hook(d, { hook_event_name: "PreToolUse", session_id: "s1", tool_name: "AskUserQuestion", tool_input: {} }, { path: p });
+  }
+});

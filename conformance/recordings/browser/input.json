@@ -21,7 +21,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/work",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -43,7 +43,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -62,18 +62,12 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
         },
         "tty": false
-      }
-    ],
-    "daemon": [
-      {
-        "daemon": 1,
-        "ended": "SIGABRT"
       }
     ],
     "facts": [
@@ -85,6 +79,43 @@
       },
       {
         "chromium browser": [
+          {
+            "method": "Browser.getVersion",
+            "params": {}
+          },
+          {
+            "method": "Target.getTargets",
+            "params": {}
+          },
+          {
+            "method": "Browser.setDownloadBehavior",
+            "params": {
+              "behavior": "deny"
+            }
+          },
+          {
+            "method": "Target.setAutoAttach",
+            "params": {
+              "autoAttach": true,
+              "filter": [
+                {
+                  "type": "page"
+                }
+              ],
+              "flatten": true,
+              "waitForDebuggerOnStart": true
+            }
+          },
+          {
+            "method": "Target.createTarget",
+            "params": {
+              "url": "about:blank"
+            }
+          },
+          {
+            "method": "Browser.close",
+            "params": {}
+          },
           {
             "method": "Browser.getVersion",
             "params": {}
@@ -450,11 +481,178 @@
               "returnByValue": true
             },
             "session": "session-1"
+          },
+          {
+            "method": "Input.insertText",
+            "params": {
+              "text": "while the agent has it"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Log.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Inspector.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Network.enable",
+            "params": {
+              "maxResourceBufferSize": 0,
+              "maxTotalBufferSize": 0
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Fetch.enable",
+            "params": {
+              "patterns": [
+                {
+                  "urlPattern": "file:*"
+                },
+                {
+                  "urlPattern": "chrome:*"
+                },
+                {
+                  "urlPattern": "chrome-untrusted:*"
+                },
+                {
+                  "urlPattern": "chrome-extension:*"
+                },
+                {
+                  "urlPattern": "devtools:*"
+                },
+                {
+                  "urlPattern": "ftp:*"
+                }
+              ]
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.setInterceptFileChooserDialog",
+            "params": {
+              "enabled": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Emulation.setFocusEmulationEnabled",
+            "params": {
+              "enabled": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.addBinding",
+            "params": {
+              "executionContextName": "gasho",
+              "name": "gashoTell"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {
+              "runImmediately": true,
+              "source": "…",
+              "worldName": "gasho"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Emulation.setDeviceMetricsOverride",
+            "params": {
+              "deviceScaleFactor": 0,
+              "height": 300,
+              "mobile": false,
+              "width": 400
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.runIfWaitingForDebugger",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Page.startScreencast",
+            "params": {
+              "format": "jpeg",
+              "maxHeight": 300,
+              "maxWidth": 400,
+              "quality": 80
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "expression": "1"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "contextId": 7,
+              "expression": "gasho.rects([{\"id\":\"m1\",\"selector\":[\"#a\"],\"url\":\"https://a.example/\"}])",
+              "returnByValue": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.navigate",
+            "params": {
+              "url": "https://a.example/"
+            },
+            "session": "session-1"
           }
         ]
       },
       {
         "chromium start": [
+          {
+            "start": [
+              "--headless=new",
+              "--remote-debugging-pipe",
+              "--no-first-run",
+              "--no-default-browser-check",
+              "--no-service-autorun",
+              "--disable-background-networking",
+              "--disable-component-update",
+              "--disable-default-apps",
+              "--disable-extensions",
+              "--disable-sync",
+              "--disable-breakpad",
+              "--disable-features=MediaRouter,Translate,OptimizationHints",
+              "--password-store=basic",
+              "--use-mock-keychain",
+              "--hide-crash-restore-bubble",
+              "--mute-audio",
+              "--disable-back-forward-cache",
+              "--disable-renderer-backgrounding",
+              "--disable-backgrounding-occluded-windows",
+              "--disable-background-timer-throttling",
+              "--force-device-scale-factor=2",
+              "--window-size=1280,800",
+              "about:blank"
+            ]
+          },
           {
             "start": [
               "--headless=new",
@@ -509,43 +707,121 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "cwd": "<dir-1>/work",
-          "name": "one",
-          "requestId": "r1",
-          "trust": true,
-          "type": "session.launch"
-        }
-      },
+    "gasho:ws-1 in browser.console": [
       {
         "in": {
-          "requestId": "r1",
-          "result": {
-            "ok": true,
-            "sessionId": "<uuid-1>"
-          },
-          "type": "command.result"
+          "entries": [],
+          "error": "そのタブは、もうありません。",
+          "requestId": "c9",
+          "tab": "nope",
+          "type": "browser.console",
+          "view": "v1"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 in browser.data.cleared": [
       {
-        "out": {
+        "in": {
+          "requestId": "d1",
+          "type": "browser.data.cleared",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.element": [
+      {
+        "in": {
+          "requestId": "e1",
+          "tab": "<tab-1>-1",
+          "type": "browser.element",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.frame": [
+      {
+        "in": {
+          "cssHeight": 150,
+          "cssWidth": 200,
+          "data": "/9j/wAALCAEsAZABAREA/9k=",
           "height": 300,
-          "scale": 1,
-          "sessionId": "<uuid-1>",
-          "type": "browser.open",
-          "url": "https://a.example/",
+          "mime": "image/jpeg",
+          "seq": 1,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
           "view": "v1",
           "width": 400
         }
       },
       {
         "in": {
+          "cssHeight": 150,
+          "cssWidth": 200,
+          "data": "/9j/wAALCAEsAZABAREA/9k=",
+          "height": 300,
+          "marks": [
+            {
+              "id": "m1"
+            }
+          ],
+          "mime": "image/jpeg",
+          "seq": 2,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 400
+        }
+      },
+      {
+        "in": {
+          "cssHeight": 150,
+          "cssWidth": 200,
+          "data": "/9j/wAALCAEsAZABAREA/9k=",
+          "height": 300,
+          "marks": [
+            {
+              "id": "m1"
+            }
+          ],
+          "mime": "image/jpeg",
+          "seq": 3,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 400
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.opened": [
+      {
+        "in": {
           "type": "browser.opened",
           "view": "v1"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 in browser.ports": [
+      {
+        "in": {
+          "ports": "<varies>",
+          "requestId": "p1",
+          "type": "browser.ports",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.selection": [
+      {
+        "in": {
+          "requestId": "s1",
+          "tab": "<tab-1>-1",
+          "text": "selected words",
+          "type": "browser.selection",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.state": [
       {
         "in": {
           "status": "starting",
@@ -565,16 +841,34 @@
       },
       {
         "in": {
-          "cssHeight": 150,
-          "cssWidth": 200,
-          "data": "/9j/wAALCAEsAZABAREA/9k=",
-          "height": 300,
-          "mime": "image/jpeg",
-          "seq": 1,
+          "status": "ready",
           "tab": "<tab-1>-1",
-          "type": "browser.frame",
-          "view": "v1",
-          "width": 400
+          "tabs": [
+            {
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "title": "",
+              "url": "https://a.example/"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "status": "starting",
+          "tab": "<tab-1>-1",
+          "tabs": [
+            {
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "title": "",
+              "url": "https://a.example/"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
         }
       },
       {
@@ -592,7 +886,90 @@
           "type": "browser.state",
           "view": "v1"
         }
+      }
+    ],
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-1>"
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.console.get": [
+      {
+        "out": {
+          "requestId": "c9",
+          "tab": "nope",
+          "type": "browser.console.get",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.control": [
+      {
+        "out": {
+          "to": "agent",
+          "type": "browser.control",
+          "view": "v1"
+        }
       },
+      {
+        "out": {
+          "to": "user",
+          "type": "browser.control",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.data.clear": [
+      {
+        "out": {
+          "requestId": "d1",
+          "type": "browser.data.clear",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.element.get": [
+      {
+        "out": {
+          "requestId": "e1",
+          "tab": "<tab-1>-1",
+          "type": "browser.element.get",
+          "view": "v1",
+          "x": 10,
+          "y": 20
+        }
+      },
+      {
+        "out": {
+          "requestId": "e2",
+          "tab": "<tab-1>-1",
+          "type": "browser.element.get",
+          "view": "none",
+          "x": 0,
+          "y": 0
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.element.reveal": [
+      {
+        "out": {
+          "selector": [
+            "#a"
+          ],
+          "tab": "<tab-1>-1",
+          "type": "browser.element.reveal",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.input": [
       {
         "out": {
           "input": {
@@ -753,32 +1130,17 @@
       },
       {
         "out": {
-          "requestId": "e1",
+          "input": {
+            "text": "while the agent has it",
+            "type": "text"
+          },
           "tab": "<tab-1>-1",
-          "type": "browser.element.get",
-          "view": "v1",
-          "x": 10,
-          "y": 20
-        }
-      },
-      {
-        "in": {
-          "requestId": "e1",
-          "tab": "<tab-1>-1",
-          "type": "browser.element",
+          "type": "browser.input",
           "view": "v1"
         }
-      },
-      {
-        "out": {
-          "selector": [
-            "#a"
-          ],
-          "tab": "<tab-1>-1",
-          "type": "browser.element.reveal",
-          "view": "v1"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1 out browser.marks.set": [
       {
         "out": {
           "marks": [
@@ -794,38 +1156,31 @@
           "type": "browser.marks.set",
           "view": "v1"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out browser.open": [
       {
-        "in": {
-          "cssHeight": 150,
-          "cssWidth": 200,
-          "data": "/9j/wAALCAEsAZABAREA/9k=",
+        "out": {
           "height": 300,
-          "marks": [
-            {
-              "id": "m1"
-            }
-          ],
-          "mime": "image/jpeg",
-          "seq": 2,
-          "tab": "<tab-1>-1",
-          "type": "browser.frame",
+          "scale": 1,
+          "sessionId": "<uuid-1>",
+          "type": "browser.open",
+          "url": "https://a.example/",
           "view": "v1",
           "width": 400
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out browser.ports.get": [
       {
         "out": {
-          "requestId": "s1",
-          "tab": "<tab-1>-1",
-          "type": "browser.selection.get",
+          "requestId": "p1",
+          "type": "browser.ports.get",
           "view": "v1"
         }
-      },
-      {
-        "closed": 1006,
-        "reason": ""
-      },
+      }
+    ],
+    "gasho:ws-1 out browser.select.choose": [
       {
         "out": {
           "id": "nope",
@@ -836,62 +1191,26 @@
           "type": "browser.select.choose",
           "view": "v1"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out browser.selection.get": [
       {
         "out": {
-          "to": "agent",
-          "type": "browser.control",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "input": {
-            "text": "while the agent has it",
-            "type": "text"
-          },
+          "requestId": "s1",
           "tab": "<tab-1>-1",
-          "type": "browser.input",
+          "type": "browser.selection.get",
           "view": "v1"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
       {
         "out": {
-          "to": "user",
-          "type": "browser.control",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "requestId": "p1",
-          "type": "browser.ports.get",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "requestId": "d1",
-          "type": "browser.data.clear",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "requestId": "e2",
-          "tab": "<tab-1>-1",
-          "type": "browser.element.get",
-          "view": "none",
-          "x": 0,
-          "y": 0
-        }
-      },
-      {
-        "out": {
-          "requestId": "c9",
-          "tab": "nope",
-          "type": "browser.console.get",
-          "view": "v1"
+          "cwd": "<dir-1>/work",
+          "name": "one",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
         }
       }
     ],
@@ -899,6 +1218,15 @@
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -920,6 +1248,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -964,8 +1306,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -989,6 +1330,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -1531,13 +1873,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1545,13 +1889,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1560,19 +1900,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

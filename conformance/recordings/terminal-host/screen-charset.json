@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-charset",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "┌──┐                                    \nlink                                    \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J┌──┐\r\nlink\r\n\r\n\r\n\r\n\r\n\r\n\u001b[3;1H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J┌──┐\r\nlink\r\n\r\n\u001b[3;1H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "┌──┐        \nlink        \n            \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing charset: screen, and what a viewer is sent on attaching"
+}

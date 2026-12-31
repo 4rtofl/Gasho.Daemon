@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-region",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "                                        \na                                       \nb                                       \nc                                       \nd                                       \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\r\n\r\na\r\nb\r\nc\r\nd\r\n\r\n\r\n\u001b[1;1H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\r\n\r\na\r\nb\r\nc\u001b[1;1H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "            \na           \nb           \nc           ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing region: screen, and what a viewer is sent on attaching"
+}

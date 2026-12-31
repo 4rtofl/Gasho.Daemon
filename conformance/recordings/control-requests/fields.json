@@ -1,0 +1,2249 @@
+{
+  "id": "control-requests/fields",
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--remote-control=<dirname-1>-gasho",
+          "--settings",
+          "<text of 604 characters, sha256 948edb6c829d9b4b>",
+          "--plugin-dir",
+          "<claude-plugin>",
+          "--append-system-prompt",
+          "<text of 1662 characters, sha256 b9053f7788b3a389>",
+          "--mcp-config={\"mcpServers\":{\"gasho\":{\"command\":\"<dir-1>/layout/current/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"visuals,steps\"]}}}",
+          "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CLAUDE_CODE_TMPDIR": "<dir-1>/claude-tmp/<claude-tmp-1>",
+          "COLORTERM": "truecolor",
+          "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "PWD": "<dir-1>",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "pid": "<claude-1>",
+        "tty": true
+      }
+    ],
+    "claude:probes": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      },
+      {
+        "args": [
+          "auth",
+          "status",
+          "--json"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      }
+    ],
+    "control": [
+      {
+        "req": "{\"op\":\"session.launch\"}",
+        "res": {
+          "error": "cwd must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.launch\",\"cwd\":5.5}",
+        "res": {
+          "error": "cwd must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.launch\",\"cwd\":\"\"}",
+        "res": {
+          "ok": true,
+          "sessionId": "<uuid-1>"
+        }
+      },
+      {
+        "req": "{\"op\":\"session.fork\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.fork\",\"sessionId\":5.5}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.fork\",\"sessionId\":\"\"}",
+        "res": {
+          "error": "このセッションはフォークできません。フォークできるのは、Gasho が起動したセッションだけです。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.input\",\"text\":\"t\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.input\",\"sessionId\":5.5,\"text\":\"t\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.input\",\"sessionId\":\"\",\"text\":\"t\"}",
+        "res": {
+          "error": "このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.input\",\"sessionId\":\"s\"}",
+        "res": {
+          "error": "text must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.input\",\"sessionId\":\"s\",\"text\":5.5}",
+        "res": {
+          "error": "text must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.input\",\"sessionId\":\"s\",\"text\":\"\"}",
+        "res": {
+          "error": "このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.rename\",\"name\":\"n\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.rename\",\"sessionId\":5.5,\"name\":\"n\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.rename\",\"sessionId\":\"\",\"name\":\"n\"}",
+        "res": {
+          "error": "このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.rename\",\"sessionId\":\"s\"}",
+        "res": {
+          "error": "name must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.rename\",\"sessionId\":\"s\",\"name\":5.5}",
+        "res": {
+          "error": "name must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.rename\",\"sessionId\":\"s\",\"name\":\"\"}",
+        "res": {
+          "error": "このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"for\":\"f\",\"then\":\"t\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":5.5,\"for\":\"f\",\"then\":\"t\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":\"\",\"for\":\"f\",\"then\":\"t\"}",
+        "res": {
+          "error": " is not a session that Gasho started",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":\"s\",\"then\":\"t\"}",
+        "res": {
+          "error": "for must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":5.5,\"then\":\"t\"}",
+        "res": {
+          "error": "for must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":\"\",\"then\":\"t\"}",
+        "res": {
+          "error": "session wait needs --for and --then, neither empty",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":\"f\"}",
+        "res": {
+          "error": "then must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":\"f\",\"then\":5.5}",
+        "res": {
+          "error": "then must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":\"f\",\"then\":\"\"}",
+        "res": {
+          "error": "session wait needs --for and --then, neither empty",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"id\":\"i\",\"answers\":[\"a\"]}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"sessionId\":5.5,\"id\":\"i\",\"answers\":[\"a\"]}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"sessionId\":\"\",\"id\":\"i\",\"answers\":[\"a\"]}",
+        "res": {
+          "error": "Gasho が起動した Claude Code のセッションではないので、答えられません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"sessionId\":\"s\",\"answers\":[\"a\"]}",
+        "res": {
+          "error": "Gasho が起動した Claude Code のセッションではないので、答えられません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"sessionId\":\"s\",\"id\":5.5,\"answers\":[\"a\"]}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"sessionId\":\"s\",\"id\":\"\",\"answers\":[\"a\"]}",
+        "res": {
+          "error": "Gasho が起動した Claude Code のセッションではないので、答えられません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"sessionId\":\"s\",\"id\":\"i\"}",
+        "res": {
+          "error": "Gasho が起動した Claude Code のセッションではないので、答えられません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.answer\",\"sessionId\":\"s\",\"id\":\"i\",\"answers\":5.5}",
+        "res": {
+          "error": "answers must be a list of strings, one for each question",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.remove\"}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.remove\",\"sessionId\":5.5}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"session.remove\",\"sessionId\":\"\"}",
+        "res": {
+          "error": "このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"text\":\"t\",\"sendAt\":4102444800000}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"sessionId\":5.5,\"text\":\"t\",\"sendAt\":4102444800000}",
+        "res": {
+          "error": "sessionId must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"sessionId\":\"\",\"text\":\"t\",\"sendAt\":4102444800000}",
+        "res": {
+          "error": "このセッションには予約できません。予約できるのは、Gasho から入力できるセッションだけです。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"sendAt\":4102444800000}",
+        "res": {
+          "error": "text must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"text\":5.5,\"sendAt\":4102444800000}",
+        "res": {
+          "error": "text must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"text\":\"\",\"sendAt\":4102444800000}",
+        "res": {
+          "error": "入力が空です。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"text\":\"t\"}",
+        "res": {
+          "error": "sendAt must be a whole number (ms since the epoch)",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"text\":\"t\",\"sendAt\":5.5}",
+        "res": {
+          "error": "sendAt must be a whole number (ms since the epoch)",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.cancel\"}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.cancel\",\"id\":5.5}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"schedule.cancel\",\"id\":\"\"}",
+        "res": {
+          "error": "この予約はありません。送ったか、取り消されています。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.remove\"}",
+        "res": {
+          "error": "path must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.remove\",\"path\":5.5}",
+        "res": {
+          "error": "path must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.remove\",\"path\":\"\"}",
+        "res": {
+          "error": "フォルダーを絶対パスで指定してください。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.name\",\"name\":\"n\"}",
+        "res": {
+          "error": "path must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.name\",\"path\":5.5,\"name\":\"n\"}",
+        "res": {
+          "error": "path must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.name\",\"path\":\"\",\"name\":\"n\"}",
+        "res": {
+          "error": "フォルダーを絶対パスで指定してください。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.name\",\"path\":\"/nonexistent\"}",
+        "res": {
+          "error": "フォルダーがありません：/nonexistent",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.name\",\"path\":\"/nonexistent\",\"name\":5.5}",
+        "res": {
+          "error": "name must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"worktree.name\",\"path\":\"/nonexistent\",\"name\":\"\"}",
+        "res": {
+          "error": "フォルダーがありません：/nonexistent",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"daemon.update\"}",
+        "res": {
+          "error": "version must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"daemon.update\",\"version\":5.5}",
+        "res": {
+          "error": "version must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"daemon.update\",\"version\":\"\"}",
+        "res": {
+          "error": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "name must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":5.5,\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "name must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"\",\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "名前は、制御文字を含まない 1〜64 文字にしてください。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"model\":\"m\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "url must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":5.5,\"model\":\"m\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "url must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"\",\"model\":\"m\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "URL は https:// か http:// で始めてください。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "model must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"model\":5.5,\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "model must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"model\":\"\",\"key\":\"k\",\"contextTokens\":1}",
+        "res": {
+          "error": "モデル名は、制御文字を含まない 1〜200 文字にしてください。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"contextTokens\":1}",
+        "res": {
+          "error": "key must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"key\":5.5,\"contextTokens\":1}",
+        "res": {
+          "error": "key must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"key\":\"\",\"contextTokens\":1}",
+        "res": {
+          "error": "API キーは、空白と制御文字を含まない 1〜4096 バイトの 1 行にしてください。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"key\":\"k\"}",
+        "res": {
+          "account": {
+            "active": true,
+            "api": {
+              "model": "m",
+              "name": "n"
+            },
+            "default": false,
+            "id": "<uuid-2>",
+            "status": "available"
+          },
+          "active": true,
+          "id": "<uuid-2>",
+          "ok": true
+        }
+      },
+      {
+        "req": "{\"op\":\"account.add-api\",\"name\":\"n\",\"url\":\"http://127.0.0.1:1\",\"model\":\"m\",\"key\":\"k\",\"contextTokens\":5.5}",
+        "res": {
+          "error": "contextTokens must be a whole number",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.remove\"}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.remove\",\"id\":5.5}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"account.remove\",\"id\":\"\"}",
+        "res": {
+          "error": "その id の API 接続は保存されていません（Claude Code と Codex のアカウントは、Gasho の画面からログアウトします）。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.add\"}",
+        "res": {
+          "error": "automation must be an object",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.add\",\"automation\":5.5}",
+        "res": {
+          "error": "automation must be an object",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.update\",\"automation\":{\"name\":\"n\"}}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.update\",\"id\":5.5,\"automation\":{\"name\":\"n\"}}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.update\",\"id\":\"\",\"automation\":{\"name\":\"n\"}}",
+        "res": {
+          "error": "その自動処理はありません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.update\",\"id\":\"x\"}",
+        "res": {
+          "error": "automation must be an object",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.update\",\"id\":\"x\",\"automation\":5.5}",
+        "res": {
+          "error": "automation must be an object",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.set\",\"enabled\":true}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.set\",\"id\":5.5,\"enabled\":true}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.set\",\"id\":\"\",\"enabled\":true}",
+        "res": {
+          "error": "その自動処理はありません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.set\",\"id\":\"x\"}",
+        "res": {
+          "error": "enabled must be true or false",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.set\",\"id\":\"x\",\"enabled\":5.5}",
+        "res": {
+          "error": "enabled must be true or false",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.remove\"}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.remove\",\"id\":5.5}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.remove\",\"id\":\"\"}",
+        "res": {
+          "error": "その自動処理はありません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.runs\",\"limit\":1}",
+        "res": {
+          "ok": true,
+          "runs": []
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.runs\",\"id\":5.5,\"limit\":1}",
+        "res": {
+          "error": "id must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.runs\",\"id\":\"\",\"limit\":1}",
+        "res": {
+          "error": "その自動処理はありません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.runs\",\"id\":\"x\"}",
+        "res": {
+          "error": "その自動処理はありません。",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"automation.runs\",\"id\":\"x\",\"limit\":5.5}",
+        "res": {
+          "error": "limit must be a whole number",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"args\":{},\"key\":\"k\"}",
+        "res": {
+          "error": "tool must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"tool\":5.5,\"args\":{},\"key\":\"k\"}",
+        "res": {
+          "error": "tool must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"tool\":\"\",\"args\":{},\"key\":\"k\"}",
+        "res": {
+          "error": "unknown tool of screen.call: ",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"tool\":\"screen_devices\",\"key\":\"k\"}",
+        "res": {
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "Gasho が、このセッションを見分けられません（gasho-daemon がこのセッションを知らないか、セッションが終わりました）。Gasho からセッションを開き直すと使えます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"tool\":\"screen_devices\",\"args\":5.5,\"key\":\"k\"}",
+        "res": {
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "Gasho が、このセッションを見分けられません（gasho-daemon がこのセッションを知らないか、セッションが終わりました）。Gasho からセッションを開き直すと使えます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"tool\":\"screen_devices\",\"args\":{}}",
+        "res": {
+          "error": "key must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"tool\":\"screen_devices\",\"args\":{},\"key\":5.5}",
+        "res": {
+          "error": "key must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"screen.call\",\"tool\":\"screen_devices\",\"args\":{},\"key\":\"\"}",
+        "res": {
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "Gasho が、このセッションを見分けられません（gasho-daemon がこのセッションを知らないか、セッションが終わりました）。Gasho からセッションを開き直すと使えます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"args\":{},\"key\":\"k\"}",
+        "res": {
+          "error": "tool must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"tool\":5.5,\"args\":{},\"key\":\"k\"}",
+        "res": {
+          "error": "tool must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"tool\":\"\",\"args\":{},\"key\":\"k\"}",
+        "res": {
+          "error": "unknown tool of orchestration.call: ",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"tool\":\"orchestration_roster\",\"key\":\"k\"}",
+        "res": {
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"tool\":\"orchestration_roster\",\"args\":5.5,\"key\":\"k\"}",
+        "res": {
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"tool\":\"orchestration_roster\",\"args\":{}}",
+        "res": {
+          "error": "key must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"tool\":\"orchestration_roster\",\"args\":{},\"key\":5.5}",
+        "res": {
+          "error": "key must be a string",
+          "ok": false
+        }
+      },
+      {
+        "req": "{\"op\":\"orchestration.call\",\"tool\":\"orchestration_roster\",\"args\":{},\"key\":\"\"}",
+        "res": {
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
+            "claude": {
+              "accounts": [
+                {
+                  "cvp": false,
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            },
+            "codex": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            }
+          },
+          "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "fast",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "qwen": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal"
+              ],
+              "status": "unknown"
+            }
+          },
+          "canAddApiAccount": true,
+          "canAutomations": true,
+          "canBrowser": true,
+          "canCancelInput": true,
+          "canEnd": true,
+          "canFollowHub": true,
+          "canLaunch": true,
+          "canLaunchAgentModel": true,
+          "canLaunchG2rusl": true,
+          "canLaunchOrchestration": true,
+          "canLaunchTables": true,
+          "canListCloneable": true,
+          "canListSkills": true,
+          "canManageAccounts": true,
+          "canManageAntigravityAccounts": true,
+          "canPickAccount": true,
+          "canPickAntigravityAccount": true,
+          "canPickCodexAccount": true,
+          "canPinSessions": true,
+          "canReactions": true,
+          "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
+          "canReadFileEncodings": true,
+          "canReadGitHubRefs": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "canScheduleMessages": true,
+          "canSenju": true,
+          "canSwitchAccount": true,
+          "canTakePluginCaller": true,
+          "canTerminal": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "fast",
+            "files",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "orchestrationDefaults": {
+            "limits": {
+              "commander": 95,
+              "worker": 90
+            },
+            "models": [
+              {
+                "agent": "claude",
+                "model": "fable",
+                "note": "Claude でいちばん能力が高い。要求の高い推論と、何時間も続くエージェントの作業に向く",
+                "tags": [
+                  "難しい推論",
+                  "長時間の作業",
+                  "深い調査"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "opus",
+                "note": "長く続くコーディングと知識労働に向く。大きなリファクタリングや、画像を多く使う作業もこなす",
+                "tags": [
+                  "複雑なコード",
+                  "大きなリファクタリング",
+                  "画像の読み取り"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "sonnet",
+                "note": "速さと賢さの釣り合いがよい。範囲のはっきりしたコーディングやバグの修正に向く",
+                "tags": [
+                  "範囲の決まったコード",
+                  "バグの修正",
+                  "データの分析"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "haiku",
+                "note": "いちばん速く安い。量の多い作業や、小さく分けた作業に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "分類・抽出"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.3-astra",
+                "note": "Codex でいちばん能力が高い。要求の高いコーディング・アプリ作り・調査に向き、モックアップからの画面作りもこなす",
+                "tags": [
+                  "複雑なコード",
+                  "アプリ作り",
+                  "画面作り",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-sol",
+                "note": "速い。日常のコーディングと作業に向く",
+                "tags": [
+                  "高速",
+                  "日常のコード",
+                  "文章",
+                  "計画"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-astra",
+                "note": "前の世代の Astra。複雑なコーディングと調査に向く",
+                "tags": [
+                  "複雑なコード",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-astra",
+                "note": "前の世代の Astra。複雑なコーディングと専門の作業に向く",
+                "tags": [
+                  "複雑なコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-sol",
+                "note": "前の世代の Sol。日常のコーディングと作業に向く",
+                "tags": [
+                  "日常のコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-terra",
+                "note": "効率がよい。画像の読み取りと画面の操作が得意",
+                "tags": [
+                  "高効率",
+                  "画像の読み取り",
+                  "画面の操作"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-luna",
+                "note": "速く安い。範囲の決まった作業や、量の多い要約・抽出に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "要約・抽出"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-carbon",
+                "note": "Gemini でいちばん能力が高い。長く続くソフトウェア開発と知識労働に向く",
+                "tags": [
+                  "長時間の作業",
+                  "複雑なコード",
+                  "知識労働"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-neon",
+                "note": "日々の要求の高い作業に向く。リポジトリ全体の編集・デバッグ・リファクタリングをこなす",
+                "tags": [
+                  "リポジトリ全体の編集",
+                  "デバッグ",
+                  "リファクタリング"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "note": "速い。日々の作業をすばやく片付けるのに向く",
+                "tags": [
+                  "高速",
+                  "日常の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-helium",
+                "note": "速く効率がよい。範囲を絞った作業や、並列に分けた小さな作業に向く",
+                "tags": [
+                  "高速",
+                  "高効率",
+                  "並列の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-pro-orchestrator",
+                "note": "計画の Gemini 4 Carbon と速い実行の Gemini 4 Hydrogen を組にして動く。長く続く作業に向く",
+                "tags": [
+                  "長時間の作業",
+                  "計画と実行の分担"
+                ]
+              }
+            ],
+            "roles": [
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コード調査",
+                "recommended": {
+                  "effort": "low"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計",
+                "recommended": {
+                  "effort": "high"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計レビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-sol"
+                  }
+                ],
+                "name": "実装",
+                "recommended": {
+                  "effort": "medium",
+                  "hard": "xhigh"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コードレビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "UI・フロントエンド"
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "haiku"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-luna"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-helium"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-hydrogen"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  }
+                ],
+                "name": "軽量作業"
+              }
+            ]
+          },
+          "profiles": [
+            "chat"
+          ],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "curl -fsSL http://127.0.0.1:9/releases/install.sh | sh",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      },
+      {
+        "in": {
+          "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
+            "claude": {
+              "accounts": [
+                {
+                  "cvp": false,
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                },
+                {
+                  "api": {
+                    "model": "m",
+                    "name": "n"
+                  },
+                  "default": false,
+                  "id": "<uuid-2>",
+                  "status": "available"
+                }
+              ]
+            },
+            "codex": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            }
+          },
+          "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "fast",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "qwen": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal"
+              ],
+              "status": "unknown"
+            }
+          },
+          "canAddApiAccount": true,
+          "canAutomations": true,
+          "canBrowser": true,
+          "canCancelInput": true,
+          "canEnd": true,
+          "canFollowHub": true,
+          "canLaunch": true,
+          "canLaunchAgentModel": true,
+          "canLaunchG2rusl": true,
+          "canLaunchOrchestration": true,
+          "canLaunchTables": true,
+          "canListCloneable": true,
+          "canListSkills": true,
+          "canManageAccounts": true,
+          "canManageAntigravityAccounts": true,
+          "canPickAccount": true,
+          "canPickAntigravityAccount": true,
+          "canPickCodexAccount": true,
+          "canPinSessions": true,
+          "canReactions": true,
+          "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
+          "canReadFileEncodings": true,
+          "canReadGitHubRefs": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "canScheduleMessages": true,
+          "canSenju": true,
+          "canSwitchAccount": true,
+          "canTakePluginCaller": true,
+          "canTerminal": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "fast",
+            "files",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "orchestrationDefaults": {
+            "limits": {
+              "commander": 95,
+              "worker": 90
+            },
+            "models": [
+              {
+                "agent": "claude",
+                "model": "fable",
+                "note": "Claude でいちばん能力が高い。要求の高い推論と、何時間も続くエージェントの作業に向く",
+                "tags": [
+                  "難しい推論",
+                  "長時間の作業",
+                  "深い調査"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "opus",
+                "note": "長く続くコーディングと知識労働に向く。大きなリファクタリングや、画像を多く使う作業もこなす",
+                "tags": [
+                  "複雑なコード",
+                  "大きなリファクタリング",
+                  "画像の読み取り"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "sonnet",
+                "note": "速さと賢さの釣り合いがよい。範囲のはっきりしたコーディングやバグの修正に向く",
+                "tags": [
+                  "範囲の決まったコード",
+                  "バグの修正",
+                  "データの分析"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "haiku",
+                "note": "いちばん速く安い。量の多い作業や、小さく分けた作業に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "分類・抽出"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.3-astra",
+                "note": "Codex でいちばん能力が高い。要求の高いコーディング・アプリ作り・調査に向き、モックアップからの画面作りもこなす",
+                "tags": [
+                  "複雑なコード",
+                  "アプリ作り",
+                  "画面作り",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-sol",
+                "note": "速い。日常のコーディングと作業に向く",
+                "tags": [
+                  "高速",
+                  "日常のコード",
+                  "文章",
+                  "計画"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-astra",
+                "note": "前の世代の Astra。複雑なコーディングと調査に向く",
+                "tags": [
+                  "複雑なコード",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-astra",
+                "note": "前の世代の Astra。複雑なコーディングと専門の作業に向く",
+                "tags": [
+                  "複雑なコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-sol",
+                "note": "前の世代の Sol。日常のコーディングと作業に向く",
+                "tags": [
+                  "日常のコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-terra",
+                "note": "効率がよい。画像の読み取りと画面の操作が得意",
+                "tags": [
+                  "高効率",
+                  "画像の読み取り",
+                  "画面の操作"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-luna",
+                "note": "速く安い。範囲の決まった作業や、量の多い要約・抽出に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "要約・抽出"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-carbon",
+                "note": "Gemini でいちばん能力が高い。長く続くソフトウェア開発と知識労働に向く",
+                "tags": [
+                  "長時間の作業",
+                  "複雑なコード",
+                  "知識労働"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-neon",
+                "note": "日々の要求の高い作業に向く。リポジトリ全体の編集・デバッグ・リファクタリングをこなす",
+                "tags": [
+                  "リポジトリ全体の編集",
+                  "デバッグ",
+                  "リファクタリング"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "note": "速い。日々の作業をすばやく片付けるのに向く",
+                "tags": [
+                  "高速",
+                  "日常の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-helium",
+                "note": "速く効率がよい。範囲を絞った作業や、並列に分けた小さな作業に向く",
+                "tags": [
+                  "高速",
+                  "高効率",
+                  "並列の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-pro-orchestrator",
+                "note": "計画の Gemini 4 Carbon と速い実行の Gemini 4 Hydrogen を組にして動く。長く続く作業に向く",
+                "tags": [
+                  "長時間の作業",
+                  "計画と実行の分担"
+                ]
+              }
+            ],
+            "roles": [
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コード調査",
+                "recommended": {
+                  "effort": "low"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計",
+                "recommended": {
+                  "effort": "high"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計レビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-sol"
+                  }
+                ],
+                "name": "実装",
+                "recommended": {
+                  "effort": "medium",
+                  "hard": "xhigh"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コードレビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "UI・フロントエンド"
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "haiku"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-luna"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-helium"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-hydrogen"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  }
+                ],
+                "name": "軽量作業"
+              }
+            ]
+          },
+          "profiles": [
+            "chat"
+          ],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "curl -fsSL http://127.0.0.1:9/releases/install.sh | sh",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.31",
+          "plugins": [],
+          "type": "plugin.status",
+          "wasmApi": "2.3"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "cwd": "<dir-1>",
+              "kind": "interactive",
+              "managed": true,
+              "name": "<dirname-1>-gasho",
+              "pid": "<claude-1>",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "<uuid-1>",
+              "startedAt": "<time>",
+              "status": "idle",
+              "terminal": "gasho-<dirname-lower-1>-gasho-<terminal-1>",
+              "ultracode": false
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in automations": [
+      {
+        "in": {
+          "automations": [],
+          "type": "automations"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ]
+  },
+  "title": "every op with each field missing and of a wrong type"
+}

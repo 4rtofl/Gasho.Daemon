@@ -27,6 +27,8 @@ export const PAIRED = { deviceId: "m1", token: "machine-token-of-the-tests" };
  */
 export const VARIES: Record<string, string[][]> = {
   memory: [["memory", "total"], ["memory", "used"]],
+  // What listens on this machine.
+  "browser.ports": [["ports"]],
 };
 
 function masked(m: Message): Message {

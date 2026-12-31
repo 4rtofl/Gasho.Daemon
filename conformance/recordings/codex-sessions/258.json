@@ -12,7 +12,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -31,7 +31,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -236,15 +236,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "agent": "codex",
-          "cwd": "<dir-1>/work",
-          "requestId": "r1",
-          "type": "session.launch"
-        }
-      },
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -253,14 +245,6 @@
             "sessionId": "thread-1"
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "requestId": "r2",
-          "sessionId": "thread-1",
-          "text": "x",
-          "type": "session.input"
         }
       },
       {
@@ -274,26 +258,12 @@
         }
       },
       {
-        "out": {
-          "requestId": "r3",
-          "sessionId": "thread-1",
-          "type": "session.interrupt"
-        }
-      },
-      {
         "in": {
           "requestId": "r3",
           "result": {
             "ok": true
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "requestId": "r4",
-          "sessionId": "thread-1",
-          "type": "session.interrupt"
         }
       },
       {
@@ -307,10 +277,55 @@
         }
       }
     ],
+    "gasho:ws-1 out session.input": [
+      {
+        "out": {
+          "requestId": "r2",
+          "sessionId": "thread-1",
+          "text": "x",
+          "type": "session.input"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.interrupt": [
+      {
+        "out": {
+          "requestId": "r3",
+          "sessionId": "thread-1",
+          "type": "session.interrupt"
+        }
+      },
+      {
+        "out": {
+          "requestId": "r4",
+          "sessionId": "thread-1",
+          "type": "session.interrupt"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
+      {
+        "out": {
+          "agent": "codex",
+          "cwd": "<dir-1>/work",
+          "requestId": "r1",
+          "type": "session.launch"
+        }
+      }
+    ],
     "gasho:ws-1:capabilities": [
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -332,6 +347,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -377,8 +406,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -402,6 +430,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -939,13 +968,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -953,13 +984,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -968,19 +995,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

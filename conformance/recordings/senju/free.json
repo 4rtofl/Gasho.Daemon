@@ -109,7 +109,364 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-2>"
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 in hook": [
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 撮る → 済み",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.zoom",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 拡大 (1, 2) 10x10 → 済み",
+            "toolName": "screen_zoom"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.click",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 押す (10, 20) ×2 → 済み",
+            "toolName": "screen_click"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.type_text",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 打つ「こんにちは」 → 済み",
+            "toolName": "screen_type_text"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.key",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: キー ctrl+a → 済み",
+            "toolName": "screen_key"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.scroll",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: スクロール (1, 1) 0, -3 → 済み",
+            "toolName": "screen_scroll"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.move",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: 動かす (3, 4) → 済み",
+            "toolName": "screen_move"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.drag",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d6: ドラッグ (1, 2) → (3, 4) → 済み",
+            "toolName": "screen_drag"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.wait",
+            "sessionId": "<uuid-2>",
+            "summary": "待つ 1 秒",
+            "toolName": "screen_wait"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d7: 撮る → 済み",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1 in screen.request": [
+      {
+        "in": {
+          "command": {
+            "type": "screenshot"
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-3>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "height": 10,
+            "type": "zoom",
+            "width": 10,
+            "x": 1,
+            "y": 2
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-4>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "button": "right",
+            "count": 2,
+            "type": "click",
+            "x": 10,
+            "y": 20
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-5>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "text": "こんにちは",
+            "type": "type_text"
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-6>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "count": 3,
+            "keys": "ctrl+a",
+            "type": "key"
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-7>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "dx": 0,
+            "dy": -3,
+            "type": "scroll",
+            "x": 1,
+            "y": 1
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-8>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "type": "move",
+            "x": 3,
+            "y": 4
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-9>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "toX": 3,
+            "toY": 4,
+            "type": "drag",
+            "x": 1,
+            "y": 2
+          },
+          "device": "d6",
+          "requestId": "screen-<uuid-10>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      },
+      {
+        "in": {
+          "command": {
+            "type": "screenshot"
+          },
+          "device": "d7",
+          "requestId": "screen-<uuid-11>",
+          "sessionId": "<uuid-2>",
+          "type": "screen.request"
+        }
+      }
+    ],
+    "gasho:ws-1 out screen.result": [
+      {
+        "out": {
+          "requestId": "screen-<uuid-3>",
+          "result": {
+            "image": {
+              "data": "aGVsbG8=",
+              "height": 800,
+              "mime": "image/png",
+              "width": 1280
+            },
+            "text": "shot"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-4>",
+          "result": {
+            "image": {
+              "data": "aGVsbG8=",
+              "height": 800,
+              "mime": "image/png",
+              "width": 1280
+            },
+            "text": "shot"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-5>",
+          "result": {
+            "text": "did click"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-6>",
+          "result": {
+            "text": "did type_text"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-7>",
+          "result": {
+            "text": "did key"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-8>",
+          "result": {
+            "text": "did scroll"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-9>",
+          "result": {
+            "text": "did move"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-10>",
+          "result": {
+            "text": "did drag"
+          },
+          "type": "screen.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "screen-<uuid-11>",
+          "result": {
+            "image": {
+              "data": "aGVsbG8=",
+              "height": 800,
+              "mime": "image/png",
+              "width": 1280
+            },
+            "text": "shot"
+          },
+          "type": "screen.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out senju": [
       {
         "out": {
           "devices": [
@@ -300,7 +657,9 @@
           ],
           "type": "senju"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
       {
         "out": {
           "cwd": "<dir-1>/work",
@@ -308,355 +667,6 @@
           "requestId": "r1",
           "trust": true,
           "type": "session.launch"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r1",
-          "result": {
-            "ok": true,
-            "sessionId": "<uuid-2>"
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "type": "screenshot"
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-3>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-3>",
-          "result": {
-            "image": {
-              "data": "aGVsbG8=",
-              "height": 800,
-              "mime": "image/png",
-              "width": 1280
-            },
-            "text": "shot"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.screenshot",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: 撮る → 済み",
-            "toolName": "screen_screenshot"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "height": 10,
-            "type": "zoom",
-            "width": 10,
-            "x": 1,
-            "y": 2
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-4>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-4>",
-          "result": {
-            "image": {
-              "data": "aGVsbG8=",
-              "height": 800,
-              "mime": "image/png",
-              "width": 1280
-            },
-            "text": "shot"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.zoom",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: 拡大 (1, 2) 10x10 → 済み",
-            "toolName": "screen_zoom"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "button": "right",
-            "count": 2,
-            "type": "click",
-            "x": 10,
-            "y": 20
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-5>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-5>",
-          "result": {
-            "text": "did click"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.click",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: 押す (10, 20) ×2 → 済み",
-            "toolName": "screen_click"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "text": "こんにちは",
-            "type": "type_text"
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-6>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-6>",
-          "result": {
-            "text": "did type_text"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.type_text",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: 打つ「こんにちは」 → 済み",
-            "toolName": "screen_type_text"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "count": 3,
-            "keys": "ctrl+a",
-            "type": "key"
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-7>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-7>",
-          "result": {
-            "text": "did key"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.key",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: キー ctrl+a → 済み",
-            "toolName": "screen_key"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "dx": 0,
-            "dy": -3,
-            "type": "scroll",
-            "x": 1,
-            "y": 1
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-8>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-8>",
-          "result": {
-            "text": "did scroll"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.scroll",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: スクロール (1, 1) 0, -3 → 済み",
-            "toolName": "screen_scroll"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "type": "move",
-            "x": 3,
-            "y": 4
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-9>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-9>",
-          "result": {
-            "text": "did move"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.move",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: 動かす (3, 4) → 済み",
-            "toolName": "screen_move"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "toX": 3,
-            "toY": 4,
-            "type": "drag",
-            "x": 1,
-            "y": 2
-          },
-          "device": "d6",
-          "requestId": "screen-<uuid-10>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-10>",
-          "result": {
-            "text": "did drag"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.drag",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d6: ドラッグ (1, 2) → (3, 4) → 済み",
-            "toolName": "screen_drag"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.wait",
-            "sessionId": "<uuid-2>",
-            "summary": "待つ 1 秒",
-            "toolName": "screen_wait"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "command": {
-            "type": "screenshot"
-          },
-          "device": "d7",
-          "requestId": "screen-<uuid-11>",
-          "sessionId": "<uuid-2>",
-          "type": "screen.request"
-        }
-      },
-      {
-        "out": {
-          "requestId": "screen-<uuid-11>",
-          "result": {
-            "image": {
-              "data": "aGVsbG8=",
-              "height": 800,
-              "mime": "image/png",
-              "width": 1280
-            },
-            "text": "shot"
-          },
-          "type": "screen.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.screenshot",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d7: 撮る → 済み",
-            "toolName": "screen_screenshot"
-          },
-          "type": "hook"
         }
       }
     ],
@@ -1293,13 +1303,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1307,13 +1319,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1322,19 +1330,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

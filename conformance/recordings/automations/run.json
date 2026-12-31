@@ -156,7 +156,26 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in automationRun": [
+      {
+        "in": {
+          "run": {
+            "at": "<epoch-ms>",
+            "automationId": "<id-1>",
+            "cwd": "<dir-1>/work",
+            "event": {
+              "at": "<epoch-ms>",
+              "kind": "manual"
+            },
+            "id": "<id-2>",
+            "name": "n",
+            "sessionId": "<uuid-1>"
+          },
+          "type": "automationRun"
+        }
+      }
+    ],
+    "gasho:ws-1 in automations": [
       {
         "in": {
           "automations": [
@@ -178,13 +197,6 @@
             }
           ],
           "type": "automations"
-        }
-      },
-      {
-        "out": {
-          "id": "<id-1>",
-          "requestId": "r1",
-          "type": "automation.run"
         }
       },
       {
@@ -210,24 +222,9 @@
           ],
           "type": "automations"
         }
-      },
-      {
-        "in": {
-          "run": {
-            "at": "<epoch-ms>",
-            "automationId": "<id-1>",
-            "cwd": "<dir-1>/work",
-            "event": {
-              "at": "<epoch-ms>",
-              "kind": "manual"
-            },
-            "id": "<id-2>",
-            "name": "n",
-            "sessionId": "<uuid-1>"
-          },
-          "type": "automationRun"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -237,7 +234,9 @@
           },
           "type": "command.result"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
       {
         "in": {
           "sessionId": "<uuid-1>",
@@ -250,6 +249,15 @@
             "uuid": "<uuid-2>"
           },
           "type": "transcript.turn"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.run": [
+      {
+        "out": {
+          "id": "<id-1>",
+          "requestId": "r1",
+          "type": "automation.run"
         }
       }
     ],
@@ -896,13 +904,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -910,13 +920,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -925,19 +931,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

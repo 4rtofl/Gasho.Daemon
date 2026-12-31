@@ -21,7 +21,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/work",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -43,7 +43,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -62,7 +62,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -94,16 +94,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "cwd": "<dir-1>/work",
-          "name": "one",
-          "requestId": "r1",
-          "trust": true,
-          "type": "session.launch"
-        }
-      },
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -115,28 +106,12 @@
         }
       },
       {
-        "out": {
-          "pinned": true,
-          "requestId": "r2",
-          "sessionId": "<uuid-1>",
-          "type": "session.pin"
-        }
-      },
-      {
         "in": {
           "requestId": "r2",
           "result": {
             "ok": true
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "pinned": true,
-          "requestId": "r3",
-          "sessionId": "<uuid-1>",
-          "type": "session.pin"
         }
       },
       {
@@ -149,28 +124,12 @@
         }
       },
       {
-        "out": {
-          "pinned": false,
-          "requestId": "r4",
-          "sessionId": "<uuid-1>",
-          "type": "session.pin"
-        }
-      },
-      {
         "in": {
           "requestId": "r4",
           "result": {
             "ok": true
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "inputId": "nope",
-          "requestId": "r5",
-          "sessionId": "<uuid-1>",
-          "type": "session.cancelInput"
         }
       },
       {
@@ -184,13 +143,6 @@
         }
       },
       {
-        "out": {
-          "requestId": "r6",
-          "sessionId": "<uuid-1>",
-          "type": "session.stopTask"
-        }
-      },
-      {
         "in": {
           "requestId": "r6",
           "result": {
@@ -198,14 +150,6 @@
             "ok": false
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "handoff": "nope",
-          "requestId": "r7",
-          "sessionId": "<uuid-1>",
-          "type": "session.handoff"
         }
       },
       {
@@ -219,14 +163,6 @@
         }
       },
       {
-        "out": {
-          "account": "nope",
-          "requestId": "r8",
-          "sessionId": "<uuid-1>",
-          "type": "session.switchAccount"
-        }
-      },
-      {
         "in": {
           "requestId": "r8",
           "result": {
@@ -237,14 +173,6 @@
         }
       },
       {
-        "out": {
-          "account": "home",
-          "requestId": "r9",
-          "sessionId": "<uuid-1>",
-          "type": "session.switchAccount"
-        }
-      },
-      {
         "in": {
           "requestId": "r9",
           "result": {
@@ -252,13 +180,6 @@
             "ok": false
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "requestId": "r10",
-          "sessionId": "<uuid-1>",
-          "type": "session.skills"
         }
       },
       {
@@ -289,14 +210,6 @@
         }
       },
       {
-        "out": {
-          "requestId": "r11",
-          "sessionId": "<uuid-1>",
-          "text": "",
-          "type": "session.input"
-        }
-      },
-      {
         "in": {
           "requestId": "r11",
           "result": {
@@ -307,15 +220,6 @@
         }
       },
       {
-        "out": {
-          "model": "nope nope",
-          "requestId": "r12",
-          "sessionId": "<uuid-1>",
-          "text": "x",
-          "type": "session.input"
-        }
-      },
-      {
         "in": {
           "requestId": "r12",
           "result": {
@@ -326,20 +230,6 @@
         }
       },
       {
-        "out": {
-          "files": [
-            {
-              "data": "eA==",
-              "name": "../a"
-            }
-          ],
-          "requestId": "r13",
-          "sessionId": "<uuid-1>",
-          "text": "x",
-          "type": "session.input"
-        }
-      },
-      {
         "in": {
           "requestId": "r13",
           "result": {
@@ -347,20 +237,6 @@
             "queued": false
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "files": [
-            {
-              "data": "***",
-              "name": "a"
-            }
-          ],
-          "requestId": "r14",
-          "sessionId": "<uuid-1>",
-          "text": "x",
-          "type": "session.input"
         }
       },
       {
@@ -374,12 +250,37 @@
         }
       },
       {
-        "out": {
-          "cwd": "<dir-1>/work",
+        "in": {
           "requestId": "r15",
-          "type": "session.history"
+          "result": {
+            "history": [],
+            "ok": true
+          },
+          "type": "command.result"
         }
       },
+      {
+        "in": {
+          "requestId": "r16",
+          "result": {
+            "history": [],
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r17",
+          "result": {
+            "error": "Gasho が起動したセッションは、ここでは終了できません。終了するときは、セッションを削除してください。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
       {
         "in": {
           "sessionId": "<uuid-1>",
@@ -421,35 +322,19 @@
           },
           "type": "transcript.turn"
         }
-      },
-      {
-        "in": {
-          "requestId": "r15",
-          "result": {
-            "history": [],
-            "ok": true
-          },
-          "type": "command.result"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.cancelInput": [
       {
         "out": {
-          "cwd": "<dir-1>/work",
-          "requestId": "r16",
-          "subfolders": true,
-          "type": "session.history"
+          "inputId": "nope",
+          "requestId": "r5",
+          "sessionId": "<uuid-1>",
+          "type": "session.cancelInput"
         }
-      },
-      {
-        "in": {
-          "requestId": "r16",
-          "result": {
-            "history": [],
-            "ok": true
-          },
-          "type": "command.result"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.end": [
       {
         "out": {
           "requestId": "r17",
@@ -459,15 +344,152 @@
           ],
           "type": "session.end"
         }
+      }
+    ],
+    "gasho:ws-1 out session.handoff": [
+      {
+        "out": {
+          "handoff": "nope",
+          "requestId": "r7",
+          "sessionId": "<uuid-1>",
+          "type": "session.handoff"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.history": [
+      {
+        "out": {
+          "cwd": "<dir-1>/work",
+          "requestId": "r15",
+          "type": "session.history"
+        }
       },
       {
-        "in": {
-          "requestId": "r17",
-          "result": {
-            "error": "Gasho が起動したセッションは、ここでは終了できません。終了するときは、セッションを削除してください。",
-            "ok": false
-          },
-          "type": "command.result"
+        "out": {
+          "cwd": "<dir-1>/work",
+          "requestId": "r16",
+          "subfolders": true,
+          "type": "session.history"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.input": [
+      {
+        "out": {
+          "requestId": "r11",
+          "sessionId": "<uuid-1>",
+          "text": "",
+          "type": "session.input"
+        }
+      },
+      {
+        "out": {
+          "model": "nope nope",
+          "requestId": "r12",
+          "sessionId": "<uuid-1>",
+          "text": "x",
+          "type": "session.input"
+        }
+      },
+      {
+        "out": {
+          "files": [
+            {
+              "data": "eA==",
+              "name": "../a"
+            }
+          ],
+          "requestId": "r13",
+          "sessionId": "<uuid-1>",
+          "text": "x",
+          "type": "session.input"
+        }
+      },
+      {
+        "out": {
+          "files": [
+            {
+              "data": "***",
+              "name": "a"
+            }
+          ],
+          "requestId": "r14",
+          "sessionId": "<uuid-1>",
+          "text": "x",
+          "type": "session.input"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
+      {
+        "out": {
+          "cwd": "<dir-1>/work",
+          "name": "one",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.pin": [
+      {
+        "out": {
+          "pinned": true,
+          "requestId": "r2",
+          "sessionId": "<uuid-1>",
+          "type": "session.pin"
+        }
+      },
+      {
+        "out": {
+          "pinned": true,
+          "requestId": "r3",
+          "sessionId": "<uuid-1>",
+          "type": "session.pin"
+        }
+      },
+      {
+        "out": {
+          "pinned": false,
+          "requestId": "r4",
+          "sessionId": "<uuid-1>",
+          "type": "session.pin"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.skills": [
+      {
+        "out": {
+          "requestId": "r10",
+          "sessionId": "<uuid-1>",
+          "type": "session.skills"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.stopTask": [
+      {
+        "out": {
+          "requestId": "r6",
+          "sessionId": "<uuid-1>",
+          "type": "session.stopTask"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.switchAccount": [
+      {
+        "out": {
+          "account": "nope",
+          "requestId": "r8",
+          "sessionId": "<uuid-1>",
+          "type": "session.switchAccount"
+        }
+      },
+      {
+        "out": {
+          "account": "home",
+          "requestId": "r9",
+          "sessionId": "<uuid-1>",
+          "type": "session.switchAccount"
         }
       }
     ],
@@ -475,6 +497,15 @@
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -496,6 +527,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -540,8 +585,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -565,6 +609,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -1113,13 +1158,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1127,13 +1174,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1142,19 +1185,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

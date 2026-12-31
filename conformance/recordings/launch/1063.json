@@ -21,7 +21,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/cloned/d1",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -53,7 +53,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/cloned/d2",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -81,7 +81,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/cloned/d3",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -109,7 +109,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/cloned/d4",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -130,7 +130,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -149,7 +149,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -269,33 +269,44 @@
     ],
     "gasho:ws-1": [
       {
-        "out": {
-          "effort": "high",
-          "model": "opus",
-          "type": "launch.defaults"
-        }
-      },
-      {
-        "out": {
-          "type": "launch.defaults"
-        }
-      },
-      {
-        "out": {
-          "effort": "high",
-          "model": "opus",
-          "type": "launch.defaults"
-        }
-      },
-      {
         "close": 1011,
         "reason": ""
+      }
+    ],
+    "gasho:ws-1 out launch.defaults": [
+      {
+        "out": {
+          "effort": "high",
+          "model": "opus",
+          "type": "launch.defaults"
+        }
+      },
+      {
+        "out": {
+          "type": "launch.defaults"
+        }
+      },
+      {
+        "out": {
+          "effort": "high",
+          "model": "opus",
+          "type": "launch.defaults"
+        }
       }
     ],
     "gasho:ws-1:capabilities": [
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -317,6 +328,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -361,8 +386,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -386,6 +410,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -998,13 +1023,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1012,13 +1039,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1027,57 +1050,25 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
-        }
-      },
-      {
-        "out": {
-          "type": "welcome"
         }
       }
     ],
-    "gasho:ws-2": [
-      {
-        "in": {
-          "daemonVersion": "<daemon-version>",
-          "machineId": "m1",
-          "token": "<machine-token>",
-          "type": "hello"
-        }
-      },
-      {
-        "out": {
-          "type": "welcome"
-        }
-      },
-      {
-        "in": {
-          "automations": [],
-          "type": "automations"
-        }
-      },
+    "gasho:ws-1:setup in scheduledMessages": [
       {
         "in": {
           "messages": [],
           "type": "scheduledMessages"
         }
-      },
-      {
-        "in": {
-          "repos": [],
-          "type": "repos"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
       {
         "in": {
           "days": [],
@@ -1085,10 +1076,75 @@
         }
       }
     ],
+    "gasho:ws-1:setup out welcome": [
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "gasho:ws-2 in automations": [
+      {
+        "in": {
+          "automations": [],
+          "type": "automations"
+        }
+      }
+    ],
+    "gasho:ws-2 in hello": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      }
+    ],
+    "gasho:ws-2 in repos": [
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      }
+    ],
+    "gasho:ws-2 in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-2 in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-2 out welcome": [
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
     "gasho:ws-2:capabilities": [
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -1110,6 +1166,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -1154,8 +1224,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -1179,6 +1248,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,

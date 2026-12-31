@@ -74,7 +74,291 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in plugin.response": [
+      {
+        "in": {
+          "requestId": "q1",
+          "result": {
+            "caller": "app",
+            "kind": "read",
+            "params": {
+              "a": [
+                1,
+                2.5,
+                "三"
+              ],
+              "b": null
+            },
+            "session": null
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q2",
+          "result": {
+            "api": "2.3",
+            "dataDir": "<dir-1>/data/gasho/plugin-data/p1",
+            "folders": [],
+            "id": "p1",
+            "machine": {
+              "id": "m1",
+              "name": "rg"
+            },
+            "settings": {
+              "greeting": "hi"
+            },
+            "version": "68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q3",
+          "result": {
+            "args": [],
+            "vars": []
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q4",
+          "result": {
+            "error": "No such file or directory (os error 44)"
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q5",
+          "result": {
+            "error": "No such file or directory (os error 44)"
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q6",
+          "result": {
+            "error": "Permission denied (os error 2)"
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q7",
+          "result": {
+            "error": "failed to lookup address information: Non-recoverable error"
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q8",
+          "result": {
+            "value": 1
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "error": "probe: failed",
+          "requestId": "q9",
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "error": "no method no-such-method",
+          "requestId": "q10",
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "error": "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。",
+          "requestId": "q11",
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "q12",
+          "result": {
+            "caller": "app",
+            "kind": "read",
+            "params": {
+              "again": true
+            },
+            "session": null
+          },
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "error": "このプラグインは、この working server では動いていません。",
+          "requestId": "none",
+          "type": "plugin.response"
+        }
+      }
+    ],
+    "gasho:ws-1 out plugin.request": [
+      {
+        "out": {
+          "method": "echo",
+          "params": {
+            "a": [
+              1,
+              2.5,
+              "三"
+            ],
+            "b": null
+          },
+          "plugin": "p1",
+          "requestId": "q1",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "info",
+          "plugin": "p1",
+          "requestId": "q2",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "env",
+          "plugin": "p1",
+          "requestId": "q3",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "write",
+          "params": {
+            "path": "/etc/x",
+            "text": "no"
+          },
+          "plugin": "p1",
+          "requestId": "q4",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "read",
+          "params": {
+            "path": "/etc/hostname"
+          },
+          "plugin": "p1",
+          "requestId": "q5",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "connect",
+          "params": {
+            "addr": "127.0.0.1:1"
+          },
+          "plugin": "p1",
+          "requestId": "q6",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "lookup",
+          "params": {
+            "host": "localhost"
+          },
+          "plugin": "p1",
+          "requestId": "q7",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "shared-get",
+          "params": {
+            "key": "note"
+          },
+          "plugin": "p1",
+          "requestId": "q8",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "fail",
+          "plugin": "p1",
+          "requestId": "q9",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "no-such-method",
+          "plugin": "p1",
+          "requestId": "q10",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "panic",
+          "plugin": "p1",
+          "requestId": "q11",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "echo",
+          "params": {
+            "again": true
+          },
+          "plugin": "p1",
+          "requestId": "q12",
+          "timeoutMs": 20000,
+          "type": "plugin.request"
+        }
+      },
+      {
+        "out": {
+          "method": "echo",
+          "plugin": "nope",
+          "requestId": "none",
+          "timeoutMs": 5000,
+          "type": "plugin.request"
+        }
+      }
+    ],
+    "gasho:ws-1 out plugins": [
       {
         "out": {
           "plugins": [
@@ -104,286 +388,6 @@
             }
           ],
           "type": "plugins"
-        }
-      },
-      {
-        "out": {
-          "method": "echo",
-          "params": {
-            "a": [
-              1,
-              2.5,
-              "三"
-            ],
-            "b": null
-          },
-          "plugin": "p1",
-          "requestId": "q1",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q1",
-          "result": {
-            "caller": "app",
-            "kind": "read",
-            "params": {
-              "a": [
-                1,
-                2.5,
-                "三"
-              ],
-              "b": null
-            },
-            "session": null
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "info",
-          "plugin": "p1",
-          "requestId": "q2",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q2",
-          "result": {
-            "api": "2.3",
-            "dataDir": "<dir-1>/data/gasho/plugin-data/p1",
-            "folders": [],
-            "id": "p1",
-            "machine": {
-              "id": "m1",
-              "name": "rg"
-            },
-            "settings": {
-              "greeting": "hi"
-            },
-            "version": "68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "env",
-          "plugin": "p1",
-          "requestId": "q3",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q3",
-          "result": {
-            "args": [],
-            "vars": []
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "write",
-          "params": {
-            "path": "/etc/x",
-            "text": "no"
-          },
-          "plugin": "p1",
-          "requestId": "q4",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q4",
-          "result": {
-            "error": "No such file or directory (os error 44)"
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "read",
-          "params": {
-            "path": "/etc/hostname"
-          },
-          "plugin": "p1",
-          "requestId": "q5",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q5",
-          "result": {
-            "error": "No such file or directory (os error 44)"
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "connect",
-          "params": {
-            "addr": "127.0.0.1:1"
-          },
-          "plugin": "p1",
-          "requestId": "q6",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q6",
-          "result": {
-            "error": "Permission denied (os error 2)"
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "lookup",
-          "params": {
-            "host": "localhost"
-          },
-          "plugin": "p1",
-          "requestId": "q7",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q7",
-          "result": {
-            "error": "failed to lookup address information: Non-recoverable error"
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "shared-get",
-          "params": {
-            "key": "note"
-          },
-          "plugin": "p1",
-          "requestId": "q8",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q8",
-          "result": {
-            "value": 1
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "fail",
-          "plugin": "p1",
-          "requestId": "q9",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "error": "probe: failed",
-          "requestId": "q9",
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "no-such-method",
-          "plugin": "p1",
-          "requestId": "q10",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "error": "no method no-such-method",
-          "requestId": "q10",
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "panic",
-          "plugin": "p1",
-          "requestId": "q11",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "error": "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。",
-          "requestId": "q11",
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "echo",
-          "params": {
-            "again": true
-          },
-          "plugin": "p1",
-          "requestId": "q12",
-          "timeoutMs": 20000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "requestId": "q12",
-          "result": {
-            "caller": "app",
-            "kind": "read",
-            "params": {
-              "again": true
-            },
-            "session": null
-          },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "out": {
-          "method": "echo",
-          "plugin": "nope",
-          "requestId": "none",
-          "timeoutMs": 5000,
-          "type": "plugin.request"
-        }
-      },
-      {
-        "in": {
-          "error": "このプラグインは、この working server では動いていません。",
-          "requestId": "none",
-          "type": "plugin.response"
         }
       }
     ],
@@ -1011,13 +1015,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1025,13 +1031,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1040,19 +1042,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

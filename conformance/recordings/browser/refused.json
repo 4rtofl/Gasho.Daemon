@@ -21,7 +21,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/work",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -43,7 +43,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -62,7 +62,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -94,36 +94,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "cwd": "<dir-1>/work",
-          "name": "one",
-          "requestId": "r1",
-          "trust": true,
-          "type": "session.launch"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r1",
-          "result": {
-            "ok": true,
-            "sessionId": "<uuid-1>"
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "height": 1,
-          "scale": 1,
-          "sessionId": "<uuid-2>",
-          "type": "browser.open",
-          "view": "v1",
-          "width": 1
-        }
-      },
+    "gasho:ws-1 in browser.opened": [
       {
         "in": {
           "error": "セッションが見つかりません。",
@@ -133,22 +104,29 @@
         }
       },
       {
-        "out": {
-          "height": 100,
-          "scale": 3,
-          "sessionId": "<uuid-1>",
-          "type": "browser.open",
-          "url": "https://a.example",
-          "view": "v2",
-          "width": 100
-        }
-      },
-      {
         "in": {
           "type": "browser.opened",
           "view": "v2"
         }
       },
+      {
+        "in": {
+          "type": "browser.opened",
+          "view": "v3"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.refused": [
+      {
+        "in": {
+          "error": "そのタブは、もうありません。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v2"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.state": [
       {
         "in": {
           "status": "starting",
@@ -182,50 +160,6 @@
           ],
           "type": "browser.state",
           "view": "v2"
-        }
-      },
-      {
-        "out": {
-          "tab": "1",
-          "type": "browser.navigate",
-          "url": "https://b.example",
-          "view": "v2"
-        }
-      },
-      {
-        "in": {
-          "error": "そのタブは、もうありません。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v2"
-        }
-      },
-      {
-        "out": {
-          "type": "browser.close",
-          "view": "v2"
-        }
-      },
-      {
-        "out": {
-          "type": "browser.close",
-          "view": "v2"
-        }
-      },
-      {
-        "out": {
-          "height": -1,
-          "scale": 0,
-          "sessionId": "<uuid-1>",
-          "type": "browser.open",
-          "view": "v3",
-          "width": 100000
-        }
-      },
-      {
-        "in": {
-          "type": "browser.opened",
-          "view": "v3"
         }
       },
       {
@@ -264,10 +198,99 @@
         }
       }
     ],
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-1>"
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.close": [
+      {
+        "out": {
+          "type": "browser.close",
+          "view": "v2"
+        }
+      },
+      {
+        "out": {
+          "type": "browser.close",
+          "view": "v2"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.navigate": [
+      {
+        "out": {
+          "tab": "1",
+          "type": "browser.navigate",
+          "url": "https://b.example",
+          "view": "v2"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.open": [
+      {
+        "out": {
+          "height": 1,
+          "scale": 1,
+          "sessionId": "<uuid-2>",
+          "type": "browser.open",
+          "view": "v1",
+          "width": 1
+        }
+      },
+      {
+        "out": {
+          "height": 100,
+          "scale": 3,
+          "sessionId": "<uuid-1>",
+          "type": "browser.open",
+          "url": "https://a.example",
+          "view": "v2",
+          "width": 100
+        }
+      },
+      {
+        "out": {
+          "height": -1,
+          "scale": 0,
+          "sessionId": "<uuid-1>",
+          "type": "browser.open",
+          "view": "v3",
+          "width": 100000
+        }
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
+      {
+        "out": {
+          "cwd": "<dir-1>/work",
+          "name": "one",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
+        }
+      }
+    ],
     "gasho:ws-1:capabilities": [
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -289,6 +312,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -333,8 +370,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -358,6 +394,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -874,13 +911,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -888,13 +927,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -903,19 +938,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

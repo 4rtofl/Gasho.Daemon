@@ -21,7 +21,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/work",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -43,7 +43,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -62,7 +62,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -374,43 +374,139 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in browser.frame": [
       {
-        "out": {
-          "cwd": "<dir-1>/work",
-          "name": "one",
-          "requestId": "r1",
-          "trust": true,
-          "type": "session.launch"
+        "in": {
+          "cssHeight": 300,
+          "cssWidth": 400,
+          "data": "/9j/wAALCAJYAyABAREA/9k=",
+          "height": 600,
+          "mime": "image/jpeg",
+          "seq": 1,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 800
         }
       },
       {
         "in": {
-          "requestId": "r1",
-          "result": {
-            "ok": true,
-            "sessionId": "<uuid-1>"
-          },
-          "type": "command.result"
+          "cssHeight": 300,
+          "cssWidth": 400,
+          "data": "/9j/wAALCAJYAyABAREA/9k=",
+          "height": 600,
+          "mime": "image/jpeg",
+          "seq": 2,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 800
         }
       },
       {
-        "out": {
-          "height": 300,
-          "scale": 2,
-          "sessionId": "<uuid-1>",
-          "type": "browser.open",
-          "url": "https://a.example/",
+        "in": {
+          "cssHeight": 300,
+          "cssWidth": 400,
+          "data": "/9j/wAALCAJYAyABAREA/9k=",
+          "height": 600,
+          "mime": "image/jpeg",
+          "seq": 3,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
           "view": "v1",
-          "width": 400
+          "width": 800
         }
       },
+      {
+        "in": {
+          "cssHeight": 300,
+          "cssWidth": 400,
+          "data": "/9j/wAALCAJYAyABAREA/9k=",
+          "height": 600,
+          "mime": "image/jpeg",
+          "seq": 4,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 800
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.opened": [
       {
         "in": {
           "type": "browser.opened",
           "view": "v1"
         }
+      }
+    ],
+    "gasho:ws-1 in browser.refused": [
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
       },
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "error": "開けるのは、http か https のアドレスだけです。",
+          "message": "browser.navigate",
+          "type": "browser.refused",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.state": [
       {
         "in": {
           "status": "starting",
@@ -430,20 +526,6 @@
       },
       {
         "in": {
-          "cssHeight": 300,
-          "cssWidth": 400,
-          "data": "/9j/wAALCAJYAyABAREA/9k=",
-          "height": 600,
-          "mime": "image/jpeg",
-          "seq": 1,
-          "tab": "<tab-1>-1",
-          "type": "browser.frame",
-          "view": "v1",
-          "width": 800
-        }
-      },
-      {
-        "in": {
           "status": "ready",
           "tab": "<tab-1>-1",
           "tabs": [
@@ -456,35 +538,6 @@
           ],
           "type": "browser.state",
           "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "seq": 1,
-          "type": "browser.frame.ack",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "https://b.example/page",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "cssHeight": 300,
-          "cssWidth": 400,
-          "data": "/9j/wAALCAJYAyABAREA/9k=",
-          "height": 600,
-          "mime": "image/jpeg",
-          "seq": 2,
-          "tab": "<tab-1>-1",
-          "type": "browser.frame",
-          "view": "v1",
-          "width": 800
         }
       },
       {
@@ -502,28 +555,6 @@
           ],
           "type": "browser.state",
           "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "action": "back",
-          "tab": "<tab-1>-1",
-          "type": "browser.history",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "cssHeight": 300,
-          "cssWidth": 400,
-          "data": "/9j/wAALCAJYAyABAREA/9k=",
-          "height": 600,
-          "mime": "image/jpeg",
-          "seq": 3,
-          "tab": "<tab-1>-1",
-          "type": "browser.frame",
-          "view": "v1",
-          "width": 800
         }
       },
       {
@@ -544,25 +575,20 @@
         }
       },
       {
-        "out": {
-          "action": "forward",
-          "tab": "<tab-1>-1",
-          "type": "browser.history",
-          "view": "v1"
-        }
-      },
-      {
         "in": {
-          "cssHeight": 300,
-          "cssWidth": 400,
-          "data": "/9j/wAALCAJYAyABAREA/9k=",
-          "height": 600,
-          "mime": "image/jpeg",
-          "seq": 4,
+          "status": "ready",
           "tab": "<tab-1>-1",
-          "type": "browser.frame",
-          "view": "v1",
-          "width": 800
+          "tabs": [
+            {
+              "canBack": true,
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "title": "",
+              "url": "https://b.example/page"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
         }
       },
       {
@@ -579,6 +605,70 @@
             }
           ],
           "type": "browser.state",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "status": "ready",
+          "tab": "<tab-1>-1",
+          "tabs": [
+            {
+              "canBack": true,
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "title": "",
+              "url": "https://b.example/page"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-1>"
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.close": [
+      {
+        "out": {
+          "type": "browser.close",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.frame.ack": [
+      {
+        "out": {
+          "seq": 1,
+          "type": "browser.frame.ack",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.history": [
+      {
+        "out": {
+          "action": "back",
+          "tab": "<tab-1>-1",
+          "type": "browser.history",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "action": "forward",
+          "tab": "<tab-1>-1",
+          "type": "browser.history",
           "view": "v1"
         }
       },
@@ -591,47 +681,102 @@
         }
       },
       {
-        "in": {
-          "status": "ready",
-          "tab": "<tab-1>-1",
-          "tabs": [
-            {
-              "canBack": true,
-              "errors": 0,
-              "id": "<tab-1>-1",
-              "title": "",
-              "url": "https://b.example/page"
-            }
-          ],
-          "type": "browser.state",
-          "view": "v1"
-        }
-      },
-      {
         "out": {
           "action": "stop",
           "tab": "<tab-1>-1",
           "type": "browser.history",
           "view": "v1"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out browser.navigate": [
       {
-        "in": {
-          "status": "ready",
+        "out": {
           "tab": "<tab-1>-1",
-          "tabs": [
-            {
-              "canBack": true,
-              "errors": 0,
-              "id": "<tab-1>-1",
-              "title": "",
-              "url": "https://b.example/page"
-            }
-          ],
-          "type": "browser.state",
+          "type": "browser.navigate",
+          "url": "https://b.example/page",
           "view": "v1"
         }
       },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "ftp://x",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "not a url",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "about:blank",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "<string 9000 chars, sha256 e797e2af6f05c24c>",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "example.com",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "localhost:3000",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "tab": "<tab-1>-1",
+          "type": "browser.navigate",
+          "url": "file:///etc/passwd",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.open": [
+      {
+        "out": {
+          "height": 300,
+          "scale": 2,
+          "sessionId": "<uuid-1>",
+          "type": "browser.open",
+          "url": "https://a.example/",
+          "view": "v1",
+          "width": 400
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.resize": [
       {
         "out": {
           "height": 600,
@@ -640,7 +785,9 @@
           "view": "v1",
           "width": 800
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out browser.show": [
       {
         "out": {
           "shown": false,
@@ -654,139 +801,16 @@
           "type": "browser.show",
           "view": "v1"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
       {
         "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "ftp://x",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "not a url",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "about:blank",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "<string 9000 chars, sha256 e797e2af6f05c24c>",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "example.com",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "localhost:3000",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "tab": "<tab-1>-1",
-          "type": "browser.navigate",
-          "url": "file:///etc/passwd",
-          "view": "v1"
-        }
-      },
-      {
-        "in": {
-          "error": "開けるのは、http か https のアドレスだけです。",
-          "message": "browser.navigate",
-          "type": "browser.refused",
-          "view": "v1"
-        }
-      },
-      {
-        "out": {
-          "type": "browser.close",
-          "view": "v1"
+          "cwd": "<dir-1>/work",
+          "name": "one",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
         }
       }
     ],
@@ -794,6 +818,15 @@
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -815,6 +848,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -859,8 +906,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -884,6 +930,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -1426,13 +1473,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1440,13 +1489,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1455,19 +1500,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

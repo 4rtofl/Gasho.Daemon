@@ -21,7 +21,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/work",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -56,7 +56,7 @@
           "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "PWD": "<dir-1>/work",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
@@ -78,7 +78,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -97,7 +97,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -131,14 +131,11 @@
     ],
     "gasho:ws-1": [
       {
-        "out": {
-          "cwd": "<dir-1>/work",
-          "name": "眠るセッション",
-          "requestId": "r1",
-          "trust": true,
-          "type": "session.launch"
-        }
-      },
+        "closed": 1006,
+        "reason": ""
+      }
+    ],
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -150,14 +147,6 @@
         }
       },
       {
-        "out": {
-          "requestId": "r2",
-          "sessionId": "<uuid-1>",
-          "text": "はじめ",
-          "type": "session.input"
-        }
-      },
-      {
         "in": {
           "requestId": "r2",
           "result": {
@@ -166,7 +155,9 @@
           },
           "type": "command.result"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
       {
         "in": {
           "sessionId": "<uuid-1>",
@@ -180,16 +171,42 @@
           },
           "type": "transcript.turn"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.input": [
       {
-        "closed": 1006,
-        "reason": ""
+        "out": {
+          "requestId": "r2",
+          "sessionId": "<uuid-1>",
+          "text": "はじめ",
+          "type": "session.input"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
+      {
+        "out": {
+          "cwd": "<dir-1>/work",
+          "name": "眠るセッション",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
+        }
       }
     ],
     "gasho:ws-1:capabilities": [
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -211,6 +228,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -255,8 +286,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -280,6 +310,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -828,13 +859,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -842,13 +875,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -857,19 +886,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"
@@ -907,7 +950,15 @@
         "sessionId": "<uuid-1>"
       }
     ],
-    "gasho:ws-2": [
+    "gasho:ws-2 in automations": [
+      {
+        "in": {
+          "automations": [],
+          "type": "automations"
+        }
+      }
+    ],
+    "gasho:ws-2 in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -915,36 +966,33 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "out": {
-          "type": "welcome"
-        }
-      },
-      {
-        "in": {
-          "automations": [],
-          "type": "automations"
-        }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-2 in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-2 in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-2 in token.days": [
       {
         "in": {
           "days": [],
           "type": "token.days"
         }
-      },
+      }
+    ],
+    "gasho:ws-2 in transcript.turn": [
       {
         "in": {
           "sessionId": "<uuid-1>",
@@ -960,10 +1008,26 @@
         }
       }
     ],
+    "gasho:ws-2 out welcome": [
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
     "gasho:ws-2:capabilities": [
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -985,6 +1049,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -1029,8 +1107,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -1054,6 +1131,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,

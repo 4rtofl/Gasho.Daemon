@@ -12,7 +12,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -31,7 +31,7 @@
           "HOME": "<dir-1>/home",
           "LANG": "C.UTF-8",
           "NO_COLOR": "1",
-          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
           "SHELL": "/bin/sh",
           "TERM": "xterm-256color",
           "USER": "tester"
@@ -104,14 +104,197 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in command.result": [
       {
-        "out": {
-          "path": "<dir-1>/repos/app",
+        "in": {
           "requestId": "r1",
-          "type": "repo.register"
+          "result": {
+            "ok": true,
+            "path": "<dir-1>/repos/app"
+          },
+          "type": "command.result"
         }
       },
+      {
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "ok": true,
+            "path": "<dir-1>/repos/app"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r3",
+          "result": {
+            "error": "このフォルダーは git のリポジトリの中になく、直下にもリポジトリがありません。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r4",
+          "result": {
+            "error": "フォルダーがありません：<dir-1>/repos/none",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r5",
+          "result": {
+            "error": "フォルダーがありません：<dir-1>/relative",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r6",
+          "result": {
+            "error": "GitHub のリポジトリの一覧を読めませんでした：gh の答えに一覧がありません。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r7",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r8",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r9",
+          "result": {
+            "error": "clone できませんでした：no such repository",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r10",
+          "result": {
+            "error": "フォルダーがありません：<dir-1>/repos/none",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r11",
+          "result": {
+            "error": "clone できませんでした：fake gh: no answer for: repo clone bad bad",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r12",
+          "result": {
+            "error": "同じ名前のフォルダーかファイルが、すでにあります：<dir-1>/repos/app",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r13",
+          "result": {
+            "error": "フォルダーの名前に / は使えません。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r14",
+          "result": {
+            "ok": true,
+            "path": "<dir-1>/repos/made"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r15",
+          "result": {
+            "error": "同じ名前のフォルダーかファイルが、すでにあります：<dir-1>/repos/made",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r16",
+          "result": {
+            "error": "フォルダーの名前に / は使えません。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r17",
+          "result": {
+            "error": "この名前は使えません。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r18",
+          "result": {
+            "error": "フォルダーの名前を入れてください。",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r19",
+          "result": {
+            "error": "フォルダーがありません：<dir-1>/repos/none",
+            "ok": false
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 in repos": [
       {
         "in": {
           "repos": [
@@ -135,152 +318,68 @@
       },
       {
         "in": {
-          "requestId": "r1",
-          "result": {
-            "ok": true,
-            "path": "<dir-1>/repos/app"
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "path": "<dir-1>/repos/app",
-          "requestId": "r2",
-          "type": "repo.register"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r2",
-          "result": {
-            "ok": true,
-            "path": "<dir-1>/repos/app"
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "path": "<dir-1>/repos/plain",
-          "requestId": "r3",
-          "type": "repo.register"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r3",
-          "result": {
-            "error": "このフォルダーは git のリポジトリの中になく、直下にもリポジトリがありません。",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "path": "<dir-1>/repos/none",
-          "requestId": "r4",
-          "type": "repo.register"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r4",
-          "result": {
-            "error": "フォルダーがありません：<dir-1>/repos/none",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "path": "relative",
-          "requestId": "r5",
-          "type": "repo.register"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r5",
-          "result": {
-            "error": "フォルダーがありません：<dir-1>/relative",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "requestId": "r6",
-          "type": "repo.cloneable"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r6",
-          "result": {
-            "error": "GitHub のリポジトリの一覧を読めませんでした：gh の答えに一覧がありません。",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "path": "<dir-1>/repos/none",
-          "requestId": "r7",
-          "type": "repo.unregister"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r7",
-          "result": {
-            "ok": true
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "path": "<dir-1>/repos/app",
-          "requestId": "r8",
-          "type": "repo.unregister"
-        }
-      },
-      {
-        "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out folder.create": [
       {
-        "in": {
-          "requestId": "r8",
-          "result": {
-            "ok": true
-          },
-          "type": "command.result"
+        "out": {
+          "name": "made",
+          "parent": "<dir-1>/repos",
+          "requestId": "r14",
+          "type": "folder.create"
         }
       },
+      {
+        "out": {
+          "name": "made",
+          "parent": "<dir-1>/repos",
+          "requestId": "r15",
+          "type": "folder.create"
+        }
+      },
+      {
+        "out": {
+          "name": "a/b",
+          "parent": "<dir-1>/repos",
+          "requestId": "r16",
+          "type": "folder.create"
+        }
+      },
+      {
+        "out": {
+          "name": "..",
+          "parent": "<dir-1>/repos",
+          "requestId": "r17",
+          "type": "folder.create"
+        }
+      },
+      {
+        "out": {
+          "name": "",
+          "parent": "<dir-1>/repos",
+          "requestId": "r18",
+          "type": "folder.create"
+        }
+      },
+      {
+        "out": {
+          "name": "x",
+          "parent": "<dir-1>/repos/none",
+          "requestId": "r19",
+          "type": "folder.create"
+        }
+      }
+    ],
+    "gasho:ws-1 out repo.clone": [
       {
         "out": {
           "parent": "<dir-1>/repos",
           "repo": "acme/other",
           "requestId": "r9",
           "type": "repo.clone"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r9",
-          "result": {
-            "error": "clone できませんでした：no such repository",
-            "ok": false
-          },
-          "type": "command.result"
         }
       },
       {
@@ -292,31 +391,11 @@
         }
       },
       {
-        "in": {
-          "requestId": "r10",
-          "result": {
-            "error": "フォルダーがありません：<dir-1>/repos/none",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
         "out": {
           "parent": "<dir-1>/repos",
           "repo": "bad",
           "requestId": "r11",
           "type": "repo.clone"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r11",
-          "result": {
-            "error": "clone できませんでした：fake gh: no answer for: repo clone bad bad",
-            "ok": false
-          },
-          "type": "command.result"
         }
       },
       {
@@ -329,16 +408,6 @@
         }
       },
       {
-        "in": {
-          "requestId": "r12",
-          "result": {
-            "error": "同じ名前のフォルダーかファイルが、すでにあります：<dir-1>/repos/app",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
         "out": {
           "name": "../x",
           "parent": "<dir-1>/repos",
@@ -346,123 +415,66 @@
           "requestId": "r13",
           "type": "repo.clone"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out repo.cloneable": [
       {
-        "in": {
-          "requestId": "r13",
-          "result": {
-            "error": "フォルダーの名前に / は使えません。",
-            "ok": false
-          },
-          "type": "command.result"
+        "out": {
+          "requestId": "r6",
+          "type": "repo.cloneable"
+        }
+      }
+    ],
+    "gasho:ws-1 out repo.register": [
+      {
+        "out": {
+          "path": "<dir-1>/repos/app",
+          "requestId": "r1",
+          "type": "repo.register"
         }
       },
       {
         "out": {
-          "name": "made",
-          "parent": "<dir-1>/repos",
-          "requestId": "r14",
-          "type": "folder.create"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r14",
-          "result": {
-            "ok": true,
-            "path": "<dir-1>/repos/made"
-          },
-          "type": "command.result"
+          "path": "<dir-1>/repos/app",
+          "requestId": "r2",
+          "type": "repo.register"
         }
       },
       {
         "out": {
-          "name": "made",
-          "parent": "<dir-1>/repos",
-          "requestId": "r15",
-          "type": "folder.create"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r15",
-          "result": {
-            "error": "同じ名前のフォルダーかファイルが、すでにあります：<dir-1>/repos/made",
-            "ok": false
-          },
-          "type": "command.result"
+          "path": "<dir-1>/repos/plain",
+          "requestId": "r3",
+          "type": "repo.register"
         }
       },
       {
         "out": {
-          "name": "a/b",
-          "parent": "<dir-1>/repos",
-          "requestId": "r16",
-          "type": "folder.create"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r16",
-          "result": {
-            "error": "フォルダーの名前に / は使えません。",
-            "ok": false
-          },
-          "type": "command.result"
+          "path": "<dir-1>/repos/none",
+          "requestId": "r4",
+          "type": "repo.register"
         }
       },
       {
         "out": {
-          "name": "..",
-          "parent": "<dir-1>/repos",
-          "requestId": "r17",
-          "type": "folder.create"
+          "path": "relative",
+          "requestId": "r5",
+          "type": "repo.register"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out repo.unregister": [
       {
-        "in": {
-          "requestId": "r17",
-          "result": {
-            "error": "この名前は使えません。",
-            "ok": false
-          },
-          "type": "command.result"
+        "out": {
+          "path": "<dir-1>/repos/none",
+          "requestId": "r7",
+          "type": "repo.unregister"
         }
       },
       {
         "out": {
-          "name": "",
-          "parent": "<dir-1>/repos",
-          "requestId": "r18",
-          "type": "folder.create"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r18",
-          "result": {
-            "error": "フォルダーの名前を入れてください。",
-            "ok": false
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "name": "x",
-          "parent": "<dir-1>/repos/none",
-          "requestId": "r19",
-          "type": "folder.create"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r19",
-          "result": {
-            "error": "フォルダーがありません：<dir-1>/repos/none",
-            "ok": false
-          },
-          "type": "command.result"
+          "path": "<dir-1>/repos/app",
+          "requestId": "r8",
+          "type": "repo.unregister"
         }
       }
     ],
@@ -470,6 +482,15 @@
       {
         "in": {
           "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
             "claude": {
               "accounts": [
                 {
@@ -491,6 +512,20 @@
             }
           },
           "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
             "claude": {
               "canLaunch": true,
               "operations": [
@@ -535,8 +570,7 @@
                 "plan",
                 "goal"
               ],
-              "status": "available",
-              "version": "0.30.3"
+              "status": "unknown"
             }
           },
           "canAddApiAccount": true,
@@ -560,6 +594,7 @@
           "canPinSessions": true,
           "canReactions": true,
           "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
           "canReadFileEncodings": true,
           "canReadGitHubRefs": true,
           "canReadUsage": true,
@@ -1053,13 +1088,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1067,13 +1104,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1082,19 +1115,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

@@ -99,16 +99,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "cwd": "<dir-1>/work",
-          "name": "one",
-          "requestId": "r1",
-          "trust": true,
-          "type": "session.launch"
-        }
-      },
+    "gasho:ws-1 in command.result": [
       {
         "in": {
           "requestId": "r1",
@@ -120,14 +111,55 @@
         }
       },
       {
-        "out": {
+        "in": {
           "requestId": "r2",
-          "sendAt": "<epoch-ms>",
-          "sessionId": "<uuid-1>",
-          "text": "now due",
-          "type": "schedule.create"
+          "result": {
+            "ok": true,
+            "scheduledId": "<uuid-2>"
+          },
+          "type": "command.result"
         }
       },
+      {
+        "in": {
+          "requestId": "r3",
+          "result": {
+            "ok": true,
+            "scheduledId": "<uuid-3>"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r4",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r5",
+          "result": {
+            "ok": true,
+            "scheduledId": "<uuid-4>"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r6",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 in scheduledMessages": [
       {
         "in": {
           "messages": [
@@ -145,12 +177,38 @@
       },
       {
         "in": {
-          "requestId": "r2",
-          "result": {
-            "ok": true,
-            "scheduledId": "<uuid-2>"
-          },
-          "type": "command.result"
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      },
+      {
+        "in": {
+          "messages": [
+            {
+              "createdAt": "<epoch-ms>",
+              "id": "<uuid-3>",
+              "sendAt": "<epoch-ms>",
+              "sessionId": "<uuid-1>",
+              "state": "waiting",
+              "text": "edited"
+            }
+          ],
+          "type": "scheduledMessages"
+        }
+      },
+      {
+        "in": {
+          "messages": [
+            {
+              "createdAt": "<epoch-ms>",
+              "id": "<uuid-3>",
+              "sendAt": "<epoch-ms>",
+              "sessionId": "<uuid-1>",
+              "state": "waiting",
+              "text": "edited"
+            }
+          ],
+          "type": "scheduledMessages"
         }
       },
       {
@@ -161,6 +219,29 @@
       },
       {
         "in": {
+          "messages": [
+            {
+              "createdAt": "<epoch-ms>",
+              "id": "<uuid-4>",
+              "sendAt": "<epoch-ms>",
+              "sessionId": "<uuid-1>",
+              "state": "waiting",
+              "text": "cancelled"
+            }
+          ],
+          "type": "scheduledMessages"
+        }
+      },
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
+      {
+        "in": {
           "sessionId": "<uuid-1>",
           "turn": {
             "answer": "fake claude: now due",
@@ -168,9 +249,43 @@
             "index": 0,
             "prompt": "now due",
             "ts": "<time>",
-            "uuid": "<uuid-3>"
+            "uuid": "<uuid-5>"
           },
           "type": "transcript.turn"
+        }
+      },
+      {
+        "in": {
+          "sessionId": "<uuid-1>",
+          "turn": {
+            "answer": "fake claude: edited",
+            "endTs": "<time>",
+            "index": 2,
+            "prompt": "edited",
+            "ts": "<time>",
+            "uuid": "<uuid-6>"
+          },
+          "type": "transcript.turn"
+        }
+      }
+    ],
+    "gasho:ws-1 out schedule.cancel": [
+      {
+        "out": {
+          "id": "<uuid-4>",
+          "requestId": "r6",
+          "type": "schedule.cancel"
+        }
+      }
+    ],
+    "gasho:ws-1 out schedule.create": [
+      {
+        "out": {
+          "requestId": "r2",
+          "sendAt": "<epoch-ms>",
+          "sessionId": "<uuid-1>",
+          "text": "now due",
+          "type": "schedule.create"
         }
       },
       {
@@ -183,83 +298,6 @@
         }
       },
       {
-        "in": {
-          "messages": [
-            {
-              "createdAt": "<epoch-ms>",
-              "id": "<uuid-4>",
-              "sendAt": "<epoch-ms>",
-              "sessionId": "<uuid-1>",
-              "state": "waiting",
-              "text": "edited"
-            }
-          ],
-          "type": "scheduledMessages"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r3",
-          "result": {
-            "ok": true,
-            "scheduledId": "<uuid-4>"
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "id": "<uuid-4>",
-          "requestId": "r4",
-          "sendAt": "<epoch-ms>",
-          "type": "schedule.edit"
-        }
-      },
-      {
-        "in": {
-          "messages": [
-            {
-              "createdAt": "<epoch-ms>",
-              "id": "<uuid-4>",
-              "sendAt": "<epoch-ms>",
-              "sessionId": "<uuid-1>",
-              "state": "waiting",
-              "text": "edited"
-            }
-          ],
-          "type": "scheduledMessages"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r4",
-          "result": {
-            "ok": true
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
-      {
-        "in": {
-          "sessionId": "<uuid-1>",
-          "turn": {
-            "answer": "fake claude: edited",
-            "endTs": "<time>",
-            "index": 2,
-            "prompt": "edited",
-            "ts": "<time>",
-            "uuid": "<uuid-5>"
-          },
-          "type": "transcript.turn"
-        }
-      },
-      {
         "out": {
           "requestId": "r5",
           "sendAt": "<epoch-ms>",
@@ -267,52 +305,26 @@
           "text": "cancelled",
           "type": "schedule.create"
         }
-      },
-      {
-        "in": {
-          "messages": [
-            {
-              "createdAt": "<epoch-ms>",
-              "id": "<uuid-6>",
-              "sendAt": "<epoch-ms>",
-              "sessionId": "<uuid-1>",
-              "state": "waiting",
-              "text": "cancelled"
-            }
-          ],
-          "type": "scheduledMessages"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r5",
-          "result": {
-            "ok": true,
-            "scheduledId": "<uuid-6>"
-          },
-          "type": "command.result"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1 out schedule.edit": [
       {
         "out": {
-          "id": "<uuid-6>",
-          "requestId": "r6",
-          "type": "schedule.cancel"
+          "id": "<uuid-3>",
+          "requestId": "r4",
+          "sendAt": "<epoch-ms>",
+          "type": "schedule.edit"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
       {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r6",
-          "result": {
-            "ok": true
-          },
-          "type": "command.result"
+        "out": {
+          "cwd": "<dir-1>/work",
+          "name": "one",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
         }
       }
     ],
@@ -981,13 +993,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -995,13 +1009,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1010,19 +1020,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"
@@ -1042,7 +1066,7 @@
             "isSidechain": false,
             "role": "user",
             "ts": "<time>",
-            "uuid": "<uuid-3>"
+            "uuid": "<uuid-5>"
           },
           {
             "blocks": [
@@ -1066,7 +1090,7 @@
             "isSidechain": false,
             "role": "user",
             "ts": "<time>",
-            "uuid": "<uuid-5>"
+            "uuid": "<uuid-6>"
           },
           {
             "blocks": [

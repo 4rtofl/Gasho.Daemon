@@ -122,7 +122,104 @@
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-2>"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r3",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r4",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 in hook": [
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d1: 撮る → 断られた（断られた）",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Gasho:screen.screenshot",
+            "sessionId": "<uuid-2>",
+            "summary": "senju d1: 撮る → 断られた（断られた）",
+            "toolName": "screen_screenshot"
+          },
+          "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1 out permission.answer": [
+      {
+        "out": {
+          "decision": "deny",
+          "permissionId": "screen-<uuid-3>",
+          "requestId": "r2",
+          "sessionId": "<uuid-2>",
+          "type": "permission.answer"
+        }
+      }
+    ],
+    "gasho:ws-1 out screen.grant": [
+      {
+        "out": {
+          "device": "d1",
+          "level": "view",
+          "requestId": "r3",
+          "sessionId": "<uuid-2>",
+          "type": "screen.grant"
+        }
+      }
+    ],
+    "gasho:ws-1 out screen.revoke": [
+      {
+        "out": {
+          "device": "d1",
+          "requestId": "r4",
+          "sessionId": "<uuid-2>",
+          "type": "screen.revoke"
+        }
+      }
+    ],
+    "gasho:ws-1 out senju": [
       {
         "out": {
           "devices": [
@@ -313,7 +410,9 @@
           ],
           "type": "senju"
         }
-      },
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
       {
         "out": {
           "cwd": "<dir-1>/work",
@@ -321,93 +420,6 @@
           "requestId": "r1",
           "trust": true,
           "type": "session.launch"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r1",
-          "result": {
-            "ok": true,
-            "sessionId": "<uuid-2>"
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "decision": "deny",
-          "permissionId": "screen-<uuid-3>",
-          "requestId": "r2",
-          "sessionId": "<uuid-2>",
-          "type": "permission.answer"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r2",
-          "result": {
-            "ok": true
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.screenshot",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d1: 撮る → 断られた（断られた）",
-            "toolName": "screen_screenshot"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "event": "Gasho:screen.screenshot",
-            "sessionId": "<uuid-2>",
-            "summary": "senju d1: 撮る → 断られた（断られた）",
-            "toolName": "screen_screenshot"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "out": {
-          "device": "d1",
-          "level": "view",
-          "requestId": "r3",
-          "sessionId": "<uuid-2>",
-          "type": "screen.grant"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r3",
-          "result": {
-            "ok": true
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "device": "d1",
-          "requestId": "r4",
-          "sessionId": "<uuid-2>",
-          "type": "screen.revoke"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r4",
-          "result": {
-            "ok": true
-          },
-          "type": "command.result"
         }
       }
     ],
@@ -1044,13 +1056,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1058,13 +1072,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1073,19 +1083,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

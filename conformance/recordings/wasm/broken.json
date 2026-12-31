@@ -171,30 +171,6 @@
       },
       {
         "req": {
-          "headers": {},
-          "method": "GET",
-          "path": "/plugins/missing/components/68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
-        },
-        "res": {
-          "body": {
-            "error": "not found"
-          },
-          "status": 404
-        }
-      },
-      {
-        "req": {
-          "authorization": "Bearer m1.<token>",
-          "method": "GET",
-          "path": "/plugins/other/components/68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
-        },
-        "res": {
-          "length": 15,
-          "status": 200
-        }
-      },
-      {
-        "req": {
           "authorization": "Bearer m1.<token>",
           "method": "GET",
           "path": "/plugins/junk/components/9977afebaff841be6b13cbd100b25b76729e63042de4875931928c0c5bafd979"
@@ -219,58 +195,26 @@
       },
       {
         "req": {
-          "headers": {},
+          "authorization": "Bearer m1.<token>",
           "method": "GET",
-          "path": "/plugins/missing/components/68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
+          "path": "/plugins/other/components/68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
         },
         "res": {
-          "body": {
-            "error": "not found"
-          },
-          "status": 404
-        }
-      },
-      {
-        "req": {
-          "headers": {},
-          "method": "GET",
-          "path": "/plugins/missing/components/68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
-        },
-        "res": {
-          "body": {
-            "error": "not found"
-          },
-          "status": 404
-        }
-      },
-      {
-        "req": {
-          "headers": {},
-          "method": "GET",
-          "path": "/plugins/missing/components/68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
-        },
-        "res": {
-          "body": {
-            "error": "not found"
-          },
-          "status": 404
-        }
-      },
-      {
-        "req": {
-          "headers": {},
-          "method": "GET",
-          "path": "/plugins/missing/components/68835a1bc56eeeef164108167eb20e48feb4bc311e2223b5f77eb5c33bb790df"
-        },
-        "res": {
-          "body": {
-            "error": "not found"
-          },
-          "status": 404
+          "length": 15,
+          "status": 200
         }
       }
     ],
-    "gasho:ws-1": [
+    "gasho:ws-1 in plugin.code.get": [
+      {
+        "in": {
+          "hash": "<id-1>",
+          "plugin": "new",
+          "type": "plugin.code.get"
+        }
+      }
+    ],
+    "gasho:ws-1 out plugins": [
       {
         "out": {
           "plugins": [
@@ -369,13 +313,6 @@
             }
           ],
           "type": "plugins"
-        }
-      },
-      {
-        "in": {
-          "hash": "<id-1>",
-          "plugin": "new",
-          "type": "plugin.code.get"
         }
       }
     ],
@@ -1021,13 +958,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -1035,13 +974,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -1050,19 +985,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

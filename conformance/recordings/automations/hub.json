@@ -102,15 +102,7 @@
         }
       }
     ],
-    "gasho:ws-1": [
-      {
-        "out": {
-          "emoji": "✨",
-          "name": "draft",
-          "requestId": "r1",
-          "type": "automation.create"
-        }
-      },
+    "gasho:ws-1 in automations": [
       {
         "in": {
           "automations": [
@@ -126,26 +118,6 @@
             }
           ],
           "type": "automations"
-        }
-      },
-      {
-        "in": {
-          "requestId": "r1",
-          "result": {
-            "automationId": "<id-1>",
-            "ok": true,
-            "sessionId": "<uuid-1>"
-          },
-          "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "emoji": null,
-          "id": "<id-1>",
-          "name": "renamed",
-          "requestId": "r2",
-          "type": "automation.edit"
         }
       },
       {
@@ -166,18 +138,30 @@
       },
       {
         "in": {
-          "requestId": "r2",
+          "automations": [],
+          "type": "automations"
+        }
+      }
+    ],
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
           "result": {
-            "ok": true
+            "automationId": "<id-1>",
+            "ok": true,
+            "sessionId": "<uuid-1>"
           },
           "type": "command.result"
         }
       },
       {
-        "out": {
-          "id": "<id-1>",
-          "requestId": "r3",
-          "type": "automation.run"
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
         }
       },
       {
@@ -188,13 +172,6 @@
             "ok": false
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "id": "<id-1>",
-          "requestId": "r4",
-          "type": "automation.chat"
         }
       },
       {
@@ -208,14 +185,6 @@
         }
       },
       {
-        "out": {
-          "enabled": true,
-          "id": "<id-1>",
-          "requestId": "r5",
-          "type": "automation.set"
-        }
-      },
-      {
         "in": {
           "requestId": "r5",
           "result": {
@@ -223,13 +192,6 @@
             "ok": false
           },
           "type": "command.result"
-        }
-      },
-      {
-        "out": {
-          "id": "<id-1>",
-          "requestId": "r6",
-          "type": "automation.runs"
         }
       },
       {
@@ -243,13 +205,6 @@
         }
       },
       {
-        "out": {
-          "name": "",
-          "requestId": "r7",
-          "type": "automation.create"
-        }
-      },
-      {
         "in": {
           "requestId": "r7",
           "result": {
@@ -260,25 +215,86 @@
         }
       },
       {
-        "out": {
-          "id": "<id-1>",
-          "requestId": "r8",
-          "type": "automation.remove"
-        }
-      },
-      {
-        "in": {
-          "automations": [],
-          "type": "automations"
-        }
-      },
-      {
         "in": {
           "requestId": "r8",
           "result": {
             "ok": true
           },
           "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.chat": [
+      {
+        "out": {
+          "id": "<id-1>",
+          "requestId": "r4",
+          "type": "automation.chat"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.create": [
+      {
+        "out": {
+          "emoji": "✨",
+          "name": "draft",
+          "requestId": "r1",
+          "type": "automation.create"
+        }
+      },
+      {
+        "out": {
+          "name": "",
+          "requestId": "r7",
+          "type": "automation.create"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.edit": [
+      {
+        "out": {
+          "emoji": null,
+          "id": "<id-1>",
+          "name": "renamed",
+          "requestId": "r2",
+          "type": "automation.edit"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.remove": [
+      {
+        "out": {
+          "id": "<id-1>",
+          "requestId": "r8",
+          "type": "automation.remove"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.run": [
+      {
+        "out": {
+          "id": "<id-1>",
+          "requestId": "r3",
+          "type": "automation.run"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.runs": [
+      {
+        "out": {
+          "id": "<id-1>",
+          "requestId": "r6",
+          "type": "automation.runs"
+        }
+      }
+    ],
+    "gasho:ws-1 out automation.set": [
+      {
+        "out": {
+          "enabled": true,
+          "id": "<id-1>",
+          "requestId": "r5",
+          "type": "automation.set"
         }
       }
     ],
@@ -922,13 +938,15 @@
         }
       }
     ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:setup in automations": [
       {
         "in": {
           "automations": [],
           "type": "automations"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -936,13 +954,9 @@
           "token": "<machine-token>",
           "type": "hello"
         }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
       {
         "in": {
           "memory": {
@@ -951,19 +965,33 @@
           },
           "type": "memory"
         }
-      },
-      {
-        "in": {
-          "messages": [],
-          "type": "scheduledMessages"
-        }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
       {
         "in": {
           "repos": [],
           "type": "repos"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
       {
         "out": {
           "type": "welcome"

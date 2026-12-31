@@ -1,0 +1,13 @@
+diff --git a/terminal-host/src/worktree_guard.rs b/terminal-host/src/worktree_guard.rs
+index 6b5605ae..5cbfd83b 100644
+--- a/terminal-host/src/worktree_guard.rs
++++ b/terminal-host/src/worktree_guard.rs
+@@ -36,7 +36,7 @@ fn reply(input: &[u8]) -> Option<Value> {
+     Some(json!({
+         "hookSpecificOutput": {
+             "hookEventName": "PreToolUse",
+-            "permissionDecision": "deny",
++            "permissionDecision": "ask",
+             "permissionDecisionReason": format!(
+                 "Gasho のセッションでは {what} を使わない（worktree の中にセッションができず、Gasho の画面から作業を見守れないため）。代わりに、{INSTEAD}worktree を使わない Subagent はそのまま使ってよい。"
+             ),
