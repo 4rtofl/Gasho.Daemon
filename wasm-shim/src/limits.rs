@@ -147,7 +147,10 @@ impl Watch {
         limits: fn(&mut T) -> &mut Limits,
     ) {
         store.limiter(move |t| limits(t) as &mut dyn ResourceLimiter);
-        store.set_hostcall_fuel(settings.hostcall_fuel);
+        // Wasmtime charges a value it lifts dynamically by the size of a `Val` for each element of a list, so that a
+        // list<u8> of some MB would use up what `hostcall_fuel` bytes may be: the fuel only bounds the memory this side
+        // takes, and value.rs counts the bytes.
+        store.set_hostcall_fuel(settings.hostcall_fuel.saturating_mul(8));
         let hook = self.clone();
         let pause = settings.pause;
         store.call_hook(move |_, h| {

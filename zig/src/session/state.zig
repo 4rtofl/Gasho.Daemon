@@ -243,7 +243,7 @@ pub const Central = struct {
             .hook_relay = undefined,
             .plan_usage = usage,
         };
-        c.hook_relay = .init(gpa, io, .{ .ctx = c, .send = sendHook, .asks = noParts, .ask = askNone });
+        c.hook_relay = .init(gpa, io, .{ .ctx = c, .send = sendHook, .asks = hearsSessionStop, .ask = askSessionStop });
         return c;
     }
 
@@ -436,12 +436,20 @@ pub const Central = struct {
         c.d.hub.send(.{ .hook = .{ .event = ev } });
     }
 
-    fn noParts(_: *anyopaque) bool {
-        return false;
+    fn hearsSessionStop(ctx: *anyopaque) bool {
+        const c: *Central = @ptrCast(@alignCast(ctx));
+        return @import("../plugins/area.zig").hearsSessionStop(c.d);
     }
 
-    fn askNone(_: *anyopaque, _: Io, _: Allocator, _: []const u8) ?protocol.PluginStopNotification {
-        return null;
+    fn askSessionStop(ctx: *anyopaque, io: Io, a: Allocator, id: []const u8) ?protocol.PluginStopNotification {
+        const c: *Central = @ptrCast(@alignCast(ctx));
+        return @import("../plugins/area.zig").sessionStop(c.d, a, id) catch |e| switch (e) {
+            error.Canceled => {
+                io.recancel();
+                return null;
+            },
+            error.OutOfMemory => null,
+        };
     }
 
     /// What the status line of a session reported: its context window, the plan's usage limits and fast mode. A report
@@ -566,6 +574,7 @@ pub const Central = struct {
         if (write_side.followingNewIds(c)) return;
         const shown = c.viewOf(a, list.items);
         std.sort.block(protocol.SessionInfo, shown, {}, later);
+        @import("../plugins/area.zig").sessionsNow(c.d, a, shown) catch |e| log("a task failed: {t}", .{e});
         c.lock();
         defer c.unlock();
         if (!c.d.hub.connected()) return;

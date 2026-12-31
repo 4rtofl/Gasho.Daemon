@@ -14,7 +14,8 @@ description = "The part of Gasho's hosts of WebAssembly components that calls wa
 
 [lib]
 name = "gasho_wasm_shim"
-crate-type = ["staticlib", "cdylib"]
+# rlib: the Zig build links it into its own static library (zig/shim), so that there is one of Rust.
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 # Components written as text, only for the tests of this library.

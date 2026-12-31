@@ -187,6 +187,7 @@ pub const Service = struct {
         s.repos_of.deinit(gpa);
         s.folders_arena.deinit();
         s.folder_repos_arena.deinit();
+        s.gpa.free(s.repos_sent);
         s.registered_arena.deinit();
         gpa.destroy(s);
     }
@@ -343,7 +344,8 @@ pub const Service = struct {
         const text = p.stringify(scratch.allocator(), s.registered_now) catch return;
         if (std.mem.eql(u8, text, s.repos_sent) or !s.hub.connected()) return;
         // Kept beside what it is of; a copy that cannot be made is sent again next time.
-        s.repos_sent = s.registered_arena.allocator().dupe(u8, text) catch "";
+        s.gpa.free(s.repos_sent);
+        s.repos_sent = s.gpa.dupe(u8, text) catch "";
         // Sent under the lock: hub.send writes the JSON at once, so that a later list goes after this one.
         s.hub.send(.{ .repos = .{ .repos = s.registered_now } });
     }
@@ -644,6 +646,7 @@ fn sameStrings(a: []const []const u8, b: []const []const u8) bool {
 fn capabilitiesChanged(ctx: *anyopaque) void {
     const d: *Daemon = @ptrCast(@alignCast(ctx));
     d.emitCapabilities();
+    @import("../plugins/area.zig").foldersChanged(d);
 }
 
 pub fn init(d: *Daemon) !void {
@@ -697,6 +700,7 @@ pub fn onReady(d: *Daemon) void {
     {
         s.lock();
         defer s.unlock();
+        s.gpa.free(s.repos_sent);
         s.repos_sent = "";
     }
     s.emitRepos();

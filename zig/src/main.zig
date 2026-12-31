@@ -119,6 +119,7 @@ fn dispatch(c: *Command) anyerror!u8 {
 
     const commands = .{
         .{ "register", register },
+        .{ "wasm-check", wasmCheck },
         .{ "run", run },
         .{ "hooks", hooksCommand },
         .{ "session", session },
@@ -129,7 +130,7 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "automation", "account", "update", "mcp", "acp-relay", "mock-agent", "wasm-check" }) |unported| {
+    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "automation", "account", "update", "mcp", "acp-relay", "mock-agent" }) |unported| {
         if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
     }
     return c.usage();
@@ -143,6 +144,12 @@ fn version(c: *Command) !u8 {
 fn attachCommand(c: *Command) !u8 {
     const name: ?[]const u8 = if (c.args.len > 1) c.args[1] else null;
     return attach_mod.command(c.arena, c.gpa, c.io, try c.stateDir(), name, &c.why);
+}
+
+fn wasmCheck(c: *Command) !u8 {
+    const said = try @import("plugins/daemon/check_command.zig").run(c.gpa, c.io, c.arena, c.args[1..], &c.why);
+    try c.print("{s}\n", .{said});
+    return 0;
 }
 
 fn setting(c: *Command) !u8 {
