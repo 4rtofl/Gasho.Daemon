@@ -89,6 +89,13 @@ fn what_the_person_and_the_agent_say_are_the_conversations_text_reasoning_is_not
         vec![json!({ "uuid": "m1", "role": "assistant", "blocks": [{ "type": "text", "text": "はい" }] })]
     );
     assert!(entries_of_item(&json!({ "type": "agentMessage", "id": "m2", "text": "" }), false).is_empty());
+    // The plan a turn in Plan ends with (0.180.0): Codex asks nothing about it. Not while it is still written.
+    let plan = json!({ "type": "plan", "id": "p1", "text": "1. 入口を直す" });
+    assert_eq!(
+        entries_of_item(&plan, false).iter().map(as_json).collect::<Vec<_>>(),
+        [json!({ "uuid": "p1", "role": "assistant", "blocks": [{ "type": "text", "text": "1. 入口を直す" }] })]
+    );
+    assert!(entries_of_item(&json!({ "type": "plan", "id": "p1", "text": "" }), true).is_empty());
     assert!(entries_of_item(&json!({ "type": "reasoning", "id": "r1", "summary": ["…"] }), false).is_empty());
 }
 

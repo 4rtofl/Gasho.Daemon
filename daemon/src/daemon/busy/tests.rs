@@ -25,6 +25,9 @@ use crate::dialogs::tests::{FIRST, SECOND, dialog};
 use crate::hooks::Hold;
 use crate::launch::{InputOutcome, Launched, Switches};
 use crate::managed::{ManagedSession, QueuedInput, read_saved};
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::tests::{went, went_without};
 use crate::screen::{Screen, read_screen};
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 use crate::tool_hold::{DIALOG_DRAWN, DIALOG_MAY_OPEN};
@@ -318,6 +321,11 @@ struct Typing {
     pending: Option<String>,
     /// Fast mode is on: `↯` under the box, and auto mode is left.
     fast: bool,
+    /// The permission mode under the box, and those Shift+Tab goes round, in order (2.1.358's).
+    mode: &'static str,
+    modes: Vec<&'static str>,
+    /// The terminal's host is one from before Shift+Tab: it refuses the key.
+    old_host: bool,
     /// What `/fast on` prints instead of switching it ("Fast mode unavailable: …").
     fast_refusal: Option<String>,
     /// The transcript Claude Code records /fast and its output in, when the daemon follows it.
@@ -373,6 +381,9 @@ impl Typing {
             busy_until: None,
             pending: None,
             fast: false,
+            mode: "auto",
+            modes: vec!["auto", "manual", "acceptEdits", "plan"],
+            old_host: false,
             fast_refusal: None,
             transcript: None,
             settings: None,
@@ -433,6 +444,9 @@ impl Typing {
                         .push(format!("  ⎿  Ultracode {on} (this session only)"));
                 } else if let Some(on) = text.strip_prefix("/fast ") {
                     self.fast_command(on == "on");
+                } else if text == "/plan" {
+                    self.mode = "plan";
+                    self.conversation.push("  ⎿  Enabled plan mode".into());
                 } else {
                     self.submitted.push(text);
                 }
@@ -484,6 +498,10 @@ impl Typing {
                 } else {
                     self.events.push("Esc at the prompt".into());
                 }
+            }
+            "Shift Tab" => {
+                let at = self.modes.iter().position(|m| *m == self.mode).unwrap();
+                self.mode = self.modes[(at + 1) % self.modes.len()];
             }
             "0" if self.above.iter().any(|l| l.contains("Dismiss")) => self.above.clear(),
             k if k.chars().count() == 1 => self.box_text.push_str(k),
@@ -597,6 +615,10 @@ impl Fake for Typing {
         std::mem::take(&mut self.paste_error)
     }
 
+    fn keys_fail(&mut self, keys: &[&str]) -> bool {
+        self.old_host && keys.contains(&"Shift Tab")
+    }
+
     /// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
     fn ansi(&mut self) -> String {
         self.pump();
@@ -616,7 +638,14 @@ impl Fake for Typing {
             lines.push(if self.fast {
                 "  ↯ ? for shortcuts".into()
             } else {
-                "  ⏵⏵ auto mode on (shift+tab to cycle)".into()
+                match self.mode {
+                    "manual" => "  ⏸ manual mode on · ? for shortcuts",
+                    "acceptEdits" => "  ⏵⏵ accept edits on (shift+tab to cycle)",
+                    "plan" => "  ⏸ plan mode on (shift+tab to cycle)",
+                    "bypassPermissions" => "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+                    _ => "  ⏵⏵ auto mode on (shift+tab to cycle)",
+                }
+                .into()
             });
             lines.push(String::new());
             return lines.join("\n");
@@ -3975,5 +4004,178 @@ fn a_message_waiting_while_the_list_of_background_tasks_is_left_open_closes_it_f
             d.flush_input(SID).await.unwrap();
             assert_eq!(c.0.lock().unwrap().submitted, ["次へ進んで"], "{status}");
         }
+    });
+}
+
+// ---- Plan, a goal and the orchestration tools with an input (4rtofl/Gasho.Daemon#585) ----
+
+fn plan(on: bool) -> Switches {
+    Switches {
+        plan: Some(on),
+        ..Switches::default()
+    }
+}
+
+fn plan_of(d: &Arc<Daemon>) -> Option<bool> {
+    d.state.lock().unwrap().tracked.get(SID).unwrap().plan
+}
+
+fn before_plan(d: &Arc<Daemon>) -> Option<String> {
+    d.managed().get(SID).unwrap().before_plan.clone()
+}
+
+#[test]
+fn an_input_puts_claude_code_in_plan_mode_before_its_text_and_back_in_the_mode_it_was_in() {
+    rt().block_on(async {
+        for mode in ["acceptEdits", "manual", "auto"] {
+            let f = Fixture::new();
+            let mut t = Typing::new();
+            t.mode = mode;
+            let c = fake(t);
+            let d = typing(&f, c.clone(), "idle");
+            went(&send(&d, "計画して", plan(true)).await);
+            assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), ("plan", Some(true)));
+            {
+                let s = c.0.lock().unwrap();
+                let at = |l: &str| s.conversation.iter().position(|x| x == l).unwrap();
+                assert!(at("❯ /plan") < at("❯ 計画して"));
+            }
+            // Kept for a restart of gasho-daemon meanwhile.
+            let saved = read_saved(&f.dir.join("managed.json")).unwrap();
+            assert_eq!(saved[0].before_plan.as_deref(), Some(mode));
+            // It stays until it is switched back.
+            went(&send(&d, "続けて", Switches::default()).await);
+            assert_eq!(c.0.lock().unwrap().mode, "plan");
+            went(&send(&d, "進めて", plan(false)).await);
+            assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), (mode, None));
+            assert_eq!(submitted(&c), ["計画して", "続けて", "進めて"]);
+            assert_eq!(before_plan(&d), None);
+        }
+    });
+}
+
+#[test]
+fn plan_mode_that_cannot_be_left_for_the_mode_before_it_stays_and_the_text_goes() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        // Shift+Tab does not come by the mode before it, but by ones that ask the person about less.
+        t.modes = vec!["plan", "bypassPermissions", "acceptEdits"];
+        t.mode = "plan";
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        d.managed().get_mut(SID).unwrap().before_plan = Some("manual".into());
+        let r = send(&d, "進めて", plan(false)).await;
+        went_without(&r, SwitchField::Plan, "前のモード");
+        assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), ("plan", Some(true)));
+
+        // A terminal started before gasho-daemon had Shift+Tab to press.
+        c.0.lock().unwrap().old_host = true;
+        let r = send(&d, "もう一度", plan(false)).await;
+        went_without(&r, SwitchField::Plan, "端末");
+        assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), ("plan", Some(true)));
+        assert_eq!(submitted(&c), ["進めて", "もう一度"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn plan_mode_that_claude_code_leaves_or_takes_by_itself_shows_by_its_hooks_and_its_screen() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let in_mode = |mode: &str| {
+            d.on_hook(&hook(
+                "PreToolUse",
+                json!({ "tool_name": "Read", "permission_mode": mode }),
+            ))
+        };
+        in_mode("acceptEdits");
+        assert_eq!((plan_of(&d), before_plan(&d)), (None, None));
+        in_mode("plan");
+        assert_eq!(
+            (plan_of(&d), before_plan(&d).as_deref()),
+            (Some(true), Some("acceptEdits"))
+        );
+        // A subagent's mode is not the session's.
+        d.on_hook(&hook(
+            "PreToolUse",
+            json!({ "tool_name": "Read", "permission_mode": "default", "agent_id": "a1" }),
+        ));
+        assert_eq!(plan_of(&d), Some(true));
+        in_mode("default");
+        assert_eq!((plan_of(&d), before_plan(&d)), (None, None));
+
+        for (mode, shown) in [("plan", Some(true)), ("auto", None)] {
+            c.0.lock().unwrap().mode = mode;
+            d.read_managed_screens().await;
+            assert_eq!(plan_of(&d), shown);
+        }
+    });
+}
+
+#[test]
+fn a_text_sent_as_a_goal_is_typed_as_claude_codes_goal_command_and_a_command_is_no_goal() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let goal = || Switches {
+            goal: true,
+            ..Switches::default()
+        };
+        went(&send(&d, "試験が通るまで直す", goal()).await);
+        went(&send(&d, "ありがとう", Switches::default()).await);
+        let r = send(&d, "/review", goal()).await;
+        went_without(&r, SwitchField::Goal, "コマンド");
+        assert_eq!(submitted(&c), ["/goal 試験が通るまで直す", "ありがとう", "/review"]);
+    });
+}
+
+#[test]
+fn a_chat_a_subtask_and_a_reactions_conversation_are_not_given_the_orchestration_tools_and_the_text_goes() {
+    let subtask = |commander: bool| Subtask {
+        access: Access::Edit,
+        isolation: Isolation::Read,
+        foreign: false,
+        elsewhere: false,
+        base: None,
+        commander,
+    };
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let m = d.managed().get(SID).unwrap().clone();
+        let chat = ManagedSession {
+            profile: Some("chat".into()),
+            ..m.clone()
+        };
+        let given = ManagedSession {
+            subtask: Some(subtask(false)),
+            ..m.clone()
+        };
+        let reaction = ManagedSession {
+            cwd: f.dir.join("reactions").join("abc123").to_string_lossy().into_owned(),
+            ..m.clone()
+        };
+        for (session, why) in [(chat, "チャット"), (given, "任された"), (reaction, "Reaction")] {
+            *d.managed().get_mut(SID).unwrap() = session;
+            let on = Switches {
+                orchestration: Some(true),
+                ..Switches::default()
+            };
+            let r = send(&d, why, on).await;
+            went_without(&r, SwitchField::Orchestration, why);
+            assert!(!d.managed().get(SID).unwrap().orchestration);
+        }
+        assert_eq!(submitted(&c), ["チャット", "任された", "Reaction"]);
+        // One that went on with the work of another gives subtasks itself.
+        *d.managed().get_mut(SID).unwrap() = ManagedSession {
+            subtask: Some(subtask(true)),
+            ..m
+        };
+        assert_eq!(d.orchestration_refused(SID), None);
     });
 }

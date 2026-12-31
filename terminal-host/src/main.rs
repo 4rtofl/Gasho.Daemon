@@ -839,6 +839,7 @@ mod tests {
         assert_eq!(normal("Enter").unwrap(), "\r");
         assert_eq!(normal("Esc").unwrap(), "\x1b");
         assert_eq!(normal("Backspace").unwrap(), "\x7f");
+        assert_eq!(normal("Shift Tab").unwrap(), "\x1b[Z");
         assert_eq!(normal("Ctrl u").unwrap(), "\x15");
         assert_eq!(normal("Ctrl c").unwrap(), "\x03");
         assert_eq!(normal("Down").unwrap(), "\x1b[B");

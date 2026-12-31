@@ -12,6 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefault, AgentDefaults, AgentInfo, AgentKind, AgentStatus, HubToDaemon, PermissionDecision, SessionStatus,
+    SwitchField,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ use crate::daemon::Daemon;
 use crate::launch::{InputFrom, Launched, Switches};
 use crate::mcp::StartOptions;
 use crate::orchestration::access::Access;
+use crate::orchestration::tests::{went, went_without};
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
@@ -445,7 +447,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     if let Some(c) = caps {
         assert_eq!(
             c["agents"]["antigravity"],
-            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "chat"] })
+            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "plan", "goal", "orchestration", "chat"] })
         );
     }
     let r = ask(
@@ -746,7 +748,17 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     let agy = antigravity_told(&seen).unwrap();
     assert_eq!(
         agy["operations"],
-        json!(["model", "effort", "files", "skills", "simplify", "chat"])
+        json!([
+            "model",
+            "effort",
+            "files",
+            "skills",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration",
+            "chat"
+        ])
     );
     let models = agy["models"].as_array().unwrap();
     assert_eq!(models.len(), 8);
@@ -771,6 +783,9 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         files: None,
         via: None,
         simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
     let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
     assert_eq!(
@@ -900,7 +915,16 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
     sent_now(&mut sent, &mut seen);
     assert_eq!(
         antigravity_told(&seen).unwrap()["operations"],
-        json!(["effort", "files", "skills", "simplify", "chat"])
+        json!([
+            "effort",
+            "files",
+            "skills",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration",
+            "chat"
+        ])
     );
     let r = ask(&d, &mut sent, &mut seen, chat_launch("on", &f.folder)).await;
     assert_eq!(r["ok"], json!(true), "{r}");
@@ -940,6 +964,9 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
         }]),
         via: None,
         simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
     let attached = f.tmp.path().join("attachments").join(&id);
     let r = ask(&d, &mut sent, &mut seen, attach("pdf", "a.pdf", b"%PDF-1.4")).await;
@@ -2801,4 +2828,66 @@ async fn a_turn_found_cut_before_the_first_connection_is_told_in_the_conversatio
     let row = place(&|m| m["type"] == "transcript.append");
     assert!(place(&|m| m["type"] == "sessions") < row);
     assert!(row < place(&|m| m["event"]["event"] == "StopFailure"));
+}
+
+// ---- Plan, a goal and the orchestration tools with an input (4rtofl/Gasho.Daemon#585) ----
+
+#[tokio::test]
+async fn an_input_puts_antigravity_and_qwen_code_in_plan_gives_them_a_goal_and_qwen_code_no_orchestration_tools() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let switches = |plan: Option<bool>, goal: bool, orchestration: Option<bool>| Switches {
+        plan,
+        goal,
+        orchestration,
+        ..Switches::default()
+    };
+    for agent in ["antigravity", "qwen"] {
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": agent }))
+            .await;
+        let id = r["sessionId"].as_str().unwrap().to_string();
+        let said = |text: &str| {
+            let c = f.agy.conversation(&id).unwrap();
+            c.said.iter().any(|(r, t)| *r == "user" && t == text)
+        };
+        let send = async |text: &str, s: Switches| {
+            let r = d.input(text, &id, text, s, Vec::new()).await;
+            until(|| {
+                f.agy
+                    .received("session/prompt")
+                    .iter()
+                    .any(|m| m["params"]["sessionId"] == json!(id))
+            })
+            .await;
+            r
+        };
+        went(&send("試験が通るまで直す", switches(Some(true), true, None)).await);
+        until(|| said("/goal 試験が通るまで直す")).await;
+        assert_eq!(f.agy.conversation(&id).unwrap().mode, "plan");
+        // The goal is that input's alone.
+        went(&send("ありがとう", switches(None, false, None)).await);
+        until(|| said("ありがとう")).await;
+        let r = send("/compact", switches(None, true, None)).await;
+        went_without(&r, SwitchField::Goal, "コマンド");
+        until(|| said("/compact")).await;
+
+        let r = send("任せて", switches(None, false, Some(true))).await;
+        until(|| said("任せて")).await;
+        assert_eq!(d.orchestrates(&id), agent == "antigravity");
+        if agent == "qwen" {
+            went_without(&r, SwitchField::Orchestration, "Qwen Code");
+        } else {
+            went(&r);
+        }
+    }
+}
+
+#[test]
+fn qwen_codes_operations_have_plan_and_a_goal_but_no_orchestration() {
+    use gasho_protocol::AgentOperation::{Effort, Files, Goal, Plan, Simplify, Skills};
+    assert_eq!(
+        super::qwen_operations(None),
+        [Effort, Files, Skills, Simplify, Plan, Goal]
+    );
 }
