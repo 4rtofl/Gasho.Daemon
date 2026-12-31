@@ -2229,7 +2229,9 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use super::trial::tests::make;
+    use serde_json::json;
+
+    use super::trial::tests::{last_of, make};
 
     // A periodic read of the registered repositories that takes long (here, it waits for their list) is not run again
     // over itself: the next ones are skipped until it ends.
@@ -2254,5 +2256,25 @@ mod tests {
         assert!(first.await.unwrap());
         assert!(!d.repos_periodic.load(Ordering::SeqCst));
         assert!(d.refresh_repos_periodic().await);
+    }
+
+    // 4rtofl/Gasho.Epic#1082: who waited for a read of the repositories (the removal of a worktree, before it sends
+    // worktree.removed) finds them told, also when another read began meanwhile.
+    #[tokio::test]
+    async fn the_repositories_are_told_once_read_also_when_another_read_began_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let held = d.registered.lock().await;
+        let [first, second] = [(); 2].map(|()| {
+            let d = d.clone();
+            tokio::spawn(async move { d.refresh_repos().await })
+        });
+        while d.repos_read.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        drop(held);
+        first.await.unwrap();
+        assert_eq!(last_of(&mut sent, "repos")["repos"], json!([]));
+        second.await.unwrap();
     }
 }
