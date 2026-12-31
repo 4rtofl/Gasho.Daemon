@@ -10,3 +10,10 @@ comptime {
     _ = @import("wasm/tree.zig");
     _ = @import("wasm/tree_tests.zig");
 }
+comptime {
+    _ = @import("wasm/api.zig");
+    _ = @import("wasm/screens.zig");
+    _ = @import("wasm/values.zig");
+    _ = @import("host/send.zig");
+    _ = @import("host/check.zig");
+}
