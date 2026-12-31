@@ -134,7 +134,6 @@ pub fn start(d: *Daemon) !void {
     l.loadManaged() catch |e| log("could not read the sessions started before: {t}", .{e});
     try scheduled_run.start(l);
     try c.start();
-    try task.every(d.io, &d.tasks, .fromMilliseconds(@intCast(d.cfg.poll_interval_ms)), checkProbes, .{l});
     if (d.cfg.hibernate_after_ms != null) try task.every(d.io, &d.tasks, .fromSeconds(60), hibernateTick, .{l});
     d.session.wiring.?.startScreens() catch |e| log("cannot keep the keys of the screen tools: {t}", .{e});
     l.pruneAttachments() catch |e| log("could not remove old attachments: {t}", .{e});
@@ -143,11 +142,6 @@ pub fn start(d: *Daemon) !void {
 
 fn hibernateTick(l: *launched_mod.Launched) void {
     asleep.hibernateIdle(l) catch |e| log("a task failed: {t}", .{e});
-}
-
-/// The /model pickers of a look at the model names that open late are watched.
-fn checkProbes(l: *launched_mod.Launched) void {
-    _ = l;
 }
 
 /// Ends what it runs (daemon.rs's exit).
@@ -174,7 +168,9 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_pin_sessions = true;
     c.can_list_skills = true;
     c.can_read_usage = true;
+    c.can_launch = d.can_launch;
     c.can_terminal = d.can_launch;
+    c.can_senju = true;
     c.can_end = true;
     c.can_cancel_input = true;
     c.can_schedule_messages = true;
@@ -183,6 +179,12 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_launch_g2rusl = true;
     c.can_launch_agent_model = true;
     c.profiles = try arena.dupe(protocol.SessionProfile, &.{.chat});
+    // Not the orchestration switch: the orchestration is the system area's, which is not ported.
+    c.features = try arena.dupe(protocol.InputFeature, &.{ .model, .effort, .ultracode, .fast, .files, .simplify, .plan, .goal });
+    if (c.agents) |*agents| if (agents.claude) |*claude| {
+        claude.can_launch = true;
+        claude.operations = try arena.dupe(protocol.AgentOperation, &.{ .model, .effort, .ultracode, .fast, .files, .fork, .background, .skills, .shell, .simplify, .plan, .goal });
+    };
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
