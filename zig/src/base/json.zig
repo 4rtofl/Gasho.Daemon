@@ -4,7 +4,7 @@
 
 //! JSON as serde_json reads and writes it with preserve_order and float_roundtrip: the keys of an object keep their
 //! order (a repeated key keeps its first place and takes its last value), an integer stays an integer, and a float
-//! that is one is written with ".0" (ryu's form).
+//! that is one is written with ".0" (zmij's form).
 //!
 //! All of a Value lives in the arena it was parsed or built into; nothing is freed one by one.
 
@@ -279,7 +279,7 @@ pub fn writeString(w: *Writer, s: []const u8) Writer.Error!void {
     try w.writeByte('"');
 }
 
-/// A float as serde_json writes it (ryu); NaN and infinities are "null".
+/// A float as serde_json writes it (zmij); NaN and infinities are "null".
 pub fn writeFloat(w: *Writer, f: f64) Writer.Error!void {
     if (!std.math.isFinite(f)) return w.writeAll("null");
     if (f == 0) return w.writeAll(if (std.math.signbit(f)) "-0.0" else "0.0");
@@ -318,7 +318,8 @@ pub fn writeFloat(w: *Writer, f: f64) Writer.Error!void {
             try w.writeByte('.');
             try w.writeAll(digits[1..]);
         }
-        try w.print("e{d}", .{kk - 1});
+        // zmij, as serde_json writes: the exponent has its sign.
+        try w.print("e{s}{d}", .{ if (kk > 0) "+" else "", kk - 1 });
     }
 }
 
@@ -574,18 +575,18 @@ test "keys keep their order and a repeated key its place" {
     try std.testing.expectEqualStrings("{\"b\":3,\"a\":2.5,\"c\":\"あ\\n\"}", try stringifyAlloc(a, v));
 }
 
-test "floats are written as ryu writes them" {
+test "floats are written as serde_json writes them" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][2][]const u8{
         .{ "1.0", "1.0" },           .{ "1e2", "100.0" },
-        .{ "1e16", "1e16" },         .{ "123456.789", "123456.789" },
+        .{ "1e16", "1e+16" },         .{ "123456.789", "123456.789" },
         .{ "1e-5", "0.00001" }, .{ "1e-6", "1e-6" }, .{ "0.0001", "0.0001" },
         .{ "1.5e-7", "1.5e-7" },     .{ "-0", "-0.0" },
-        .{ "1e300", "1e300" },       .{ "0.1", "0.1" },
+        .{ "1e300", "1e+300" },       .{ "0.1", "0.1" },
         .{ "18446744073709551615", "18446744073709551615" },
-        .{ "18446744073709551616", "1.8446744073709552e19" },
+        .{ "18446744073709551616", "1.8446744073709552e+19" },
     }) |c| {
         try std.testing.expectEqualStrings(c[1], try stringifyAlloc(a, try parse(a, c[0])));
     }

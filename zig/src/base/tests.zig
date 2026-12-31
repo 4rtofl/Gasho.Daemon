@@ -4,6 +4,13 @@
 
 // The files of this area with tests.
 comptime {
+    _ = @import("task.zig");
+    _ = @import("proc.zig");
+    _ = @import("http.zig");
+    _ = @import("fs.zig");
+    _ = @import("env_file.zig");
+    _ = @import("js.zig");
     _ = @import("json.zig");
     _ = @import("util.zig");
+    _ = @import("why.zig");
 }
