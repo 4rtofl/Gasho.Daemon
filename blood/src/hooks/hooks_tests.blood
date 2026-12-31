@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.hooks
+
+/// The event as it is written, or "none".
+priv fn ev(json: str) -> str {
+    let p = match try gasho.json.parse(json) { .Ok(v) => v, .Err(_) => { return "bad JSON".clone() } }
+    match summarize(p, 5) {
+        .Some(e) => gasho.json.write(gasho.proto.HookEvent.write(e))
+        .None => "none".clone()
+    }
+}
+
+// Rust: summarizes_as_hooks_ts
+test "summarizes as hooks ts" {
+    assert ev("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"s\",\"cwd\":\"/w\",\"prompt\":\"hi\"}") == "{\"at\":5,\"cwd\":\"/w\",\"event\":\"UserPromptSubmit\",\"sessionId\":\"s\",\"summary\":\"hi\"}"
+    assert ev("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"s\",\"prompt\":\"  <task-notification>\\n…\"}").contains("\"automatic\":true")
+    assert !ev("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"s\",\"prompt\":\"<task-notifications>\"}").contains("automatic")
+    assert ev("{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}") == "{\"at\":5,\"event\":\"PreToolUse\",\"sessionId\":\"s\",\"summary\":\"ls\",\"toolName\":\"Bash\"}"
+    assert ev("{\"hook_event_name\":\"Notification\",\"session_id\":\"s\",\"message\":\"m\"}") == "{\"at\":5,\"event\":\"Notification\",\"sessionId\":\"s\",\"summary\":\"m\"}"
+    assert ev("{\"hook_event_name\":\"StopFailure\",\"session_id\":\"s\",\"message\":\"m\"}").contains("\"summary\":\"m\"")
+    assert ev("{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"s\"}") == "{\"at\":5,\"event\":\"SessionEnd\",\"sessionId\":\"s\"}"
+    assert ev("{\"hook_event_name\":\"Other\",\"session_id\":\"s\",\"cwd\":\"\"}") == "{\"at\":5,\"event\":\"Other\",\"sessionId\":\"s\"}"
+    assert ev("{\"hook_event_name\":\"Stop\"}") == "none"
+    assert ev("{\"hook_event_name\":\"\",\"session_id\":\"s\"}") == "none"
+}
+
+priv fn event(name: str, session: str) -> gasho.proto.HookEvent {
+    gasho.proto.HookEvent { at: 0, event: name.clone(), session_id: session.clone() }
+}
+
+priv fn connected() -> gasho.hub.Hub {
+    let h = gasho.hub.new()
+    h.on_event(.Ready, 1u64)
+    h
+}
+
+priv fn sent(h: gasho.hub.Hub) -> str {
+    let out = ""
+    for t in gasho.hub.outbox_of(h) {
+        let v = match try gasho.json.parse(t) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+        let e = match v.get("event") { .Some(e) => e.clone(), .None => gasho.json.Value.Null }
+        let title = match e.get("notification") {
+            .Some(n) => n.str_at("title") ?? "".clone()
+            .None => "-".clone()
+        }
+        out.push(e.str_at("sessionId") ?? "".clone())
+        out.push(":")
+        out.push(e.str_at("event") ?? "".clone())
+        out.push(":$title ")
+    }
+    out
+}
+
+// Rust: the_hooks_after_a_stop_wait_for_what_the_plugins_say
+test "the hooks after a stop wait for what the plugins say" {
+    let r = relay_new()
+    let h = connected()
+    assert r.pass(mut h, event("Stop", "a"), true)
+    assert !r.pass(mut h, event("UserPromptSubmit", "a"), true)
+    // Another session's hooks do not wait.
+    assert !r.pass(mut h, event("UserPromptSubmit", "b"), true)
+    assert r.pass(mut h, event("Stop", "b"), true)
+    let _ = r.answered(mut h, "a", .Some(gasho.proto.PluginStopNotification { plugin: "p", title: "done" }), true)
+    let _ = r.answered(mut h, "b", .None, true)
+    assert sent(h) == "b:UserPromptSubmit:- a:Stop:done a:UserPromptSubmit:- b:Stop:- "
+}
+
+// Rust: a_stop_goes_without_a_notification_when_the_plugins_say_nothing_or_fail
+test "a stop goes without a notification when the plugins say nothing" {
+    let r = relay_new()
+    let h = connected()
+    assert r.pass(mut h, event("Stop", "s1"), true)
+    assert !r.answered(mut h, "s1", .None, true)
+    assert sent(h) == "s1:Stop:- "
+}

@@ -205,3 +205,8 @@ priv fn error_in_place_of(m: gasho.proto.DaemonToHub) -> Option<gasho.proto.Daem
         .Err(_) => .None
     }
 }
+
+/// The messages not yet handed to the connection's thread (for tests).
+pub fn outbox_of(h: Hub) -> Vec<str> {
+    h.outbox.clone()
+}

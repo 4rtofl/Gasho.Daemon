@@ -140,3 +140,98 @@ test "the connection says hello, takes and sends messages, and ends when the mac
         assert got[1] == "{\"type\":\"command.result\",\"requestId\":\"r1\",\"result\":{\"ok\":true}}"
     }
 }
+
+priv fn gained(word: str) -> gasho.proto.DaemonToHub {
+    hook_of(word)
+}
+
+priv fn hook_of(word: str) -> gasho.proto.DaemonToHub {
+    gasho.proto.DaemonToHub.Hook(gasho.proto.DaemonToHubHook { event: gasho.proto.HookEvent { at: 0, event: "Stop", session_id: "s", summary: .Some(word.clone()) } })
+}
+
+priv fn ready(mut h: Hub) {
+    h.on_event(.Ready, 1u64)
+}
+
+priv fn big(len: u64) -> str {
+    let s = std.bytes.Bytes.new()
+    for _ in 0..len { s.push_str("x") }
+    std.text.from_utf8_lossy(s.view_of())
+}
+
+// Rust: what_conversations_gained_before_the_first_connection_goes_out_in_order_ahead_of_the_hook_events
+test "what was gained before the first connection goes out ahead of the hooks" {
+    let h = new()
+    h.send_gained(gained("one"))
+    h.send_gained(gained("two"))
+    h.send(hook_of("the end"))
+    h.send_gained(gained("three"))
+    ready(mut h)
+    h.flush_queued()
+    h.send_gained(gained("later"))
+    let words = ["one", "two", "three", "the end", "later"]
+    assert h.outbox.len() == 5
+    for i in 0..5u64 {
+        assert h.outbox[i].contains(words[i])
+    }
+}
+
+// Rust: of_what_conversations_gained_before_the_first_connection_the_oldest_goes_past_a_number_and_a_size
+test "of what was gained the oldest goes past a number and a size" {
+    let h = new()
+    for i in 0..MAX_QUEUED { h.send_gained(gained("row $i.")) }
+    h.send(hook_of("the end"))
+    h.send_gained(gained("last"))
+    ready(mut h)
+    h.flush_queued()
+    assert h.outbox.len() == MAX_QUEUED + 1
+    assert h.outbox[0].contains("row 1.")
+    assert h.outbox[MAX_QUEUED].contains("the end")
+
+    let h = new()
+    let half = big(MAX_MESSAGE / 2)
+    h.send_gained(gained(half))
+    h.send_gained(gained(half))
+    h.send(hook_of("the end"))
+    h.send_gained(gained("last"))
+    ready(mut h)
+    h.flush_queued()
+    assert h.outbox.len() == 3
+    assert h.outbox[1].contains("last") && h.outbox[2].contains("the end")
+}
+
+// Rust: what_is_no_answer_and_too_large_is_dropped_and_the_log_says_its_type_and_size_only
+test "what is no answer and too large is dropped, and the log says its type and size" {
+    let h = new()
+    ready(mut h)
+    h.send(hook_of("secret-456${big(17000000)}"))
+    h.send(hook_of("small"))
+    assert h.outbox.len() == 1
+    assert h.pending() == h.outbox[0].len()
+    assert h.notes.len() == 1
+    assert h.notes[0].contains("(hook)") && h.notes[0].contains("too large") && !h.notes[0].contains("secret-456")
+}
+
+// Rust: an_answer_too_large_for_the_gasho_server_goes_as_an_error_and_the_connection_stays (the errors; the connection
+// is not exercised)
+test "an answer too large goes as an error" {
+    let h = new()
+    ready(mut h)
+    h.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: "r1", result: gasho.proto.CommandResult { error: .Some(big(17000000)), ok: true } }))
+    assert h.outbox.len() == 1
+    assert h.outbox[0] == "{\"type\":\"command.result\",\"requestId\":\"r1\",\"result\":{\"error\":\"$ANSWER_TOO_LARGE\",\"ok\":false}}"
+}
+
+priv fn orchestration(settings: str) -> Option<gasho.proto.HubToDaemon> {
+    message_of("{\"type\":\"orchestration.settings\",\"settings\":$settings}")
+}
+
+// Rust: settings_of_the_orchestration_that_cannot_be_read_stand_for_none_and_any_other_message_is_left_alone
+test "settings of the orchestration that cannot be read stand for none" {
+    for wrong in ["{\"roles\":[{\"effort\":\"high\"}]}", "{\"roles\":\"実装\"}", "null", "{}"] {
+        assert orchestration(wrong).is_some()
+    }
+    for other in ["", "{", "{\"type\":\"agent.defaults\",\"defaults\":1}"] {
+        assert message_of(other).is_none()
+    }
+}
