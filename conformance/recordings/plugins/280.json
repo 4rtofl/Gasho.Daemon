@@ -134,13 +134,6 @@
     "gasho:ws-1 in plugin.response": [
       {
         "in": {
-          "requestId": "burst-1",
-          "result": "ok",
-          "type": "plugin.response"
-        }
-      },
-      {
-        "in": {
           "error": "イベントのデータが大きすぎます（256KB まで）。",
           "requestId": "big-2",
           "type": "plugin.response"
@@ -148,8 +141,15 @@
       },
       {
         "in": {
-          "error": "イベントの topic は、100文字までの文字列にしてください。",
-          "requestId": "noTopic-3",
+          "requestId": "burst-1",
+          "result": "ok",
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
+          "requestId": "burst-5",
+          "result": "ok",
           "type": "plugin.response"
         }
       },
@@ -162,8 +162,8 @@
       },
       {
         "in": {
-          "requestId": "burst-5",
-          "result": "ok",
+          "error": "イベントの topic は、100文字までの文字列にしてください。",
+          "requestId": "noTopic-3",
           "type": "plugin.response"
         }
       }

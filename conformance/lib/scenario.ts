@@ -453,7 +453,7 @@ function socketPost(socketPath: string, p: string, headers: Record<string, strin
 }
 
 /** The answers to requests: they come in the order the work ends in, so they are put in the order they were asked. */
-const ANSWERS = new Set(["command.result", "dir", "file", "media", "git.graph", "transcript.page", "worktree.name", "usage"]);
+const ANSWERS = new Set(["command.result", "dir", "file", "media", "git.graph", "transcript.page", "worktree.name", "usage", "plugin.response", "plugin.view.tree", "plugin.view.result"]);
 
 /**
  * The parties in order, what was said over a WebSocket with each type of message in a party of its own: gasho-daemon

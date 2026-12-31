@@ -172,7 +172,7 @@ scenario("typing.test.ts:520", "a session renamed from Gasho before its first me
     replies: [{ text: FIRST, reply: "はい", records: [{ type: "ai-title", aiTitle: TITLE }] }],
   });
   await c.command({ type: "session.rename", sessionId: id, name: "自分で付けた名前" }, 30_000);
-  await s.settle(2000);
+  await s.settle(5000);
   await input(c, id, FIRST);
   await s.settle(4000);
 }, { timeout: 180_000 });

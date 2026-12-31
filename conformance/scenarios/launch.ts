@@ -176,13 +176,13 @@ scenario("launch.test.ts:409", "a fork of a session with Claude in Chrome has it
   // A fork opens the conversation: each has one.
   for (const id of [plain, browsing]) {
     await input(c, id, "はじめ");
-    await s.settle(1500);
+    await s.settle(5000);
   }
   d.claude({ chrome: true });
   await s.cli(d, ["session", "fork", "plain", "--name", "f1"]);
   await s.cli(d, ["session", "fork", "plain", "--name", "f2", "--chrome"]);
   await s.cli(d, ["session", "fork", "browsing", "--name", "f3"]);
-  await s.settle(1500);
+  await s.settle(5000);
   await list(s, d);
 }, { timeout: 240_000 });
 
@@ -214,9 +214,9 @@ scenario("launch.test.ts:547", "after /clear, a session started from Gasho goes 
   s.file(path.join(d.stateDir, "managed.json"));
   // gasho-daemon session send <the id from before> finds it.
   await s.cli(d, ["session", "send", old, "--text", "次の指示"]);
-  await s.settle(1500);
+  await s.settle(5000);
   await c.command({ type: "session.remove", sessionId: now }, 30_000);
-  await s.settle(1500);
+  await s.settle(5000);
   await list(s, d);
 }, { timeout: 240_000 });
 
