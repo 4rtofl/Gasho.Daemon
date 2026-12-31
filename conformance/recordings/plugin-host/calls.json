@@ -10,26 +10,6 @@
             "version": "<daemon-version>"
           },
           {
-            "plugins": [
-              {
-                "id": "p1",
-                "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
-                "state": "stopped"
-              }
-            ],
-            "type": "plugin.status"
-          },
-          {
-            "plugins": [
-              {
-                "id": "p1",
-                "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
-                "state": "running"
-              }
-            ],
-            "type": "plugin.status"
-          },
-          {
             "requestId": "q1",
             "result": {
               "caller": "app",
@@ -156,6 +136,35 @@
             "type": "plugin.response"
           },
           {
+            "error": "このプラグインの hub part は動いていません。",
+            "requestId": "nope",
+            "type": "plugin.response"
+          }
+        ]
+      },
+      {
+        "statuses": [
+          {
+            "plugins": [
+              {
+                "id": "p1",
+                "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
+                "state": "stopped"
+              }
+            ],
+            "type": "plugin.status"
+          },
+          {
+            "plugins": [
+              {
+                "id": "p1",
+                "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
+                "state": "running"
+              }
+            ],
+            "type": "plugin.status"
+          },
+          {
             "plugins": [
               {
                 "error": "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。",
@@ -165,11 +174,6 @@
               }
             ],
             "type": "plugin.status"
-          },
-          {
-            "error": "このプラグインの hub part は動いていません。",
-            "requestId": "nope",
-            "type": "plugin.response"
           },
           {
             "plugins": [],
