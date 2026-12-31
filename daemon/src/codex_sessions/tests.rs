@@ -4183,7 +4183,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
         json!({ "cwd": "/work", "developerInstructions": "RULE" })
     );
     assert!(kept(&off)[0].get("orchestration").is_none());
-    assert!(!off.sessions.orchestrates(THREAD));
+    assert_eq!(off.sessions.orchestration(THREAD), None);
 
     let mut t = Setup::new();
     let keys = Arc::new(crate::session_args::tests::OneKey::default());
@@ -4210,7 +4210,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
     assert_eq!(start["developerInstructions"], "RULE+ORCHESTRATION");
     assert_eq!(start["config"]["mcp_servers.gasho"], server);
     assert_eq!(kept(&t)[0]["orchestration"], true);
-    assert!(t.sessions.orchestrates(THREAD));
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
     assert_eq!(keys.bound(), [THREAD]);
 
     t.sessions.input(THREAD, said("最初の発言")).await;
@@ -4219,7 +4219,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
     t.server.drop_clients();
     let again = keyed(&t);
     again.load().await;
-    assert!(again.orchestrates(THREAD));
+    assert_eq!(again.orchestration(THREAD), Some(true));
     again.input(THREAD, said("続き")).await;
     until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
     assert_eq!(
@@ -4228,7 +4228,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
     );
     assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
     assert_eq!(t.server.called("thread/fork")[0]["config"]["mcp_servers.gasho"], server);
-    assert!(again.orchestrates("fork-1"));
+    assert_eq!(again.orchestration("fork-1"), Some(true));
 }
 
 #[tokio::test]
@@ -4661,7 +4661,7 @@ async fn a_thread_started_without_the_orchestration_tools_has_them_and_the_rule_
     t.launch().await;
     went(&t.sessions.input(THREAD, said("一つめ")).await);
     finish_turn(&t, "turn-1").await;
-    assert_eq!((t.sessions.orchestrates(THREAD), t.info().orchestration), (false, None));
+    assert_eq!((t.sessions.orchestration(THREAD), t.info().orchestration), (None, None));
 
     went(&t.sessions.input(THREAD, orchestration("任せて", true)).await);
     // The same thread, loaded again with them: Codex takes a thread's MCP servers only then.
@@ -4679,8 +4679,8 @@ async fn a_thread_started_without_the_orchestration_tools_has_them_and_the_rule_
     assert!(rules_told(&t).len() == 1 && rules_told(&t)[0].ends_with(crate::orchestration::RULE_TEXT));
     assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "任せて");
     assert_eq!(
-        (t.sessions.orchestrates(THREAD), t.info().orchestration),
-        (true, Some(true))
+        (t.sessions.orchestration(THREAD), t.info().orchestration),
+        (Some(true), Some(true))
     );
     finish_turn(&t, "turn-2").await;
     // Told once.
@@ -4705,7 +4705,7 @@ async fn a_thread_nothing_was_said_in_is_told_the_rule_first_for_codex_to_have_o
         ]
     );
     assert_eq!(rules_told(&t).len(), 1);
-    assert!(t.sessions.orchestrates(THREAD));
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
 }
 
 #[tokio::test]
@@ -4726,10 +4726,7 @@ async fn orchestration_switched_off_and_on_again_stays_so_over_hibernation_a_res
     finish_turn(&t, "turn-1").await;
     went(&t.sessions.input(THREAD, orchestration("二つめ", false)).await);
     finish_turn(&t, "turn-2").await;
-    let off = |s: &CodexSessions| {
-        let of = (s.orchestration(THREAD), s.orchestrates(THREAD));
-        of == (Some(false), false) && Setup::info_of(s).orchestration.is_none()
-    };
+    let off = |s: &CodexSessions| s.orchestration(THREAD) == Some(false) && Setup::info_of(s).orchestration.is_none();
     assert!(off(&t.sessions));
     assert!(rules_told(&t).is_empty() && t.server.called("thread/resume").is_empty());
 
@@ -4754,7 +4751,7 @@ async fn orchestration_switched_off_and_on_again_stays_so_over_hibernation_a_res
     })
     .await;
     went(&again.input(THREAD, orchestration("また任せて", true)).await);
-    assert!(again.orchestrates(THREAD));
+    assert_eq!(again.orchestration(THREAD), Some(true));
     // It has the rule already: only that they answer again is told.
     let told = rules_told(&t);
     assert!(
@@ -4787,7 +4784,7 @@ async fn a_hibernated_thread_is_loaded_again_with_the_orchestration_tools_an_inp
             "turn/start"
         ]
     );
-    assert!(t.sessions.orchestrates(THREAD));
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
 }
 
 #[tokio::test]

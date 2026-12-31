@@ -2939,7 +2939,10 @@ async fn a_conversation_has_the_orchestration_tools_when_its_start_asks_and_agai
         (&new[1]["params"]["mcpServers"], rule(1)),
         (&server, json!("worktree のルール＋委譲"))
     );
-    assert!(s.sessions.orchestrates(&on) && !s.sessions.orchestrates(&off));
+    assert_eq!(
+        (s.sessions.orchestration(&on), s.sessions.orchestration(&off)),
+        (Some(true), None)
+    );
     assert_eq!(keys.bound(), [on.as_str()]);
 
     // gasho-daemon starts again: the record keeps it, and the conversation is opened again with them.
@@ -2947,7 +2950,10 @@ async fn a_conversation_has_the_orchestration_tools_when_its_start_asks_and_agai
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     s.sessions = keyed(&s);
     s.sessions.load().await;
-    assert!(s.sessions.orchestrates(&on) && !s.sessions.orchestrates(&off));
+    assert_eq!(
+        (s.sessions.orchestration(&on), s.sessions.orchestration(&off)),
+        (Some(true), None)
+    );
     for id in [&on, &off] {
         s.sessions.wake(id);
         until(|| s.info(id).hibernation.is_none()).await;
@@ -3218,7 +3224,7 @@ async fn a_session_started_without_the_orchestration_tools_is_opened_again_with_
         sent(&s, &id, "任せて", &orchestration(true)).await;
         assert!(order(&s, &["session/new", open, "session/prompt"]).ends_with(&[open, "session/prompt"]));
         assert_eq!(opened_with(&s.agy.received(open)[0]), with_them);
-        assert!(s.sessions.orchestrates(&id));
+        assert_eq!(s.sessions.orchestration(&id), Some(true));
         assert_eq!(
             (s.info(&id).orchestration, mode_of(&s, &id).as_str()),
             (Some(true), "auto")
@@ -3231,7 +3237,7 @@ async fn a_session_started_without_the_orchestration_tools_is_opened_again_with_
         until(|| s.agy.world.lock().unwrap().running == 0).await;
         s.sessions = keyed(&s);
         s.sessions.load().await;
-        assert!(s.sessions.orchestrates(&id));
+        assert_eq!(s.sessions.orchestration(&id), Some(true));
         s.sessions.wake(&id);
         until(|| s.info(&id).hibernation.is_none()).await;
         assert_eq!(opened_with(&s.agy.received("session/resume").pop().unwrap()), with_them);
@@ -3258,10 +3264,7 @@ async fn orchestration_switched_off_stays_so_over_a_restart_and_on_again_is_told
     assert_eq!(last_prompt(&s), ["一つめ"]);
     sent(&s, &id, "二つめ", &orchestration(false)).await;
     assert_eq!(s.agy.world.lock().unwrap().started, 1);
-    let off = |s: &Setup| {
-        let of = (s.sessions.orchestration(&id), s.sessions.orchestrates(&id));
-        of == (Some(false), false) && s.info(&id).orchestration.is_none()
-    };
+    let off = |s: &Setup| s.sessions.orchestration(&id) == Some(false) && s.info(&id).orchestration.is_none();
     assert!(off(&s));
 
     s.sessions.hibernate_idle(0).await;
@@ -3274,7 +3277,7 @@ async fn orchestration_switched_off_stays_so_over_a_restart_and_on_again_is_told
     assert!(off(&s));
 
     sent(&s, &id, "また任せて", &orchestration(true)).await;
-    assert!(s.sessions.orchestrates(&id));
+    assert_eq!(s.sessions.orchestration(&id), Some(true));
     let told = last_prompt(&s);
     assert_eq!((told.len(), told[0].as_str()), (2, "また任せて"));
     assert!(!told[1].contains(crate::orchestration::RULE_TEXT), "{told:?}");
@@ -3329,5 +3332,5 @@ async fn a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_wi
     s.sessions.wake(&id);
     until(|| prompts() == 4).await;
     assert_eq!(last_prompt(&s), ["もう一度"]);
-    assert!(!s.sessions.orchestrates(&id));
+    assert_eq!(s.sessions.orchestration(&id), None);
 }

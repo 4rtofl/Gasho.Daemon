@@ -2339,10 +2339,6 @@ impl AgySessions {
         self.lock().sessions.get(id)?.orchestration()
     }
 
-    pub fn orchestrates(&self, id: &str) -> bool {
-        self.orchestration(id) == Some(true)
-    }
-
     /// What the session `id` is kept to, as a subtask that another session gave.
     pub fn subtask(&self, id: &str) -> Option<Subtask> {
         self.lock().sessions.get(id)?.saved.subtask.clone()

@@ -876,10 +876,6 @@ impl CodexSessions {
         self.lock().threads.get(session_id)?.orchestration()
     }
 
-    pub fn orchestrates(&self, session_id: &str) -> bool {
-        self.orchestration(session_id) == Some(true)
-    }
-
     /// Whether the thread `session_id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, session_id: &str) -> bool {
         self.tools_of(session_id).table
