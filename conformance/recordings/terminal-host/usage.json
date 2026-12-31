@@ -64,9 +64,9 @@
           "stderr": "",
           "stdout": [
             "",
-            "<time> [terminal n] started /nonexistent  (pid <pid>) in <dir>",
-            "<time> [terminal n] listening on <dir>/s",
-            "<time> [terminal n] the program exited (code 1)"
+            "[terminal n] listening on <dir>/s",
+            "[terminal n] started /nonexistent  (pid <pid>) in <dir>",
+            "[terminal n] the program exited (code 1)"
           ]
         }
       }

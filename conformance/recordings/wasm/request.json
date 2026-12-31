@@ -77,6 +77,13 @@
     "gasho:ws-1 in plugin.response": [
       {
         "in": {
+          "error": "このプラグインは、この working server では動いていません。",
+          "requestId": "none",
+          "type": "plugin.response"
+        }
+      },
+      {
+        "in": {
           "requestId": "q1",
           "result": {
             "caller": "app",
@@ -201,13 +208,6 @@
             },
             "session": null
           },
-          "type": "plugin.response"
-        }
-      },
-      {
-        "in": {
-          "error": "このプラグインは、この working server では動いていません。",
-          "requestId": "none",
           "type": "plugin.response"
         }
       }

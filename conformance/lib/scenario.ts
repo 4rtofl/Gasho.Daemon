@@ -453,7 +453,7 @@ function socketPost(socketPath: string, p: string, headers: Record<string, strin
 }
 
 /** The answers to requests: they come in the order the work ends in, so they are put in the order they were asked. */
-const ANSWERS = new Set(["command.result", "dir", "file", "media", "git.graph", "transcript.page", "worktree.name", "usage"]);
+const ANSWERS = new Set(["command.result", "dir", "file", "media", "git.graph", "transcript.page", "worktree.name", "usage", "plugin.response", "plugin.view.tree", "plugin.view.result"]);
 
 /**
  * The parties in order, what was said over a WebSocket with each type of message in a party of its own: gasho-daemon
@@ -469,8 +469,11 @@ function byType(parties: Map<string, unknown[]>): [string, unknown[]][] {
       out.set(key, [...(out.get(key) ?? []), e]);
     }
   }
-  // By the scenario's own "r1", "r2", …; an id made at random says nothing about the order.
-  const asked = (e: unknown) => /^r\d+$/.exec(String((e as { in?: { requestId?: string } }).in?.requestId ?? ""))?.[0] ?? "";
+  // By the scenario's own "r1", "q2", …; an id made at random says nothing about the order.
+  const asked = (e: unknown) => {
+    const id = String((e as { in?: { requestId?: string } }).in?.requestId ?? "");
+    return /[0-9a-f]{8}-[0-9a-f]{4}-/.test(id) ? "" : id;
+  };
   const text = (e: unknown) => JSON.stringify(e).replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "");
   // Components are fetched side by side, and fetched again after a while when that failed: what was fetched, not when.
   for (const [key, list] of out) {
