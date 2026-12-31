@@ -231,10 +231,7 @@ pub const Daemon = struct {
             },
             .@"automation.set" => return d.keep(.automation_set, in),
             .@"sessions.get" => session.onHubMessage(d, in),
-            .@"screen.result",
-            .senju,
-            .@"screen.grant",
-            .@"screen.revoke",
+            .@"screen.result", .senju, .@"screen.grant", .@"screen.revoke" => session.onHubMessage(d, in),
             .@"browser.open",
             .@"browser.close",
             .@"browser.show",
@@ -492,7 +489,7 @@ pub const Daemon = struct {
         const a = d.arena.allocator();
         const file = try control.controlSocketOf(a, d.cfg.state_dir);
         var why: Why = .{};
-        if (control.startControlServer(d.gpa, d.io, a, file, .{ .context = d, .handle = onControl }, &why)) |s| {
+        if (control.startControlServer(d.gpa, d.io, a, file, .{ .context = d, .handle = onControl, .parse_screen = session.parseScreen }, &why)) |s| {
             d.control_server = s;
             log("gasho-daemon session … is answered on {s}", .{file});
         } else |e| switch (e) {

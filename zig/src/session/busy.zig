@@ -100,6 +100,11 @@ pub const Busy = struct {
         b.mutex.lockUncancelable(io);
     }
 
+    /// For the tests: what a session asks, to be set.
+    pub fn askedOfTest(b: *Busy, id: []const u8) Allocator.Error!*Asked {
+        return b.askedOf(id);
+    }
+
     fn askedOf(b: *Busy, id: []const u8) Allocator.Error!*Asked {
         const found = try b.asked.getOrPut(b.gpa, id);
         if (!found.found_existing) {

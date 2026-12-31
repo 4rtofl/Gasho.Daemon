@@ -52,4 +52,36 @@ comptime {
 comptime {
     _ = @import("daemon_test.zig");
     _ = @import("repo_side.zig");
+    _ = @import("session_args.zig");
+}
+
+comptime {
+    _ = @import("hibernate.zig");
+    _ = @import("starting.zig");
+}
+
+comptime {
+    _ = @import("scheduled.zig");
+}
+
+comptime {
+    _ = @import("managed.zig");
+}
+
+comptime {
+    _ = @import("session_run.zig");
+    _ = @import("screen_tools.zig");
+    _ = @import("ask_copy.zig");
+}
+comptime {
+    _ = @import("asleep.zig");
+}
+
+comptime {
+    _ = @import("answer_test.zig");
+    _ = @import("stopping_test.zig");
+}
+comptime {
+    _ = @import("input.zig");
+    _ = @import("input_test.zig");
 }

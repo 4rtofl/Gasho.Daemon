@@ -229,7 +229,7 @@ pub const Reading = struct {
 };
 
 /// A conversation's lock, taken once the first read of its transcript, if one runs, has ended.
-fn readConversation(io: Io, c: *Conv) Io.Cancelable!void {
+pub fn readConversation(io: Io, c: *Conv) Io.Cancelable!void {
     while (true) {
         try c.mutex.lock(io);
         // Looked at with the conversation's lock: a read begins and ends with it.

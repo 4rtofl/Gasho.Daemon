@@ -23,7 +23,7 @@ pub const Screen = screen_read.Screen;
 pub const readScreen = screen_read.readScreen;
 
 const re = regex.of;
-const Error = Allocator.Error;
+pub const Error = Allocator.Error;
 
 /// Claude Code's question whether to trust a folder, as words (TRUST_PROMPT_RE).
 pub fn trustPromptRe() *regex.Re {

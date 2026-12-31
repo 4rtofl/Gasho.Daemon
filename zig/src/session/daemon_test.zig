@@ -30,12 +30,12 @@ const gpa = testing.allocator;
 
 // ---- the daemon of a test --------------------------------------------------------------------------------------------
 
-const Options = struct {
+pub const Options = struct {
     claude_bin: []const u8 = "/bin/false",
 };
 
 /// A daemon whose Claude Code folder is `dir/claude`, connected to nothing, and what it sends.
-const Test = struct {
+pub const Test = struct {
     arena: std.heap.ArenaAllocator,
     tmp: fs.TempDir,
     dir: []const u8,
@@ -44,7 +44,7 @@ const Test = struct {
     /// What was taken from the Hub's queue and not looked at yet.
     inbox: std.ArrayList(json.Value) = .empty,
 
-    fn init(t: *Test, o: Options) !void {
+    pub fn init(t: *Test, o: Options) !void {
         t.arena = .init(gpa);
         t.tmp = try .init(io, gpa, "gasho-dt-");
         t.dir = t.tmp.path;
@@ -53,7 +53,7 @@ const Test = struct {
     }
 
     /// Starts a daemon on the folder of `t`.
-    fn open(t: *Test, o: Options) !void {
+    pub fn open(t: *Test, o: Options) !void {
         const a = t.alloc();
         const dir = t.dir;
         const P = struct {
@@ -100,53 +100,53 @@ const Test = struct {
     }
 
     /// Ends the daemon; the folder stays.
-    fn close(t: *Test) void {
+    pub fn close(t: *Test) void {
         t.c.stop();
         t.d.tasks.cancel(io);
         t.d.destroy();
     }
 
-    fn deinit(t: *Test) void {
+    pub fn deinit(t: *Test) void {
         t.close();
         t.tmp.deinit();
         t.arena.deinit();
     }
 
-    fn alloc(t: *Test) Allocator {
+    pub fn alloc(t: *Test) Allocator {
         return t.arena.allocator();
     }
 
-    fn path(t: *Test, comptime fmt: []const u8, args: anytype) ![]const u8 {
+    pub fn path(t: *Test, comptime fmt: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(t.alloc(), "{s}/" ++ fmt, .{t.dir} ++ args);
     }
 
     /// `dir/claude/projects/p`, made.
-    fn projects(t: *Test) ![]const u8 {
+    pub fn projects(t: *Test) ![]const u8 {
         const p = try t.path("claude/projects/p", .{});
         try fs.makeDirs(io, p, 0o700);
         return p;
     }
 
-    fn transcriptOf(t: *Test, id: []const u8) ![]const u8 {
+    pub fn transcriptOf(t: *Test, id: []const u8) ![]const u8 {
         return t.path("claude/projects/p/{s}.jsonl", .{id});
     }
 
-    fn write(t: *Test, file: []const u8, text: []const u8) !void {
+    pub fn write(t: *Test, file: []const u8, text: []const u8) !void {
         _ = t;
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text });
     }
 
-    fn append(t: *Test, file: []const u8, line: []const u8) !void {
+    pub fn append(t: *Test, file: []const u8, line: []const u8) !void {
         const before = try fs.readFile(t.alloc(), io, file);
         try t.write(file, try std.fmt.allocPrint(t.alloc(), "{s}{s}\n", .{ before, line }));
     }
 
     /// Tracks a session as a refresh first does, with this status.
-    fn track(t: *Test, id: []const u8, cwd: []const u8) !void {
+    pub fn track(t: *Test, id: []const u8, cwd: []const u8) !void {
         try t.trackInfo(state.newSession(.{ .session_id = id, .cwd = cwd }));
     }
 
-    fn trackInfo(t: *Test, info: protocol.SessionInfo) !void {
+    pub fn trackInfo(t: *Test, info: protocol.SessionInfo) !void {
         t.c.mutex.lockUncancelable(io);
         defer t.c.mutex.unlock(io);
         if (t.c.tracked.get(info.session_id)) |kept| return kept.set(info);
@@ -156,7 +156,7 @@ const Test = struct {
         try t.c.tracked.put(gpa, try gpa.dupe(u8, info.session_id), entry);
     }
 
-    fn untrack(t: *Test, id: []const u8) void {
+    pub fn untrack(t: *Test, id: []const u8) void {
         t.c.mutex.lockUncancelable(io);
         defer t.c.mutex.unlock(io);
         const e = t.c.tracked.fetchOrderedRemove(id) orelse return;
@@ -165,22 +165,22 @@ const Test = struct {
         gpa.destroy(e.value);
     }
 
-    fn infoOf(t: *Test, id: []const u8) !protocol.SessionInfo {
+    pub fn infoOf(t: *Test, id: []const u8) !protocol.SessionInfo {
         return (try t.c.info(t.alloc(), id)).?;
     }
 
-    fn setRefreshed(t: *Test) void {
+    pub fn setRefreshed(t: *Test) void {
         t.c.mutex.lockUncancelable(io);
         defer t.c.mutex.unlock(io);
         t.c.refreshed = true;
     }
 
-    fn follow(t: *Test, id: []const u8) !void {
+    pub fn follow(t: *Test, id: []const u8) !void {
         try reading.follow(t.c, id, .{});
     }
 
     /// A message of the Gasho server's, as its JSON.
-    fn fromHub(t: *Test, value: anytype) !void {
+    pub fn fromHub(t: *Test, value: anytype) !void {
         const in = try gpa.create(hubs.Incoming);
         in.* = .{ .arena = .init(gpa), .msg = undefined };
         const al = in.arena.allocator();
@@ -192,12 +192,12 @@ const Test = struct {
         t.d.onHubMessage(in);
     }
 
-    fn getPage(t: *Test, id: []const u8, limit: i64, turns: bool) !void {
+    pub fn getPage(t: *Test, id: []const u8, limit: i64, turns: bool) !void {
         try t.fromHub(.{ .type = "transcript.get", .requestId = "r", .sessionId = id, .limit = limit, .turns = turns });
     }
 
     /// Takes what was sent into `inbox`.
-    fn drain(t: *Test) !void {
+    pub fn drain(t: *Test) !void {
         const h = t.d.hub;
         h.mutex.lockUncancelable(io);
         defer h.mutex.unlock(io);
@@ -210,7 +210,7 @@ const Test = struct {
     }
 
     /// The first message of the type `kind`; those before it are dropped.
-    fn next(t: *Test, kind: []const u8) !json.Value {
+    pub fn next(t: *Test, kind: []const u8) !json.Value {
         const end = deadline(20_000);
         while (true) {
             try t.drain();
@@ -223,7 +223,7 @@ const Test = struct {
     }
 
     /// The messages of these types sent since the last look.
-    fn sentOf(t: *Test, kinds: []const []const u8) ![]json.Value {
+    pub fn sentOf(t: *Test, kinds: []const []const u8) ![]json.Value {
         try t.drain();
         var out: std.ArrayList(json.Value) = .empty;
         for (t.inbox.items) |m| {
@@ -237,7 +237,7 @@ const Test = struct {
     }
 
     /// The uuids of the entries sent in transcript.append since the last look.
-    fn appended(t: *Test) ![]const []const u8 {
+    pub fn appended(t: *Test) ![]const []const u8 {
         var out: std.ArrayList([]const u8) = .empty;
         for (try t.sentOf(&.{"transcript.append"})) |m| {
             for (m.get("entries").?.array.items) |e| try out.append(t.alloc(), str(e, "uuid"));
@@ -245,7 +245,7 @@ const Test = struct {
         return out.items;
     }
 
-    fn onHook(t: *Test, value: anytype) !void {
+    pub fn onHook(t: *Test, value: anytype) !void {
         t.c.onHook(t.alloc(), try json.from(t.alloc(), value));
     }
 };

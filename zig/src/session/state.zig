@@ -171,6 +171,8 @@ pub const Central = struct {
     d: *Daemon,
     gpa: Allocator,
     io: Io,
+    /// The sessions Gasho starts; null in the tests of the read side alone.
+    launched: ?*@import("launched.zig").Launched = null,
     /// Guards the fields down to `reading`.
     mutex: Io.Mutex = .init,
     tracked: std.array_hash_map.String(*Tracked) = .empty,
@@ -283,6 +285,24 @@ pub const Central = struct {
     }
 
     // ---- what is asked of one session -------------------------------------------------------------------------
+
+    /// Tracks `info` under its id, in place of what was tracked (a hibernated session, followed again).
+    pub fn putTracked(c: *Central, info_: protocol.SessionInfo) Allocator.Error!void {
+        const t = try Tracked.create(c.gpa, info_);
+        errdefer t.destroy();
+        c.lock();
+        defer c.unlock();
+        const found = try c.tracked.getOrPut(c.gpa, info_.session_id);
+        if (found.found_existing) {
+            found.value_ptr.*.destroy();
+        } else {
+            found.key_ptr.* = c.gpa.dupe(u8, info_.session_id) catch |e| {
+                _ = c.tracked.swapRemove(info_.session_id);
+                return e;
+            };
+        }
+        found.value_ptr.* = t;
+    }
 
     pub fn isTracked(c: *Central, id: []const u8) bool {
         c.lock();
@@ -506,13 +526,14 @@ pub const Central = struct {
     /// The sessions as the screens are told them, from those tracked (in `a`).
     pub fn viewOf(c: *Central, a: Allocator, list: []protocol.SessionInfo) []protocol.SessionInfo {
         const shown = write_side.view(c, a, list);
-        c.busy.withPermissionRequests(c.io, a, shown);
+        write_side.withPermissionRequests(c, a, shown);
         {
             c.lock();
             defer c.unlock();
             for (shown) |*i| i.awaiting = if (c.awaiting.get(i.session_id)) |x| clone(a, x) catch null else null;
         }
         for (shown) |*i| i.pinned = if (c.pins.has(i.session_id)) true else null;
+        write_side.withScreen(c, a, shown);
         return shown;
     }
 
@@ -849,6 +870,15 @@ pub const Central = struct {
         c.moved.clearRetainingCapacity();
     }
 
+    /// Forgets the session tracked under `id`.
+    pub fn forgetTracked(c: *Central, id: []const u8) void {
+        c.lock();
+        defer c.unlock();
+        const e = c.tracked.fetchOrderedRemove(id) orelse return;
+        e.value.destroy();
+        c.gpa.free(e.key);
+    }
+
     fn removeMoved(c: *Central, id: []const u8) void {
         const e = c.moved.fetchSwapRemove(id) orelse return;
         c.gpa.free(e.key);
@@ -962,7 +992,7 @@ pub const Central = struct {
             }
         }
         c.busy.sessionsGone(c, gone.items);
-        write_side.afterRefresh(c, rows);
+        write_side.afterRefresh(c, rows, &seen);
         if (!c.sessions_read.swap(true, .seq_cst)) c.d.tasks.concurrent(c.io, sweepTmp, .{c}) catch {};
         try reading_zig.forgetConversations(c);
         write_side.readScreens(c, null);
@@ -1188,7 +1218,6 @@ pub const Central = struct {
     pub fn start(c: *Central) !void {
         const d = c.d;
         const io = c.io;
-        write_side.warnOfKept(c.gpa, io, d.cfg.state_dir);
         try d.tasks.concurrent(io, refreshLoop, .{c});
         try d.tasks.concurrent(io, statesLoop, .{c});
         const watcher = c.watchStart();

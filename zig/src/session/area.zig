@@ -22,6 +22,15 @@ const shells_mod = @import("shells.zig");
 const state_mod = @import("state.zig");
 const reads = @import("reads.zig");
 const write_side = @import("write_side.zig");
+const launched_mod = @import("launched.zig");
+const wiring_mod = @import("wiring.zig");
+const hub_ops = @import("hub_ops.zig");
+const control_session = @import("control_session.zig");
+const scheduled_run = @import("scheduled_run.zig");
+const asleep = @import("asleep.zig");
+const launch = @import("launch.zig");
+const input = @import("input.zig");
+const task = @import("../base/task.zig");
 
 /// This area's state, a field of Daemon. It has its own lock.
 pub const State = struct {
@@ -29,6 +38,9 @@ pub const State = struct {
     shells: ?*shells_mod.Shells = null,
     /// The sessions tracked, their conversations and states.
     central: ?*state_mod.Central = null,
+    /// The sessions Gasho starts and what ties their parts together.
+    launched: ?*launched_mod.Launched = null,
+    wiring: ?*wiring_mod.Wiring = null,
 };
 
 pub fn init(d: *Daemon) !void {
@@ -46,6 +58,13 @@ pub fn init(d: *Daemon) !void {
         .{ .context = d, .call = sendToHub },
         .{ .context = d, .call = hubPending },
     );
+    const l = try launched_mod.Launched.create(d.session.central.?, null, try terminal.nativeHost(a, self));
+    d.session.launched = l;
+    d.session.central.?.launched = l;
+    l.plugin_dir = try @import("session_args.zig").pluginDir(a, d.io);
+    if (l.plugin_dir == null) log("no claude-plugin beside gasho-daemon; sessions start without the skill to launch sessions in worktrees", .{});
+    l.mcp_program = try @import("../system/install.zig").thisReleaseProgram(a, d.io);
+    d.session.wiring = try wiring_mod.Wiring.create(l);
 }
 
 fn sendToHub(ctx: *anyopaque, m: protocol.DaemonToHub) void {
@@ -110,18 +129,41 @@ fn onTerminal(d: *Daemon, in: *hub.Incoming) !void {
 
 /// Starts its background tasks (into d.tasks) before the Hub connects.
 pub fn start(d: *Daemon) !void {
-    if (d.session.central) |c| try c.start();
+    const c = d.session.central orelse return;
+    const l = d.session.launched.?;
+    l.loadManaged() catch |e| log("could not read the sessions started before: {t}", .{e});
+    try scheduled_run.start(l);
+    try c.start();
+    try task.every(d.io, &d.tasks, .fromMilliseconds(@intCast(d.cfg.poll_interval_ms)), checkProbes, .{l});
+    if (d.cfg.hibernate_after_ms != null) try task.every(d.io, &d.tasks, .fromSeconds(60), hibernateTick, .{l});
+    d.session.wiring.?.startScreens() catch |e| log("cannot keep the keys of the screen tools: {t}", .{e});
+    l.pruneAttachments() catch |e| log("could not remove old attachments: {t}", .{e});
+    asleep.wakeInterrupted(l) catch |e| log("could not bring back the sessions a restart interrupted: {t}", .{e});
+}
+
+fn hibernateTick(l: *launched_mod.Launched) void {
+    asleep.hibernateIdle(l) catch |e| log("a task failed: {t}", .{e});
+}
+
+/// The /model pickers of a look at the model names that open late are watched.
+fn checkProbes(l: *launched_mod.Launched) void {
+    _ = l;
 }
 
 /// Ends what it runs (daemon.rs's exit).
 pub fn stop(d: *Daemon) void {
     if (d.session.shells) |s| s.closeAll();
+    if (d.session.launched) |l| l.save();
     if (d.session.central) |c| c.stop();
 }
 
 pub fn deinit(d: *Daemon) void {
     if (d.session.shells) |s| s.destroy();
     d.session.shells = null;
+    if (d.session.wiring) |w| w.destroy();
+    d.session.wiring = null;
+    if (d.session.launched) |l| l.destroy();
+    d.session.launched = null;
     if (d.session.central) |c| c.destroy();
     d.session.central = null;
 }
@@ -129,18 +171,63 @@ pub fn deinit(d: *Daemon) void {
 /// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities). What it points
 /// to is in `arena`. Only what has been ported is claimed.
 pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonToHub, "capabilities")) !void {
-    _ = d;
-    _ = arena;
     c.can_pin_sessions = true;
     c.can_list_skills = true;
     c.can_read_usage = true;
-    c.can_terminal = true;
+    c.can_terminal = d.can_launch;
+    c.can_end = true;
+    c.can_cancel_input = true;
+    c.can_schedule_messages = true;
+    c.can_resume = true;
+    c.can_launch_tables = true;
+    c.can_launch_g2rusl = true;
+    c.can_launch_agent_model = true;
+    c.profiles = try arena.dupe(protocol.SessionProfile, &.{.chat});
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
 pub fn onReady(d: *Daemon) void {
     if (d.session.shells) |s| s.closeAll();
     if (d.session.central) |c| c.onReady();
+    if (d.session.launched) |l| {
+        // The Gasho server tells its defaults again, if it has them.
+        {
+            l.lock();
+            defer l.unlock();
+            l.launch_defaults.effort = null;
+            if (l.launch_defaults.model) |m| l.gpa.free(m);
+            l.launch_defaults.model = null;
+            _ = l.agent_defaults_arena.reset(.retain_capacity);
+            l.agent_defaults = .{};
+        }
+        scheduled_run.onReady(l);
+    }
+}
+
+/// launch.defaults, agent.defaults, orchestration.settings and worktree.nameResult, taken at once. Takes `in`.
+fn onSettings(d: *Daemon, in: *hub.Incoming) void {
+    defer in.deinit();
+    const l = d.session.launched.?;
+    switch (in.msg) {
+        .@"launch.defaults" => |m| {
+            l.lock();
+            defer l.unlock();
+            l.launch_defaults.effort = if (m.effort) |e| (if (e == .unrecognized) null else e) else null;
+            if (l.launch_defaults.model) |x| l.gpa.free(x);
+            l.launch_defaults.model = null;
+            if (m.model) |v| if (!std.mem.eql(u8, v, "default") and @import("model_catalog.zig").isValue(v)) {
+                l.launch_defaults.model = l.gpa.dupe(u8, v) catch null;
+            };
+        },
+        .@"agent.defaults" => |m| {
+            l.lock();
+            defer l.unlock();
+            _ = l.agent_defaults_arena.reset(.retain_capacity);
+            l.agent_defaults = @import("../base/clone.zig").clone(l.agent_defaults_arena.allocator(), m.defaults) catch .{};
+        },
+        .@"worktree.name.result" => |m| control_session.onNameResult(l, m.request_id, m.result),
+        else => {},
+    }
 }
 
 /// session.pin, answered at once. Takes `in`.
@@ -150,6 +237,9 @@ fn onPin(d: *Daemon, in: *hub.Incoming) void {
     const failed = d.session.central.?.pin(m.session_id, m.pinned);
     d.hub.send(.{ .@"command.result" = .{ .request_id = m.request_id, .result = .{ .ok = failed == null, .@"error" = failed } } });
 }
+
+/// The check of a screen tool's call, for the control socket.
+pub const parseScreen = @import("screen_tools.zig").parseCall;
 
 /// A message of the Gasho server's. True: it is taken, and `in` is this area's to `deinit` (at once, or when the
 /// task it starts ends). False: not this area's.
@@ -163,6 +253,12 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
             };
             return true;
         },
+        .@"screen.result", .senju, .@"screen.grant", .@"screen.revoke" => {
+            const l = d.session.launched.?;
+            if (l.screens) |screens| _ = screens.onHubMessage(in.msg) catch |e| log("a task failed: {t}", .{e});
+            in.deinit();
+            return true;
+        },
         .@"session.pin" => {
             onPin(d, in);
             return true;
@@ -172,7 +268,7 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
             in.deinit();
             return true;
         },
-        inline .@"session.launch",
+        .@"session.launch",
         .@"session.handoff",
         .@"session.input",
         .@"session.cancelInput",
@@ -190,7 +286,17 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
         .@"schedule.create",
         .@"schedule.edit",
         .@"schedule.cancel",
-        => |_, tag| @panic("unported: hub message " ++ @tagName(tag)),
+        => {
+            d.tasks.concurrent(d.io, hub_ops.run, .{ d.session.wiring.?, in }) catch |e| {
+                log("a task failed: {t}", .{e});
+                in.deinit();
+            };
+            return true;
+        },
+        .@"launch.defaults", .@"agent.defaults", .@"worktree.name.result" => {
+            onSettings(d, in);
+            return true;
+        },
         .@"terminal.open",
         .@"terminal.input",
         .@"terminal.resize",
@@ -212,16 +318,16 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
 /// area's op. The answer is in `arena`.
 pub fn onControl(d: *Daemon, arena: Allocator, op: []const u8, req: json.Value) ?json.Value {
     const c = d.session.central orelse return null;
-    if (std.mem.eql(u8, op, "session.list")) return listed(c, arena, if (req.get("fresh")) |v| v == .bool and v.bool else false) catch null;
     if (std.mem.eql(u8, op, "session.wait")) return sessionWait(c, arena, req) catch null;
-    for ([_][]const u8{ "session.launch", "session.fork", "session.input", "session.rename", "session.answer", "session.remove", "worktree.name", "schedule.create", "schedule.list", "schedule.cancel" }) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control " ++ "session");
-    return null;
-}
-
-/// `gasho-daemon session list`: the sessions Gasho started (the write side's).
-fn listed(c: *state_mod.Central, arena: Allocator, fresh: bool) !json.Value {
-    if (fresh) try c.refreshWait() else try c.firstRefresh();
-    return json.from(arena, .{ .ok = true, .sessions = try write_side.controlSessions(c, arena) });
+    const l = d.session.launched orelse return null;
+    if (std.mem.eql(u8, op, "screen.call")) {
+        const s = l.screens orelse return null;
+        return s.call(arena, req) catch null;
+    }
+    return control_session.onControl(l, arena, op, req) catch |e| {
+        log("a task failed: {t}", .{e});
+        return json.from(arena, .{ .ok = false, .@"error" = "could not answer" }) catch null;
+    };
 }
 
 fn sessionWait(c: *state_mod.Central, arena: Allocator, req: json.Value) !json.Value {

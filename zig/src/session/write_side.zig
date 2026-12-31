@@ -2,251 +2,200 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-//! unported: the sessions Gasho starts and types into (launch.rs, managed.rs, asleep.rs, stopping.rs, answering.rs).
-//! The read side calls these where the Rust version reads what that side keeps. Until that side is ported this daemon
-//! starts no session, so there is nothing kept and each function answers as the Rust one does with an empty list.
-//! The work that ports them replaces the bodies (the names are those of the Rust functions). A managed.json left by the
-//! Rust daemon is not read: its sessions are listed as ones opened outside Gasho, and `init` says so.
+//! What the read side asks of the sessions Gasho starts (launch.rs, asleep.rs, input.zig, answering.zig). Each passes on
+//! to them by Central.launched; with none (a test of the read side alone) it answers as for an empty list.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
-const fs = @import("../base/fs.zig");
 const log = @import("../base/log.zig").log;
 const protocol = @import("../proto/protocol.zig");
 const sessions = @import("sessions.zig");
-const transcript = @import("transcript.zig");
 const Central = @import("state.zig").Central;
+const launched = @import("launched.zig");
+const launch = @import("launch.zig");
+const input = @import("input.zig");
+const asleep = @import("asleep.zig");
+const stopped = @import("stopped.zig");
+const scheduled_run = @import("scheduled_run.zig");
+const answering = @import("answering.zig");
+const control = @import("control_session.zig");
 
-/// Says so once when managed.json has sessions that are not taken.
-pub fn warnOfKept(gpa: Allocator, io: Io, state_dir: []const u8) void {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const file = std.fs.path.join(a, &.{ state_dir, "managed.json" }) catch return;
-    const text = (fs.readFileIfExists(a, io, file) catch return) orelse return;
-    const v = json.parse(a, text) catch return;
-    const n = if (json.Value.asArray(v)) |l| l.len else if (json.Value.asArray(v.get("sessions"))) |l| l.len else 0;
-    if (n > 0) log("unported: {s} keeps {d} sessions started from Gasho, which are listed as ones opened outside it", .{ file, n });
+/// Reports an error of the write side that a read cannot take.
+fn failed(e: anyerror) void {
+    log("a task failed: {t}", .{e});
 }
 
-/// ManagedSessions::has.
 pub fn has(c: *Central, id: []const u8) bool {
-    _ = c;
-    _ = id;
-    return false;
+    return if (c.launched) |l| l.has(id) else false;
 }
 
-/// The name Gasho gave a managed session, in `arena`.
 pub fn nameOf(c: *Central, arena: Allocator, id: []const u8) ?[]const u8 {
-    _ = c;
-    _ = arena;
-    _ = id;
-    return null;
+    return if (c.launched) |l| input.nameOf(l, arena, id) else null;
 }
 
-/// launched_view: those Gasho is starting or removing are left out, and those it started carry what it keeps.
 pub fn view(c: *Central, arena: Allocator, list: []protocol.SessionInfo) []protocol.SessionInfo {
-    _ = c;
-    _ = arena;
-    return list;
+    return if (c.launched) |l| launch.view(l, arena, list) else list;
 }
 
-pub const Counted = struct { id: []const u8, forked_at: ?i64 };
+pub fn withPermissionRequests(c: *Central, arena: Allocator, list: []protocol.SessionInfo) void {
+    if (c.launched) |l| answering.withPermissionRequests(l, arena, list) else c.busy.withPermissionRequests(c.io, arena, list);
+}
 
-/// The sessions whose tokens are counted: those started from Gasho.
+/// The questions and grants of the screen tools.
+pub fn withScreen(c: *Central, arena: Allocator, list: []protocol.SessionInfo) void {
+    const l = c.launched orelse return;
+    if (l.screens) |s| s.withScreen(arena, list) catch |e| failed(e);
+}
+
+pub const Counted = launch.Counted;
+
 pub fn countedSessions(c: *Central, arena: Allocator) []const Counted {
-    _ = c;
-    _ = arena;
-    return &.{};
+    return if (c.launched) |l| launch.countedSessions(l, arena) else &.{};
 }
 
-/// Whether the session is hibernated (asleep.rs).
 pub fn sleeping(c: *Central, id: []const u8) bool {
-    _ = c;
-    _ = id;
-    return false;
+    return if (c.launched) |l| asleep.sleeping(l, id) else false;
 }
 
 pub fn hibernatedRow(c: *Central, row: sessions.AgentRow) bool {
-    _ = c;
-    _ = row;
-    return false;
+    const l = c.launched orelse return false;
+    return asleep.hibernatedRow(l, row) catch |e| {
+        failed(e);
+        return false;
+    };
 }
 
 pub fn hibernatedIds(c: *Central, arena: Allocator) []const []const u8 {
-    _ = c;
-    _ = arena;
-    return &.{};
+    const l = c.launched orelse return &.{};
+    return l.hibernatedIds(arena) catch &.{};
 }
 
-/// The account a session was started with; null: the default one.
 pub fn claudeAccountOf(c: *Central, id: []const u8) ?[]const u8 {
-    _ = c;
-    _ = id;
+    // Only the default account is used until accounts are ported.
+    _ = .{ c, id };
     return null;
 }
 
-/// Whether launch is following sessions that changed ids (following_new_ids).
 pub fn followingNewIds(c: *Central) bool {
-    _ = c;
-    return false;
+    return if (c.launched) |l| l.following_new_ids.load(.seq_cst) else false;
 }
 
 pub fn followNewIds(c: *Central, rows: []const sessions.AgentRow) void {
-    _ = c;
-    _ = rows;
+    if (c.launched) |l| launch.followNewIds(l, rows) catch |e| failed(e);
 }
 
-pub fn afterRefresh(c: *Central, rows: []const sessions.AgentRow) void {
-    _ = c;
-    _ = rows;
+pub fn afterRefresh(c: *Central, rows: []const sessions.AgentRow, seen: *const std.array_hash_map.String(void)) void {
+    const l = c.launched orelse return;
+    l.following_new_ids.store(false, .seq_cst);
+    launch.afterRefresh(l, rows, seen) catch |e| failed(e);
 }
 
-/// read_managed_screens_of.
 pub fn readScreens(c: *Central, only: ?[]const []const u8) void {
-    _ = c;
-    _ = only;
+    if (c.launched) |l| input.readManagedScreens(l, only);
 }
 
 pub fn flushWaitingInputs(c: *Central) void {
-    _ = c;
+    if (c.launched) |l| input.flushWaitingInputs(l);
 }
 
 pub fn sawWork(c: *Central, id: []const u8) void {
-    _ = c;
-    _ = id;
+    if (c.launched) |l| input.sawWork(l, id);
 }
 
-/// remember (asleep.rs): the effort level and the time of scheduled work, kept for a managed session.
 pub fn remember(c: *Central, id: []const u8, effort: ?protocol.EffortLevel, scheduled_at: ?i64) void {
-    _ = c;
-    _ = id;
-    _ = effort;
-    _ = scheduled_at;
+    if (c.launched) |l| input.remember(l, id, effort, scheduled_at);
 }
 
-/// after_tail (busy.rs): a managed session takes the name Claude Code recorded, or one from its first message. Returns
-/// whether the session changed.
 pub fn afterTail(c: *Central, id: []const u8, named: bool, custom_title: ?[]const u8, title: ?[]const u8) bool {
-    _ = c;
-    _ = id;
-    _ = named;
-    _ = custom_title;
-    _ = title;
-    return false;
+    return if (c.launched) |l| input.afterTail(l, id, named, custom_title, title) else false;
 }
 
-/// note_plan: a managed session is in the permission mode `mode`.
 pub fn notePlan(c: *Central, id: []const u8, mode: []const u8, before: ?[]const u8) void {
-    _ = c;
-    _ = id;
-    _ = mode;
-    _ = before;
+    if (c.launched) |l| input.notePlan(l, id, mode, before);
 }
 
 pub fn forgetStoppedTurn(c: *Central, id: []const u8) void {
-    _ = c;
-    _ = id;
+    if (c.launched) |l| stopped.forgetStoppedTurn(l, id);
 }
 
+/// The next three are the orchestration's and the automations' (system area), which are not ported: nothing is kept.
 pub fn subtaskStopped(c: *Central, id: []const u8) void {
-    _ = c;
-    _ = id;
+    _ = .{ c, id };
 }
 
-pub fn commanderEnded(c: *Central, id: []const u8, failed: bool) void {
-    _ = c;
-    _ = id;
-    _ = failed;
+pub fn commanderEnded(c: *Central, id: []const u8, failed_: bool) void {
+    _ = .{ c, id, failed_ };
 }
 
 pub fn automationTurnEnded(c: *Central, id: []const u8, payload: json.Value) void {
-    _ = c;
-    _ = id;
-    _ = payload;
+    _ = .{ c, id, payload };
 }
 
 pub fn noteEndedTurn(c: *Central, id: []const u8, payload: json.Value) void {
-    _ = c;
-    _ = id;
-    _ = payload;
+    if (c.launched) |l| stopped.noteEndedTurn(l, id, payload);
 }
 
-/// told_with_prompt: what is told Claude with a message of a session Gasho started.
 pub fn toldWithPrompt(c: *Central, arena: Allocator, payload: json.Value) ?json.Value {
-    _ = c;
-    _ = arena;
-    _ = payload;
-    return null;
+    return if (c.launched) |l| input.toldWithPrompt(l, arena, payload) else null;
 }
 
-/// session.list: the sessions Gasho started, under the names `claude agents` shows.
-pub fn controlSessions(c: *Central, arena: Allocator) Allocator.Error!json.Value {
-    _ = c;
-    _ = arena;
-    return .{ .array = .empty };
+pub fn controlSessions(c: *Central, arena: Allocator) !json.Value {
+    const l = c.launched orelse return .{ .array = .empty };
+    return control.sessions(l, arena);
 }
 
-/// The folder a session was started in, also by an id it had before /clear.
-/// Whether a session's temporary folder is still needed by what gasho-daemon keeps of it (hibernated sessions).
 pub fn claudeTmpNeeded(c: *Central, id: []const u8) bool {
-    _ = c;
-    _ = id;
-    return false;
+    return if (c.launched) |l| launch.claudeTmpNeeded(l, id) else false;
 }
 
-/// The attachment folders whose files the conversation of a session started from Gasho may show.
 pub fn attachmentDirs(c: *Central, arena: Allocator, id: []const u8) Allocator.Error![]const []const u8 {
-    _ = .{ c, arena, id };
-    return &.{};
+    return if (c.launched) |l| l.attachmentDirs(arena, id) else &.{};
 }
 
-/// Whether a session is being started inside `top`.
 pub fn startingInside(c: *Central, top: []const u8) bool {
-    _ = .{ c, top };
-    return false;
+    return if (c.launched) |l| l.starting.inside(l.io, top) else false;
 }
 
-/// Whether a message is scheduled to be sent to the session.
 pub fn hasScheduled(c: *Central, info: protocol.SessionInfo) bool {
-    _ = .{ c, info };
-    return false;
+    return if (c.launched) |l| scheduled_run.hasScheduled(l, info) else false;
 }
 
 /// The name of a session Gasho started that runs in `top` and is not among `shown`.
 pub fn startedRunningUnlisted(c: *Central, arena: Allocator, top: []const u8, shown: []const protocol.SessionInfo) ?[]const u8 {
-    _ = .{ c, arena, top, shown };
-    return null;
+    const l = c.launched orelse return null;
+    return control.startedRunningUnlisted(l, arena, top, shown) catch null;
 }
 
 /// The sessions Gasho started inside `top`.
 pub fn startedInside(c: *Central, arena: Allocator, top: []const u8) []const []const u8 {
-    _ = .{ c, arena, top };
-    return &.{};
+    const l = c.launched orelse return &.{};
+    return control.startedInside(l, arena, top) catch &.{};
 }
 
-/// Ends Claude Codes started outside Gasho (session.end).
 pub fn endOutside(c: *Central, arena: Allocator, ids: []const []const u8) protocol.CommandResult {
-    _ = .{ c, arena, ids };
-    @panic("unported: session.end of sessions started outside Gasho");
+    const l = c.launched orelse return .{ .ok = false, .@"error" = "no sessions" };
+    return launch.end(l, arena, ids) catch |e| {
+        failed(e);
+        return .{ .ok = false, .@"error" = "could not end the sessions" };
+    };
 }
 
 pub fn removeStarted(c: *Central, arena: Allocator, id: []const u8) protocol.CommandResult {
-    _ = .{ c, arena, id };
-    @panic("unported: session.remove");
+    const l = c.launched orelse return .{ .ok = false, .@"error" = "no sessions" };
+    return launch.remove(l, arena, id) catch |e| {
+        failed(e);
+        return .{ .ok = false, .@"error" = "could not remove the session" };
+    };
 }
 
-/// Asks the Gasho server to take the name of a removed worktree away (orchestration.rs's name_worktree).
 pub fn forgetWorktreeName(c: *Central, top: []const u8) void {
-    _ = c;
-    log("unported: the name of the worktree {s} was not taken away", .{top});
+    if (c.launched) |l| control.forgetWorktreeName(l, top);
 }
 
 pub fn folderOfStarted(c: *Central, arena: Allocator, id: []const u8) ?[]const u8 {
-    _ = c;
-    _ = arena;
-    _ = id;
-    return null;
+    const l = c.launched orelse return null;
+    const m = (l.found(arena, id) catch null) orelse return null;
+    return m.cwd;
 }
