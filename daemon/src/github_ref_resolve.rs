@@ -21,7 +21,7 @@ use gasho_protocol::{GitHubRefContextTurn, GitHubRefContextTurnRole, GitHubRefRe
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::claude_tmp::is_session_id;
 use crate::js;
@@ -39,6 +39,8 @@ const MAX_CONTEXT_TURN_CHARS: usize = 1_500;
 const MAX_REPOS: usize = 100;
 /// How long Haiku may take for one resolution request: gasho-hub waits 35 s.
 const RUN: Duration = Duration::from_secs(30);
+/// Maximum number of concurrent Haiku subprocesses run for ref resolution.
+const MAX_CONCURRENT_RUNS: usize = 4;
 
 const SYSTEM: &str = "You resolve bare GitHub issue/PR numbers (like `#123`) in a chat message to their `owner/repo` \
 based on the conversation context and known repositories. \
@@ -97,6 +99,8 @@ pub struct GitHubRefResolver {
     /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
     cwd: PathBuf,
     cache: Arc<Mutex<Cache>>,
+    /// Caps concurrent Haiku subprocesses so opening a long history cannot flood the host.
+    limit: Arc<Semaphore>,
     stopped: watch::Sender<bool>,
     run: Duration,
 }
@@ -107,6 +111,7 @@ impl GitHubRefResolver {
             dir,
             cwd,
             cache: Arc::new(Mutex::new(Cache::default())),
+            limit: Arc::new(Semaphore::new(MAX_CONCURRENT_RUNS)),
             stopped: watch::channel(false).0,
             run: RUN,
         }
@@ -179,11 +184,19 @@ impl GitHubRefResolver {
         let numbers = numbers.to_vec();
         let session_id = req.session_id.to_owned();
         let cache = self.cache.clone();
+        let limit = self.limit.clone();
         let run = self.run;
-        let stopped = self.stopped.subscribe();
+        let mut stopped = self.stopped.subscribe();
 
         let task = tokio::spawn(async move {
-            let result = ask_haiku(&claude, &cwd, &env, &input, &numbers, run, stopped).await;
+            let permit = tokio::select! {
+                p = limit.acquire_owned() => p.ok(),
+                _ = stopped.wait_for(|&s| s) => None,
+            };
+            let result = match permit {
+                Some(_permit) => ask_haiku(&claude, &cwd, &env, &input, &numbers, run, stopped).await,
+                None => Err("gasho-daemon の終了により文脈推定を中断しました。".into()),
+            };
             let mut guard = cache.lock().unwrap();
             let run_key = (session_id.clone(), cache_key.clone());
             if guard.running.get(&run_key).is_some_and(|(s, _)| *s == serial) {
@@ -266,7 +279,8 @@ fn cache_key(req: &ResolveRequest<'_>, numbers: &[Int]) -> String {
         hasher.update(r.repo.to_lowercase().as_bytes());
         hasher.update([0]);
     }
-    for turn in req.context.iter().take(MAX_CONTEXT_TURNS) {
+    let ctx_start = req.context.len().saturating_sub(MAX_CONTEXT_TURNS);
+    for turn in &req.context[ctx_start..] {
         let role = match turn.role {
             GitHubRefContextTurnRole::User => "user",
             GitHubRefContextTurnRole::Assistant => "assistant",
@@ -397,7 +411,11 @@ fn parse_answer(line: &str, numbers: &[Int]) -> Option<Vec<ResolvedGitHubRef>> {
     let resolved = numbers
         .iter()
         .map(|&number| {
-            let repo = map.get(&number.0.to_string()).and_then(parse_repo);
+            let key = number.0.to_string();
+            let repo = map
+                .get(&key)
+                .or_else(|| map.get(&format!("#{key}")))
+                .and_then(parse_repo);
             ResolvedGitHubRef { number, repo }
         })
         .collect();

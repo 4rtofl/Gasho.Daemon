@@ -248,3 +248,52 @@ async fn missing_claude_or_haiku_failure_returns_error() {
     let many_req = ResolveRequest { numbers: &many, ..req };
     assert!(resolver.resolve(&bad, &many_req, &[]).await.is_err());
 }
+
+// Review fixes: accepts `#123` keys from Haiku and hashes the trailing MAX_CONTEXT_TURNS turns (matching the prompt).
+#[tokio::test]
+async fn hash_prefixed_keys_are_parsed_and_cache_key_tracks_trailing_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = fake_claude(
+        dir.path(),
+        r##"{"results":{"#123":{"owner":"4rtofl","repo":"Gasho.GPUI"},"#1":null}}"##,
+    );
+    let resolver = GitHubRefResolver::new(dir.path().join("cache"), dir.path().join("cwd"));
+    let mut ctx_a: Vec<GitHubRefContextTurn> = (0..12)
+        .map(|i| turn(GitHubRefContextTurnRole::User, &format!("turn-{i}")))
+        .collect();
+    let mut ctx_b = ctx_a.clone();
+    // Changing only the oldest turn (outside the trailing 10 turns sent to Haiku) hits the same cache key.
+    ctx_a[0].text = "old-a".into();
+    ctx_b[0].text = "old-b".into();
+    let numbers = [Int(123), Int(1)];
+    let req_a = ResolveRequest {
+        session_id: SESSION,
+        message_key: "m-hash-key",
+        text: "#123 と #1",
+        numbers: &numbers,
+        context: &ctx_a,
+        default_repo: None,
+        repos: &[],
+    };
+    let first = resolver.resolve(&claude, &req_a, &[]).await.unwrap();
+    assert_eq!(
+        first,
+        vec![
+            ResolvedGitHubRef {
+                number: Int(123),
+                repo: Some(repo("4rtofl", "Gasho.GPUI")),
+            },
+            ResolvedGitHubRef {
+                number: Int(1),
+                repo: None,
+            },
+        ]
+    );
+    let req_b = ResolveRequest {
+        context: &ctx_b,
+        ..req_a
+    };
+    let second = resolver.resolve(&claude, &req_b, &[]).await.unwrap();
+    assert_eq!(second, first);
+    assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap(), "1");
+}
