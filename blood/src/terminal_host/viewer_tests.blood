@@ -1,0 +1,318 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A viewer (`gasho-daemon attach`) of a real host process, with a shell in place of Claude Code (tests/viewer.rs), and the
+// test of main.rs that a busy host still answers. The host is started as gasho-daemon starts it, and its screen is drawn
+// again in a terminal of the test's own, as the viewer's terminal draws it.
+
+namespace gasho.terminalhost
+
+priv struct Running {
+    socket: str
+    child: gasho.testhost.Child
+}
+
+/// A host running `script` in /bin/sh; its log goes to `log` (-1: a pipe nobody reads any more).
+priv fn launch_host(dir: str, name: str, script: str, log: i32) -> Running needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.mem.Arena } {
+    let socket = "$dir/$name.sock"
+    let env = gasho.json.object_new()
+    env.set("PATH", gasho.json.text("/usr/bin:/bin"))
+    env.set("TERM", gasho.json.text("xterm-256color"))
+    env.set("LANG", gasho.json.text("C.UTF-8"))
+    let args: Vec<gasho.json.Value> = [gasho.json.text("-c"), gasho.json.text(script)]
+    let c = gasho.json.object_new()
+    c.set("name", gasho.json.text(name))
+    c.set("cwd", gasho.json.text(dir))
+    c.set("file", gasho.json.text("/bin/sh"))
+    c.set("args", gasho.json.Value.Arr(move args))
+    c.set("env", move env)
+    c.set("socket", gasho.json.text(socket))
+    c.set("cols", gasho.json.Value.UInt(50u64))
+    c.set("rows", gasho.json.Value.UInt(50u64))
+    let config = "$dir/$name.json"
+    std.sys.write_text(config, gasho.json.write(c)) catch { _ => {} }
+    let null = gasho.c.C.open_write(std.bytes.of_str("/dev/null"), 1u8, 0o600u32).to_i32()
+    let out = if log >= 0 { log } else { null }
+    let child = gasho.testhost.start([gasho.testhost.host(), config.clone()], ["PATH=/usr/bin:/bin".clone()], out)
+    gasho.c.C.fd_close(null)
+    for _ in 0..200u64 {
+        if gasho.testhost.ask(socket, "{\"op\":\"hello\"}").is_some() { break }
+        gasho.testhost.sleep_ms(25u64)
+    }
+    Running { socket: socket, child: child }
+}
+
+priv fn stop_host(h: Running) needs { gasho.c.C, std.sys.Clock } {
+    let _ = gasho.testhost.ask(h.socket, "{\"op\":\"kill\"}")
+    let _ = gasho.c.C.kill(h.child.pid, 9i32)
+    let _ = gasho.c.C.waitpid(h.child.pid, 1u8)
+    gasho.c.C.fd_close(h.child.stdin)
+    gasho.c.C.fd_close(h.child.stdout)
+}
+
+priv fn said_hello(h: Running) -> gasho.json.Value needs { gasho.c.C, std.sys.Clock } {
+    gasho.testhost.ask(h.socket, "{\"op\":\"hello\"}") ?? gasho.json.object_new()
+}
+
+/// The screen as gasho-daemon reads it: its lines, with dim and reverse video marked.
+priv fn screen_text(h: Running) -> str needs { gasho.c.C, std.sys.Clock } {
+    match gasho.testhost.ask(h.socket, "{\"op\":\"screen\"}") {
+        .Some(a) => a.str_at("ansi") ?? "".clone()
+        .None => "".clone()
+    }
+}
+
+priv fn line_count(s: str) -> u64 {
+    s.split("\n").len()
+}
+
+/// Waits until the screen holds `text`.
+priv fn until_screen(h: Running, text: str) -> bool needs { gasho.c.C, std.sys.Clock } {
+    let end_at = gasho.testhost.now_ms() + 5000u64
+    while gasho.testhost.now_ms() < end_at {
+        if screen_text(h).contains(text) { return true }
+        gasho.testhost.sleep_ms(50u64)
+    }
+    false
+}
+
+priv fn until_lines(h: Running, n: u64) -> bool needs { gasho.c.C, std.sys.Clock } {
+    let end_at = gasho.testhost.now_ms() + 5000u64
+    while gasho.testhost.now_ms() < end_at {
+        if line_count(screen_text(h)) == n { return true }
+        gasho.testhost.sleep_ms(50u64)
+    }
+    false
+}
+
+priv fn viewer_count(h: Running) -> i64 needs { gasho.c.C, std.sys.Clock } {
+    said_hello(h).i64_at("viewers") ?? -1i64
+}
+
+/// A connection that attaches to a terminal as `gasho-daemon attach` does.
+priv struct Viewer {
+    fd: i32
+    rx: std.bytes.Bytes
+    out: std.bytes.Bytes
+}
+
+priv fn say_to(v: Viewer, line: str) needs { gasho.c.C } {
+    let _ = gasho.tn.write_all(v.fd, std.bytes.of_str("$line\n"))
+}
+
+priv fn viewer_attach(socket: str, cols: u64, rows: u64) -> Viewer needs { gasho.c.C } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 5000u64).to_i32()
+    let v = Viewer { fd: fd, rx: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }
+    say_to(v, "{\"op\":\"attach\",\"cols\":$cols,\"rows\":$rows}")
+    v
+}
+
+/// The next message within `wait_ms`; "closed" when the host closed the connection, "" when nothing came.
+priv fn next_within(mut v: Viewer, wait_ms: u64) -> str needs { gasho.c.C, std.sys.Clock } {
+    let end_at = gasho.testhost.now_ms() + wait_ms
+    let buf = Vec.filled<u8>(65536, 0)
+    loop {
+        let all = std.slice.to_vec(v.rx.view_of())
+        let at = std.bytes.find_byte(all, 0, all.len(), '\n')
+        if at < all.len() {
+            v.rx.clear()
+            v.rx.push_bytes(all[(at + 1)..all.len()])
+            let line = std.text.from_utf8_lossy(all[0..at])
+            if parsed(line).str_at("out") is .Some(o) { v.out.push_str(o) }
+            return line
+        }
+        let now = gasho.testhost.now_ms()
+        if now >= end_at { return "".clone() }
+        let fds: Vec<i32> = [v.fd]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, (end_at - now).to_i64())
+        if events[0] == 0 { continue }
+        let n = gasho.c.C.fd_read(v.fd, mut buf)
+        if n <= 0 { return "closed".clone() }
+        v.rx.push_bytes(buf[0..n.to_u64()])
+    }
+}
+
+priv fn next_msg(mut v: Viewer) -> str needs { gasho.c.C, std.sys.Clock } {
+    next_within(mut v, 5000u64)
+}
+
+priv fn read_until(mut v: Viewer, text: str) -> bool needs { gasho.c.C, std.sys.Clock } {
+    let end_at = gasho.testhost.now_ms() + 5000u64
+    while gasho.testhost.now_ms() < end_at {
+        if std.text.from_utf8_lossy(v.out.view_of()).contains(text) { return true }
+        let _ = next_within(mut v, 100u64)
+    }
+    false
+}
+
+priv fn parsed(line: str) -> gasho.json.Value {
+    match try gasho.json.parse(line) {
+        .Ok(v) => v
+        .Err(_) => gasho.json.object_new()
+    }
+}
+
+/// The viewer's terminal: `cols` by `rows`, with 1000 lines above the screen, having drawn `out`.
+priv fn replica(cols: u64, rows: u64, out: str) -> gasho.screenread.Term needs { gasho.c.C } {
+    let t = gasho.screenread.open(cols, rows, 1000u64)
+    t.feed(std.bytes.of_str(out))
+    t
+}
+
+/// Every line of a terminal, those above the screen too, as text.
+priv fn all_lines(t: gasho.screenread.Term) -> Vec<str> needs { gasho.c.C } {
+    let info = t.info()
+    let out: Vec<str> = []
+    let y = 0i64 - info.history.to_i64()
+    while y < info.rows.to_i64() {
+        let row = t.row(y)
+        let s = std.bytes.Bytes.new()
+        for x in 0..row.cells.len() {
+            // WIDE_CHAR_SPACER.
+            if row.cells[x].flags & 64u64 != 0 { continue }
+            s.push_str(std.text.from_scalar(row.cells[x].c.to_u32()))
+        }
+        let text = std.text.from_utf8_lossy(s.view_of())
+        let end = text.len()
+        while end > 0 && std.bytes.of_str(text)[end - 1] == ' ' { end -= 1 }
+        out.push(text[0..end].clone())
+        y += 1
+    }
+    out
+}
+
+// terminal.test.ts:194
+test "rust a viewer gets the screen as it is and what follows types into it and the terminal takes its size while it is there" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-view-")?
+        defer t.close() catch { _ => {} }
+        let lines: Vec<str> = []
+        for i in 0..60u64 {
+            lines.push("line$i")
+        }
+        let script = "printf '\\033[2mdim\\033[22m \\033[1;31mred\\033[0m 日本語\\n${std.text.join(lines, "\\n")}\\n\\033[?2004h\\033[?1h'; exec cat"
+        let host = launch_host(t.path(), "gasho-view-0009", script, -1i32)
+        defer stop_host(host)
+        assert until_screen(host, "line59")
+
+        let v = viewer_attach(host.socket, 60u64, 20u64)
+        assert next_msg(mut v) == "{\"ok\":true}"
+        let first = parsed(next_msg(mut v))
+        // The viewer's terminal draws the same screen, with the lines above it and the modes the program set.
+        let r = replica(60u64, 20u64, first.str_at("out") ?? "".clone())
+        assert gasho.screenread.dump(r) == screen_text(host)
+        assert all_lines(r).find_index(|l| l == "dim red 日本語").is_some()
+        let mode = r.info().mode
+        assert mode & gasho.screenread.BRACKETED_PASTE != 0
+        assert mode & gasho.screenread.APP_CURSOR != 0
+        gasho.screenread.free(move r)
+        assert viewer_count(host) == 1
+        assert line_count(screen_text(host)) == 20
+
+        say_to(v, "{\"in\":\"typed\\r\"}")
+        assert read_until(mut v, "typed\r\ntyped")
+        say_to(v, "{\"resize\":[70,30]}")
+        assert until_lines(host, 30u64)
+        // When it leaves, the terminal goes back to its own size.
+        gasho.c.C.fd_close(v.fd)
+        let end_at = gasho.testhost.now_ms() + 5000u64
+        while viewer_count(host) != 0 && gasho.testhost.now_ms() < end_at { gasho.testhost.sleep_ms(50u64) }
+        assert viewer_count(host) == 0
+        assert line_count(screen_text(host)) == 50
+
+        let w = viewer_attach(host.socket, 40u64, 15u64)
+        let _ = next_msg(mut w)
+        let _ = next_msg(mut w)
+        // Ctrl+D: cat reads the end of its input and exits.
+        say_to(w, "{\"in\":\"\\u0004\"}")
+        let m = next_msg(mut w)
+        while parsed(m).get("out").is_some() { m = next_msg(mut w) }
+        assert m == "{\"exit\":{\"code\":0}}"
+        // Then the host closes the connection.
+        assert next_msg(mut w) == "closed"
+        gasho.c.C.fd_close(w.fd)
+    }
+}
+
+test "a viewer that asks to redraw gets the screen again marked reset and keeps its place among the viewers" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-view-")?
+        defer t.close() catch { _ => {} }
+        let host = launch_host(t.path(), "gasho-view-redraw", "printf 'first\\nsecond\\n'; exec cat", -1i32)
+        defer stop_host(host)
+        assert until_screen(host, "second")
+
+        // The one that opened last sets the size; the one that redraws is the one before it, and does not take its place.
+        let slow = viewer_attach(host.socket, 60u64, 20u64)
+        let _ = next_msg(mut slow)
+        let _ = next_msg(mut slow)
+        let fast = viewer_attach(host.socket, 3u64, 1u64)
+        let _ = next_msg(mut fast)
+        let _ = next_msg(mut fast)
+        assert until_lines(host, 1u64)
+
+        say_to(slow, "{\"redraw\":true}")
+        let m = parsed(next_msg(mut slow))
+        assert m.bool_at("reset") == .Some(true)
+        let r = replica(3u64, 1u64, m.str_at("out") ?? "".clone())
+        assert gasho.screenread.dump(r) == screen_text(host)
+        gasho.screenread.free(move r)
+        // Only the one that asked gets it, and the size stays the last one's.
+        assert line_count(screen_text(host)) == 1
+        assert next_within(mut fast, 300u64) == ""
+        gasho.c.C.fd_close(fast.fd)
+        assert until_lines(host, 20u64)
+        gasho.c.C.fd_close(slow.fd)
+    }
+}
+
+// 4rtofl/Gasho.Epic#1626: a line of its log that the host could not write (a full disk) ended it, and the program in its
+// terminal with it.
+test "the program goes on to its end when the log of its host cannot be written" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-view-")?
+        defer t.close() catch { _ => {} }
+        let ends = gasho.c.C.pipe()
+        let read_end = (ends & 0xffffffff).to_i32()
+        let write_end = (ends >> 32).to_i32()
+        gasho.c.C.fd_close(read_end)
+        let host = launch_host(t.path(), "gasho-view-unread", "echo ready; exec cat", write_end)
+        gasho.c.C.fd_close(write_end)
+        defer stop_host(host)
+        assert until_screen(host, "ready")
+        let v = viewer_attach(host.socket, 50u64, 50u64)
+        say_to(v, "{\"in\":\"typed\\r\"}")
+        assert read_until(mut v, "typed\r\ntyped")
+        // Ctrl+D ends cat; the host logs its end before it tells the viewers, and goes on to keep the last screen.
+        say_to(v, "{\"in\":\"\\u0004\"}")
+        let m = next_msg(mut v)
+        while !m.is_empty() && parsed(m).get("exit").is_none() { m = next_msg(mut v) }
+        assert m == "{\"exit\":{\"code\":0}}"
+        let said = said_hello(host)
+        let code = match said.get("exited") { .Some(e) => e.i64_at("code") ?? -1i64, .None => -1i64 }
+        assert code == 0
+        gasho.c.C.fd_close(v.fd)
+    }
+}
+
+// main.rs, 4rtofl/Gasho.Epic#1366: gasho-daemon took a host that was slow to answer for one that is gone. This host has
+// one thread and no lock: a program that writes without end must not keep a request waiting.
+test "hello is answered while the screen is held for much output" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
+        defer t.close() catch { _ => {} }
+        let host = launch_host(t.path(), "gasho-busy", "exec yes much-output", -1i32)
+        defer stop_host(host)
+        assert until_screen(host, "much-output")
+        for _ in 0..20u64 {
+            let start = gasho.testhost.now_ms()
+            let said = said_hello(host)
+            assert said.bool_at("ok") == .Some(true)
+            assert said.i64_at("viewers") == .Some(0i64)
+            assert said.get("exited").is_none()
+            assert gasho.testhost.now_ms() - start < 1000
+        }
+    }
+}
