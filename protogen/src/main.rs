@@ -146,18 +146,23 @@ impl VisitMut for Fix {
             self.untagged.push(e.ident.to_string());
         }
         if tagged || unit_only {
-            // What a member not known holds beside its tag (`content`) does not read as the unit that `other` is.
-            let holds = (self.open && serde_attr_has(&e.attrs, "content="))
-                .then(|| quote!(, deserialize_with = "crate::open::anything"));
             e.variants.push(parse_quote! {
                 /// A value this version does not know (sent by a newer peer): read, never written.
-                #[serde(other, skip_serializing #holds)]
+                #[serde(other, skip_serializing)]
                 Unrecognized
             });
             self.open_enums.push(e.ident.to_string());
         }
         if self.open {
             allow_unknown_fields(&mut e.attrs);
+            // Beside its tag, a member that holds nothing here (one not known, too) may hold what a newer peer adds
+            // (`content`), which does not read as nothing.
+            if serde_attr_has(&e.attrs, "content=") {
+                for v in e.variants.iter_mut().filter(|v| matches!(v.fields, Fields::Unit)) {
+                    v.attrs
+                        .push(parse_quote!(#[serde(deserialize_with = "crate::open::anything")]));
+                }
+            }
         }
         syn::visit_mut::visit_item_enum_mut(self, e);
     }
