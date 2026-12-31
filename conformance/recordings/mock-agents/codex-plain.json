@@ -1,0 +1,1384 @@
+{
+  "id": "mock-agents/codex-plain",
+  "parties": {
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-1>"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "ok": true,
+            "queued": false
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 in hook": [
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "UserPromptSubmit",
+            "sessionId": "<uuid-1>",
+            "summary": "/mock:plain"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "PreToolUse",
+            "sessionId": "<uuid-1>",
+            "summary": "ls",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "PostToolUse",
+            "sessionId": "<uuid-1>",
+            "summary": "ls",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "Stop",
+            "sessionId": "<uuid-1>",
+            "summary": "<text of 314 characters, sha256 9b6f0cb6cfc3924d>"
+          },
+          "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1 in transcript.page": [
+      {
+        "in": {
+          "entries": [
+            {
+              "blocks": [
+                {
+                  "text": "/mock:plain",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "ts": "<time>",
+              "uuid": "turn-<id-1>-user"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "「/mock:plain」を受け取りました。フォルダーの中を見てみます。",
+                  "type": "text"
+                }
+              ],
+              "role": "assistant",
+              "uuid": "turn-<id-1>-0"
+            },
+            {
+              "blocks": [
+                {
+                  "id": "turn-<id-1>-1",
+                  "input": "{\"command\":\"ls\"}",
+                  "name": "Bash",
+                  "summary": "ls",
+                  "type": "tool_use"
+                }
+              ],
+              "role": "assistant",
+              "uuid": "turn-<id-1>-1:use"
+            },
+            {
+              "blocks": [
+                {
+                  "content": "README.md\nsrc\ntests",
+                  "isError": false,
+                  "toolUseId": "turn-<id-1>-1",
+                  "type": "tool_result"
+                }
+              ],
+              "role": "user",
+              "uuid": "turn-<id-1>-1:result"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 436 characters, sha256 2950e07560160e06>",
+                  "type": "text"
+                }
+              ],
+              "role": "assistant",
+              "uuid": "turn-<id-1>-2"
+            }
+          ],
+          "requestId": "t",
+          "sessionId": "<uuid-1>",
+          "start": 0,
+          "total": 5,
+          "turns": [
+            {
+              "answer": "これはモックのエージェントの返事です。",
+              "endTs": "<time>",
+              "index": 0,
+              "prompt": "/mock:plain",
+              "title": {
+                "by": "haiku",
+                "state": "done",
+                "text": "モックのターン"
+              },
+              "ts": "<time>",
+              "uuid": "turn-<id-1>-user"
+            }
+          ],
+          "type": "transcript.page"
+        }
+      }
+    ],
+    "gasho:ws-1 in transcript.turn": [
+      {
+        "in": {
+          "sessionId": "<uuid-1>",
+          "turn": {
+            "answer": "これはモックのエージェントの返事です。",
+            "endTs": "<time>",
+            "index": 0,
+            "prompt": "/mock:plain",
+            "title": {
+              "by": "haiku",
+              "state": "done",
+              "text": "モックのターン"
+            },
+            "ts": "<time>",
+            "uuid": "turn-<id-1>-user"
+          },
+          "type": "transcript.turn"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.input": [
+      {
+        "out": {
+          "requestId": "r2",
+          "sessionId": "<uuid-1>",
+          "text": "/mock:plain",
+          "type": "session.input"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
+      {
+        "out": {
+          "agent": "codex",
+          "cwd": "<dir-1>/work",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
+        }
+      }
+    ],
+    "gasho:ws-1 out transcript.get": [
+      {
+        "out": {
+          "limit": 50,
+          "requestId": "t",
+          "sessionId": "<uuid-1>",
+          "turns": true,
+          "type": "transcript.get"
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "email": "mock@example.com",
+                  "id": "home",
+                  "status": "available"
+                }
+              ]
+            },
+            "claude": {
+              "accounts": [
+                {
+                  "cvp": false,
+                  "default": true,
+                  "email": "mock@example.com",
+                  "id": "home",
+                  "modelCatalog": [
+                    {
+                      "description": "Opus 5.5 · モックのモデル",
+                      "displayName": "Default (recommended)",
+                      "effortLevels": [
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ],
+                      "fast": true,
+                      "resolvedModel": "claude-opus-5-5",
+                      "value": "default"
+                    },
+                    {
+                      "description": "モックのモデル",
+                      "displayName": "Opus 5.5",
+                      "effortLevels": [
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ],
+                      "fast": true,
+                      "resolvedModel": "claude-opus-5-5",
+                      "value": "opus"
+                    },
+                    {
+                      "description": "モックのモデル",
+                      "displayName": "Fable 5.2",
+                      "effortLevels": [
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ],
+                      "fast": true,
+                      "resolvedModel": "claude-fable-5-2",
+                      "value": "fable"
+                    },
+                    {
+                      "description": "モックのモデル",
+                      "displayName": "Sonnet 5.5",
+                      "effortLevels": [
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ],
+                      "resolvedModel": "claude-sonnet-5-5",
+                      "value": "sonnet"
+                    },
+                    {
+                      "description": "モックのモデル",
+                      "displayName": "Haiku 5.5",
+                      "effortLevels": [
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ],
+                      "resolvedModel": "claude-haiku-5-5",
+                      "value": "haiku"
+                    }
+                  ],
+                  "plan": "max",
+                  "status": "available"
+                }
+              ]
+            },
+            "codex": {
+              "accounts": [
+                {
+                  "default": true,
+                  "email": "mock@example.com",
+                  "id": "home",
+                  "plan": "plus",
+                  "status": "available"
+                }
+              ]
+            }
+          },
+          "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "available",
+              "version": "1.5.26"
+            },
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "fast",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "available",
+              "version": "2.1.345"
+            },
+            "codex": {
+              "canLaunch": true,
+              "models": [
+                {
+                  "defaultEffort": "medium",
+                  "efforts": [
+                    "low",
+                    "medium",
+                    "high"
+                  ],
+                  "fast": true,
+                  "id": "gpt-5.5-codex-mock",
+                  "name": "GPT-5.5 Codex (mock)"
+                }
+              ],
+              "operations": [
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "model",
+                "effort",
+                "fast"
+              ],
+              "status": "available",
+              "version": "0.170.0"
+            },
+            "qwen": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal"
+              ],
+              "status": "available",
+              "version": "0.30.0"
+            }
+          },
+          "canAddApiAccount": true,
+          "canAutomations": true,
+          "canBrowser": true,
+          "canCancelInput": true,
+          "canEnd": true,
+          "canFollowHub": true,
+          "canLaunch": true,
+          "canLaunchAgentModel": true,
+          "canLaunchG2rusl": true,
+          "canLaunchOrchestration": true,
+          "canLaunchTables": true,
+          "canListCloneable": true,
+          "canListSkills": true,
+          "canManageAccounts": true,
+          "canManageAntigravityAccounts": true,
+          "canPickAccount": true,
+          "canPickAntigravityAccount": true,
+          "canPickCodexAccount": true,
+          "canPinSessions": true,
+          "canReactions": true,
+          "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
+          "canReadFileEncodings": true,
+          "canReadGitHubRefs": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "canScheduleMessages": true,
+          "canSenju": true,
+          "canSwitchAccount": true,
+          "canTakePluginCaller": true,
+          "canTerminal": true,
+          "claudeSubscriptionType": "max",
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "fast",
+            "files",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "modelCatalog": [
+            {
+              "description": "Opus 5.5 · モックのモデル",
+              "displayName": "Default (recommended)",
+              "effortLevels": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "fast": true,
+              "resolvedModel": "claude-opus-5-5",
+              "value": "default"
+            },
+            {
+              "description": "モックのモデル",
+              "displayName": "Opus 5.5",
+              "effortLevels": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "fast": true,
+              "resolvedModel": "claude-opus-5-5",
+              "value": "opus"
+            },
+            {
+              "description": "モックのモデル",
+              "displayName": "Fable 5.2",
+              "effortLevels": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "fast": true,
+              "resolvedModel": "claude-fable-5-2",
+              "value": "fable"
+            },
+            {
+              "description": "モックのモデル",
+              "displayName": "Sonnet 5.5",
+              "effortLevels": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "resolvedModel": "claude-sonnet-5-5",
+              "value": "sonnet"
+            },
+            {
+              "description": "モックのモデル",
+              "displayName": "Haiku 5.5",
+              "effortLevels": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "resolvedModel": "claude-haiku-5-5",
+              "value": "haiku"
+            }
+          ],
+          "orchestrationDefaults": {
+            "limits": {
+              "commander": 95,
+              "worker": 90
+            },
+            "models": [
+              {
+                "agent": "claude",
+                "model": "fable",
+                "note": "Claude でいちばん能力が高い。要求の高い推論と、何時間も続くエージェントの作業に向く",
+                "tags": [
+                  "難しい推論",
+                  "長時間の作業",
+                  "深い調査"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "opus",
+                "note": "長く続くコーディングと知識労働に向く。大きなリファクタリングや、画像を多く使う作業もこなす",
+                "tags": [
+                  "複雑なコード",
+                  "大きなリファクタリング",
+                  "画像の読み取り"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "sonnet",
+                "note": "速さと賢さの釣り合いがよい。範囲のはっきりしたコーディングやバグの修正に向く",
+                "tags": [
+                  "範囲の決まったコード",
+                  "バグの修正",
+                  "データの分析"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "haiku",
+                "note": "いちばん速く安い。量の多い作業や、小さく分けた作業に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "分類・抽出"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.3-astra",
+                "note": "Codex でいちばん能力が高い。要求の高いコーディング・アプリ作り・調査に向き、モックアップからの画面作りもこなす",
+                "tags": [
+                  "複雑なコード",
+                  "アプリ作り",
+                  "画面作り",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-sol",
+                "note": "速い。日常のコーディングと作業に向く",
+                "tags": [
+                  "高速",
+                  "日常のコード",
+                  "文章",
+                  "計画"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-astra",
+                "note": "前の世代の Astra。複雑なコーディングと調査に向く",
+                "tags": [
+                  "複雑なコード",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-astra",
+                "note": "前の世代の Astra。複雑なコーディングと専門の作業に向く",
+                "tags": [
+                  "複雑なコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-sol",
+                "note": "前の世代の Sol。日常のコーディングと作業に向く",
+                "tags": [
+                  "日常のコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-terra",
+                "note": "効率がよい。画像の読み取りと画面の操作が得意",
+                "tags": [
+                  "高効率",
+                  "画像の読み取り",
+                  "画面の操作"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-luna",
+                "note": "速く安い。範囲の決まった作業や、量の多い要約・抽出に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "要約・抽出"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-carbon",
+                "note": "Gemini でいちばん能力が高い。長く続くソフトウェア開発と知識労働に向く",
+                "tags": [
+                  "長時間の作業",
+                  "複雑なコード",
+                  "知識労働"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-neon",
+                "note": "日々の要求の高い作業に向く。リポジトリ全体の編集・デバッグ・リファクタリングをこなす",
+                "tags": [
+                  "リポジトリ全体の編集",
+                  "デバッグ",
+                  "リファクタリング"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "note": "速い。日々の作業をすばやく片付けるのに向く",
+                "tags": [
+                  "高速",
+                  "日常の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-helium",
+                "note": "速く効率がよい。範囲を絞った作業や、並列に分けた小さな作業に向く",
+                "tags": [
+                  "高速",
+                  "高効率",
+                  "並列の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-pro-orchestrator",
+                "note": "計画の Gemini 4 Carbon と速い実行の Gemini 4 Hydrogen を組にして動く。長く続く作業に向く",
+                "tags": [
+                  "長時間の作業",
+                  "計画と実行の分担"
+                ]
+              }
+            ],
+            "roles": [
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コード調査",
+                "recommended": {
+                  "effort": "low"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計",
+                "recommended": {
+                  "effort": "high"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計レビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-sol"
+                  }
+                ],
+                "name": "実装",
+                "recommended": {
+                  "effort": "medium",
+                  "hard": "xhigh"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コードレビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "UI・フロントエンド"
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "haiku"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-luna"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-helium"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-hydrogen"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  }
+                ],
+                "name": "軽量作業"
+              }
+            ]
+          },
+          "profiles": [
+            "chat"
+          ],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "curl -fsSL http://127.0.0.1:9/releases/install.sh | sh",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.31",
+          "plugins": [],
+          "type": "plugin.status",
+          "wasmApi": "2.3"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "agent": "codex",
+              "agentEffort": "medium",
+              "codexLimits": {
+                "at": "<epoch-ms>",
+                "plan": "plus",
+                "primary": {
+                  "minutes": 300,
+                  "percent": 12,
+                  "resetsAt": "<epoch-ms>"
+                },
+                "secondary": {
+                  "minutes": 10080,
+                  "percent": 40,
+                  "resetsAt": "<time>"
+                }
+              },
+              "cwd": "<dir-1>/work",
+              "lastActivityAt": "<epoch-ms>",
+              "managed": true,
+              "model": "gpt-5.5-codex-mock",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "<uuid-1>",
+              "startedAt": "<epoch-ms>",
+              "status": "idle"
+            }
+          ],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "agent": "codex",
+              "agentEffort": "medium",
+              "codexLimits": {
+                "at": "<epoch-ms>",
+                "plan": "plus",
+                "primary": {
+                  "minutes": 300,
+                  "percent": 12,
+                  "resetsAt": "<epoch-ms>"
+                },
+                "secondary": {
+                  "minutes": 10080,
+                  "percent": 40,
+                  "resetsAt": "<time>"
+                }
+              },
+              "cwd": "<dir-1>/work",
+              "lastActivityAt": "<epoch-ms>",
+              "managed": true,
+              "model": "gpt-5.5-codex-mock",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "<uuid-1>",
+              "startedAt": "<epoch-ms>",
+              "status": "idle"
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in automations": [
+      {
+        "in": {
+          "automations": [
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "emoji": "☀️",
+              "enabled": true,
+              "folder": {
+                "path": "<dir-1>/work",
+                "type": "path"
+              },
+              "id": "mock-morning",
+              "lastRunAt": "<epoch-ms>",
+              "name": "朝のまとめ",
+              "prompt": "/cur",
+              "trigger": {
+                "at": "09:00",
+                "days": [
+                  "mon",
+                  "tue",
+                  "wed",
+                  "thu",
+                  "fri"
+                ],
+                "type": "schedule"
+              }
+            },
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "emoji": "🚀",
+              "enabled": true,
+              "folder": {
+                "path": "<dir-1>/work",
+                "type": "path"
+              },
+              "id": "mock-release",
+              "lastRunAt": "<epoch-ms>",
+              "name": "リリースを見張る",
+              "prompt": "今日のリリースが出たかを確かめて",
+              "trigger": {
+                "at": "15:00",
+                "type": "schedule"
+              }
+            },
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "emoji": "🌙",
+              "enabled": true,
+              "folder": {
+                "path": "<dir-1>/work",
+                "type": "path"
+              },
+              "id": "mock-night",
+              "lastRunAt": "<time>",
+              "name": "夜の片付け",
+              "prompt": "/prume",
+              "trigger": {
+                "at": "23:00",
+                "type": "schedule"
+              }
+            },
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "enabled": false,
+              "folder": {
+                "type": "worktree"
+              },
+              "id": "mock-comment",
+              "lastRunAt": "<epoch-ms>",
+              "name": "コメントに返す",
+              "prompt": "{url} のコメントに答えてください。",
+              "trigger": {
+                "body": "@claude",
+                "on": "pr",
+                "repo": "4rtofl/Gasho.Epic",
+                "type": "comment"
+              }
+            },
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "enabled": true,
+              "folder": {
+                "path": "<dir-1>/work",
+                "type": "path"
+              },
+              "id": "mock-weekly",
+              "name": "weekly report",
+              "prompt": "今週マージした PR を一覧にして",
+              "trigger": {
+                "at": "17:00",
+                "days": [
+                  "fri"
+                ],
+                "type": "schedule"
+              }
+            },
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "emoji": "💬",
+              "enabled": true,
+              "folder": {
+                "type": "worktree"
+              },
+              "id": "mock-answer",
+              "lastRunAt": "<epoch-ms>",
+              "name": "質問に答える",
+              "prompt": "セッション {session}（{title}）の質問を gasho-daemon session answer で読み、答えてください。",
+              "trigger": {
+                "in": "<dir-1>/work",
+                "state": "question",
+                "type": "session"
+              }
+            },
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "emoji": "❓",
+              "enabled": false,
+              "folder": {
+                "type": "worktree"
+              },
+              "id": "mock-confirm",
+              "lastRunAt": "<epoch-ms>",
+              "name": "確認に答える",
+              "prompt": "セッション {session}（{title}）の最後の返答を読み、gasho-daemon session send で答えてください。",
+              "trigger": {
+                "body": "❓",
+                "in": "<dir-1>/work",
+                "state": "ended",
+                "type": "session"
+              }
+            },
+            {
+              "activeSince": "<epoch-ms>",
+              "createdAt": "<time>",
+              "draft": true,
+              "emoji": "🧪",
+              "enabled": false,
+              "id": "mock-draft",
+              "name": "nightly-e2e"
+            }
+          ],
+          "type": "automations"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [
+            {
+              "createdAt": "<time>",
+              "id": "mock-scheduled-waiting",
+              "sendAt": "<epoch-ms>",
+              "sessionId": "<uuid-2>",
+              "state": "waiting",
+              "text": "使用量が戻ったので、続きをお願いします。"
+            },
+            {
+              "createdAt": "<time>",
+              "error": "gasho-daemon が止まっていたあいだに送る時刻を過ぎたので、送りませんでした",
+              "id": "mock-scheduled-stopped",
+              "sendAt": "<epoch-ms>",
+              "sessionId": "<uuid-2>",
+              "state": "failed",
+              "text": "朝の結果をまとめてください。"
+            },
+            {
+              "createdAt": "<time>",
+              "error": "送る時刻に、送り先のセッションがありませんでした",
+              "id": "mock-scheduled-no-session",
+              "sendAt": "<epoch-ms>",
+              "sessionId": "mock-session-gone",
+              "state": "failed",
+              "text": "レビューの指摘を直してください。"
+            }
+          ],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "gasho:ws-1:transcripts": [
+      {
+        "entries": [
+          {
+            "blocks": [
+              {
+                "text": "/mock:plain",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "ts": "<time>",
+            "uuid": "turn-<id-1>-user"
+          },
+          {
+            "blocks": [
+              {
+                "text": "「/mock:plain」を受け取りました。フォルダーの中を見てみます。",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "uuid": "turn-<id-1>-0"
+          },
+          {
+            "blocks": [
+              {
+                "id": "turn-<id-1>-1",
+                "input": "{\"command\":\"ls\"}",
+                "name": "Bash",
+                "summary": "ls",
+                "type": "tool_use"
+              }
+            ],
+            "role": "assistant",
+            "uuid": "turn-<id-1>-1:use"
+          },
+          {
+            "blocks": [
+              {
+                "content": "README.md\nsrc\ntests",
+                "isError": false,
+                "toolUseId": "turn-<id-1>-1",
+                "type": "tool_result"
+              }
+            ],
+            "role": "user",
+            "uuid": "turn-<id-1>-1:result"
+          },
+          {
+            "blocks": [
+              {
+                "text": "<text of 436 characters, sha256 2950e07560160e06>",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "uuid": "turn-<id-1>-2"
+          }
+        ],
+        "sessionId": "<uuid-1>"
+      }
+    ]
+  },
+  "title": "the mock of codex: /mock:plain"
+}

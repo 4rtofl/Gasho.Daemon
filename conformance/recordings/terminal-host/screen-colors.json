@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-colors",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "red 256 rgb \u001b[7minv\u001b[27m \u001b[2mdim\u001b[22m                     \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\u001b[0;1;31mred\u001b[0m \u001b[0;4;38;5;123m256\u001b[0m \u001b[0;48;2;10;20;30mrgb\u001b[0m \u001b[0;7minv\u001b[0m \u001b[0;2;3;9mdim\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[2;1H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\u001b[0;1;31mred\u001b[0m \u001b[0;4;38;5;123m256\u001b[0m \u001b[0;48;2;10;20;30mrgb\u001b[0m \u001b[0;7minv\u001b[0m \u001b[0;2;3;9mdim\u001b[0m\r\n\r\n\r\n\u001b[2;1H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "\u001b[7minv\u001b[27m \u001b[2mdim\u001b[22m     \n            \n            \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing colors: screen, and what a viewer is sent on attaching"
+}

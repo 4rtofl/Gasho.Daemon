@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-bytes",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "                                        \n                                        \n                                        \n                                        \n                                        \n                                        \n                                       z\nq                                       ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Ja�b�c\r\n\r\n\r\n\r\n\r\n\r\n\r\n                                       zq\u001b[8;2H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Ja�b�c\r\n\r\n\r\n\r\n\r\n\r\n\r\n                                       zq\u001b[4;6H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "            \n            \n            \n   zq       ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing bytes: screen, and what a viewer is sent on attaching"
+}

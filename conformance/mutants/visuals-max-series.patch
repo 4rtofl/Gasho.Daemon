@@ -1,0 +1,13 @@
+diff --git a/daemon/src/visuals.rs b/daemon/src/visuals.rs
+index cb11e831..f97f7d77 100644
+--- a/daemon/src/visuals.rs
++++ b/daemon/src/visuals.rs
+@@ -24,7 +24,7 @@ pub const MAX_JSON_BYTES: usize = 64 * 1024;
+ /// The most points of a block.
+ pub const MAX_POINTS: usize = 2000;
+ /// The most series of a block: as many as colors in the screens' list (no color is used twice).
+-pub const MAX_SERIES: usize = 8;
++pub const MAX_SERIES: usize = 9;
+ /// The most columns of a table (data-table).
+ pub const MAX_COLUMNS: usize = 8;
+ /// The most rows of a table.

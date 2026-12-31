@@ -1,0 +1,40 @@
+{
+  "id": "plugin-host/broken",
+  "parties": {
+    "facts": [
+      {
+        "exit": 0
+      },
+      {
+        "status": [
+          {
+            "error": "component の SHA-256 が合いません。",
+            "id": "p1",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "state": "failed"
+          },
+          {
+            "error": "component を読めませんでした：/nonexistent.wasm: No such file or directory (os error 2)",
+            "id": "p2",
+            "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
+            "state": "failed"
+          },
+          {
+            "error": "この gasho-plugin-host は plugin API 9.0 の hub part を動かせません（2.3 まで）。",
+            "id": "p3",
+            "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
+            "state": "failed"
+          }
+        ]
+      },
+      {
+        "hello": {
+          "api": "2.3",
+          "type": "hello",
+          "version": "<daemon-version>"
+        }
+      }
+    ]
+  },
+  "title": "a wrong hash, a missing file, an api too new; the socket closed ends it"
+}

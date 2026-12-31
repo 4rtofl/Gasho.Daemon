@@ -1,0 +1,60 @@
+{
+  "id": "setup/297",
+  "parties": {
+    "claude:probes": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_AGY_BIN": "/bin/false",
+          "GASHO_BROWSER_BIN": "<conformance>/fakes/chromium.ts",
+          "GASHO_CLAUDE_BIN": "<conformance>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_DAEMON_RELEASES": "http://127.0.0.1:9/releases",
+          "GASHO_GH_BIN": "<conformance>/fakes/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<conformance>/fakes/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GASHO_QWEN_BIN": "/bin/false",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "tester",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "tty": false
+      }
+    ],
+    "cli": [
+      {
+        "args": [
+          "doctor"
+        ],
+        "code": 1,
+        "stderr": "",
+        "stdout": "gasho-daemon <daemon-version> のセットアップの確認\n\n✓ Node.js              <node>\n✓ 登録                 「<hostname>」として http://127.0.0.1:<gasho-port> に登録済み\n✗ Gasho サーバー       このマシンからの接続が許可されていません\n    → Gasho サーバーの GASHO_ALLOW_NETS に、このマシンのネットワークを入れてください\n✓ Claude Code          2.1.326 (Claude Code)\n✓ 端末                 セッションの端末を作れます\n✓ git                  <git-version>\n! GitHub CLI           ログインしていません\n    → GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh auth login でログインしてください\n! hooks                古い形（HTTP）です\n    → この形の hook は、gasho-daemon に届きません。hooks install をもう一度実行してください\n! daemon               動いていません\n    → gasho-daemon run で動かすか、常駐させてください（gasho-daemon service install）\n✓ Claude in Chrome     このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります\n! アカウントの保護     ほかの利用者も読めます: <dir-1>/state（775）\n    → アカウントのログインが、このマシンのほかの利用者から読めます。持ち主で chmod 700 '<dir-1>/state' を流してください\n✓ Antigravity の hook  まだ入っていません。Antigravity のセッションを起動するときに入れます\n\n✗ が 1 件あります。直してから daemon を動かしてください。\n"
+      },
+      {
+        "args": [
+          "doctor"
+        ],
+        "code": 1,
+        "stderr": "",
+        "stdout": "gasho-daemon <daemon-version> のセットアップの確認\n\n✓ Node.js              <node>\n✓ 登録                 「ubuntu」として http://127.0.0.1:<gone-port> に登録済み\n✗ Gasho サーバー       http://127.0.0.1:<gone-port> につながりません\n    → Gasho サーバーが動いているか、アドレスが合っているかを確かめてください\n✓ Claude Code          2.1.326 (Claude Code)\n✓ 端末                 セッションの端末を作れます\n✓ git                  <git-version>\n! GitHub CLI           ログインしていません\n    → GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh auth login でログインしてください\n! hooks                古い形（HTTP）です\n    → この形の hook は、gasho-daemon に届きません。hooks install をもう一度実行してください\n! daemon               動いていません\n    → gasho-daemon run で動かすか、常駐させてください（gasho-daemon service install）\n✓ Claude in Chrome     このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります\n! アカウントの保護     ほかの利用者も読めます: <dir-1>/state（775）\n    → アカウントのログインが、このマシンのほかの利用者から読めます。持ち主で chmod 700 '<dir-1>/state' を流してください\n✓ Antigravity の hook  まだ入っていません。Antigravity のセッションを起動するときに入れます\n\n✗ が 1 件あります。直してから daemon を動かしてください。\n"
+      }
+    ]
+  },
+  "title": "doctor tells a Gasho server that refuses this machine from one it cannot reach, gh logged out, and hooks without PermissionRequest"
+}

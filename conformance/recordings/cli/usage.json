@@ -1,0 +1,383 @@
+{
+  "id": "cli/usage",
+  "parties": {
+    "cli": [
+      {
+        "args": [],
+        "code": 1,
+        "stderr": "<dir-1>/state/daemon.json not found. Register this machine first: gasho-daemon register --server <url> --code <code>\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "--help"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "help"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "-h"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "version"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "<daemon-version>\n"
+      },
+      {
+        "args": [
+          "--version"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "<daemon-version>\n"
+      },
+      {
+        "args": [
+          "version",
+          "extra"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "<daemon-version>\n"
+      },
+      {
+        "args": [
+          "hooks"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "hooks",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "hooks",
+          "relay"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "service"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "service",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "antigravity-hooks"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "antigravity-hooks",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session"
+        ],
+        "code": 1,
+        "stderr": "<string 8748 chars, sha256 812d0944e1a9ade2>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<string 8748 chars, sha256 812d0944e1a9ade2>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree"
+        ],
+        "code": 1,
+        "stderr": "<text of 935 characters, sha256 df32cd33d4b8cfa6>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 935 characters, sha256 df32cd33d4b8cfa6>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation"
+        ],
+        "code": 1,
+        "stderr": "<text of 3995 characters, sha256 3714b9e1e9cebeb9>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 3995 characters, sha256 3714b9e1e9cebeb9>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account"
+        ],
+        "code": 1,
+        "stderr": "<text of 1126 characters, sha256 e8a369b495182483>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 1126 characters, sha256 e8a369b495182483>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "setting",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 338 characters, sha256 d6be91f4793aba51>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "setting",
+          "on"
+        ],
+        "code": 1,
+        "stderr": "<text of 338 characters, sha256 d6be91f4793aba51>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "setting",
+          "on",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "その設定はありません：nope（codex-acp・acp-relay のどれか）\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "update",
+          "a",
+          "b"
+        ],
+        "code": 1,
+        "stderr": "<text of 475 characters, sha256 2fb8636dcc9dccae>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "update",
+          "not-a-version"
+        ],
+        "code": 1,
+        "stderr": "<text of 512 characters, sha256 032201ad2ae99b47>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--code",
+          "<code-1>"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://8.8.8.8",
+          "--code",
+          "<code-1>"
+        ],
+        "code": 1,
+        "stderr": "not registered: http://8.8.8.8 is http to a public IP address, so the connection is not encrypted. Use an https URL or a Tailscale address, or add --allow-http to register with it as it is\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "ftp://127.0.0.1:9",
+          "--code",
+          "<code-1>"
+        ],
+        "code": 1,
+        "stderr": "fetch failed: bad uri: unknown scheme: ftp\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "https://127.0.0.1:9",
+          "--code",
+          "bad"
+        ],
+        "code": 1,
+        "stderr": "fetch failed: io: Connection refused (os error 111)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "https://127.0.0.1:9",
+          "--code",
+          "<code-1>",
+          "--nope"
+        ],
+        "code": 1,
+        "stderr": "fetch failed: io: Connection refused (os error 111)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "install",
+          "--code",
+          "<code-1>"
+        ],
+        "code": 1,
+        "stderr": "<string 18794 chars, sha256 a0bcea9b71f2794e>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "run",
+          "--nope"
+        ],
+        "code": 1,
+        "stderr": "<dir-1>/state/daemon.json not found. Register this machine first: gasho-daemon register --server <url> --code <code>\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "mock-agent"
+        ],
+        "code": 2,
+        "stderr": "usage: gasho-daemon mock-agent claude|codex|agy|qwen …\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "mock-agent",
+          "nope"
+        ],
+        "code": 2,
+        "stderr": "usage: gasho-daemon mock-agent claude|codex|agy|qwen …\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "acp-relay"
+        ],
+        "code": 2,
+        "stderr": "usage: gasho-daemon acp-relay <config.json>\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "wasm-check"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon wasm-check <component.wasm> [count]\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "wasm-check",
+          "/nonexistent.wasm"
+        ],
+        "code": 1,
+        "stderr": "/nonexistent.wasm: No such file or directory (os error 2)\n",
+        "stdout": ""
+      }
+    ]
+  },
+  "title": "no command, an unknown one, and the usage of each command's wrong arguments"
+}

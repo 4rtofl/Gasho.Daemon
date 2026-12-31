@@ -1,0 +1,79 @@
+{
+  "id": "plugin-host/cli",
+  "parties": {
+    "facts": [
+      {
+        "run": {
+          "args": [
+            "--version"
+          ],
+          "code": 0,
+          "stderr": "",
+          "stdout": "<daemon-version>\n"
+        }
+      },
+      {
+        "run": {
+          "args": [
+            "check",
+            "<conformance>/components/gasho_hub_probe.wasm"
+          ],
+          "code": 0,
+          "stderr": "gasho-plugin-host: plugin check: compiled its hub part\ngasho-plugin-host: plugin check (info): probe: init\ngasho-plugin-host: plugin check: its hub part 36ae5d8a7894 runs\n",
+          "stdout": "{\"echo\":{\"caller\":\"app\",\"kind\":\"read\",\"machine\":null,\"params\":{\"check\":true},\"session\":null},\"tree\":{\"nodes\":[{\"part\":{\"tag\":\"button\",\"val\":{\"label\":\"a\",\"press\":{\"tag\":\"action\",\"val\":\"a\"},\"style\":\"primary\",\"busy\":false,\"disabled\":false}}},{\"part\":{\"tag\":\"text\",\"val\":{\"text\":\"instance check\",\"style\":\"mono\",\"tone\":\"merged\",\"selectable\":false}}},{\"part\":{\"tag\":\"text\",\"val\":{\"text\":\"clicks 0\",\"style\":\"mono\",\"tone\":\"merged\",\"selectable\":false}}},{\"part\":{\"tag\":\"stack\",\"val\":{\"direction\":\"column\",\"gap\":\"small\",\"align\":\"stretch\",\"spread\":false,\"children\":[1,2]}}}],\"header\":{\"title\":\"probe\",\"actions\":[0]},\"fill\":false},\"startedInMs\":\"<n>\",\"maxRssBefore\":\"<n>\",\"maxRssAfter\":\"<n>\"}\n"
+        }
+      },
+      {
+        "run": {
+          "args": [
+            "check",
+            "<dir-1>/junk.wasm"
+          ],
+          "code": 1,
+          "stderr": "gasho-plugin-host: plugin check: its hub part does not run: component を読めませんでした：failed to parse WebAssembly module: magic header not detected: bad magic number - expected=[\n    0x0,\n    0x61,\n    0x73,\n    0x6d,\n] actual=[\n    0x6a,\n    0x75,\n    0x6e,\n    0x6b,\n] (at offset 0x0)\ngasho-plugin-host check: component を読めませんでした：failed to parse WebAssembly module: magic header not detected: bad magic number - expected=[\n    0x0,\n    0x61,\n    0x73,\n    0x6d,\n] actual=[\n    0x6a,\n    0x75,\n    0x6e,\n    0x6b,\n] (at offset 0x0)\n",
+          "stdout": ""
+        }
+      },
+      {
+        "run": {
+          "args": [
+            "check"
+          ],
+          "code": 1,
+          "stderr": "gasho-plugin-host check: gasho-plugin-host check <hub.wasm>\n",
+          "stdout": ""
+        }
+      },
+      {
+        "run": {
+          "args": [],
+          "code": 2,
+          "stderr": "gasho-plugin-host --cache-dir <folder> | check <hub.wasm> | --version\n",
+          "stdout": ""
+        }
+      },
+      {
+        "run": {
+          "args": [
+            "--cache-dir",
+            "<dir-1>"
+          ],
+          "code": 1,
+          "stderr": "gasho-plugin-host: fd 3 is not open (Bad file descriptor (os error 9)): gasho-hub starts gasho-plugin-host with its Unix socket at fd 3\n",
+          "stdout": ""
+        }
+      },
+      {
+        "run": {
+          "args": [
+            "bogus"
+          ],
+          "code": 2,
+          "stderr": "gasho-plugin-host --cache-dir <folder> | check <hub.wasm> | --version\n",
+          "stdout": ""
+        }
+      }
+    ]
+  },
+  "title": "--version, check of a part and of junk, a run with no socket on fd 3"
+}

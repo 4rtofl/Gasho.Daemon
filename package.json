@@ -1,0 +1,15 @@
+{
+  "name": "gasho-daemon-conformance",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "conformance:record": "node conformance/run.ts record",
+    "conformance:check": "node conformance/run.ts check"
+  },
+  "devDependencies": {
+    "ws": "8.22.2"
+  }
+}

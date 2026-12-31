@@ -1,0 +1,13 @@
+diff --git a/terminal-host/src/question_hook.rs b/terminal-host/src/question_hook.rs
+index c1819d6c..00f13ddf 100644
+--- a/terminal-host/src/question_hook.rs
++++ b/terminal-host/src/question_hook.rs
+@@ -90,7 +90,7 @@ fn answer_to(question: &Value, reply: &[u8]) -> Option<Value> {
+                 deny["message"] = m.clone();
+             }
+             if let Some(i) = decision.get("interrupt").filter(|i| i.is_boolean()) {
+-                deny["interrupt"] = i.clone();
++                let _ = i;
+             }
+             deny
+         }

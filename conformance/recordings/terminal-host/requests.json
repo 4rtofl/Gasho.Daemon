@@ -1,0 +1,129 @@
+{
+  "id": "terminal-host/requests",
+  "parties": {
+    "facts": [
+      {
+        "hello": {
+          "cwd": "<dir>",
+          "hostPid": "number",
+          "name": "gasho-t",
+          "ok": true,
+          "pid": "number",
+          "startedAt": "number",
+          "version": 1,
+          "viewers": 0
+        }
+      },
+      {
+        "request {\"op\":\"keys\",\"keys\":[\"a\",\"Enter\",\"Up\",\"Down\",\"Left\",\"Right\",\"Home\",\"End\",\"PageUp\",\"PageDown\",\"Delete\",\"Backspace\",\"Tab\",\"S-Tab\",\"Escape\",\"Space\",\"C-a\",\"M-b\",\"F1\",\"F12\",\"日\"]}": {
+          "error": "unknown key: \"Home\"",
+          "ok": false
+        }
+      },
+      {
+        "request {\"op\":\"keys\",\"keys\":[\"NoSuchKey\"]}": {
+          "error": "unknown key: \"NoSuchKey\"",
+          "ok": false
+        }
+      },
+      {
+        "request {\"op\":\"keys\",\"keys\":[1,null]}": {
+          "error": "unknown key: \"null\"",
+          "ok": false
+        }
+      },
+      {
+        "request {\"op\":\"keys\"}": {
+          "ok": true
+        }
+      },
+      {
+        "request {\"op\":\"paste\",\"text\":\"pa\\nste\\u001b[201~x\"}": {
+          "ok": true
+        }
+      },
+      {
+        "request {\"op\":\"paste\"}": {
+          "ok": true
+        }
+      },
+      {
+        "request {\"op\":\"paste\",\"text\":5}": {
+          "ok": true
+        }
+      },
+      {
+        "request {\"op\":\"nope\"}": {
+          "error": "unknown request: nope",
+          "ok": false
+        }
+      },
+      {
+        "request {\"nop\":1}": {
+          "error": "unknown request: undefined",
+          "ok": false
+        }
+      },
+      {
+        "request \"not json\"": {
+          "error": "not JSON",
+          "ok": false
+        }
+      },
+      {
+        "request \"  \"": "skipped"
+      },
+      {
+        "screen": {
+          "ansi": "ready                                   \npa                                      \nste[201~x5                              \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "viewers": 2
+      },
+      {
+        "first viewer": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Jready\r\npa\r\nste[201~x5\r\n\r\n\r\n\u001b[3;11H"
+          },
+          {
+            "out": "typed\r\n"
+          },
+          {
+            "out": "\u001b[H\u001b[2Jready\r\npa\r\nste[201~x5typed\r\n\r\n\r\n\r\n\r\n\u001b[4;1H",
+            "reset": true
+          },
+          {
+            "error": "not JSON",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "kill": {
+          "ok": true
+        }
+      },
+      {
+        "viewer end": {
+          "exit": {
+            "code": -1
+          }
+        }
+      },
+      {
+        "files": []
+      },
+      {
+        "after": {
+          "connect": "ENOENT"
+        }
+      }
+    ]
+  },
+  "title": "the requests: hello, keys and paste, errors, viewers, resize and redraw, kill"
+}

@@ -1,0 +1,17 @@
+{
+  "id": "cli/service-print",
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "service",
+          "print"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "[Unit]\nDescription=gasho-daemon (Gasho の working server)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=<dir-1>/home\nExecStart=\"/bin/sh\" \"-c\" \"n=$$1 c=$$2; shift 2; [ -x \\\"$$c/gasho-daemon\\\" ] && exec \\\"$$c/gasho-daemon\\\" \\\"$$@\\\"; exec \\\"$$n\\\" \\\"$$c/node_modules/@4rtofl/gasho-daemon/lib/cli.js\\\" \\\"$$@\\\"\" \"gasho-daemon\" \"<node>\" \"<dir-1>/layout/current\" run\nEnvironment=\"PATH=<node-bin>:<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin\"\n# GASHO_HOOK_SECRET などは、ここではなく ~/.config/gasho/daemon.env に書く（gasho-daemon が起動するときに読む）\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+      }
+    ]
+  },
+  "title": "service print: the unit of the service, and doctor before it is installed"
+}
