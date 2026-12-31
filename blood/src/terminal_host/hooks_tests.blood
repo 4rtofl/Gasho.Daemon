@@ -1,0 +1,456 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.terminalhost
+
+const CHAT: str = "11111111-1111-4111-8111-111111111111"
+const OTHER: str = "22222222-2222-4222-8222-222222222222"
+const INSTEAD_WORDS: str = "gasho-daemon session launch"
+
+/// What Claude Code 2.1.325 passed to the status line after a first reply (a Claude.ai plan without a 5-hour limit).
+const AFTER_REPLY: str = "{\"session_id\":\"00ac671e-4a2a-4519-a349-923e94127b77\",\"cwd\":\"/home/u/repo\",\"model\":{\"id\":\"claude-haiku-5-5\",\"display_name\":\"Haiku 5.5\"},\"context_window\":{\"total_input_tokens\":45615,\"total_output_tokens\":50,\"context_window_size\":1000000,\"current_usage\":{\"input_tokens\":2,\"output_tokens\":50,\"cache_creation_input_tokens\":17761,\"cache_read_input_tokens\":27852},\"used_percentage\":5,\"remaining_percentage\":95},\"rate_limits\":{\"seven_day\":{\"used_percentage\":35,\"resets_at\":1794988800}},\"cost\":{\"total_cost_usd\":0.004}}"
+
+priv fn value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(_) => gasho.json.object_new()
+    }
+}
+
+priv fn same(a: str, b: str) -> bool {
+    value(a).same(value(b))
+}
+
+// ---- Read in a chat ----------------------------------------------------------------------------------------------------
+
+/// A folder of this test's own with `attachments` (a file in the folders of CHAT and OTHER) and `secret.txt` beside.
+priv fn files(dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    for id in [CHAT, OTHER] {
+        gasho.fsx.make_dirs("$dir/attachments/$id", 0o700u32)?
+        std.sys.write_text("$dir/attachments/$id/1-a.pdf", "a")?
+    }
+    std.sys.write_text("$dir/secret.txt", "s")?
+}
+
+priv fn read_call(session: str, file: str) -> str {
+    let input = gasho.json.object_new()
+    input.set("file_path", gasho.json.text(file))
+    let o = gasho.json.object_new()
+    o.set("hook_event_name", gasho.json.text("PreToolUse"))
+    o.set("session_id", gasho.json.text(session))
+    o.set("cwd", gasho.json.text("/"))
+    o.set("tool_name", gasho.json.text("Read"))
+    o.set("tool_input", move input)
+    gasho.json.write(o)
+}
+
+priv fn decision(reply: str) -> str {
+    let v = value(reply)
+    match v.get("hookSpecificOutput") {
+        .Some(out) => if out.str_at("hookEventName") != .Some("PreToolUse".clone()) { "?".clone() } else { out.str_at("permissionDecision") ?? "?".clone() }
+        .None => "?".clone()
+    }
+}
+
+priv fn allows(dir: str, session: str, file: str) -> bool needs { std.sys.Fs } {
+    decision(chat_reply(std.bytes.of_str(read_call(session, file)), "$dir/attachments")) == "allow"
+}
+
+test "a chat reads the files attached to it and no other" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-chat-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        files(dir)?
+        let chat = "$dir/attachments/$CHAT"
+        assert allows(dir, CHAT, "$chat/1-a.pdf")
+        assert !allows(dir, CHAT, "$dir/attachments/$OTHER/1-a.pdf")
+        assert !allows(dir, CHAT, "$dir/secret.txt")
+        assert !allows(dir, CHAT, "/etc/hostname")
+        assert !allows(dir, CHAT, chat)
+        assert !allows(dir, CHAT, "$chat/gone.pdf")
+        assert allows(dir, OTHER, "$dir/attachments/$OTHER/1-a.pdf")
+    }
+}
+
+test "no path leads out of the chats folder" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-chat-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        files(dir)?
+        let chat = "$dir/attachments/$CHAT"
+        // Also one that comes back in.
+        for path in ["$chat/../../secret.txt", "$chat/../$OTHER/1-a.pdf", "$chat/../$CHAT/1-a.pdf"] {
+            assert std.sys.Fs.exists(path)?
+            assert !allows(dir, CHAT, path)
+        }
+        std.sys.Fs.symlink("$dir/secret.txt", "$chat/link.txt")?
+        assert !allows(dir, CHAT, "$chat/link.txt")
+        std.sys.Fs.symlink(dir, "$chat/folder")?
+        assert !allows(dir, CHAT, "$chat/folder/secret.txt")
+        // A name that starts as the chat's folder does.
+        std.sys.Fs.create_dir("$dir/attachments/$CHAT-2")?
+        std.sys.write_text("$dir/attachments/$CHAT-2/b.txt", "b")?
+        assert !allows(dir, CHAT, "$dir/attachments/$CHAT-2/b.txt")
+    }
+}
+
+test "the attachments may be reached through a symbolic link" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-chat-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        files(dir)?
+        std.sys.Fs.symlink("$dir/attachments", "$dir/linked")?
+        let reply = chat_reply(std.bytes.of_str(read_call(CHAT, "$dir/linked/$CHAT/1-a.pdf")), "$dir/linked")
+        assert decision(reply) == "allow"
+    }
+}
+
+test "a session id that names another folder allows nothing" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-chat-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        files(dir)?
+        for session in ["", ".", "..", "/", "$CHAT/.."] {
+            assert !allows(dir, session, "$dir/secret.txt")
+            assert !allows(dir, session, "$dir/attachments/$CHAT/1-a.pdf")
+        }
+    }
+}
+
+test "what it cannot read and other tools are denied with the reason" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-chat-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        files(dir)?
+        let path = "$dir/attachments/$CHAT/1-a.pdf"
+        let write_call = read_call(CHAT, path).replace("\"Read\"", "\"Write\"")
+        for payload in [
+            "".clone(),
+            "null".clone(),
+            "{}".clone(),
+            read_call(CHAT, "1-a.pdf"),
+            read_call(CHAT, "~/1-a.pdf"),
+            "{\"session_id\":\"$CHAT\",\"tool_name\":\"Read\",\"tool_input\":{}}",
+            write_call,
+        ] {
+            let reply = chat_reply(std.bytes.of_str(payload), "$dir/attachments")
+            assert decision(reply) == "deny"
+            let v = value(reply)
+            let reason = match v.get("hookSpecificOutput") { .Some(o) => o.str_at("permissionDecisionReason"), .None => .None }
+            assert reason == .Some(ONLY_ATTACHED.clone())
+        }
+    }
+}
+
+// ---- The worktree guard ------------------------------------------------------------------------------------------------
+
+priv fn pre(tool: str, input: str) -> str {
+    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"$tool\",\"tool_input\":$input}"
+}
+
+// agent-worktrees.test.ts:16
+test "a subagent in a worktree and enter worktree are stopped with the way to do it instead" {
+    for payload in [
+        pre("Agent", "{\"prompt\":\"do it\",\"isolation\":\"worktree\"}"),
+        pre("Task", "{\"isolation\":\"worktree\"}"),
+        pre("EnterWorktree", "{}"),
+    ] {
+        let reply = guard_reply(std.bytes.of_str(payload)) ?? "".clone()
+        let v = value(reply)
+        let out = match v.get("hookSpecificOutput") { .Some(o) => o.clone(), .None => gasho.json.object_new() }
+        assert out.str_at("hookEventName") == .Some("PreToolUse".clone())
+        assert out.str_at("permissionDecision") == .Some("deny".clone())
+        let reason = out.str_at("permissionDecisionReason") ?? "".clone()
+        assert reason.contains(INSTEAD_WORDS)
+        assert reason.contains("gasho:launch-gasho-session")
+    }
+}
+
+// agent-worktrees.test.ts:27
+test "subagents without a worktree other tools and what cannot be read are let through" {
+    for payload in [
+        pre("Agent", "{\"prompt\":\"look\",\"subagent_type\":\"Explore\"}"),
+        pre("Agent", "{\"isolation\":\"remote\"}"),
+        pre("Bash", "{\"command\":\"git worktree add ../x\"}"),
+        pre("ExitWorktree", "{}"),
+        "{}".clone(),
+        "null".clone(),
+        "\"text\"".clone(),
+        "text".clone(),
+    ] {
+        assert guard_reply(std.bytes.of_str(payload)) == .None
+    }
+}
+
+// ---- The status line ---------------------------------------------------------------------------------------------------
+
+priv fn relay_env(more: Vec<str>) -> Vec<str> needs { gasho.c.C } {
+    let env: Vec<str> = ["PATH=${gasho.c.env("PATH") ?? "/usr/bin:/bin".clone()}", "HOME=/tmp", "GASHO_STATUSLINE_SEND_MS=10000".clone()]
+    for m in more {
+        env.push(m.clone())
+    }
+    env
+}
+
+const OK_REPLY: str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+// statusline.test.ts:146
+test "the relay on rust sends the context window and the limits and prints the users status line" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-sl-")?
+        defer t.close() catch { _ => {} }
+        let socket = "${t.path()}/hooks.sock"
+        let listener = gasho.testhost.listen(socket)
+        assert listener >= 0
+        // Reads the JSON as a status line command does; must not see the relay's own variables.
+        let user = "printf '%s|%s|%s|%s' \"$$(cat | head -c 13)\" \"$${GASHO_STATUSLINE_SECRET:-none}\" \"$${GASHO_STATUSLINE_SEND_MS:-none}\" \"$${GASHO_HOOK_SOCKET:-none}\"; exit 3"
+        let env = relay_env(["GASHO_HOOK_SOCKET=$socket", "GASHO_STATUSLINE_SECRET=s3cret".clone(), "GASHO_STATUSLINE_COMMAND=$user"])
+        let ran = gasho.testhost.run_hook(["statusline-relay".clone()], env, AFTER_REPLY, listener, OK_REPLY)
+        assert ran.code == 3
+        assert ran.out == "{\"session_id\"|none|none|none"
+        assert ran.requests.len() == 1
+        let got = ran.requests[0].clone()
+        assert got.starts_with("POST /statusline HTTP/1.1\r\n")
+        assert got.contains("\r\nX-Gasho-Secret: s3cret\r\n")
+        // What the hook server takes (#99).
+        assert got.contains("\r\nContent-Type: application/json\r\n")
+        assert !got.contains("\r\nOrigin:")
+        let sent = value(AFTER_REPLY)
+        let want = gasho.json.object_new()
+        for k in ["session_id", "context_window", "rate_limits"] {
+            if sent.get(k) is .Some(v) { want.set(k, v.clone()) }
+        }
+        assert value(gasho.testhost.body_of(got)).same(want)
+
+        // No status line of the user's: nothing is printed, and the update is still sent.
+        let again = gasho.testhost.run_hook(["statusline-relay".clone()], relay_env(["GASHO_HOOK_SOCKET=$socket"]), AFTER_REPLY, listener, OK_REPLY)
+        assert again.code == 0
+        assert again.out == ""
+        assert again.requests.len() == 1
+        gasho.c.C.fd_close(listener)
+    }
+}
+
+// statusline.test.ts:184
+test "the relay on rust prints the users status line when gasho daemon is away and takes input that is not json" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-sl-")?
+        defer t.close() catch { _ => {} }
+        // A socket that is not there.
+        let env = relay_env(["GASHO_HOOK_SOCKET=${t.path()}/hooks.sock", "GASHO_STATUSLINE_COMMAND=printf away".clone()])
+        for input in [AFTER_REPLY, "not json"] {
+            let ran = gasho.testhost.run_hook(["statusline-relay".clone()], env, input, -1i32, "")
+            assert ran.code == 0
+            assert ran.out == "away"
+        }
+    }
+}
+
+// 4rtofl/Gasho.Epic#1425
+test "without the socket the relay sends nothing to a port" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-sl-")?
+        defer t.close() catch { _ => {} }
+        let socket = "${t.path()}/hooks.sock"
+        let port = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move port)
+        // What an older gasho-daemon gave its sessions, beside a socket that is not there and without one.
+        let older = "GASHO_STATUSLINE_URL=http://127.0.0.1:${std.sys.Net.local_port(port)?}/statusline"
+        for env in [relay_env([older.clone(), "GASHO_HOOK_SOCKET=$socket"]), relay_env([older.clone()])] {
+            let ran = gasho.testhost.run_hook(["statusline-relay".clone()], env, AFTER_REPLY, -1i32, "")
+            assert ran.code == 0
+            assert ran.out == ""
+        }
+        gasho.testhost.sleep_ms(100u64)
+        let fds: Vec<i32> = [port.borrow().raw_fd()]
+        let events: Vec<i32> = [gasho.tn.READ]
+        assert gasho.c.C.poll(fds, mut events, 0i64) == 0
+    }
+}
+
+// ---- Claude's questions ------------------------------------------------------------------------------------------------
+
+const QUESTION: str = "{\"questions\":[{\"question\":\"どちらにしますか？\",\"header\":\"形\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}],\"multiSelect\":false},{\"question\":\"いつ？\",\"header\":\"時\",\"options\":[{\"label\":\"今日\"},{\"label\":\"明日\"}],\"multiSelect\":false}]}"
+
+priv fn payload() -> str {
+    "{\"session_id\":\"s1\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":$QUESTION}"
+}
+
+/// What gasho-daemon answers with `decision` (daemon/src/permissions.rs).
+priv fn decided(decision: str) -> str {
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":$decision}}"
+}
+
+priv fn input_with(answers: str) -> str {
+    let head = QUESTION[0..(QUESTION.len() - 1)].clone()
+    if answers.is_empty() { "$head}" } else { "$head,\"answers\":$answers}" }
+}
+
+const ANSWERS: str = "{\"どちらにしますか？\":\"B\",\"いつ？\":\"来週\"}"
+
+priv fn answered() -> str {
+    decided("{\"behavior\":\"allow\",\"updatedInput\":${input_with(ANSWERS)}}")
+}
+
+/// What the hook prints of the question, answered with `body` under `status`; it always ends well.
+priv fn question(dir: str, status: str, body: str) -> gasho.testhost.Ran needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.mem.Arena } {
+    let socket = "$dir/hooks.sock"
+    let listener = gasho.testhost.listen(socket)
+    let ran = gasho.testhost.run_hook(["question-hook".clone(), socket.clone()], ["GASHO_STATUSLINE_SECRET=s3cret".clone()], payload(), listener, gasho.testhost.http(status, body))
+    gasho.c.C.fd_close(listener)
+    ran
+}
+
+test "the question goes to the socket with the secret and its answer or the refusal is printed" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-q-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let ran = question(dir, "200 OK", answered())
+        assert ran.code == 0
+        assert same(ran.out, answered())
+        assert ran.requests.len() == 1
+        let got = ran.requests[0].clone()
+        assert got.starts_with("POST /hooks HTTP/1.1\r\n")
+        assert got.contains("X-Gasho-Secret: s3cret\r\n")
+        assert same(gasho.testhost.body_of(got), payload())
+
+        let refused = decided("{\"behavior\":\"deny\",\"message\":\"The user denied this in Gasho.\",\"interrupt\":true}")
+        assert same(question(dir, "200 OK", refused).out, refused)
+        // Answered elsewhere, and refused by the hook server: nothing.
+        assert question(dir, "200 OK", "").out == ""
+        assert question(dir, "401 Unauthorized", answered()).out == ""
+    }
+}
+
+test "only the answer to the question sent is printed" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-q-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        // What comes besides the answer is left out.
+        let more = "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"additionalContext\":\"x\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":${input_with(ANSWERS)},\"updatedPermissions\":[{\"type\":\"setMode\",\"mode\":\"default\",\"destination\":\"session\"}],\"message\":\"x\"}},\"systemMessage\":\"x\"}"
+        assert same(question(dir, "200 OK", more).out, answered())
+
+        // An input other than the question's with its answers: nothing.
+        for input in [
+            (input_with(ANSWERS).replace("どちらにしますか？\",\"header", "別の質問\",\"header")),
+            (input_with(ANSWERS).replace("{\"questions\"", "{\"more\":1,\"questions\"")),
+            input_with("{\"別の質問\":\"A\"}"),
+            input_with("{}"),
+            input_with("{\"いつ？\":[\"今日\"]}"),
+            input_with(""),
+        ] {
+            let other = decided("{\"behavior\":\"allow\",\"updatedInput\":$input}")
+            assert question(dir, "200 OK", other).out == ""
+        }
+        // No answer to a question: nothing.
+        for other in [
+            decided("{\"behavior\":\"allow\"}"),
+            decided("{\"behavior\":\"other\"}"),
+            "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}".clone(),
+            "{\"decision\":\"approve\"}".clone(),
+            "\"text\"".clone(),
+        ] {
+            assert question(dir, "200 OK", other).out == ""
+        }
+        assert question(dir, "200 OK", "not json").out == ""
+    }
+}
+
+test "without the socket nothing is printed and nothing is sent to a port" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-q-")?
+        defer t.close() catch { _ => {} }
+        let port = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move port)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(port)?}/hooks"
+        // The URL is what the hook of an older version was given.
+        for to in ["${t.path()}/hooks.sock", url.clone()] {
+            let ran = gasho.testhost.run_hook(["question-hook".clone(), to.clone()], ["GASHO_STATUSLINE_SECRET=s3cret".clone()], payload(), -1i32, "")
+            assert ran.code == 0
+            assert ran.out == ""
+        }
+        gasho.testhost.sleep_ms(100u64)
+        let fds: Vec<i32> = [port.borrow().raw_fd()]
+        let events: Vec<i32> = [gasho.tn.READ]
+        assert gasho.c.C.poll(fds, mut events, 0i64) == 0
+    }
+}
+
+// ---- What is told with a message ---------------------------------------------------------------------------------------
+
+const MESSAGE: str = "{\"session_id\":\"s1\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"直して\"}"
+
+/// What gasho-daemon tells with a message (Daemon::told_with_prompt).
+priv fn told(what: str) -> str {
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":$what}}"
+}
+
+priv fn prompt(dir: str, status: str, body: str) -> gasho.testhost.Ran needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.mem.Arena } {
+    let socket = "$dir/hooks.sock"
+    let listener = gasho.testhost.listen(socket)
+    let ran = gasho.testhost.run_hook(["prompt-hook".clone(), socket.clone()], ["GASHO_STATUSLINE_SECRET=s3cret".clone()], MESSAGE, listener, gasho.testhost.http(status, body))
+    gasho.c.C.fd_close(listener)
+    ran
+}
+
+test "a message goes to prompt with the secret and what is told with it is printed" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-p-")?
+        defer t.close() catch { _ => {} }
+        let ran = prompt(t.path(), "200 OK", told("\"短く\""))
+        assert same(ran.out, told("\"短く\""))
+        assert ran.requests.len() == 1
+        let got = ran.requests[0].clone()
+        assert got.starts_with("POST /prompt HTTP/1.1\r\n")
+        assert got.contains("X-Gasho-Secret: s3cret\r\n")
+        assert same(gasho.testhost.body_of(got), MESSAGE)
+    }
+}
+
+/// Claude Code tells Claude whatever this hook prints, and "decision": "block" keeps the message from Claude.
+test "nothing but what is told with a message is printed" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-p-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let more = "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"短く\",\"sessionTitle\":\"x\"},\"decision\":\"block\"}"
+        assert same(prompt(dir, "200 OK", more).out, told("\"短く\""))
+        for other in [
+            told("1"),
+            "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"additionalContext\":\"x\"}}".clone(),
+            "{\"decision\":\"block\",\"reason\":\"x\"}".clone(),
+            "\"text\"".clone(),
+        ] {
+            assert prompt(dir, "200 OK", other).out == ""
+        }
+        assert prompt(dir, "200 OK", "").out == ""
+        assert prompt(dir, "200 OK", "not json").out == ""
+        assert prompt(dir, "403 Forbidden", told("\"短く\"")).out == ""
+    }
+}
+
+/// The message waits for this hook: it goes on without gasho-daemon, also when that does not answer.
+test "without an answer nothing is printed before claude codes own limit" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-p-")?
+        defer t.close() catch { _ => {} }
+        let socket = "${t.path()}/hooks.sock"
+        let args: Vec<str> = ["prompt-hook".clone(), socket.clone()]
+        let env: Vec<str> = []
+        assert gasho.testhost.run_hook(args.clone(), env.clone(), MESSAGE, -1i32, "").out == ""
+        // It takes connections (the system does), and answers none.
+        let silent = gasho.testhost.listen(socket)
+        let start = gasho.testhost.now_ms()
+        assert gasho.testhost.run_hook(args, env, MESSAGE, -1i32, "").out == ""
+        assert gasho.testhost.now_ms() - start < 10000
+        gasho.c.C.fd_close(silent)
+    }
+}

@@ -12,5 +12,9 @@ target=${CARGO_TARGET_DIR:-native/target}
 CARGO_TARGET_DIR="$target" "$CARGO" build --release --offline --locked -j "${CARGO_BUILD_JOBS:-3}" --manifest-path native/Cargo.toml
 mkdir -p vendor/lib
 cp "$target/release/libgasho_blood_native.a" vendor/lib/
+# The terminals' tests run real hosts.
+mkdir -p out/test
+[ "$(uname -m)" = x86_64 ] && export BLOOD_CPU=${BLOOD_CPU:-x86-64-v3}
+"$BLOOD" build gasho.terminalhost.main --release --offline -o out/test/gasho-terminal-host
 # One test reads the time zone.
 TZ=Asia/Tokyo exec "$BLOOD" test "$@"

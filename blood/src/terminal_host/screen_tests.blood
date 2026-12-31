@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.screenread
+
+priv fn pressed(key: str, app: bool) -> str {
+    match try key_bytes(key, app) {
+        .Ok(b) => b
+        .Err(e) => e.message.clone()
+    }
+}
+
+// terminal.test.ts:81
+test "keys are sent as a terminal sends them the arrows in the programs cursor key mode" {
+    assert pressed("Enter", false) == "\r"
+    assert pressed("Esc", false) == "\x1b"
+    assert pressed("Backspace", false) == "\x7f"
+    assert pressed("Shift Tab", false) == "\x1b[Z"
+    assert pressed("Ctrl u", false) == "\x15"
+    assert pressed("Ctrl c", false) == "\x03"
+    assert pressed("Down", false) == "\x1b[B"
+    assert pressed("Down", true) == "\x1bOB"
+    assert pressed("Left", true) == "\x1bOD"
+    assert pressed("s", false) == "s"
+    assert pressed("0", false) == "0"
+    assert pressed("あ", false) == "あ"
+    for bad in ["F13", "Ctrl", "ab", "\x1b", ""] {
+        assert pressed(bad, false).starts_with("unknown key")
+    }
+}
+
+// terminal.test.ts:98
+test "a paste is bracketed when the program asks for it and no escape character gets through" {
+    assert paste_bytes("一行目\n二行目", true) == "\x1b[200~一行目\n二行目\x1b[201~"
+    assert paste_bytes("x\x1b[201~\ry", true) == "\x1b[200~x[201~\ry\x1b[201~"
+    assert paste_bytes("plain", false) == "plain"
+}

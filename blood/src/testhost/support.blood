@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What the tests of the terminals share: the host that is built for them, its processes and a hook server's stand-in.
+namespace gasho.testhost
+
+/// gasho-terminal-host as test.sh builds it (GASHO_TEST_TERMINAL_HOST names another one, such as the Rust version's).
+pub fn host() -> str needs { gasho.c.C, std.sys.Fs } {
+    let named = gasho.c.env_non_empty("GASHO_TEST_TERMINAL_HOST") ?? "out/test/gasho-terminal-host".clone()
+    match try { std.sys.Fs.resolve(named)? } {
+        .Ok(p) => p
+        .Err(_) => named
+    }
+}
+
+pub fn sleep_ms(ms: u64) needs { gasho.c.C } {
+    let fds: Vec<i32> = []
+    let events: Vec<i32> = []
+    let _ = gasho.c.C.poll(fds, mut events, ms.to_i64())
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000u64
+}
+
+/// Ends every terminal host whose socket is in `dir` or below (4rtofl/Gasho.Epic#925).
+pub fn kill_hosts_in(dir: str) needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
+    let entries = match try { std.sys.Fs.list(dir)? } { .Ok(e) => e, .Err(_) => { return } }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        if e.kind == .Dir {
+            kill_hosts_in(path)
+        } else if e.name.ends_with(".sock") {
+            let o = gasho.json.object_new()
+            o.set("op", gasho.json.text("kill"))
+            let _ = try gasho.terminals.request(path, o, 2000u64)
+        }
+    }
+}
+
+/// Whether a process runs (`process.kill(pid, 0)`); one of this process's that ended is reaped first.
+pub fn alive(pid: i64) -> bool needs { gasho.c.C } {
+    let p = pid.to_i32()
+    let _ = gasho.c.C.waitpid(p, 0u8)
+    gasho.c.C.kill(p, 0i32) == 0
+}
+
+/// The parent of a process (by ps: macOS has no /proc).
+pub fn parent_of(pid: i64) -> i64 needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let ran = match try gasho.proc.run("ps", ["-o", "ppid=", "-p", "$pid"], gasho.proc.Run { timeout_ms: 5000u64 }) {
+        .Ok(r) => r.stdout.clone()
+        .Err(_) => "".clone()
+    }
+    let n: Option<i64> = try std.num.parse_i64(gasho.js.trim(ran))
+    n ?? 0i64
+}
+
+/// A request of this test to a host, answered with one line of JSON; None when there is no answer.
+pub fn ask(socket: str, request: str) -> Option<gasho.json.Value> needs { gasho.c.C, std.sys.Clock } {
+    let v = match try gasho.json.parse(request) { .Ok(v) => v, .Err(_) => { return .None } }
+    match try gasho.terminals.request(socket, v, 5000u64) {
+        .Ok(a) => .Some(move a)
+        .Err(_) => .None
+    }
+}
+
+/// The answer as it is, also when it is not ok.
+pub fn ask_raw(socket: str, line: str) -> str needs { gasho.c.C, std.sys.Clock } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 5000u64)
+    if fd < 0 { return "".clone() }
+    let fd32 = fd.to_i32()
+    let out = std.bytes.Bytes.new()
+    let _ = gasho.tn.write_all(fd32, std.bytes.of_str("$line\n"))
+    let end = now_ms() + 5000u64
+    let buf = Vec.filled<u8>(65536, 0)
+    while now_ms() < end {
+        let fds: Vec<i32> = [fd32]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, 100i64)
+        if events[0] == 0 { continue }
+        let n = gasho.c.C.fd_read(fd32, mut buf)
+        if n <= 0 { break }
+        out.push_bytes(buf[0..n.to_u64()])
+        let view = out.view_of()
+        if std.bytes.find_byte(view, 0, view.len(), '\n') < view.len() { break }
+    }
+    gasho.c.C.fd_close(fd32)
+    gasho.js.trim(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// A program started for a test, with pipes to its stdin and from its stdout.
+pub struct Child {
+    pub pid: i32
+    pub stdin: i32
+    pub stdout: i32
+}
+
+/// Starts `args[0]` with the environment `env`; its stdout into `stdout`'s pipe, or (`out` >= 0) into `out`.
+pub fn start(args: Vec<str>, env: Vec<str>, out: i32) -> Child needs { gasho.c.C } {
+    let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates(args[0], env), args: args.clone(), env: env.clone() }
+    let bytes = match try spec.encode() { .Ok(b) => b, .Err(_) => { return Child { pid: -1i32, stdin: -1i32, stdout: -1i32 } } }
+    let input = gasho.c.C.pipe()
+    let output = gasho.c.C.pipe()
+    let in_read = (input & 0xffffffff).to_i32()
+    let in_write = (input >> 32).to_i32()
+    let out_read = (output & 0xffffffff).to_i32()
+    let out_write = (output >> 32).to_i32()
+    let to = if out >= 0 { out } else { out_write }
+    let pid = gasho.c.C.spawn(bytes, in_read, to, -2i32, 0u8)
+    gasho.c.C.fd_close(in_read)
+    gasho.c.C.fd_close(out_write)
+    Child { pid: pid.to_i32(), stdin: in_write, stdout: out_read }
+}
+
+/// What a hook or the relay did.
+pub struct Ran {
+    pub code: i64
+    pub out: str
+    /// The requests the stand-in of the hook server got.
+    pub requests: Vec<str>
+}
+
+/// A listener on `socket` standing in for gasho-daemon's hook server; -1 when it cannot be.
+pub fn listen(socket: str) -> i32 needs { gasho.c.C, std.sys.Fs } {
+    std.sys.Fs.remove(socket) catch { _ => {} }
+    gasho.c.C.unix_listen(std.bytes.of_str(socket)).to_i32()
+}
+
+priv fn whole(got: std.bytes.Bytes) -> bool {
+    let text = std.text.from_utf8_lossy(got.view_of())
+    let parts = text.split("\r\n\r\n")
+    if parts.len() < 2 { return false }
+    for line in parts[0].split("\r\n") {
+        if line.starts_with("Content-Length: ") {
+            let n: Option<u64> = try std.num.parse_u64(line[16..line.len()].clone())
+            let body = text.len() - parts[0].len() - 4
+            return body >= (n ?? 0u64)
+        }
+    }
+    true
+}
+
+priv fn serve_one(listener: i32, answer: str, mut requests: Vec<str>) needs { gasho.c.C } {
+    let fd = gasho.c.C.unix_accept(listener)
+    if fd < 0 { return }
+    let fd32 = fd.to_i32()
+    let got = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(65536, 0)
+    while !whole(got) {
+        let fds: Vec<i32> = [fd32]
+        let events: Vec<i32> = [gasho.tn.READ]
+        if gasho.c.C.poll(fds, mut events, 5000i64) <= 0 { break }
+        let n = gasho.c.C.fd_read(fd32, mut buf)
+        if n <= 0 { break }
+        got.push_bytes(buf[0..n.to_u64()])
+    }
+    requests.push(std.text.from_utf8_lossy(got.view_of()))
+    let _ = gasho.tn.write_all(fd32, std.bytes.of_str(answer))
+    gasho.c.C.fd_close(fd32)
+}
+
+/// Runs a command of the terminal host with `input` on its stdin; `listener` (-1 for none) answers each request with
+/// `answer`.
+pub fn run_hook(args: Vec<str>, env: Vec<str>, input: str, listener: i32, answer: str) -> Ran needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
+    let all: Vec<str> = [host()]
+    for a in args {
+        all.push(a.clone())
+    }
+    let child = start(all, env, -1i32)
+    let _ = gasho.tn.write_all(child.stdin, std.bytes.of_str(input))
+    gasho.c.C.fd_close(child.stdin)
+    let requests: Vec<str> = []
+    let out = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(65536, 0)
+    let end = now_ms() + 30000u64
+    while now_ms() < end {
+        let fds: Vec<i32> = [child.stdout, listener]
+        let events: Vec<i32> = [gasho.tn.READ, gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, 100i64)
+        if events[1] != 0 { serve_one(listener, answer, mut requests) }
+        if events[0] != 0 {
+            let n = gasho.c.C.fd_read(child.stdout, mut buf)
+            if n <= 0 { break }
+            out.push_bytes(buf[0..n.to_u64()])
+        }
+    }
+    gasho.c.C.fd_close(child.stdout)
+    let status = gasho.c.C.waitpid(child.pid, 1u8)
+    Ran { code: status, out: std.text.from_utf8_lossy(out.view_of()), requests: requests }
+}
+
+/// The body of an HTTP request.
+pub fn body_of(request: str) -> str {
+    let parts = request.split("\r\n\r\n")
+    if parts.len() < 2 { "".clone() } else { parts[1].clone() }
+}
+
+pub fn http(status: str, body: str) -> str {
+    "HTTP/1.1 $status\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\n\r\n$body"
+}

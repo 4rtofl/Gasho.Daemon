@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon attach` (attach.rs): shows a session's terminal in this one and passes its keys on, until Ctrl+] or the
+// end of the session. Meanwhile the session's terminal takes the size of this one; then it goes back to its own. Without
+// a name, the terminals that answer are listed. One thread waits on the keys, the terminal and SIGWINCH.
+
+namespace gasho.attach
+
+/// What the terminal is reset to when `attach` leaves it: the modes Claude Code may have turned on, cursor shown.
+pub const LEAVE: str = "\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[>4m"
+/// Ctrl+], which leaves `attach` (as in telnet).
+const DETACH: u8 = 0x1d
+const SIGWINCH: u64 = 28
+
+pub struct Failed {
+    pub message: str
+}
+
+/// The terminals that answer, oldest first.
+pub fn list_terminals(state_dir: str) -> Vec<gasho.terminals.HostHello> needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
+    let none: Vec<str> = []
+    let t = gasho.terminals.Terminals.new(state_dir, none, "", false)
+    let left = t.live()
+    let list: Vec<gasho.terminals.HostHello> = []
+    while left.len() > 0 {
+        let first: u64 = 0
+        for i in 0..left.len() {
+            if left[i].1.started_at < left[first].1.started_at { first = i }
+        }
+        match try left.remove(first) {
+            .Ok(found) => {
+                let (_, hello) = move found
+                list.push(move hello)
+            }
+            .Err(_) => {}
+        }
+    }
+    list
+}
+
+/// The size of this terminal: columns and rows.
+priv fn window_size() -> (u64, u64) needs { gasho.c.C } {
+    let ws = gasho.c.C.winsize(1i32)
+    if ws >> 16 == 0 { return (80u64, 24u64) }
+    (ws >> 16, ws & 0xffffu64)
+}
+
+/// The text of what was read so far: the valid UTF-8 at its start (a character cut by the read waits for the rest).
+pub fn take_text(mut buf: std.bytes.Bytes) -> str {
+    let all = std.slice.to_vec(buf.view_of())
+    let n = all.len()
+    let valid = n
+    let at: u64 = 0
+    while at < n {
+        let b = all[at]
+        let need: u64 = if b < 0x80u8 { 1 } else if b >= 0xc2u8 && b <= 0xdfu8 { 2 } else if b >= 0xe0u8 && b <= 0xefu8 { 3 } else if b >= 0xf0u8 && b <= 0xf4u8 { 4 } else { 0 }
+        // Not UTF-8 at all: passed on as it can be.
+        if need == 0 { break }
+        let have = if n - at < need { n - at } else { need }
+        let good = true
+        for k in 1..have {
+            let c = all[at + k]
+            let low: u8 = if k == 1 && b == 0xe0u8 { 0xa0u8 } else if k == 1 && b == 0xf0u8 { 0x90u8 } else { 0x80u8 }
+            let high: u8 = if k == 1 && b == 0xedu8 { 0x9fu8 } else if k == 1 && b == 0xf4u8 { 0x8fu8 } else { 0xbfu8 }
+            if c < low || c > high { good = false }
+        }
+        if !good { break }
+        if have < need {
+            valid = at
+            break
+        }
+        at += need
+    }
+    let text = std.text.from_utf8_lossy(all[0..valid])
+    buf.clear()
+    buf.push_bytes(all[valid..n])
+    text
+}
+
+priv fn send(fd: i32, v: gasho.json.Value) -> bool needs { gasho.c.C } {
+    let line = "${gasho.json.write(v)}\n"
+    gasho.tn.write_all(fd, std.bytes.of_str(line))
+}
+
+priv fn send_input(fd: i32, text: str) needs { gasho.c.C } {
+    if text.is_empty() { return }
+    let o = gasho.json.object_new()
+    o.set("in", gasho.json.text(text))
+    let _ = send(fd, o)
+}
+
+priv struct Seen {
+    /// Why the session's terminal is left; "" for Ctrl+].
+    ended: str
+}
+
+/// A line of the host: its output is written here.
+priv fn take_line(mut seen: Seen, line: [u8]) needs { gasho.c.C } {
+    let m = match try gasho.json.parse_bytes(line) { .Ok(m) => m, .Err(_) => { return } }
+    if m.str_at("out") is .Some(o) {
+        let _ = gasho.tn.write_all(1i32, std.bytes.of_str(o))
+    }
+    if m.bool_at("ok") == .Some(false) { seen.ended = m.str_at("error") ?? "refused".clone() }
+    if m.get("exit") is .Some(exit) {
+        let signal = exit.i64_at("signal") ?? 0i64
+        seen.ended = if signal != 0 { "the session ended (signal $signal)" } else { "the session ended (code ${exit.i64_at("code") ?? 0i64})" }
+    }
+}
+
+/// Shows a session's terminal in this one and passes its keys on (`gasho-daemon attach <name>`), until Ctrl+] or the end
+/// of the session.
+pub fn attach(state_dir: str, name: str) needs { gasho.c.C } fails { Failed } {
+    if gasho.c.C.isatty(0i32) == 0 || gasho.c.C.isatty(1i32) == 0 { fail Failed { message: "attach needs a terminal".clone() } }
+    let socket = gasho.util.join(gasho.terminals.terminals_dir(state_dir), "$name.sock")
+    let got = gasho.c.C.unix_connect(std.bytes.of_str(socket), 0u64)
+    if got < 0 { fail Failed { message: "$socket: ${gasho.tn.os_error(got)}" } }
+    let fd = got.to_i32()
+    // Before the first size is read, so that no change of it is missed.
+    let resized = gasho.c.C.signal_pipe(1u64 << SIGWINCH).to_i32()
+    let size = window_size()
+    let hello = gasho.json.object_new()
+    hello.set("op", gasho.json.text("attach"))
+    hello.set("cols", gasho.json.Value.UInt(size.0))
+    hello.set("rows", gasho.json.Value.UInt(size.1))
+    if !send(fd, hello) {
+        gasho.c.C.fd_close(fd)
+        fail Failed { message: "$socket: the request could not be written" }
+    }
+    let raw = gasho.c.C.raw_on(0i32)
+    let seen = Seen { ended: "".clone() }
+    let lines = std.bytes.Bytes.new()
+    let pending = std.bytes.Bytes.new()
+    let chunk = Vec.filled<u8>(65536, 0)
+    let detached = false
+    loop {
+        let fds: Vec<i32> = [fd, if detached { -1i32 } else { 0i32 }, resized]
+        let events: Vec<i32> = [gasho.tn.READ, gasho.tn.READ, gasho.tn.READ]
+        if gasho.c.C.poll(fds, mut events, -1i64) < 0 { continue }
+        if events[0] != 0 {
+            let n = gasho.c.C.fd_read(fd, mut chunk)
+            if n <= 0 && !gasho.tn.is_would_block(n) { break }
+            if n > 0 {
+                lines.push_bytes(chunk[0..n.to_u64()])
+                let all = std.slice.to_vec(lines.view_of())
+                let from: u64 = 0
+                loop {
+                    let end = std.bytes.find_byte(all, from, all.len(), '\n')
+                    if end == all.len() { break }
+                    take_line(mut seen, all[from..end])
+                    from = end + 1
+                }
+                lines.clear()
+                lines.push_bytes(all[from..all.len()])
+            }
+        }
+        if events[1] != 0 {
+            let n = gasho.c.C.fd_read(0i32, mut chunk)
+            if n <= 0 && !gasho.tn.is_would_block(n) { break }
+            if n > 0 {
+                pending.push_bytes(chunk[0..n.to_u64()])
+                let view = pending.view_of()
+                let at = std.bytes.find_byte(view, 0, view.len(), DETACH)
+                if at < view.len() {
+                    let before = std.bytes.Bytes.new()
+                    before.push_bytes(view[0..at])
+                    send_input(fd, take_text(mut before))
+                    gasho.c.C.shutdown_write(fd)
+                    detached = true
+                } else {
+                    send_input(fd, take_text(mut pending))
+                }
+            }
+        }
+        if events[2] != 0 {
+            let _ = gasho.c.C.fd_read(resized, mut chunk)
+            let size = window_size()
+            let pair: Vec<gasho.json.Value> = [gasho.json.Value.UInt(size.0), gasho.json.Value.UInt(size.1)]
+            let o = gasho.json.object_new()
+            o.set("resize", gasho.json.Value.Arr(move pair))
+            if !detached { let _ = send(fd, o) }
+        }
+    }
+    gasho.c.C.raw_off(0i32, raw)
+    gasho.c.C.fd_close(fd)
+    let what = if seen.ended.is_empty() { "left $name" } else { seen.ended.clone() }
+    let _ = gasho.tn.write_all(1i32, std.bytes.of_str("$LEAVE\r\n[gasho] $what\r\n"))
+}

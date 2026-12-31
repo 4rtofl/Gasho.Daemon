@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.attach
+
+test "a character cut by a read waits for the rest" {
+    let go = std.bytes.of_str("語")
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("日本")
+    buf.push_bytes(go[0..1])
+    assert take_text(mut buf) == "日本"
+    assert buf.len() == 1
+    buf.push_bytes(go[1..go.len()])
+    assert take_text(mut buf) == "語"
+    assert buf.is_empty()
+}
