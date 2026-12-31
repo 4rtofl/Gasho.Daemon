@@ -2558,6 +2558,88 @@ fn session_answer_answers_neither_a_permission_nor_a_plan() {
     });
 }
 
+/// What `gasho-daemon session list --json` says the session waits for.
+fn listed_asks(d: &Arc<Daemon>) -> Value {
+    d.control_sessions()[0].get("asks").cloned().unwrap_or_default()
+}
+
+// 4rtofl/Gasho.Epic#2066
+#[test]
+fn session_list_has_claudes_question_while_the_session_waits_on_it() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        let options = json!([{ "label": "PR #9 を 0.11.0 で出す (Recommended)" }, { "label": "PR #8 を先に待つ" }]);
+        let question = json!({ "question": QUESTION, "header": "版の番号", "options": options });
+        let asks = json!([{ "kind": "question", "summary": QUESTION, "questions": [question] }]);
+        assert_eq!(listed_asks(&d), asks);
+
+        // Held through the hook.
+        d.busy.asked.lock().unwrap().clear();
+        let _hold = d
+            .hold_hook(&hook(
+                "PermissionRequest",
+                json!({ "tool_name": "AskUserQuestion", "tool_input": question_input() }),
+            ))
+            .unwrap();
+        assert_eq!(listed_asks(&d), asks);
+
+        // On the screen only: its options are not known.
+        d.busy.permissions.lock().unwrap().settle_session(SID);
+        d.busy
+            .asked
+            .lock()
+            .unwrap()
+            .entry(SID.into())
+            .or_default()
+            .question_shown = Some((Some("どの案？".into()), 5));
+        assert_eq!(listed_asks(&d), json!([{ "kind": "question", "summary": "どの案？" }]));
+    });
+}
+
+#[test]
+fn session_list_has_a_permission_and_a_plan_apart_from_a_question_with_what_each_is_for() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        d.busy.asked.lock().unwrap().clear();
+        let mut holds = Vec::new();
+        for (tool, input) in [
+            ("Bash", json!({ "command": "rm -rf x" })),
+            ("ExitPlanMode", json!({ "plan": "# 版を上げる\n\n1. 直す" })),
+        ] {
+            let payload = hook("PermissionRequest", json!({ "tool_name": tool, "tool_input": input }));
+            holds.push(d.hold_hook(&payload).unwrap());
+        }
+        assert_eq!(
+            listed_asks(&d),
+            json!([
+                { "kind": "permission", "summary": "rm -rf x", "toolName": "Bash" },
+                { "kind": "plan", "summary": "版を上げる", "toolName": "ExitPlanMode" },
+            ])
+        );
+    });
+}
+
+#[test]
+fn session_list_has_nothing_asked_once_the_sessions_file_says_that_it_works_again() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        {
+            let mut s = d.state.lock().unwrap();
+            s.watching = true;
+            s.tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+        }
+        assert!(d.listed_now(false).await[0].get("asks").is_some());
+        // No refresh has found it yet.
+        f.status("busy");
+        let listed = d.listed_now(false).await;
+        assert_eq!((&listed[0]["status"], listed[0].get("asks")), (&json!("busy"), None));
+        assert_eq!(info(&d).status, SessionStatus::Waiting);
+    });
+}
+
 // ---- a permission dialog without a hook (permission-dialog.test.ts) ----
 
 /// Claude Code 2.1.326's permission dialog for a command, while Claude has made two at once.

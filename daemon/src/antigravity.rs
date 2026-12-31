@@ -54,6 +54,7 @@ use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, asks_about_each};
 use crate::orchestration::limits::{CODEX_ACP_SPENT, Hit, antigravity_hit, qwen_hit};
 use crate::orchestration::{COLLECT, DELEGATE, MAX_ANSWER_SHOWN, is_on_subtasks};
+use crate::permissions::asked_questions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
@@ -435,6 +436,8 @@ struct Pending {
     ask: Ask,
     /// The tool call it asks for (ask_question), whose result is to say the answer.
     tool: Option<String>,
+    /// What a permission asks when it is a question of Qwen Code's (questions_in).
+    questions: Option<Vec<AskedQuestion>>,
 }
 
 #[derive(Clone, Debug)]
@@ -2458,6 +2461,19 @@ impl AgySessions {
             .collect()
     }
 
+    /// The requests the session waits on, as `gasho-daemon session list` tells them: its permission_requests, with the
+    /// questions of those that ask them as a permission (Pending::questions).
+    pub fn asked(&self, id: &str) -> Vec<PermissionRequestInfo> {
+        let inner = self.lock();
+        let pending = inner.sessions.get(id).into_iter().flat_map(|s| s.pending.values());
+        pending
+            .map(|p| PermissionRequestInfo {
+                questions: p.questions.clone().or_else(|| p.info.questions.clone()),
+                ..p.info.clone()
+            })
+            .collect()
+    }
+
     // ---- starting ----
 
     #[cfg(test)]
@@ -4104,6 +4120,7 @@ impl AgySessions {
                     info,
                     ask,
                     tool: call,
+                    questions: questions_in(params),
                 },
             );
             s.touch();
@@ -5066,6 +5083,16 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
             always,
         },
     ))
+}
+
+/// The questions of Qwen Code's ask_user_question, which it asks as the permission to use that tool: its input has them
+/// as that of Claude Code's AskUserQuestion does.
+fn questions_in(params: &Map<String, Value>) -> Option<Vec<AskedQuestion>> {
+    let tool = params.get("toolCall")?;
+    if str_at(tool.get("_meta")?, "toolName") != Some("ask_user_question") {
+        return None;
+    }
+    asked_questions(tool.get("rawInput")?.as_object()?)
 }
 
 /// The option that answers "allow from now on", and how the card names it. Codex's rule for such commands

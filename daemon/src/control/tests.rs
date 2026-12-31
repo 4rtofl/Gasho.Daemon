@@ -958,6 +958,53 @@ fn list_prints_one_line_per_session_or_json() {
     });
 }
 
+// 4rtofl/Gasho.Epic#2066
+#[test]
+fn list_marks_a_session_that_waits_with_whether_it_asks_a_question_or_for_a_permission() {
+    rt().block_on(async {
+        let session = |id: &str, status: &str, asks: Value| {
+            let mut s = json!({ "sessionId": id, "name": "n", "cwd": "/a", "agent": "codex", "status": status });
+            if !asks.is_null() {
+                s["asks"] = asks;
+            }
+            s
+        };
+        let question =
+            json!({ "kind": "question", "summary": "どの案？", "questions": [{ "question": "どの案？", "options": [] }] });
+        let permission = json!({ "kind": "permission", "summary": "rm a", "toolName": "Bash" });
+        let plan = json!({ "kind": "plan", "summary": "版を上げる", "toolName": "ExitPlanMode" });
+        let mut gone = session("id-5", "waiting", json!([question]));
+        gone["cwdMissing"] = json!(true);
+        let sessions = json!([
+            session("id-1", "waiting", json!([question])),
+            session("id-2", "waiting", json!([permission, permission])),
+            session("id-3", "waiting", json!([plan])),
+            session("id-4", "waiting", json!([permission, question, permission])),
+            gone,
+            session("id-6", "busy", Value::Null),
+            session("id-7", "idle", Value::Null),
+        ]);
+        let sent: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(listing(sessions.clone(), sent, |_| json!({ "ok": true })), p);
+        session_command(&args(&["list"]), &io).await.unwrap();
+        assert_eq!(
+            *p.out.borrow(),
+            [
+                "n\twaiting\t/a\tid-1\tcodex\t(question)",
+                "n\twaiting\t/a\tid-2\tcodex\t(permission)",
+                "n\twaiting\t/a\tid-3\tcodex\t(plan)",
+                "n\twaiting\t/a\tid-4\tcodex\t(permission, question)",
+                "n\twaiting\t/a\tid-5\tcodex\t(folder missing)\t(question)",
+                "n\tbusy\t/a\tid-6\tcodex",
+                "n\tidle\t/a\tid-7\tcodex",
+            ]
+        );
+        session_command(&args(&["list", "--json"]), &io).await.unwrap();
+        assert_eq!(out_json(p, 7), sessions);
+    });
+}
+
 #[test]
 fn codex_has_no_terminal_and_the_list_says_which_agent_runs_each_session() {
     rt().block_on(async {

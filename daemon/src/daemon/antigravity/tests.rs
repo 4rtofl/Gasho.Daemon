@@ -281,6 +281,100 @@ async fn gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_
     assert_eq!(d.parent_at(&id).map(|p| p.cwd), Some(f.folder.clone()));
 }
 
+/// What `gasho-daemon session list --json` says the only session waits for.
+fn listed_asks(d: &Arc<Daemon>) -> Option<Value> {
+    d.control_sessions()[0].get("asks").cloned()
+}
+
+// 4rtofl/Gasho.Epic#2066
+#[tokio::test]
+async fn session_list_has_what_a_session_of_antigravity_asks_and_session_answer_says_it_is_for_claude_code_only() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    assert_eq!(listed_asks(&d), None);
+    f.send(&d, &id, "質問がある").await;
+    until(|| listed_asks(&d).is_some()).await;
+    let question =
+        json!({ "question": "A と B のどちらで進めますか？", "options": [{ "label": "A" }, { "label": "B" }] });
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "question", "summary": "The agent has a question.", "questions": [question] }]))
+    );
+    let r = d.on_control(json!({ "op": "session.answer", "sessionId": id })).await;
+    assert_eq!(r["ok"], json!(false));
+    let why = r["error"].as_str().unwrap();
+    assert!(why.contains("Claude Code のセッションだけ"), "{why}");
+    assert!(why.contains("gasho-daemon session list --json"), "{why}");
+    let asked = d.antigravity.sessions()[0].permission_requests.clone().unwrap();
+    assert_eq!(
+        d.antigravity.answer(&id, &asked[0].id, PermissionDecision::Deny, None),
+        None
+    );
+    assert_eq!(listed_asks(&d), None);
+
+    until(|| d.antigravity.sessions()[0].status == SessionStatus::Idle).await;
+    f.send(&d, &id, "権限が要ること").await;
+    until(|| listed_asks(&d).is_some()).await;
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "permission", "summary": "touch x.txt", "toolName": "run_command" }]))
+    );
+}
+
+/// Qwen Code asks its questions as the permission to use its tool for them (0.30.0): on the screens it is one.
+#[tokio::test]
+async fn session_list_has_a_question_of_qwen_code_as_a_question_and_a_permission_as_a_permission() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "qwen" }))
+        .await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let id = r["sessionId"].as_str().unwrap();
+    assert_eq!(listed_asks(&d), None);
+    let ask = |call: &str, title: &str, input: Value, meta: Value| {
+        let options = json!([
+            { "optionId": "proceed_once", "name": "Submit", "kind": "allow_once" },
+            { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" },
+        ]);
+        let call_of = json!({ "toolCallId": call, "status": "pending", "title": title, "kind": "other", "content": [],
+            "locations": [], "rawInput": input, "_meta": meta });
+        let params = json!({ "sessionId": id, "toolCall": call_of, "options": options });
+        f.agy.ask(call, "session/request_permission", params);
+    };
+    let questions = json!([{ "question": "どの案で進めますか？", "header": "案",
+        "options": [{ "label": "A 案", "description": "速い" }, { "label": "B 案", "description": "確か" }] }]);
+    ask(
+        "question",
+        "Ask user 1 question",
+        json!({ "questions": questions }),
+        json!({ "toolName": "ask_user_question", "qwenInteractionKind": "user_question", "qwenQuestions": questions }),
+    );
+    until(|| listed_asks(&d).is_some()).await;
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "question", "summary": "Ask user 1 question", "questions": questions }]))
+    );
+    let asked = d.qwen.sessions()[0].permission_requests.clone().unwrap();
+    assert_eq!(d.qwen.answer(id, &asked[0].id, PermissionDecision::Deny, None), None);
+    assert_eq!(listed_asks(&d), None);
+
+    // Another tool's input may have questions too.
+    ask(
+        "permission",
+        "survey (forms MCP Server)",
+        json!({ "questions": questions }),
+        json!({ "toolName": "mcp__forms__survey" }),
+    );
+    until(|| listed_asks(&d).is_some()).await;
+    let name = "survey (forms MCP Server)";
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "permission", "summary": name, "toolName": name }]))
+    );
+}
+
 #[tokio::test]
 async fn what_was_said_with_antigravity_is_read_whole_without_thinking_and_commands() {
     let f = Fixture::new();

@@ -3977,6 +3977,13 @@ impl Daemon {
     fn control_sessions_with(&self, files: &HashMap<String, FileSays>) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
         let tracked = self.state.lock().unwrap().tracked.clone();
+        let now = tracked.values().cloned().map(|mut i| {
+            if let Some(status) = files.get(&i.session_id).and_then(|f| f.status) {
+                i.status = status;
+            }
+            i
+        });
+        let mut asked = self.requests_in(now.collect());
         let mg = self.managed();
         mg.all()
             .map(|m| {
@@ -4032,6 +4039,10 @@ impl Daemon {
                 if let Some(a) = self.awaiting_of(&m.session_id) {
                     o.insert("awaiting".into(), json!(a));
                 }
+                let requests = asked.remove(&m.session_id).unwrap_or_default();
+                if let Some(a) = self.listed_asks(&m.session_id, &requests) {
+                    o.insert("asks".into(), json!(a));
+                }
                 Value::Object(o)
             })
             .chain(
@@ -4076,6 +4087,13 @@ impl Daemon {
                         }
                         if let Some(a) = self.awaiting_of(&s.session_id) {
                             o.insert("awaiting".into(), json!(a));
+                        }
+                        let requests = match self.acp_of(&s.session_id) {
+                            Some(a) => a.asked(&s.session_id),
+                            None => s.permission_requests.unwrap_or_default(),
+                        };
+                        if let Some(a) = self.listed_asks(&s.session_id, &requests) {
+                            o.insert("asks".into(), json!(a));
                         }
                         Value::Object(o)
                     }),
