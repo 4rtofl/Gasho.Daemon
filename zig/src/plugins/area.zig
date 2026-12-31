@@ -186,19 +186,20 @@ pub fn deinit(d: *Daemon) void {
     gpa.destroy(x);
 }
 
-/// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities): nothing, the
-/// Gasho server learns of the plugins from plugin.status.
+/// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities): that it takes
+/// who calls a plugin's method. What runs is told by plugin.status.
 pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonToHub, "capabilities")) !void {
     _ = d;
     _ = arena;
-    _ = c;
+    c.can_take_plugin_caller = true;
 }
 
 /// Whether the connection lasted until now.
 fn stillConnected(ctx: *anyopaque, _: u64) bool {
     const d: *Daemon = @ptrCast(@alignCast(ctx));
+    const x = live(d) orelse return false;
     const t = d.hub.connectedFor() orelse return false;
-    return t.toMilliseconds() >= wp.view_wait_ms;
+    return t.toMilliseconds() >= x.wasm.view_wait_ms;
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
