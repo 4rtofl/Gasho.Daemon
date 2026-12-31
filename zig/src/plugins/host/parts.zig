@@ -890,7 +890,7 @@ pub const HubParts = struct {
             return error.Failed;
         }
         const stat = std.Io.Dir.cwd().statFile(h.io, path, .{}) catch |e| {
-            why.* = try std.fmt.allocPrint(arena, "component を読めませんでした：{s}: {t}", .{ path, e });
+            why.* = try std.fmt.allocPrint(arena, "component を読めませんでした：{s}: {s}", .{ path, try @import("../../base/why.zig").osError(arena, e) });
             return error.Failed;
         };
         if (stat.size > max_component) {
@@ -898,7 +898,7 @@ pub const HubParts = struct {
             return error.Failed;
         }
         const bytes = fs.readFile(arena, h.io, path) catch |e| {
-            why.* = try std.fmt.allocPrint(arena, "component を読めませんでした：{s}: {t}", .{ path, e });
+            why.* = try std.fmt.allocPrint(arena, "component を読めませんでした：{s}: {s}", .{ path, try @import("../../base/why.zig").osError(arena, e) });
             return error.Failed;
         };
         if (!cache.verify(bytes, sha)) {
