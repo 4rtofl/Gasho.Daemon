@@ -193,3 +193,78 @@ impl Watch {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // The tests of wasm-host/src/watch.rs, with the limits given by the host.
+    use wasmtime::{Error, format_err};
+
+    use super::*;
+
+    const MB_300: usize = 300 << 20;
+    const MEMORY_LIMIT: usize = 512 << 20;
+    const MAX_TABLE_ELEMENTS: usize = 1 << 20;
+
+    fn limits() -> Limits {
+        Limits::new(Settings {
+            memory_bytes: MEMORY_LIMIT,
+            table_elements: MAX_TABLE_ELEMENTS,
+            memories: 8,
+            tables: 1000,
+            instances: 1000,
+            hostcall_fuel: 64 << 20,
+            floor: Duration::from_secs(5),
+            pause: Duration::from_secs(1),
+        })
+    }
+
+    fn exceeded(l: &Limits) -> bool {
+        l.exceeded.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_memory_the_system_does_not_give_is_taken_back() {
+        let mut l = limits();
+        for _ in 0..3 {
+            assert!(l.memory_growing(0, MB_300, None).unwrap());
+            l.memory_grow_failed(format_err!("no memory")).unwrap();
+        }
+        l.memory_grow_failed(format_err!("no memory")).unwrap();
+        assert!(l.memory_growing(0, MB_300, None).unwrap());
+        assert!(!exceeded(&l));
+        assert!(l.memory_growing(0, MB_300, None).is_err());
+        assert!(exceeded(&l));
+    }
+
+    #[test]
+    fn a_memory_is_counted_by_what_it_grows() {
+        let mut l = limits();
+        assert!(l.memory_growing(0, MB_300, None).unwrap());
+        assert!(l.memory_growing(MB_300, MEMORY_LIMIT, None).unwrap());
+        assert!(l.memory_growing(0, 1, None).is_err());
+    }
+
+    #[test]
+    fn the_tables_are_counted_together() {
+        let half = MAX_TABLE_ELEMENTS / 2;
+        let mut l = limits();
+        assert!(l.table_growing(0, half, None).unwrap());
+        assert!(!l.table_growing(0, half + 1, None).unwrap());
+        assert!(l.table_growing(0, half, None).unwrap());
+        // A size past usize is said to have failed without having been asked: nothing is taken back for it.
+        l.table_grow_failed(format_err!("overflow calculating new table size"))
+            .unwrap();
+        assert!(!l.table_growing(0, 1, None).unwrap());
+        // The one before was refused: there is nothing to take back.
+        l.table_grow_failed(Error::from(OutOfMemory::new(8))).unwrap();
+        assert!(!l.table_growing(0, 1, None).unwrap());
+    }
+
+    #[test]
+    fn a_table_the_system_does_not_give_is_taken_back() {
+        let mut l = limits();
+        assert!(l.table_growing(0, MAX_TABLE_ELEMENTS, None).unwrap());
+        l.table_grow_failed(Error::from(OutOfMemory::new(8))).unwrap();
+        assert!(l.table_growing(0, MAX_TABLE_ELEMENTS, None).unwrap());
+    }
+}
