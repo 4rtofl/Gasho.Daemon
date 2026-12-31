@@ -214,6 +214,16 @@
         }
       }
     ],
+    "gasho:ws-1 out plugin.code": [
+      {
+        "out": {
+          "error": "no such code",
+          "hash": "<id-1>",
+          "plugin": "new",
+          "type": "plugin.code"
+        }
+      }
+    ],
     "gasho:ws-1 out plugins": [
       {
         "out": {
@@ -922,7 +932,7 @@
           "api": "1.31",
           "plugins": [
             {
-              "error": "Gasho サーバーから daemon.js を受け取れませんでした。",
+              "error": "no such code",
               "id": "new",
               "state": "failed"
             },

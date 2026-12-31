@@ -54,7 +54,7 @@ scenario("managed.test.ts:466", "commands that would change the defaults of ever
   }
   for (const text of ["/effort ultracode on", "/models の説明をして", "model を変えて", "please /model", "/model-review を実行して", "/effort-estimate この課題", "/model:fast"]) {
     await c.command({ type: "session.input", sessionId: id, text }, 30_000);
-    await s.settle(1000);
+    await s.settle(5000);
   }
 }, { timeout: 180_000 });
 

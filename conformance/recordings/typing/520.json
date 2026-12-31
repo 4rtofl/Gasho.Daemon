@@ -821,6 +821,12 @@
               "startedAt": "<time>",
               "status": "idle",
               "terminal": "gasho-work-gasho-<terminal-1>",
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "input": 0,
+                "output": 0
+              },
               "ultracode": false
             }
           ],
@@ -847,7 +853,6 @@
               "status": "idle",
               "terminal": "gasho-work-gasho-<terminal-1>",
               "title": "セッション名の自動設定",
-              "tokenHours": [],
               "tokens": {
                 "cacheRead": 0,
                 "cacheWrite": 0,

@@ -128,7 +128,7 @@ SPDX-License-Identifier: MPL-2.0
 | `plugin.asset.get` | wasm/ui |
 | `machine.name` | hub-commands/settings-messages, hub-terminals/settings |
 | `plugins` | plugins/159, plugins/191, plugins/238, plugins/263 ほか 12 件 |
-| `plugin.code` | plugins/159, plugins/191, plugins/238, plugins/263 ほか 7 件 |
+| `plugin.code` | plugins/159, plugins/191, plugins/238, plugins/263 ほか 8 件 |
 | `plugin.request` | plugins/159, plugins/238, plugins/263, plugins/280 ほか 5 件 |
 | `plugin.view.render` | wasm/ui, wasm/views |
 | `plugin.view.contributions` | wasm/views |
