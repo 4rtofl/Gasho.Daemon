@@ -1121,6 +1121,20 @@ async fn removing_an_api_connection_leaves_neither_its_folder_nor_its_key() {
     assert!(t.accounts.remove_api(&id).await.is_err());
     assert!(t.accounts.remove_api(HOME).await.is_err());
 
+    // A session that still has it keeps it known as an API connection, under a new id (/clear) and after a restart too.
+    let id = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    let ran = |s: &str, a: &str| (s.to_string(), Some(a.to_string()));
+    t.accounts.note_conversations(vec![ran("one", &id)]);
+    t.accounts.remove_api(&id).await.unwrap();
+    t.accounts.note_conversations(vec![ran("one", &id), ran("next", &id)]);
+    let again = t.reload();
+    again.note_conversations(vec![ran("next", &id)]);
+    assert!(!again.is_api(&id) && again.was_api(&id));
+    assert_eq!(again.api_of_conversation("next"), None);
+    // No session has it any more.
+    again.note_conversations(vec![ran("next", HOME)]);
+    assert!(!again.was_api(&id));
+
     // A key whose connection is not saved (gasho-daemon stopped while saving it) is taken away at the start.
     let stray = t.path("state/accounts/api-keys/0f8fad5b-d9cb-469f-a165-70867728950e");
     std::fs::write(&stray, API_KEY).unwrap();
