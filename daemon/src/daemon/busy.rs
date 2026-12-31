@@ -1137,7 +1137,9 @@ impl Daemon {
                 break;
             }
         }
-        if at != Some(PLAN) && !self.type_plan(terminal).await? {
+        if at == Some(PLAN) || self.type_plan(terminal).await? {
+            self.note_plan(session_id, PLAN, None);
+        } else {
             why = "前のモードに戻れませんでした。ターミナルで、許可のモードを確かめてください。";
         }
         failed(out, why);

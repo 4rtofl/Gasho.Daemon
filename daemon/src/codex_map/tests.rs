@@ -439,17 +439,17 @@ fn slash_offers_compacting_then_the_skills_that_are_on_and_a_message_naming_one_
 #[test]
 fn any_other_item_is_a_call_named_after_its_kind() {
     let e = entries_of_item(
-        &json!({ "type": "plan", "id": "p1", "text": "1. 読む", "startedAtMs": 5 }),
+        &json!({ "type": "newKind", "id": "n1", "text": "1. 読む", "startedAtMs": 5 }),
         false,
     );
-    assert_eq!(e[0].uuid, "p1");
+    assert_eq!(e[0].uuid, "n1");
     let TranscriptBlock::ToolUse { name, input, .. } = &e[0].blocks[0] else {
         panic!("not a call")
     };
-    assert_eq!(name, "plan");
+    assert_eq!(name, "newKind");
     assert_eq!(input, "{\"text\":\"1. 読む\"}");
-    assert!(entries_of_item(&json!({ "type": "plan", "id": "p1" }), true).is_empty());
-    assert_eq!(tool_of(&json!({ "type": "plan", "id": "p1" })), None);
+    assert!(entries_of_item(&json!({ "type": "newKind", "id": "n1" }), true).is_empty());
+    assert_eq!(tool_of(&json!({ "type": "newKind", "id": "n1" })), None);
 }
 
 #[test]
