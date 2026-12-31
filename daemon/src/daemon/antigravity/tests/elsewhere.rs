@@ -440,22 +440,24 @@ async fn an_antigravity_session_checks_its_own_accounts_settings_json() {
         .join("settings.json");
     std::fs::write(&acc_a_settings, r#"{ "toolPermission": "strict" }"#).unwrap();
 
-    let launch_giver = async |req: &str, account: &str, sent: &mut UnboundedReceiver<String>| {
-        let launch = json!({
+    let launch_giver = async |req: &str, account: Option<&str>, sent: &mut UnboundedReceiver<String>| {
+        let mut launch = json!({
             "type": "session.launch",
             "requestId": req,
             "cwd": f.folder,
             "agent": "antigravity",
-            "account": account,
             "orchestration": true,
         });
+        if let Some(account) = account {
+            launch["account"] = json!(account);
+        }
         let r = ask(&d, sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
         assert_eq!(r["ok"], true, "{r}");
         f.agy.received("session/new").last().unwrap()["params"]["mcpServers"][0]["env"][0]["value"].clone()
     };
 
-    let key_a = launch_giver("giver-a", AGY_A, &mut sent).await;
-    let key_b = launch_giver("giver-b", AGY_B, &mut sent).await;
+    let key_a = launch_giver("giver-a", Some(AGY_A), &mut sent).await;
+    let key_b = launch_giver("giver-b", Some(AGY_B), &mut sent).await;
 
     let refused = delegated(&d, &key_a, json!([task("read", json!({ "folder": other_str }))])).await;
     assert_eq!(refused[0]["status"], "failed", "{}", refused[0]);
@@ -467,6 +469,135 @@ async fn an_antigravity_session_checks_its_own_accounts_settings_json() {
 
     let allowed = delegated(&d, &key_b, json!([task("read", json!({ "folder": other_str }))])).await;
     assert_eq!(allowed[0]["status"], "started", "{}", allowed[0]);
+
+    // Switching the default account after launch does not change the HOME of an already running agy:
+    // both a session launched without specifying an account and one whose saved account is None keep
+    // checking the account their running process started with (AGY_A, strict), not the new default (AGY_B).
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_A).await,
+        Ok(true)
+    );
+    let key_default = launch_giver("giver-default", None, &mut sent).await;
+    let opts = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (unsaved_id, _) = d
+        .antigravity
+        .start(&f.folder, None, None, None, None, None, false, &opts, None)
+        .await
+        .unwrap();
+    d.bind_screen_key("unsaved-key", &unsaved_id);
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_B).await,
+        Ok(true)
+    );
+    for key in [&key_default, &json!("unsaved-key")] {
+        let refused = delegated(&d, key, json!([task("read", json!({ "folder": other_str }))])).await;
+        assert_eq!(refused[0]["status"], "failed", "{key}: {}", refused[0]);
+        assert!(
+            refused[0]["error"].as_str().unwrap().contains("strict"),
+            "{key}: {}",
+            refused[0]
+        );
+    }
+
+    // Even with saved.account == None, the session is tracked as using AGY_A, refuses delegation if AGY_A is removed
+    // while its process is still alive, and is stopped on move_account.
+    assert!(d.antigravity.sessions_with_account(AGY_A).contains(&unsaved_id));
+    assert!(
+        d.accounts
+            .logout(crate::accounts::Agent::Antigravity, AGY_A)
+            .await
+            .is_ok()
+    );
+    let refused = delegated(
+        &d,
+        &json!("unsaved-key"),
+        json!([task("read", json!({ "folder": other_str }))]),
+    )
+    .await;
+    assert_eq!(refused[0]["status"], "failed", "{}", refused[0]);
+    assert!(
+        refused[0]["error"].as_str().unwrap().contains("読めないため"),
+        "{}",
+        refused[0]
+    );
+    d.antigravity.move_account(AGY_A, Some(AGY_B.into())).await;
+    until(|| {
+        d.antigravity
+            .sessions()
+            .into_iter()
+            .find(|s| s.session_id == unsaved_id)
+            .is_some_and(|s| s.hibernation.is_some())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reattached_antigravity_relay_keeps_checking_the_account_it_started_with() {
+    let mut f = Fixture::with_nothing_set();
+    let qwen = f.tmp.path().join("qwen");
+    crate::util::write_program(&qwen, "#!/bin/sh\necho 0.20.1\n");
+    f.qwen = qwen.to_string_lossy().into_owned();
+    TEST_AGY.lock().unwrap().push((f.qwen.clone(), f.agy.clone()));
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let other = std::fs::canonicalize(f.tmp.path()).unwrap().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other_str = other.to_string_lossy().into_owned();
+    repository_in(&other_str);
+
+    let (d, _sent) = with_agy_accounts(&f);
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
+    let acc_a_settings = f
+        .tmp
+        .path()
+        .join("accounts/antigravity")
+        .join(AGY_A)
+        .join(crate::accounts::AGY_DIR)
+        .join("settings.json");
+    std::fs::write(&acc_a_settings, r#"{ "toolPermission": "strict" }"#).unwrap();
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_A).await,
+        Ok(true)
+    );
+    let opts = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (id, _) = d
+        .antigravity
+        .start(&f.folder, None, None, None, None, None, false, &opts, None)
+        .await
+        .unwrap();
+    assert_eq!(f.relays().len(), 1);
+
+    // Restart gasho-daemon so it reattaches to the live relay, then switch the default to AGY_B.
+    d.exit().await;
+    drop(d);
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.state.lock().unwrap().antigravity.as_mut().unwrap().version = Some("1.6.7".into());
+    d.refresh_qwen().await;
+    d.antigravity.load().await;
+    assert_eq!(d.antigravity.access(&id), Access::Auto);
+    d.bind_screen_key("relay-key", &id);
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_B).await,
+        Ok(true)
+    );
+    let refused = delegated(
+        &d,
+        &json!("relay-key"),
+        json!([task("read", json!({ "folder": other_str }))]),
+    )
+    .await;
+    assert_eq!(refused[0]["status"], "failed", "{}", refused[0]);
+    assert!(
+        refused[0]["error"].as_str().unwrap().contains("strict"),
+        "{}",
+        refused[0]
+    );
 }
 
 #[tokio::test]

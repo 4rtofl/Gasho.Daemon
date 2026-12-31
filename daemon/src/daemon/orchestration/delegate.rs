@@ -21,6 +21,7 @@ use super::super::Daemon;
 use super::reroute::{Given, passed};
 use super::{Offer, candidates, model_of, own_effort, with_unread};
 use crate::accounts::{AGY_DIR, Agent};
+use crate::antigravity::SessionAccount;
 use crate::launch::{InputFrom, MAX_INPUT, Switches};
 use crate::log;
 use crate::managed::random_hex;
@@ -565,8 +566,13 @@ impl Daemon {
         let at = self.parent_at(me).ok_or("このセッションのフォルダーが分かりません。")?;
         let agent = self.agent_of(me);
         let agy_repos = if agent == AgentKind::Antigravity {
-            match self.antigravity.account(me) {
-                Some(account) => {
+            let account = match self.antigravity.account_of(me) {
+                Some(SessionAccount::Running(id)) if self.accounts.has(Agent::Antigravity, &id) => Some(id),
+                Some(SessionAccount::Hibernated(saved)) => Some(self.agy_account(saved.as_deref())),
+                Some(SessionAccount::Running(_) | SessionAccount::UnknownRunning) | None => None,
+            };
+            match account {
+                Some(id) => {
                     let version = self
                         .state
                         .lock()
@@ -574,9 +580,14 @@ impl Daemon {
                         .antigravity
                         .as_ref()
                         .and_then(|a| a.version.clone());
-                    let id = self.agy_account(account.as_deref());
                     let settings = self.accounts.agy_settings(&id);
-                    agy_repos_of(version.as_deref(), &settings)
+                    let repos = agy_repos_of(version.as_deref(), &settings);
+                    // Re-check after reading settings.json: Accounts::logout removes the id before removing its folder.
+                    if self.accounts.has(Agent::Antigravity, &id) {
+                        repos
+                    } else {
+                        AgyRepos::UnreadableSettings
+                    }
                 }
                 None => AgyRepos::UnreadableSettings,
             }

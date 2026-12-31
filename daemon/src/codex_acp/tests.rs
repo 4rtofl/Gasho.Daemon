@@ -168,6 +168,7 @@ impl Setup {
                     })
                 }),
             }),
+            resolve_account: None,
         })
     }
 
@@ -272,6 +273,7 @@ fn blank() -> AgyOptions {
         logged_out: Arc::new(|_| {}),
         models_changed: Arc::new(|| {}),
         relay: None,
+        resolve_account: None,
     }
 }
 

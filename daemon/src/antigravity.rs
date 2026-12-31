@@ -280,6 +280,9 @@ pub struct AgyRelay {
 /// Told when agy said it is not logged in: with the account (None: the default) of the session it said it for.
 pub type LoggedOut = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
+/// Resolves the account id whose HOME a newly spawned process will run with.
+pub type ResolveAccount = Arc<dyn Fn(Option<&str>) -> String + Send + Sync>;
+
 /// What the daemon gives the sessions.
 pub struct AgyOptions {
     /// The agent the sessions run.
@@ -318,6 +321,20 @@ pub struct AgyOptions {
     pub models_changed: Arc<dyn Fn() + Send + Sync>,
     /// The relays the agents run in, with the setting acp-relay; None: always gasho-daemon's children.
     pub relay: Option<AgyRelay>,
+    /// Resolves the account id whose HOME a newly spawned process will actually run with (`None` for flavors without
+    /// accounts). Called once per spawn so the account recorded on the session matches the process's environment.
+    pub resolve_account: Option<ResolveAccount>,
+}
+
+/// The account of Antigravity that a session runs with (`AgySessions::account_of`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SessionAccount {
+    /// A live process started with this resolved account id.
+    Running(String),
+    /// A live process whose account id was not recorded (e.g. a legacy relay).
+    UnknownRunning,
+    /// Hibernated (no live process): the next start will resolve `saved.account` (or the default when `None`).
+    Hibernated(Option<String>),
 }
 
 /// A model of agy's, as Gasho learnt it from configOptions: its id and name, and its thinking levels and default one
@@ -589,12 +606,16 @@ struct RelayKept {
     writing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    /// The resolved account id whose HOME the relay's process was started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 impl RelayKept {
-    fn named(name: Option<String>) -> Option<RelayKept> {
+    fn named(name: Option<String>, account: Option<String>) -> Option<RelayKept> {
         name.map(|name| RelayKept {
             name,
+            account,
             ..RelayKept::default()
         })
     }
@@ -614,6 +635,9 @@ struct Session {
     saved: Saved,
     info: SessionInfo,
     rpc: Option<Arc<AcpRpc>>,
+    /// The resolved account id whose HOME the live `rpc` process was started with (`None` while hibernated or when
+    /// attached to a legacy relay without a recorded account).
+    running_account: Option<String>,
     opening: Option<Opening>,
     /// The text being written, not recorded yet: (role, text), and the message it is of (messageId), when told.
     chunk: Option<(TranscriptEntryRole, String)>,
@@ -708,6 +732,7 @@ impl Session {
             saved,
             info,
             rpc: None,
+            running_account: None,
             opening: None,
             chunk: None,
             chunk_id: None,
@@ -774,6 +799,7 @@ impl Session {
             r.last_said.clone_from(&self.last_said);
             r.asking.clone_from(&self.asking);
             r.answers.clone_from(&self.answers);
+            r.account.clone_from(&self.running_account);
             if let Some((role, text)) = self.chunk.clone().filter(|_| exiting && self.replay.is_none()) {
                 if role == TranscriptEntryRole::Assistant {
                     r.last_said = Some(text.clone());
@@ -810,7 +836,8 @@ impl Session {
             self.chunk = Some((e.role, text.collect()));
             self.chunk_id = r.message;
         }
-        self.saved.relay = RelayKept::named(Some(r.name));
+        self.running_account = r.account;
+        self.saved.relay = RelayKept::named(Some(r.name), self.running_account.clone());
     }
 
     fn rpc_is(&self, rpc: &Arc<AcpRpc>) -> bool {
@@ -1539,22 +1566,34 @@ impl AgySessions {
     }
 
     /// Starts the agent: in a new relay, with the setting acp-relay (then also the relay's name), else as gasho-daemon's
-    /// child. A relay that does not start leaves the agent to run as gasho-daemon's child.
+    /// child. A relay that does not start leaves the agent to run as gasho-daemon's child. Also returns the resolved
+    /// account id passed to the process when `AgyOptions::resolve_account` is set.
     async fn spawn_agent(
         &self,
         cwd: &str,
         chat: bool,
         account: Option<&str>,
         instructions: &str,
-    ) -> Result<(Option<String>, Arc<AcpRpc>), String> {
+    ) -> Result<(Option<String>, Arc<AcpRpc>, Option<String>), String> {
+        let resolved = self
+            .o
+            .resolve_account
+            .as_ref()
+            .map(|f| f(account))
+            .filter(|s| !s.is_empty());
+        let used = resolved.as_deref().or(account);
         if let Some(r) = self.o.relay.as_ref().filter(|r| (r.on)()) {
-            let command = (r.command)(cwd, chat, account, instructions)?;
+            let command = (r.command)(cwd, chat, used, instructions)?;
             match r.relays.start(self.o.flavor.name, command, self.handler()).await {
-                Ok((name, rpc)) => return Ok((Some(name), rpc)),
+                Ok((name, rpc)) => return Ok((Some(name), rpc, resolved)),
                 Err(e) => log!("{} runs as gasho-daemon's child: {e}", self.o.flavor.name),
             }
         }
-        Ok((None, (self.o.start)(cwd, chat, account, instructions, self.handler())?))
+        Ok((
+            None,
+            (self.o.start)(cwd, chat, used, instructions, self.handler())?,
+            resolved,
+        ))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -1589,7 +1628,7 @@ impl AgySessions {
             }
         }
         // In no folder of a session's: each session says its own.
-        let (relay, rpc) = self.spawn_agent("/", chat, account, "").await?;
+        let (relay, rpc, _) = self.spawn_agent("/", chat, account, "").await?;
         let closing = CloseOnDrop::new(&rpc);
         // What it says of a session before the session is known here is kept for it (take_early).
         self.lock().early.push(Early {
@@ -2380,10 +2419,18 @@ impl AgySessions {
         Access::of_acp(mode.as_ref().map(|(current, _)| current.as_str()))
     }
 
-    /// The account of Antigravity the session `id` runs with (`None` for the default), or outer `None` when `id` is
-    /// not a session here.
-    pub fn account(&self, id: &str) -> Option<Option<String>> {
-        self.lock().sessions.get(id).map(|s| s.saved.account.clone())
+    /// The account of Antigravity the session `id` actually runs with, or `None` when `id` is not a session here.
+    pub fn account_of(&self, id: &str) -> Option<SessionAccount> {
+        let inner = self.lock();
+        let s = inner.sessions.get(id)?;
+        if s.rpc.is_some() {
+            Some(match &s.running_account {
+                Some(acc) => SessionAccount::Running(acc.clone()),
+                None => SessionAccount::UnknownRunning,
+            })
+        } else {
+            Some(SessionAccount::Hibernated(s.saved.account.clone()))
+        }
     }
 
     /// Whether the session `id` was started with the tables of a reply (Tools::table).
@@ -2425,7 +2472,7 @@ impl AgySessions {
         self.lock()
             .sessions
             .values()
-            .filter(|s| s.saved.account.as_deref() == Some(account))
+            .filter(|s| s.saved.account.as_deref() == Some(account) || s.running_account.as_deref() == Some(account))
             .map(|s| s.info.session_id.clone())
             .collect()
     }
@@ -2459,14 +2506,16 @@ impl AgySessions {
             for s in inner
                 .sessions
                 .values_mut()
-                .filter(|s| s.saved.account.as_deref() == Some(from))
+                .filter(|s| s.saved.account.as_deref() == Some(from) || s.running_account.as_deref() == Some(from))
             {
                 if s.turn.is_some() {
                     stopped += 1;
                 }
                 closing.extend(s.rpc.clone());
-                s.saved.account.clone_from(&to);
-                s.info.account.clone_from(&to);
+                if s.saved.account.as_deref() == Some(from) {
+                    s.saved.account.clone_from(&to);
+                    s.info.account.clone_from(&to);
+                }
             }
             (stopped, closing)
         };
@@ -2599,18 +2648,18 @@ impl AgySessions {
         };
         let shared = self.o.flavor.shared;
         // A shared process (Flavor::shared) is the account's, initialized already; else the session's own.
-        let (starting, relay, rpc, caps) = if shared {
+        let (starting, relay, rpc, caps, resolved) = if shared {
             let (starting, caps) = self.process(account.as_deref(), chat).await?;
             let rpc = starting.rpc();
-            (Some(starting), self.relay_of(&rpc), rpc, Some(caps))
+            (Some(starting), self.relay_of(&rpc), rpc, Some(caps), None)
         } else {
-            let (relay, rpc) = self.spawn_agent(cwd, chat, account.as_deref(), given).await?;
+            let (relay, rpc, resolved) = self.spawn_agent(cwd, chat, account.as_deref(), given).await?;
             // agy says nothing before it is asked: what it says from initialize on is kept until the session is added.
             self.lock().early.push(Early {
                 rpc: Some(rpc.clone()),
                 heard: Vec::new(),
             });
-            (None, relay, rpc, None)
+            (None, relay, rpc, None, resolved)
         };
         // A process of its own is closed unless the session is added (also when the launch is given up on).
         let closing = (!shared).then(|| CloseOnDrop::new(&rpc));
@@ -2696,7 +2745,7 @@ impl AgySessions {
             tools,
             subtask: options.subtask.clone(),
             account,
-            relay: RelayKept::named(relay),
+            relay: RelayKept::named(relay, resolved.clone()),
             ..Saved::default()
         };
         let config = opened.get("configOptions").unwrap_or(&Value::Null);
@@ -2719,6 +2768,7 @@ impl AgySessions {
             // agy may have ended already: then the session is kept as hibernated, to start again when used.
             if rpc.open() {
                 s.rpc = Some(rpc.clone());
+                s.running_account = resolved;
                 s.hibernated = false;
             }
             inner.sessions.insert(id.clone(), s);
@@ -3102,19 +3152,20 @@ impl AgySessions {
         let started = if shared {
             self.process(account.as_deref(), chat).await.map(|(starting, caps)| {
                 let rpc = starting.rpc();
-                (self.relay_of(&rpc), rpc, Some(starting), Some(caps))
+                (self.relay_of(&rpc), rpc, Some(starting), Some(caps), None)
             })
         } else {
             self.spawn_agent(&cwd, chat, account.as_deref(), &instructions)
                 .await
-                .map(|(relay, rpc)| (relay, rpc, None, None))
+                .map(|(relay, rpc, resolved)| (relay, rpc, None, None, resolved))
         };
-        let (relay, rpc, _starting, caps) = match started {
+        let (relay, rpc, _starting, caps, resolved) = match started {
             Ok(r) => r,
             Err(e) => return self.failed_to_open(id, serial, e),
         };
         let before = self.lock().session(id, serial).and_then(|s| {
-            s.saved.relay = RelayKept::named(relay);
+            s.saved.relay = RelayKept::named(relay, resolved.clone());
+            s.running_account = resolved;
             s.rpc.replace(rpc.clone())
         });
         // A process of agy the session had (one that did not end) is not left running.
@@ -3275,6 +3326,7 @@ impl AgySessions {
     fn failed_to_open(&self, id: &str, serial: u64, e: String) -> Result<(), String> {
         if let Some(s) = self.lock().session(id, serial) {
             s.rpc = None;
+            s.running_account = None;
             s.saved.relay = None;
             s.hibernated = true;
             s.resume_error = Some(e.clone());
@@ -3317,6 +3369,7 @@ impl AgySessions {
                     return Err(WORKING.to_string());
                 }
                 s.hibernated = true;
+                s.running_account = None;
                 s.saved.relay = None;
                 s.rpc.take()
             };
@@ -4355,6 +4408,7 @@ impl AgySessions {
                 .filter(|s| s.rpc_is(rpc))
                 .map(|s| {
                     s.rpc = None;
+                    s.running_account = None;
                     s.saved.relay = None;
                     for c in s.children.values_mut() {
                         c.running = false;
@@ -4817,6 +4871,7 @@ impl AgySessions {
                 })
                 .filter_map(|s| {
                     s.hibernated = true;
+                    s.running_account = None;
                     s.saved.relay = None;
                     s.rpc.take().map(|r| (s.info.session_id.clone(), r))
                 })
