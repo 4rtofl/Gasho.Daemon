@@ -1,5 +1,0 @@
-git::github_urls	ported	zig/src/repo/git.zig "github urls"
-git::worktree_list	ported	zig/src/repo/git.zig "worktree list"
-git::a_symbolic_link_to_a_folder_inside_a_repository_is_in_that_repository	ported	zig/src/repo/git.zig "a symbolic link to a folder inside a repository is in that repository"
-git::finds_the_repositories_inside_a_folder	ported	zig/src/repo/git.zig "finds the repositories inside a folder"
-git::find_repos_stops_after_the_folder_limit	ported	zig/src/repo/git.zig "find repos stops after the folder limit"

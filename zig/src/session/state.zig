@@ -266,6 +266,8 @@ pub const Central = struct {
         for (c.unlisted.keys()) |k| gpa.free(k);
         c.unlisted.deinit(gpa);
         c.reading.deinit(c.io);
+        // The hooks still held are answered with no decision.
+        c.busy.letGo(c.io);
         c.busy.deinit();
         c.awaiting.deinit();
         c.pins.deinit();
@@ -767,7 +769,7 @@ pub const Central = struct {
     }
 
     /// Reads the states of `only`'s sessions again without `claude agents --json`, the tokens, and sends them.
-    fn readStates(c: *Central, only: ?[]const []const u8) !void {
+    pub fn readStates(c: *Central, only: ?[]const []const u8) !void {
         try c.readStatuses(only);
         try reading_zig.countTokens(c, only);
         c.emitSessions();
@@ -782,7 +784,7 @@ pub const Central = struct {
     }
 
     /// The state each session's Claude Code wrote last in its file, read again without the list.
-    fn readStatuses(c: *Central, only: ?[]const []const u8) !void {
+    pub fn readStatuses(c: *Central, only: ?[]const []const u8) !void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();

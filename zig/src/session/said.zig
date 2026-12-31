@@ -164,5 +164,9 @@ test "a conversation ends cut until something is said after the mark of it" {
     try std.testing.expect(try endsCut(a, entries[0..2]));
     try std.testing.expect(!try endsCut(a, &entries));
     try std.testing.expect(!try endsCut(a, entries[0..1]));
+    // A command the person ran is not said to the agent.
+    const ran: [3]protocol.TranscriptEntry = .{ entries[0], entries[1], text("c1", .user, "<bash-input>pwd</bash-input>", null) };
+    defer std.testing.allocator.free(ran[2].blocks);
+    try std.testing.expect(try endsCut(a, &ran));
     try std.testing.expect(!try endsCut(a, &.{}));
 }

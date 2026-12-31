@@ -48,3 +48,7 @@ comptime {
     _ = @import("switching.zig");
     _ = @import("said.zig");
 }
+
+comptime {
+    _ = @import("daemon_test.zig");
+}

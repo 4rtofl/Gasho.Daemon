@@ -53,6 +53,8 @@ pub const Conv = struct {
     ended: Io.Event = .unset,
 
     transcript: ?[]const u8 = null,
+    /// How often the transcript was opened (for the tests).
+    opened: u32 = 0,
     tail: ?transcript.TranscriptTail = null,
     meta: transcript.TranscriptMeta,
     saw_without_transcript: bool = false,
@@ -400,6 +402,7 @@ pub fn followWith(c: *Central, id: []const u8, claude: transcript.ClaudeState, w
                 conv.transcript = try c.gpa.dupe(u8, file);
                 conv.meta.deinit();
                 conv.tail = try .init(c.gpa, file);
+                conv.opened += 1;
             } else {
                 const owned = try c.gpa.dupe(u8, file);
                 conv.first_reading.store(true, .release);
@@ -457,6 +460,7 @@ fn firstRead(c: *Central, id: []u8, conv: *Conv, file: []u8) !void {
     conv.meta.deinit();
     conv.meta = meta;
     conv.tail = tail;
+    conv.opened += 1;
     // A hook may have named it meanwhile.
     c.reading.removeFrom(io, &c.reading.named, id);
     const remembered = applyConversation(c, id, conv);
@@ -775,13 +779,13 @@ pub fn titleAgentTurn(c: *Central, session_id: []const u8, text: []const u8) voi
 fn spawnTitle(c: *Central, session_id: []const u8, reply: []const u8, poll: bool) void {
     const id = c.gpa.dupe(u8, session_id) catch return;
     const text = c.gpa.dupe(u8, reply) catch return c.gpa.free(id);
-    c.d.tasks.concurrent(c.io, makeTitle, .{ c, id, text, poll }) catch {
+    c.d.tasks.concurrent(c.io, titleTask, .{ c, id, text, poll }) catch {
         c.gpa.free(id);
         c.gpa.free(text);
     };
 }
 
-fn makeTitle(c: *Central, id: []u8, reply: []u8, poll: bool) Io.Cancelable!void {
+fn titleTask(c: *Central, id: []u8, reply: []u8, poll: bool) Io.Cancelable!void {
     defer c.gpa.free(id);
     defer c.gpa.free(reply);
     makeTitleOf(c, id, reply, poll) catch |e| switch (e) {
@@ -801,9 +805,16 @@ fn makeTitleOf(c: *Central, id: []const u8, reply: []const u8, poll: bool) !void
     if (turns.len == 0) return;
     const turn = turns[turns.len - 1];
     // The account of a session, and the accounts' environments, are the system area's.
-    const env = try c.defaultClaudeEnv(a);
+    try makeTitle(c, id, turn, reply, try c.defaultClaudeEnv(a));
+}
+
+/// Makes the title of a turn that ended with `reply` (with Claude Code's environment `env`), keeps it and tells it.
+pub fn makeTitle(c: *Central, id: []const u8, turn: protocol.TranscriptTurn, reply: []const u8, env: []const util.EnvVar) !void {
+    var arena: std.heap.ArenaAllocator = .init(c.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
     if (try c.reading.titles.make(a, c.io, id, turn.uuid, turn.prompt, reply, env) == null) return;
-    // As it is now: more of it may have been read meanwhile.
+    // As it is now: more of it may have been read meanwhile, and a later reply may have titled it.
     var now = turn;
     if (try turnsNow(c, a, id)) |later| for (later) |t| {
         if (std.mem.eql(u8, t.uuid, turn.uuid)) now = t;
@@ -812,7 +823,7 @@ fn makeTitleOf(c: *Central, id: []const u8, reply: []const u8, poll: bool) !void
 }
 
 /// The turns of a session's conversation as they are now (Claude Code's; Codex's and Antigravity's are theirs).
-fn turnsNow(c: *Central, arena: Allocator, id: []const u8) !?[]const protocol.TranscriptTurn {
+pub fn turnsNow(c: *Central, arena: Allocator, id: []const u8) !?[]const protocol.TranscriptTurn {
     const conv = c.reading.get(c.io, id) orelse return null;
     defer conv.release();
     try readConversation(c.io, conv);
@@ -992,6 +1003,18 @@ pub fn emitAllTokenDays(c: *Central) void {
     c.reading.token_days_at = now;
     const days = c.reading.token_days.all(arena.allocator(), now) catch return;
     c.d.hub.send(.{ .@"token.days" = .{ .days = days } });
+}
+
+/// A session started from Gasho was removed (the write side): what it wrote since it was last counted is counted, and
+/// the days saved.
+pub fn countRemoved(c: *Central, session_id: []const u8) !void {
+    if (c.reading.get(c.io, session_id)) |conv| {
+        defer conv.release();
+        try conv.mutex.lock(c.io);
+        defer conv.mutex.unlock(c.io);
+        if (conv.tokens) |*counter| try countLastTokens(c, session_id, counter);
+    }
+    saveTokenDays(c);
 }
 
 /// Saves the tokens per day now (when the daemon ends).
