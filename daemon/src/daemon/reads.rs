@@ -772,4 +772,49 @@ echo '{"data":{"r0":{"n7":{"__typename":"Issue","title":"t","url":"https://githu
         assert_eq!(second, first);
         assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap(), "1");
     }
+
+    // 4rtofl/Gasho.Epic#1082: worktree.check names the folders that are not there, as they were asked, and those only: one
+    // that cannot be looked at may be there, and a path that is not absolute is no worktree's.
+    #[tokio::test]
+    async fn only_the_folders_that_are_not_there_are_said_gone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canCheckWorktrees"], json!(true));
+
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(at("locked/worktree")).unwrap();
+        std::fs::write(at("file"), "").unwrap();
+        symlink(at("gone"), at("link")).unwrap();
+        let lock = |mode| std::fs::set_permissions(at("locked"), std::fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o000);
+        let too_long = at(&"n".repeat(300));
+        let mut check = async |paths: &[&str]| {
+            let m = json!({ "type": "worktree.check", "requestId": "w", "paths": paths });
+            d.on_hub_message(serde_json::from_value(m).unwrap());
+            loop {
+                let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if m["type"] == "command.result" && m["requestId"] == "w" {
+                    break m["result"].clone();
+                }
+            }
+        };
+        let there: [&str; 8] = [
+            &at(""),
+            &at("locked/worktree"),
+            &at("file/worktree"),
+            &too_long,
+            "",
+            "gone",
+            "./gone",
+            "~/gone",
+        ];
+        let none_gone = check(&there).await;
+        let gone: [&str; 3] = [&at("gone"), &at("gone/deeper/"), &at("link")];
+        let some_gone = check(&[&there[..4], &gone[..], &there[4..]].concat()).await;
+        lock(0o700);
+        assert_eq!(none_gone, json!({ "ok": true, "gone": [] }));
+        assert_eq!(some_gone, json!({ "ok": true, "gone": gone }));
+    }
 }
