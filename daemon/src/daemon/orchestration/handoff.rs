@@ -54,6 +54,15 @@ impl Asked {
     }
 }
 
+/// Has a limit of Claude Code's account `gone` be that of `into`; whether it was one.
+pub(super) fn rename_in(limit: &mut OrchestrationLimit, gone: &str, into: &str) -> bool {
+    let its = limit.agent == AgentKind::Claude && limit.account.as_deref() == Some(gone);
+    if its {
+        limit.account = Some(into.into());
+    }
+    its
+}
+
 /// By the session's id.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -124,6 +133,17 @@ impl Handoffs {
             }
         }
         changed
+    }
+
+    /// The account `gone` of Claude Code is `into` now: what was asked and answered of its limits holds for that one.
+    pub(in crate::daemon) fn rename_account(&self, gone: &str, into: &str) {
+        self.change(|k| {
+            let mut changed = false;
+            for a in k.asked.values_mut().chain(k.answered.values_mut().flatten()) {
+                changed |= rename_in(&mut a.handoff.limit, gone, into);
+            }
+            changed
+        });
     }
 
     /// The session that went on with the work of `id`, if one did.
@@ -267,7 +287,7 @@ impl Daemon {
         let c = guide.commander.as_ref()?;
         if let (Some(account), Some(agent)) = (&c.account, Agent::of(c.agent))
             && !self.accounts.has(agent, account)
-            && !(agent == Agent::Claude && self.accounts.is_api(account))
+            && !(agent == Agent::Claude && self.accounts.has(agent, &self.accounts.kept(account)))
         {
             return None;
         }

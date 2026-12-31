@@ -70,6 +70,17 @@ impl KnownLimits {
         self.reached.lock().unwrap().push(Reached { plan, window, until });
     }
 
+    /// The account `gone` of `agent` is `into` now: a limit that a session stopped at holds for that one. What was read
+    /// is read again.
+    pub(in crate::daemon) fn rename(&self, agent: Agent, gone: &str, into: &str) {
+        for r in self.reached.lock().unwrap().iter_mut() {
+            if r.plan.0 == agent && r.plan.1 == gone {
+                r.plan.1 = into.into();
+            }
+        }
+        self.read.lock().unwrap().remove(&(agent, gone.to_string()));
+    }
+
     /// The limit of `plan` that keeps its model `id`, shown as `name`, from being used now: one that a session stopped
     /// at or that was read as used up, or one used up to `from` percent.
     pub(super) fn on(&self, plan: &Plan, id: &str, name: &str, from: i64, now: i64) -> Option<OrchestrationLimit> {

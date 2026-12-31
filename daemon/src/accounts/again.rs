@@ -55,14 +55,17 @@ fn take_account(new: &Path, own: &Path) -> Result<(), String> {
 }
 
 impl Accounts {
+    /// Whose login Claude Code's account `id` has now, as its .claude.json names it.
+    pub(super) fn claude_identity(&self, id: &str) -> Option<Identity> {
+        let own = json_object(&self.claude_json(id)).ok()??;
+        let account = own.get("oauthAccount")?;
+        ids_of([account.get("accountUuid"), account.get("organizationUuid")])
+    }
+
     /// Whose login the account `id` has now; None when that cannot be told.
     pub(super) async fn identity(&self, agent: Agent, id: &str) -> Option<Identity> {
         match agent {
-            Agent::Claude => {
-                let own = json_object(&self.claude_json(id)).ok()??;
-                let account = own.get("oauthAccount")?;
-                ids_of([account.get("accountUuid"), account.get("organizationUuid")])
-            }
+            Agent::Claude => self.claude_identity(id),
             Agent::Codex => {
                 let env = codex_env(&self.env(agent, id));
                 // The workspace is told to clients of the experimental API only.

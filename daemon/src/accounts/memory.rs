@@ -92,6 +92,12 @@ fn project_of(cwd: &Path) -> Option<Project> {
     })
 }
 
+/// The folder of the repository that `cwd` (without links) is a worktree of; none for any other folder.
+pub(super) fn repository_of_worktree(cwd: &Path) -> Option<PathBuf> {
+    let p = project_of(cwd)?;
+    (p.top == cwd && p.named_after != p.top).then_some(p.named_after)
+}
+
 /// What the memory is named after in `dir`, whose `.git` is the file `dot`: `dir` itself in a submodule; in a worktree
 /// the main one, or the git folder when that is not a `.git` (a bare repository's, a submodule's in .git/modules).
 fn named_by_git_file(dir: &Path, dot: &Path) -> Option<PathBuf> {

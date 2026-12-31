@@ -4,6 +4,7 @@
 
 // The rows of one account of Claude Code made one (4rtofl/Gasho.Epic#2156): which of them are one, what becomes of
 // their folders, and where it may stop. The sessions are asleep/tests/merge.rs's.
+use super::super::merge::signed_in_with_claude_ai;
 use super::*;
 
 const A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
