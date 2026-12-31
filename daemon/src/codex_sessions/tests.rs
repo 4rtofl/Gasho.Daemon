@@ -4280,6 +4280,184 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
     assert_eq!(t.sessions.subtask("fork-1"), options.subtask);
 }
 
+/// git in `dir`, with none of the machine's config.
+fn git(dir: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(done.success(), "git {args:?}");
+}
+
+/// A repository `repo` with a worktree `tree`, in a folder of their own (its real path).
+fn repo_and_tree() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = std::fs::canonicalize(dir.path()).unwrap();
+    let repo = top.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&repo, &["worktree", "add", "-q", "../tree"]);
+    (dir, top)
+}
+
+/// A subtask of another agent's session, in the repository of that session.
+fn in_its_repository(access: Access, isolation: Isolation) -> StartOptions {
+    StartOptions {
+        subtask: Some(Subtask {
+            access,
+            isolation,
+            foreign: true,
+            elsewhere: false,
+            base: None,
+            commander: false,
+        }),
+        ..StartOptions::default()
+    }
+}
+
+/// Has config/read answer that the person has said `trust` of `folder`; nothing of any without one.
+fn said_of(t: &Setup, folder: Option<&Path>, trust: &str) {
+    let projects = folder.map(|f| json!({ f.to_string_lossy(): { "trust_level": trust } }));
+    let config = json!({ "config": { "projects": projects } });
+    t.server.handle("config/read", move |_, _| Ok(config.clone()));
+}
+
+/// Whether the params of a thread in `cwd` say that it is not trusted.
+fn told_untrusted(params: &Value, cwd: &Path) -> bool {
+    let trust = params
+        .pointer("/config/projects")
+        .and_then(|p| p.get(&*cwd.to_string_lossy()));
+    if let Some(trust) = trust {
+        assert_eq!(*trust, json!({ "trust_level": "untrusted" }));
+    }
+    trust.is_some()
+}
+
+async fn launch_in(t: &Setup, cwd: &Path, options: &StartOptions) {
+    t.sessions
+        .launch(
+            &cwd.to_string_lossy(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            options,
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+// 4rtofl/Gasho.Daemon#595
+#[tokio::test]
+async fn a_subtask_that_changes_files_leaves_its_repository_untrusted_unless_the_person_has_said_of_it() {
+    let (_dir, top) = repo_and_tree();
+    let (repo, tree) = (top.join("repo"), top.join("tree"));
+    let writes = || in_its_repository(Access::Auto, Isolation::Worktree);
+    for (options, folder, trust, told) in [
+        (writes(), None, "", true),
+        (in_its_repository(Access::Edit, Isolation::Worktree), None, "", true),
+        // What is said of another folder is not said of this one, though it is above it.
+        (writes(), Some(&top), "trusted", true),
+        // Codex keeps it under the repository's main folder, whichever worktree it was asked in.
+        (writes(), Some(&repo), "trusted", false),
+        (writes(), Some(&repo), "untrusted", false),
+        (writes(), Some(&tree), "trusted", false),
+        // Codex saves nothing of a folder it only reads.
+        (in_its_repository(Access::Auto, Isolation::Read), None, "", false),
+        (in_its_repository(Access::Ask, Isolation::Worktree), None, "", false),
+        // The person's own session.
+        (StartOptions::default(), None, "", false),
+    ] {
+        let t = Setup::new();
+        said_of(&t, folder.map(PathBuf::as_path), trust);
+        launch_in(&t, &tree, &options).await;
+        let start = &t.server.called("thread/start")[0];
+        assert_eq!(
+            told_untrusted(start, &tree),
+            told,
+            "{folder:?} {trust} {:?}: {start}",
+            options.subtask
+        );
+    }
+}
+
+// As Codex 0.180.0 was seen to look it up (4rtofl/Gasho.Daemon#599).
+#[tokio::test]
+async fn the_trust_of_a_repository_is_looked_up_where_codex_does_whatever_the_shape_of_the_repository() {
+    let (_dir, top) = repo_and_tree();
+    git(&top, &["init", "-q", "super"]);
+    git(&top.join("super"), &["submodule", "add", "-q", "../repo", "sub"]);
+    git(&top.join("super/sub"), &["worktree", "add", "-q", "../../of-sub"]);
+    git(&top, &["clone", "-q", "--bare", "repo", "bare.git"]);
+    git(&top.join("bare.git"), &["worktree", "add", "-q", "../of-bare"]);
+    for (repo, data, tree) in [("beside", "beside/data", "of-beside"), ("apart", "data", "of-apart")] {
+        std::fs::create_dir(top.join(repo)).unwrap();
+        git(&top, &["init", "-q", "--separate-git-dir", data, repo]);
+        git(&top.join(repo), &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&top.join(repo), &["worktree", "add", "-q", &format!("../{tree}")]);
+    }
+    for (cwd, folder, told) in [
+        // A submodule and its worktrees: nothing but the folder itself.
+        ("of-sub", "super/sub", true),
+        ("of-sub", "super/.git/modules/sub", true),
+        ("of-sub", "super", true),
+        ("of-sub", "of-sub", false),
+        ("super/sub", "super", true),
+        ("super/sub", "super/sub", false),
+        ("of-bare", "bare.git", true),
+        // Its git folder is in the repository's own, or is not.
+        ("of-beside", "beside", false),
+        ("of-apart", "apart", true),
+        ("of-apart", "data", true),
+    ] {
+        let t = Setup::new();
+        said_of(&t, Some(&top.join(folder)), "trusted");
+        let cwd = top.join(cwd);
+        launch_in(&t, &cwd, &in_its_repository(Access::Auto, Isolation::Worktree)).await;
+        let start = &t.server.called("thread/start")[0];
+        assert_eq!(told_untrusted(start, &cwd), told, "{folder}: {start}");
+    }
+}
+
+#[tokio::test]
+async fn a_subtask_loaded_again_or_forked_is_told_of_the_trust_of_its_repository_as_when_it_started() {
+    let (_dir, top) = repo_and_tree();
+    let (repo, tree) = (top.join("repo"), top.join("tree"));
+    for (folder, told) in [(None, true), (Some(&*repo), false)] {
+        let mut t = Setup::new();
+        said_of(&t, folder, "trusted");
+        let cwd = tree.clone();
+        t.server.handle("thread/resume", move |p, _| {
+            let thread = json!({ "id": p["threadId"], "cwd": cwd, "status": { "type": "idle" }, "createdAt": 100, "updatedAt": 200 });
+            Ok(json!({ "thread": thread, "model": "gpt-test" }))
+        });
+        launch_in(&t, &tree, &in_its_repository(Access::Edit, Isolation::Worktree)).await;
+        t.sessions.input(THREAD, said("最初の発言")).await;
+        finish_turn(&t, "turn-1").await;
+        t.sessions.hibernate_idle(0).await;
+        t.server.drop_clients();
+        t.sessions = t.make();
+        t.sessions.load().await;
+        t.sessions.input(THREAD, said("続き")).await;
+        until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+        assert_eq!(t.sessions.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
+        for method in ["thread/start", "thread/resume", "thread/fork"] {
+            let params = &t.server.called(method)[0];
+            assert_eq!(params["sandbox"], "workspace-write", "{method}: {params}");
+            assert_eq!(told_untrusted(params, &tree), told, "{method}: {params}");
+        }
+    }
+}
+
 // 4rtofl/Gasho.Daemon#507
 #[tokio::test]
 async fn a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_the_persons() {

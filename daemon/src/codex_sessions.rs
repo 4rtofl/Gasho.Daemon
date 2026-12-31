@@ -12,7 +12,7 @@
 // CODEX_HOME's), with its connection and its usage limits (4rtofl/Gasho.Epic#499). A thread started without one asked
 // for runs with the default.
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1042,7 +1042,7 @@ impl CodexSessions {
             Some((self.o.instructions)(tools))
         };
         if let Some(sub) = &options.subtask {
-            sub.codex_params(cwd, config.as_ref().map_err(String::clone)?, &mut params);
+            keep_to(sub, cwd, config.as_ref().map_err(String::clone)?, &mut params).await;
         }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
@@ -1625,7 +1625,7 @@ impl CodexSessions {
         else {
             return Ok(None);
         };
-        sub.codex_params(&cwd, &read_config(rpc, &cwd).await?, params);
+        keep_to(&sub, &cwd, &read_config(rpc, &cwd).await?, params).await;
         Ok(Some(sub))
     }
 
@@ -3776,6 +3776,39 @@ async fn read_config(rpc: &CodexRpc, cwd: &str) -> Result<Value, String> {
     rpc.request("config/read", json!({ "cwd": cwd }))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Gives the params of thread/start, thread/resume or thread/fork what `sub` is kept to in `cwd`; `config`: the answer to
+/// config/read.
+async fn keep_to(sub: &Subtask, cwd: &str, config: &Value, params: &mut Value) {
+    let repo = if sub.needs_repo() {
+        repo_trusted_for(Path::new(cwd)).await
+    } else {
+        None
+    };
+    sub.codex_params(cwd, repo.as_deref(), config, params);
+}
+
+/// The folder whose trust Codex (0.180.0, git-utils/src/trust.rs) goes by in `cwd` when nothing is said of `cwd` itself:
+/// the one that holds the git folder of its repository, and has it as its own `.git`. None where Codex finds none, so
+/// for a submodule, a bare repository and their worktrees, whatever is said of the folder they are checked out in; and
+/// where git does not tell.
+async fn repo_trusted_for(cwd: &Path) -> Option<String> {
+    let out = crate::git::git(cwd, &["rev-parse", "--absolute-git-dir", "--git-common-dir"])
+        .await
+        .ok()?;
+    let (own, common) = out.trim_end().split_once('\n')?;
+    let own = tokio::fs::canonicalize(own).await.ok()?;
+    let common = tokio::fs::canonicalize(cwd.join(common)).await.ok()?;
+    let main = common.parent()?;
+    let dot_git = main.join(".git");
+    let its_own = match tokio::fs::read_to_string(&dot_git).await {
+        // A file that names the git folder: Codex follows it from a worktree only.
+        Ok(_) if own == common => return None,
+        Ok(names) => main.join(names.strip_prefix("gitdir:")?.trim()),
+        Err(_) => dot_git,
+    };
+    (tokio::fs::canonicalize(its_own).await.ok()? == common).then(|| main.to_string_lossy().into_owned())
 }
 
 /// The models Codex offers (model/list, as its own picker lists them: see models_of), up to MODEL_PAGES pages.
