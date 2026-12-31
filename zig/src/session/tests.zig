@@ -10,3 +10,30 @@ comptime {
     _ = @import("shells_tests.zig");
     _ = @import("attach.zig");
 }
+
+comptime {
+    _ = @import("turns.zig");
+    _ = @import("transcript.zig");
+    _ = @import("sessions_sent.zig");
+    _ = @import("pins.zig");
+    _ = @import("awaiting.zig");
+}
+
+comptime {
+    _ = @import("tokens.zig");
+    _ = @import("token_days.zig");
+    _ = @import("statusline.zig");
+    _ = @import("history.zig");
+    _ = @import("model_catalog.zig");
+    _ = @import("fast_setting.zig");
+    _ = @import("plan_usage.zig");
+}
+
+comptime {
+    _ = @import("sessions.zig");
+    _ = @import("chat.zig");
+    _ = @import("steps.zig");
+    _ = @import("skills.zig");
+    _ = @import("claude_tmp.zig");
+    _ = @import("turn_titles.zig");
+}
