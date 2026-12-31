@@ -87,6 +87,8 @@ scenario("wasm:broken", "a component that is missing, one of another hash, one t
   g.files.set(`/plugins/other/components/${sha(component)}`, junk);
   g.files.set(`/plugins/junk/components/${sha(junk)}`, junk);
   g.files.set(`/plugins/new/components/${sha(component)}`, component);
+  // The part whose API is too new falls back to daemon.js, which the Gasho server does not have.
+  c.answering.set("plugin.code.get", (m) => c.send({ type: "plugin.code", plugin: m.plugin, hash: m.hash, error: "no such code" }));
   c.send({ type: "plugins", plugins: [entry("missing", component), entry("other", component), entry("junk", junk), entry("new", component, { wasm: { api: "9.0", components: [{ part: "daemon", sha256: sha(component), size: component.length }] } })] });
   await s.settle(15_000);
   fs.writeFileSync(path.join(d.dir, "junk.wasm"), junk);

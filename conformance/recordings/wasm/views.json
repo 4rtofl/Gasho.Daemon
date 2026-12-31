@@ -77,6 +77,17 @@
     "gasho:ws-1 in plugin.view.tree": [
       {
         "in": {
+          "requestId": "c1",
+          "revision": 2,
+          "tree": {
+            "fill": false,
+            "nodes": []
+          },
+          "type": "plugin.view.tree"
+        }
+      },
+      {
+        "in": {
           "requestId": "v1",
           "revision": 2,
           "tree": {
@@ -141,17 +152,6 @@
                 }
               }
             ]
-          },
-          "type": "plugin.view.tree"
-        }
-      },
-      {
-        "in": {
-          "requestId": "c1",
-          "revision": 2,
-          "tree": {
-            "fill": false,
-            "nodes": []
           },
           "type": "plugin.view.tree"
         }
