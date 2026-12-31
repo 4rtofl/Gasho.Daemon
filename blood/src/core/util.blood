@@ -47,12 +47,12 @@ pub fn input_summary(input: gasho.json.Value, max: u64) -> str {
 }
 
 /// `os.homedir()`.
-pub fn home_dir() -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+pub fn home_dir() -> str needs { gasho.c.C, std.mem.Arena } {
     gasho.c.env("HOME") ?? "/".clone()
 }
 
 /// `os.tmpdir()`: TMPDIR without its trailing slash, else /tmp.
-pub fn tmp_dir() -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+pub fn tmp_dir() -> str needs { gasho.c.C, std.mem.Arena } {
     match gasho.c.env_non_empty("TMPDIR") {
         .Some(t) => {
             let end = t.len()

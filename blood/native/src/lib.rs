@@ -44,6 +44,26 @@ unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
     std::str::from_utf8(unsafe { bytes(p, n) }).unwrap_or("")
 }
 
+// ---- The environment -------------------------------------------------------------------------------------------------
+
+/// The value of an environment variable into the thread's result buffer: its length, or u64::MAX when it is not set.
+/// (Blood's std keeps the environment to the main thread, and reading a C string would take `std.Unsafe` everywhere.)
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_getenv(p: *const u8, n: usize) -> u64 {
+    use std::os::unix::ffi::OsStringExt;
+    let name = unsafe { text(p, n) };
+    if name.is_empty() || name.contains(['=', '\0']) {
+        return u64::MAX;
+    }
+    match std::env::var_os(name) {
+        Some(v) => set_result(v.into_vec()),
+        None => u64::MAX,
+    }
+}
+
 // ---- TLS -------------------------------------------------------------------------------------------------------------
 
 pub struct Tls {

@@ -1,0 +1,407 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The HTTP/1.1 client where the Rust version uses ureq 3: proxies from the environment, chunked and gzip answers,
+/// redirects, one time limit for the whole request. Every request is on a connection of its own.
+namespace gasho.http
+
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub struct Request {
+    pub method: str = "GET"
+    pub url: str
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+    pub timeout_ms: u64 = 30000u64
+    /// Redirects followed, at most (0 gives the 3xx answer itself).
+    pub max_redirects: u64 = 10u64
+    /// The most bytes of a body that are read; a longer one fails.
+    pub max_body: u64 = 10485760u64
+}
+
+pub struct Response {
+    pub status: u16
+    pub reason: str
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+}
+
+/// The first header of a name, whatever its case.
+pub fn Response.header(r: Response, name: str) -> Option<str> {
+    let want = gasho.config.lower(name)
+    for h in r.headers {
+        if gasho.config.lower(h.name) == want { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+pub fn Response.ok(r: Response) -> bool {
+    r.status >= 200 && r.status < 300
+}
+
+pub fn Response.text(r: Response) -> str {
+    std.text.from_utf8_lossy(r.body)
+}
+
+pub struct Url {
+    pub tls: bool
+    /// The host, an IPv6 address with its brackets.
+    pub host: str
+    pub port: u16
+    /// The path and the query.
+    pub target: str
+    pub authority: str
+}
+
+pub fn parse_url(url: str) -> Url fails { gasho.net.Bad } {
+    let at: Option<u64> = try url.find("://")
+    let at = match at {
+        .Some(i) => i
+        .None => { fail gasho.net.Bad { message: "Invalid URL: $url" } }
+    }
+    let scheme = gasho.config.lower(url[0..at].clone())
+    let tls = scheme == "https" || scheme == "wss"
+    if !tls && scheme != "http" && scheme != "ws" { fail gasho.net.Bad { message: "unsupported URL scheme: $scheme" } }
+    let rest = url[(at + 3)..url.len()].clone()
+    let b = std.bytes.of_str(rest)
+    let end: u64 = 0
+    while end < b.len() && b[end] != '/' && b[end] != '?' && b[end] != '#' { end += 1 }
+    let authority = rest[0..end].clone()
+    if std.bytes.rfind_byte(std.bytes.of_str(authority), '@') is .Some(i) { authority = authority[(i + 1)..authority.len()].clone() }
+    let host = authority.clone()
+    let port: u16 = if tls { 443 } else { 80 }
+    let colon = std.bytes.rfind_byte(std.bytes.of_str(authority), ':')
+    let bracket = std.bytes.rfind_byte(std.bytes.of_str(authority), ']')
+    if colon is .Some(i) {
+        let after = match bracket {
+            .Some(j) => i > j
+            .None => true
+        }
+        if after {
+            host = authority[0..i].clone()
+            let digits = authority[(i + 1)..authority.len()].clone()
+            if !digits.is_empty() {
+                let n: Option<u64> = try std.num.parse_u64(digits)
+                let n = n ?? 70000
+                if n > 65535 { fail gasho.net.Bad { message: "Invalid URL: $url" } }
+                port = n.to_u16()
+            }
+        }
+    }
+    if host.is_empty() { fail gasho.net.Bad { message: "Invalid URL: $url" } }
+    let target = rest[end..rest.len()].clone()
+    let cut: Option<u64> = try target.find("#")
+    if cut is .Some(c) { target = target[0..c].clone() }
+    if !target.starts_with("/") { target = "/$target" }
+    let default_port: u16 = if tls { 443 } else { 80 }
+    let shown = if port == default_port { host.clone() } else { "$host:$port" }
+    Url { tls: tls, host: host, port: port, target: target, authority: shown }
+}
+
+struct Proxy {
+    host: str
+    port: u16
+}
+
+/// The proxy for a URL, from ALL_PROXY, HTTPS_PROXY or HTTP_PROXY (and their lower-case forms), unless NO_PROXY names it.
+priv fn proxy_for(u: Url) -> Option<Proxy> needs { gasho.c.C } {
+    let names: Vec<str> = if u.tls {
+        ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+    } else {
+        ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"]
+    }
+    let found = ""
+    for n in names {
+        if gasho.c.env_non_empty(n) is .Some(v) {
+            found = v
+            break
+        }
+    }
+    if found.is_empty() { return .None }
+    let skip = gasho.c.env("NO_PROXY") ?? gasho.c.env("no_proxy") ?? "".clone()
+    for raw in std.text.split(skip, ",") {
+        let s = gasho.js.trim(raw.clone())
+        if s == "*" || (!s.is_empty() && (u.host == s || u.host.ends_with(if s.starts_with(".") { s.clone() } else { ".$s" }))) {
+            return .None
+        }
+    }
+    if !found.contains("://") { found = "http://$found" }
+    match try parse_url(found) {
+        .Ok(p) => .Some(Proxy { host: p.host.clone(), port: p.port })
+        .Err(_) => .None
+    }
+}
+
+/// A connection to the server of `u`, through the proxy of the environment when there is one.
+pub fn open(u: Url, deadline: u64) -> gasho.net.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    match proxy_for(u) {
+        .Some(p) => {
+            let plain = gasho.net.connect(p.host, p.port, false, deadline)?
+            let ask = "CONNECT ${u.host}:${u.port} HTTP/1.1\r\nHost: ${u.host}:${u.port}\r\n\r\n"
+            match try tunnel(move plain, ask, if u.tls { .Some(u.host.clone()) } else { .None }, deadline) {
+                .Ok(c) => c
+                .Err(e) => { fail e }
+            }
+        }
+        .None => gasho.net.connect(u.host, u.port, u.tls, deadline)?
+    }
+}
+
+priv fn tunnel(move plain: gasho.net.Conn, ask: str, tls_host: Option<str>, deadline: u64) -> gasho.net.Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { gasho.net.Bad } {
+    match try plain.send_all(std.bytes.of_str(ask)) {
+        .Ok(_) => {}
+        .Err(e) => {
+            plain.close()
+            fail e
+        }
+    }
+    let rx = std.bytes.Bytes.new()
+    while true {
+        match try plain.recv(mut rx, deadline) {
+            .Ok(got) => {
+                if got != .Data {
+                    plain.close()
+                    fail gasho.net.Bad { message: "the proxy did not answer" }
+                }
+            }
+            .Err(e) => {
+                plain.close()
+                fail e
+            }
+        }
+        if std.text.from_utf8_lossy(rx.view_of()).contains("\r\n\r\n") { break }
+    }
+    let head = std.text.from_utf8_lossy(rx.view_of())
+    if !(head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")) {
+        plain.close()
+        fail gasho.net.Bad { message: "the proxy refused the connection" }
+    }
+    gasho.net.retls(move plain, tls_host, deadline)?
+}
+
+/// Sends a request and reads its answer, following redirects.
+pub fn request(r: Request) -> Response needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let deadline = gasho.net.after_ms(r.timeout_ms)
+    let url = r.url.clone()
+    let method = r.method.clone()
+    let body = r.body.clone()
+    let hops: u64 = 0
+    while true {
+        let u = parse_url(url)?
+        let res = once(u, method, r.headers, body, r.max_body, deadline)?
+        let moved = res.status == 301 || res.status == 302 || res.status == 303 || res.status == 307 || res.status == 308
+        if moved && r.max_redirects > 0 {
+            if res.header("location") is .Some(to) {
+                if hops >= r.max_redirects { fail gasho.net.Bad { message: "too many redirects" } }
+                hops += 1
+                url = next_url(u, to)
+                // As ureq (and browsers): after 301, 302 or 303 the request is a GET with no body.
+                if res.status != 307 && res.status != 308 && method != "HEAD" {
+                    method = "GET".clone()
+                    body = []
+                }
+                continue
+            }
+        }
+        return res
+    }
+    fail gasho.net.Bad { message: "too many redirects" }
+}
+
+priv fn next_url(u: Url, to: str) -> str {
+    if to.contains("://") { return to.clone() }
+    let scheme = if u.tls { "https" } else { "http" }
+    if to.starts_with("//") { return "$scheme:$to" }
+    if to.starts_with("/") { return "$scheme://${u.authority}$to" }
+    let cut = std.bytes.rfind_byte(std.bytes.of_str(u.target), '/') ?? 0
+    "$scheme://${u.authority}${u.target[0..(cut + 1)]}$to"
+}
+
+priv fn once(u: Url, method: str, headers: Vec<Header>, body: Vec<u8>, max_body: u64, deadline: u64) -> Response needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let conn = open(u, deadline)?
+    let res = try exchange(mut conn, u, method, headers, body, max_body, deadline)
+    conn.close()
+    match res {
+        .Ok(r) => r
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn has(headers: Vec<Header>, name: str) -> bool {
+    for h in headers {
+        if gasho.config.lower(h.name) == name { return true }
+    }
+    false
+}
+
+priv fn exchange(mut conn: gasho.net.Conn, u: Url, method: str, headers: Vec<Header>, body: Vec<u8>, max_body: u64, deadline: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { gasho.net.Bad } {
+    let head = "$method ${u.target} HTTP/1.1\r\n"
+    if !has(headers, "host") { head.push("Host: ${u.authority}\r\n") }
+    if !has(headers, "user-agent") { head.push("User-Agent: ureq/3\r\n") }
+    if !has(headers, "accept") { head.push("Accept: */*\r\n") }
+    if !has(headers, "accept-encoding") { head.push("Accept-Encoding: gzip\r\n") }
+    for h in headers {
+        head.push("${h.name}: ${h.value}\r\n")
+    }
+    let sends_body = !body.is_empty() || method == "POST" || method == "PUT" || method == "PATCH"
+    if sends_body && !has(headers, "content-length") { head.push("Content-Length: ${body.len()}\r\n") }
+    head.push("Connection: close\r\n\r\n")
+    conn.send_all(std.bytes.of_str(head))?
+    if !body.is_empty() { conn.send_all(body)? }
+    let rx = std.bytes.Bytes.new()
+    let closed = false
+    let split: u64 = 0
+    while true {
+        match find_head_end(rx.view_of()) {
+            .Some(i) => {
+                split = i
+                break
+            }
+            .None => {}
+        }
+        if rx.len() > 262144 { fail gasho.net.Bad { message: "the answer's headers are too large" } }
+        match conn.recv(mut rx, deadline)? {
+            .Data => {}
+            .Closed => { fail gasho.net.Bad { message: "the server closed the connection without answering" } }
+            .Timeout => { fail gasho.net.Bad { message: "timed out" } }
+        }
+    }
+    let text = std.text.from_utf8_lossy(rx.view_of()[0..split])
+    let lines = std.text.split(text, "\r\n")
+    let status: u16 = 0
+    let reason = ""
+    let out: Vec<Header> = []
+    let first = true
+    for line in lines {
+        let l = line.clone()
+        if first {
+            first = false
+            let parts = std.text.split(l, " ")
+            if parts.len() < 2 { fail gasho.net.Bad { message: "not an HTTP answer" } }
+            let n: Option<u64> = try std.num.parse_u64(parts[1].clone())
+            status = (n ?? 0).to_u16()
+            if status == 0 { fail gasho.net.Bad { message: "not an HTTP answer" } }
+            let words: Vec<str> = []
+            for i in 2..parts.len() {
+                words.push(parts[i].clone())
+            }
+            reason = std.text.join(words, " ")
+        } else if !l.is_empty() {
+            let cut: Option<u64> = try l.find(":")
+            if cut is .Some(c) {
+                out.push(Header { name: l[0..c].clone(), value: gasho.js.trim(l[(c + 1)..l.len()].clone()) })
+            }
+        }
+    }
+    let res = Response { status: status, reason: reason, headers: out, body: [] }
+    let data: Vec<u8> = []
+    let at = split + 4
+    let chunked = gasho.config.lower(res.header("transfer-encoding") ?? "".clone()).contains("chunked")
+    let length = res.header("content-length")
+    let no_body = method == "HEAD" || status == 204 || status == 304
+    if no_body {
+    } else if chunked {
+        while true {
+            match dechunk(rx.view_of()[at..rx.len()], max_body)? {
+                .Some(d) => {
+                    data = d
+                    break
+                }
+                .None => {}
+            }
+            match conn.recv(mut rx, deadline)? {
+                .Data => {}
+                .Closed => { fail gasho.net.Bad { message: "the answer ended too early" } }
+                .Timeout => { fail gasho.net.Bad { message: "timed out" } }
+            }
+        }
+    } else {
+        let want: Option<u64> = .None
+        if length is .Some(l) {
+            let n: Option<u64> = try std.num.parse_u64(l)
+            want = n
+        }
+        if (want ?? 0) > max_body { fail gasho.net.Bad { message: "the answer is larger than $max_body bytes" } }
+        while true {
+            if want is .Some(n) {
+                if rx.len() - at >= n { break }
+            }
+            if closed { break }
+            if rx.len() - at > max_body { fail gasho.net.Bad { message: "the answer is larger than $max_body bytes" } }
+            match conn.recv(mut rx, deadline)? {
+                .Data => {}
+                .Closed => {
+                    closed = true
+                    if want.is_some() && rx.len() - at < (want ?? 0) { fail gasho.net.Bad { message: "the answer ended too early" } }
+                }
+                .Timeout => { fail gasho.net.Bad { message: "timed out" } }
+            }
+        }
+        let end = match want {
+            .Some(n) => at + n
+            .None => rx.len()
+        }
+        data = std.slice.to_vec(rx.view_of()[at..end])
+    }
+    if gasho.config.lower(res.header("content-encoding") ?? "".clone()) == "gzip" && !data.is_empty() {
+        match try std.compress.gzip.decompress(data, max_body) {
+            .Ok(d) => {
+                data = std.slice.to_vec(d.view_of())
+            }
+            .Err(_) => { fail gasho.net.Bad { message: "the answer is not gzip, or is too large" } }
+        }
+    }
+    res.body = data
+    res
+}
+
+/// Where the headers end (the index of the blank line's CRLF).
+pub fn find_head_end(b: [u8]) -> Option<u64> {
+    if b.len() < 4 { return .None }
+    for i in 0..(b.len() - 3) {
+        if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+/// The body of a chunked message, once all of it is there.
+pub fn dechunk(b: [u8], max_body: u64) -> Option<Vec<u8>> fails { gasho.net.Bad } {
+    let at: u64 = 0
+    let out: Vec<u8> = []
+    while true {
+        let end = at
+        while end + 1 < b.len() && !(b[end] == '\r' && b[end + 1] == '\n') { end += 1 }
+        if end + 1 >= b.len() { return .None }
+        let size: u64 = 0
+        let digits: u64 = 0
+        for i in at..end {
+            let c = b[i]
+            let v: u8 = if c >= '0' && c <= '9' {
+                c - '0'
+            } else if c >= 'a' && c <= 'f' {
+                c - 'a' + 10
+            } else if c >= 'A' && c <= 'F' {
+                c - 'A' + 10
+            } else {
+                break
+            }
+            size = size * 16 + v.to_u64()
+            digits += 1
+            if size > max_body { fail gasho.net.Bad { message: "the answer is larger than $max_body bytes" } }
+        }
+        if digits == 0 { fail gasho.net.Bad { message: "a chunk has no size" } }
+        at = end + 2
+        if size == 0 { return .Some(move out) }
+        if at + size + 2 > b.len() { return .None }
+        for i in at..(at + size) {
+            out.push(b[i])
+        }
+        if out.len() > max_body { fail gasho.net.Bad { message: "the answer is larger than $max_body bytes" } }
+        at += size + 2
+    }
+    .None
+}

@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.net
+
+/// Serves, in turn: a chunked answer, a redirect and its target, a gzip answer, and a WebSocket that echoes one message
+/// after a ping.
+priv fn serve(move listener: std.os.Fd) -> u64 needs { std.sys.Net } {
+    let served: u64 = 0
+    try {
+        for _ in 0..5 {
+            let c = std.sys.Net.accept(listener)?
+            defer std.sys.Net.close_quiet(move c)
+            let rx = std.bytes.Bytes.new()
+            while gasho.http.find_head_end(rx.view_of()).is_none() {
+                if std.sys.Net.recv_upto(c, mut rx, 4096)? == 0 { break }
+            }
+            let head = std.text.from_utf8_lossy(rx.view_of())
+            served += 1
+            if head.starts_with("GET /chunked") {
+                std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"))?
+                std.sys.Net.send(c, std.bytes.of_str("6\r\n world\r\n0\r\n\r\n"))?
+            } else if head.starts_with("GET /moved") {
+                std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 302 Found\r\nLocation: /gz\r\nContent-Length: 0\r\n\r\n"))?
+            } else if head.starts_with("GET /gz") {
+                let body = std.compress.gzip.compress(std.bytes.of_str("zipped text"))
+                std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${body.len()}\r\n\r\n"))?
+                std.sys.Net.send(c, body.view_of())?
+            } else {
+                let key = ""
+                for line in std.text.split(head, "\r\n") {
+                    let l = line.clone()
+                    if l.starts_with("Sec-WebSocket-Key: ") { key = l[19..l.len()].clone() }
+                }
+                let accept = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+                std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"))?
+                // A ping, then echo of the first text frame (unmasked), then close 4001.
+                let ping: Vec<u8> = [0x89, 0x00]
+                std.sys.Net.send(c, ping)?
+                let frames = std.bytes.Bytes.new()
+                while frames.len() < 14 + 70000 + 6 {
+                    if std.sys.Net.recv_upto(c, mut frames, 65536)? == 0 { break }
+                }
+                // The text frame (2 + 8 + 4 bytes of header), then the pong.
+                let f = frames.view_of()
+                let mask = std.slice.to_vec(f[10..14])
+                let text = std.slice.to_vec(f[14..(14 + 70000)])
+                for i in 0..text.len() {
+                    text[i] = text[i] ^ mask[i % 4]
+                }
+                let back: Vec<u8> = [0x81, 127, 0, 0, 0, 0, 0, 1, 0x11, 0x70]
+                std.sys.Net.send(c, back)?
+                std.sys.Net.send(c, text)?
+                let bye: Vec<u8> = [0x88, 0x04, 0x0f, 0xa1, 'n', 'o']
+                std.sys.Net.send(c, bye)?
+                let tail = std.bytes.Bytes.new()
+                let _ = std.sys.Net.recv_upto(c, mut tail, 4096)?
+            }
+        }
+    } catch { _ => {} }
+    std.sys.Net.close_quiet(move listener)
+    served
+}
+
+priv fn get(url: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    try {
+        let r = gasho.http.request(gasho.http.Request { url: url.clone(), timeout_ms: 5000u64 })?
+        "${r.status} ${r.text()}"
+    } catch {
+        Bad { message } => "error: $message"
+    }
+}
+
+priv fn talk(mut s: gasho.ws.Socket, text: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native } fails { Bad } {
+    s.send_text(text)?
+    let got = ""
+    let deadline = after_ms(5000u64)
+    let open = true
+    while true {
+        match s.next()? {
+            .Text(t) => {
+                got.push("text ${t.len()} ${t == text};")
+            }
+            .Ping => got.push("ping;")
+            .Close { code, reason } => {
+                got.push("close $code $reason")
+                break
+            }
+            .Nothing => {
+                if !open { break }
+                if s.wait(deadline)? == .Timeout { break }
+                open = s.fill()?
+            }
+            _ => {}
+        }
+    }
+    got
+}
+
+struct Seen {
+    chunked: str
+    moved: str
+    refused: str
+    ws: str
+}
+
+priv fn drive(port: u16) -> Seen needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } {
+    let base = "http://127.0.0.1:$port"
+    let big = ""
+    for _ in 0..7000 { big.push("0123456789") }
+    let chunked = get("$base/chunked")
+    let moved = get("$base/moved")
+    let refused = get("http://localhost:1/x")
+    let ws = try {
+        let s = gasho.ws.open("ws://127.0.0.1:$port/ws/daemon", after_ms(5000u64))?
+        let said = try talk(mut s, big)
+        s.close()
+        match said {
+            .Ok(x) => x
+            .Err(e) => e.message.clone()
+        }
+    } catch {
+        Bad { message } => message
+    }
+    // serve answers five connections: chunked, moved, gz, ws and this one.
+    try {
+        let extra = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        std.sys.Net.close_quiet(move extra)
+    } catch { _ => {} }
+    Seen { chunked: chunked, moved: moved, refused: refused, ws: ws }
+}
+
+test "http and websocket clients against a local server" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        match std.sys.Thread.spawn(move listener, std.sys.Thread.Options {}, serve) {
+            .Ok(th) => {
+                let seen = drive(port)
+                let _ = std.sys.Thread.join(move th)
+                assert seen.chunked == "200 hello world"
+                assert seen.moved == "200 zipped text"
+                assert seen.refused.starts_with("error:")
+                assert seen.ws == "ping;text 70000 true;close 4001 no"
+            }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                std.sys.Net.close_quiet(move arg)
+                fail error
+            }
+        }
+    }
+}

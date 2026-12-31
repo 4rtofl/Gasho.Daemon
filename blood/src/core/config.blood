@@ -26,7 +26,7 @@ pub fn lower(s: str) -> str {
     out
 }
 
-pub fn credentials_path() -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+pub fn credentials_path() -> str needs { gasho.c.C, std.mem.Arena } {
     match gasho.c.env("GASHO_DAEMON_CONFIG") {
         .Some(p) => p
         .None => gasho.util.join(gasho.util.home_dir(), ".config/gasho/daemon.json")
@@ -284,7 +284,7 @@ pub const CODE_ENV: str = "GASHO_CODE"
 
 /// Takes the registration code out of this process's environment, so that nothing it starts gets it. An empty one is
 /// none. Only at the start of main.
-pub fn take_code() -> Option<str> needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+pub fn take_code() -> Option<str> needs { gasho.c.C, std.mem.Arena } {
     let code = gasho.c.env_non_empty("GASHO_CODE")
     gasho.c.remove_env("GASHO_CODE")
     code
@@ -353,7 +353,7 @@ pub fn DaemonConfig.old_reactions_dir(c: DaemonConfig) -> str {
 }
 
 /// A port given in the environment, else 7741.
-pub fn hook_port() -> u16 needs { gasho.c.C, std.mem.Arena, std.Unsafe } fails { Bad } {
+pub fn hook_port() -> u16 needs { gasho.c.C, std.mem.Arena } fails { Bad } {
     match gasho.c.env("GASHO_HOOK_PORT") {
         .Some(p) => {
             let n: Option<u64> = try std.num.parse_u64(gasho.js.trim(p))
@@ -365,15 +365,15 @@ pub fn hook_port() -> u16 needs { gasho.c.C, std.mem.Arena, std.Unsafe } fails {
     }
 }
 
-priv fn env_or(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+priv fn env_or(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena } {
     gasho.c.env(name) ?? fallback.clone()
 }
 
-priv fn bin_of(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+priv fn bin_of(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena } {
     gasho.c.env_non_empty(name) ?? fallback.clone()
 }
 
-priv fn xdg(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+priv fn xdg(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena } {
     match gasho.c.env_non_empty(name) {
         .Some(v) => v
         .None => gasho.util.join(gasho.util.home_dir(), fallback)
@@ -419,7 +419,7 @@ pub fn hibernate_after_ms(hibernate: Option<str>, after_minutes: Option<str>) ->
     .Some((minutes * 60000.0).round().to_i64())
 }
 
-pub fn load_config(creds: Credentials) -> DaemonConfig needs { std.sys.Fs, gasho.c.C, std.mem.Arena, std.Unsafe } fails { Bad } {
+pub fn load_config(creds: Credentials) -> DaemonConfig needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Bad } {
     let state_dir = gasho.util.parent(credentials_path())
     let hub_url = ""
     let server: Option<str> = .None

@@ -73,7 +73,7 @@ pub fn parse(text: str) -> Vec<Pair> {
 
 /// Loads the env file into this process's environment, without changing a variable that is already set. A file that is
 /// not there is no error. Only at the start of main.
-pub fn load(file: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena, std.Unsafe } fails { std.sys.IoError, std.Malformed } {
+pub fn load(file: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text(file) catch {
         std.sys.IoError { kind, path } => {
             if kind == .NotFound { return }

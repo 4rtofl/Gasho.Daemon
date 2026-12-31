@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// A TCP connection, plain or TLS, read with a deadline and waited on beside a wake-up socket. One thread owns it.
+namespace gasho.net
+
+/// Why a connection could not be made or used.
+pub struct Bad {
+    pub message: str
+}
+
+pub linear struct Conn {
+    fd: std.os.Fd
+    poller: std.sys.Poller
+    /// 0 without TLS, else a handle of blood/native.
+    tls: u64
+}
+
+/// What `Conn.wait` saw.
+@derive(Copy, Eq)
+pub enum Waited {
+    Socket
+    Wake
+    Timeout
+}
+
+/// What `Conn.recv` got.
+@derive(Copy, Eq)
+pub enum Got {
+    Data
+    Closed
+    Timeout
+}
+
+/// The deadline `ms` from now, on the monotonic clock.
+pub fn after_ms(ms: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + ms * 1000000u64
+}
+
+priv fn io_message(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "not found".clone()
+        .Denied => "permission denied".clone()
+        .TimedOut => "timed out".clone()
+        .WouldBlock => "timed out".clone()
+        .BrokenPipe => "broken pipe".clone()
+        .Other { code } => "os error $code"
+        _ => "connection failed".clone()
+    }
+}
+
+priv fn remaining(deadline: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if deadline > now { deadline - now } else { 0 }
+}
+
+/// A TCP connection to `host:port` (a name or an address), tried address by address.
+priv fn dial(host: str, port: u16, deadline: u64) -> std.os.Fd from {} needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Bad } {
+    let bare = host.clone()
+    if bare.starts_with("[") && bare.ends_with("]") { bare = bare[1..bare.len() - 1].clone() }
+    let hosts: Vec<str> = []
+    match try std.sys.Ipv4Addr.parse(bare) {
+        .Ok(_) => hosts.push(bare.clone())
+        .Err(_) => match try std.sys.Ipv6Addr.parse(bare) {
+            .Ok(_) => hosts.push(bare.clone())
+            .Err(_) => {
+                let found = try std.sys.Dns.resolve(bare)
+                match found {
+                    .Ok(list) => {
+                        for h in list { hosts.push(h.clone()) }
+                    }
+                    .Err(_) => { fail Bad { message: "could not resolve $bare" } }
+                }
+            }
+        }
+    }
+    let last = "no address for $bare"
+    for h in hosts {
+        let addr = match try std.sys.SocketAddr.parse_ip(h, port) {
+            .Ok(a) => a
+            .Err(_) => { continue }
+        }
+        let left = remaining(deadline)
+        if left == 0 { fail Bad { message: "connection timed out" } }
+        let limit = std.os.Timespec { sec: (left / 1000000000u64).to_i64(), nsec: (left % 1000000000u64).to_i64() }
+        try {
+            return std.sys.Net.connect(addr, .Some(limit))?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                last = io_message(std.sys.IoError { kind: kind, path: path })
+            }
+        }
+    }
+    fail Bad { message: last }
+}
+
+/// Connects to `host:port`, with TLS for `host` when `tls`.
+pub fn connect(host: str, port: u16, tls: bool, deadline: u64) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
+    let fd = dial(host, port, deadline)?
+    open_over(move fd, if tls { .Some(host.clone()) } else { .None }, deadline)?
+}
+
+/// TLS over a connection that was plain until now (a proxy's tunnel); without `tls_host` it stays as it is.
+pub fn retls(move c: Conn, tls_host: Option<str>, deadline: u64) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
+    match tls_host {
+        .Some(host) => {
+            let Conn { fd, poller, tls } = move c
+            let p = move poller
+            std.sys.Poll.close(mut p) catch { _ => {} }
+            open_over(move fd, .Some(host.clone()), deadline)?
+        }
+        .None => move c
+    }
+}
+
+/// A connection over a socket that is open already, with TLS for `tls_host` when given.
+pub fn open_over(move fd: std.os.Fd, tls_host: Option<str>, deadline: u64) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
+    let poller = try { std.sys.Poll.open()? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move fd)
+            fail Bad { message: "could not open a poller" }
+        }
+    }
+    try {
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move fd)
+            std.sys.Poll.close(mut poller) catch { _ => {} }
+            fail Bad { message: "could not watch the socket" }
+        }
+    }
+    let conn = Conn { fd: move fd, poller: move poller, tls: 0 }
+    if tls_host is .Some(host) {
+        let bare = host.clone()
+        if bare.starts_with("[") && bare.ends_with("]") { bare = bare[1..bare.len() - 1].clone() }
+        let empty: Vec<u8> = []
+        let h = gasho.native.Native.tls_new(std.bytes.of_str(bare), empty)
+        if h == 0 {
+            conn.close()
+            fail Bad { message: "TLS could not be set up for $bare" }
+        }
+        conn.tls = h
+        match try conn.handshake(deadline) {
+            .Ok(_) => {}
+            .Err(e) => {
+                conn.close()
+                fail e
+            }
+        }
+    }
+    conn
+}
+
+priv fn Conn.handshake(mut c: Conn, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
+    // Writing drains the ClientHello; rustls reads until it is done, which shows as plaintext being writable.
+    c.flush_tls()?
+    let rounds: u64 = 0
+    while gasho.native.Native.tls_handshaking(c.tls) != 0 {
+        if rounds > 200 { fail Bad { message: "TLS handshake did not finish" } }
+        rounds += 1
+        match c.wait_socket(deadline)? {
+            .Timeout => { fail Bad { message: "TLS handshake timed out" } }
+            _ => {}
+        }
+        let rx = std.bytes.Bytes.with_capacity(16384)
+        let got = try { std.sys.Net.recv_upto(c.fd, mut rx, 16384)? } catch {
+            std.sys.IoError { kind, path } => { fail Bad { message: io_message(std.sys.IoError { kind: kind, path: path }) } }
+        }
+        if got == 0 { fail Bad { message: "connection closed during the TLS handshake" } }
+        c.feed(rx.view_of())?
+        c.flush_tls()?
+    }
+}
+
+priv fn Conn.tls_failure(c: Conn) -> str needs { gasho.native.Native } {
+    gasho.native.result_text(gasho.native.Native.tls_error(c.tls))
+}
+
+priv fn Conn.flush_tls(mut c: Conn) needs { std.sys.Net, gasho.native.Native } fails { Bad } {
+    let buf = Vec.filled<u8>(17000, 0)
+    while true {
+        let k = gasho.native.Native.tls_take(c.tls, mut buf)
+        if k < 0 { fail Bad { message: c.tls_failure() } }
+        if k == 0 { break }
+        c.send_raw(buf[0..k.to_u64()])?
+    }
+}
+
+priv fn Conn.send_raw(c: Conn, bytes: [u8]) needs { std.sys.Net } fails { Bad } {
+    try { std.sys.Net.send(c.fd, bytes)? } catch {
+        std.sys.IoError { kind, path } => { fail Bad { message: io_message(std.sys.IoError { kind: kind, path: path }) } }
+    }
+}
+
+/// Gives ciphertext to rustls.
+priv fn Conn.feed(mut c: Conn, data: [u8]) needs { gasho.native.Native } fails { Bad } {
+    let at: u64 = 0
+    while at < data.len() {
+        let k = gasho.native.Native.tls_feed(c.tls, data[at..data.len()])
+        if k < 0 { fail Bad { message: c.tls_failure() } }
+        if k == 0 { fail Bad { message: "TLS input buffer is full" } }
+        at += k.to_u64()
+    }
+}
+
+/// Sends all of `bytes`.
+pub fn Conn.send_all(mut c: Conn, bytes: [u8]) needs { std.sys.Net, gasho.native.Native } fails { Bad } {
+    if c.tls == 0 {
+        c.send_raw(bytes)?
+        return
+    }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let k = gasho.native.Native.tls_write(c.tls, bytes[at..bytes.len()])
+        if k < 0 { fail Bad { message: c.tls_failure() } }
+        at += k.to_u64()
+        c.flush_tls()?
+    }
+}
+
+/// Waits for the socket to have something, until `deadline`.
+priv fn Conn.wait_socket(mut c: Conn, deadline: u64) -> Waited needs { std.sys.Poll, std.sys.Clock } fails { Bad } {
+    let events: std.Vec<std.sys.PollEvent> = []
+    let n = try { std.sys.Poll.wait(mut c.poller, mut events, .Some(remaining(deadline)))? } catch {
+        std.sys.IoError { .. } => { fail Bad { message: "could not wait on the socket" } }
+    }
+    if n == 0 { return .Timeout }
+    for e in events {
+        if e.token.raw == 2u64 { return .Wake }
+    }
+    .Socket
+}
+
+/// Also wakes `Conn.wait` when `wake` has something to read.
+pub fn Conn.watch(mut c: Conn, wake: std.os.BorrowedFd) needs { std.sys.Poll } fails { Bad } {
+    try {
+        std.sys.Poll.register_fd(mut c.poller, wake, std.sys.Token { raw: 2u64 }, std.sys.Interest.of(.Readable))?
+    } catch {
+        std.sys.IoError { .. } => { fail Bad { message: "could not watch the wake-up socket" } }
+    }
+}
+
+/// Waits for the socket or the wake-up socket. Plaintext that is there already counts as the socket.
+pub fn Conn.wait(mut c: Conn, deadline: u64) -> Waited needs { std.sys.Poll, std.sys.Clock } fails { Bad } {
+    c.wait_socket(deadline)?
+}
+
+/// Reads what is there into `into`, without waiting: the count, or None when the connection is closed.
+pub fn Conn.read_ready(mut c: Conn, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Net, gasho.native.Native } fails { Bad } {
+    if c.tls == 0 {
+        let got = try { std.sys.Net.recv_upto(c.fd, mut into, 65536)? } catch {
+            std.sys.IoError { kind, path } => { fail Bad { message: io_message(std.sys.IoError { kind: kind, path: path }) } }
+        }
+        return if got == 0 { .None } else { .Some(got) }
+    }
+    let rx = std.bytes.Bytes.with_capacity(16384)
+    let got = try { std.sys.Net.recv_upto(c.fd, mut rx, 16384)? } catch {
+        std.sys.IoError { kind, path } => { fail Bad { message: io_message(std.sys.IoError { kind: kind, path: path }) } }
+    }
+    if got == 0 { return .None }
+    c.feed(rx.view_of())?
+    c.flush_tls()?
+    let out = c.drain_plain(mut into)?
+    .Some(out)
+}
+
+/// Plaintext rustls holds already, into `into`; None once the peer closed the connection and nothing is left.
+priv fn Conn.drain_plain(mut c: Conn, mut into: std.bytes.Bytes) -> u64 needs { gasho.native.Native } fails { Bad } {
+    let buf = Vec.filled<u8>(16384, 0)
+    let total: u64 = 0
+    while true {
+        let k = gasho.native.Native.tls_read(c.tls, mut buf)
+        if k == -1 { fail Bad { message: c.tls_failure() } }
+        if k <= 0 { break }
+        into.push_bytes(buf[0..k.to_u64()])
+        total += k.to_u64()
+    }
+    total
+}
+
+/// Reads more into `into`, waiting until `deadline`.
+pub fn Conn.recv(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
+    if c.tls != 0 {
+        if c.drain_plain(mut into)? > 0 { return .Data }
+    }
+    while true {
+        if c.wait_socket(deadline)? == .Timeout { return .Timeout }
+        match c.read_ready(mut into)? {
+            .Some(n) => {
+                if n > 0 { return .Data }
+            }
+            .None => { return .Closed }
+        }
+    }
+    .Closed
+}
+
+pub fn Conn.close(move c: Conn) needs { std.sys.Net, std.sys.Poll, gasho.native.Native } {
+    let Conn { fd, poller, tls } = move c
+    if tls != 0 { gasho.native.Native.tls_free(tls) }
+    let p = move poller
+    std.sys.Poll.close(mut p) catch { _ => {} }
+    std.sys.Net.close_quiet(move fd)
+}

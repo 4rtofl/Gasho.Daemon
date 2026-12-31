@@ -7,10 +7,10 @@
 namespace gasho.c
 
 pub shareable extern service C {
-    fn getenv(name: std.ffi.CStr) -> u64 = "getenv"
+    fn getenv_len(name: [u8]) -> u64 = "gn_getenv"
+    fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
-    fn strlen(s: u64) -> u64 = "strlen"
     fn getpid() -> i32 = "getpid"
     fn getuid() -> u32 = "getuid"
     fn kill(pid: i32, signal: i32) -> i32 = "kill"
@@ -25,26 +25,17 @@ pub shareable extern service C {
     fn localtime_r(mut seconds: [i64], mut tm: [u8]) -> u64 = "localtime_r"
 }
 
-/// The C string at an address, as far as its NUL.
-priv fn cstring_at(addr: u64) -> str needs { gasho.c.C, std.Unsafe } {
-    let n = C.strlen(addr)
-    let p = std.ffi.Ptr.from_raw<u8>(addr)
-    let out: Vec<u8> = Vec.with_capacity<u8>(n)
-    for i in 0..n {
-        out.push(p.read_at(i))
-    }
-    std.text.from_utf8_lossy(out)
-}
-
 /// A variable of the environment; None when it is not set.
-pub fn env(name: str) -> Option<str> needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
-    let key = std.ffi.CStr.from_str(name) catch { _ => { return .None } }
-    let at = C.getenv(key)
-    if at == 0 { .None } else { .Some(cstring_at(at)) }
+pub fn env(name: str) -> Option<str> needs { gasho.c.C } {
+    let len = C.getenv_len(std.bytes.of_str(name))
+    if len == std.u64.MAX { return .None }
+    let out = Vec.filled<u8>(len, 0)
+    let _ = C.result_copy(mut out)
+    .Some(std.text.from_utf8_lossy(out))
 }
 
 /// A variable that is set and not empty.
-pub fn env_non_empty(name: str) -> Option<str> needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+pub fn env_non_empty(name: str) -> Option<str> needs { gasho.c.C } {
     match env(name) {
         .Some(v) => if v.is_empty() { .None } else { .Some(move v) }
         .None => .None

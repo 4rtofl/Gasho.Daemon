@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The functions of blood/native (../../native/src/lib.rs): TLS by rustls, over ciphertext this side moves.
+namespace gasho.native
+
+pub shareable extern service Native {
+    fn tls_new(host: [u8], extra_pem: [u8]) -> u64 = "gn_tls_new"
+    fn tls_feed(h: u64, data: [u8]) -> i64 = "gn_tls_feed"
+    fn tls_read(h: u64, mut out: [u8]) -> i64 = "gn_tls_read"
+    fn tls_write(h: u64, data: [u8]) -> i64 = "gn_tls_write"
+    fn tls_take(h: u64, mut out: [u8]) -> i64 = "gn_tls_take"
+    fn tls_handshaking(h: u64) -> u8 = "gn_tls_handshaking"
+    fn tls_error(h: u64) -> u64 = "gn_tls_error"
+    fn tls_free(h: u64) = "gn_tls_free"
+    fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
+}
+
+/// The text of the last result of this thread (`len` bytes).
+pub fn result_text(len: u64) -> str needs { gasho.native.Native } {
+    let v = Vec.filled<u8>(len, 0)
+    let _ = Native.result_copy(mut v)
+    std.text.from_utf8_lossy(v)
+}

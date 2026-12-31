@@ -1,0 +1,219 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// A WebSocket client (RFC 6455) over gasho.net.Conn, as tokio-tungstenite is used: text messages, ping answered with
+/// pong, close with its code and reason.
+namespace gasho.ws
+
+/// The most an incoming message may be (tungstenite's default).
+pub const MAX_INCOMING: u64 = 67108864u64
+
+/// What a read gave. `Nothing` means no whole frame is there yet.
+pub enum Event {
+    Text(str)
+    Binary
+    Ping
+    Pong
+    Close { code: u16, reason: str }
+    Nothing
+}
+
+pub linear struct Socket {
+    conn: gasho.net.Conn
+    rx: std.bytes.Bytes
+    /// The parts of a message that came in pieces, and its opcode (0 when there is none).
+    part: std.bytes.Bytes
+    part_opcode: u8
+    closed: bool
+}
+
+priv fn accept_of(key: str) -> str {
+    let joined = "${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    std.enc.base64_str(std.crypto.sha1(std.bytes.of_str(joined)), .Standard)
+}
+
+/// Opens `url` (ws:// or wss://), within `deadline`.
+pub fn open(url: str, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let u = gasho.http.parse_url(url)?
+    let conn = gasho.net.connect(u.host, u.port, u.tls, deadline)?
+    let random = try { std.sys.Random.bytes(16u64)? } catch {
+        std.os.Errno { .. } => {
+            conn.close()
+            fail gasho.net.Bad { message: "no random bytes" }
+        }
+    }
+    let key = std.enc.base64_str(random, .Standard)
+    let ask = "GET ${u.target} HTTP/1.1\r\nHost: ${u.authority}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n"
+    let rx = std.bytes.Bytes.new()
+    match try handshake(mut conn, ask, accept_of(key), mut rx, deadline) {
+        .Ok(_) => {}
+        .Err(e) => {
+            conn.close()
+            fail e
+        }
+    }
+    Socket { conn: move conn, rx: move rx, part: std.bytes.Bytes.new(), part_opcode: 0, closed: false }
+}
+
+priv fn handshake(mut conn: gasho.net.Conn, ask: str, accept: str, mut rx: std.bytes.Bytes, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { gasho.net.Bad } {
+    conn.send_all(std.bytes.of_str(ask))?
+    let split: u64 = 0
+    while true {
+        match gasho.http.find_head_end(rx.view_of()) {
+            .Some(i) => {
+                split = i
+                break
+            }
+            .None => {}
+        }
+        if rx.len() > 262144 { fail gasho.net.Bad { message: "the answer's headers are too large" } }
+        match conn.recv(mut rx, deadline)? {
+            .Data => {}
+            .Closed => { fail gasho.net.Bad { message: "the connection closed during the handshake" } }
+            .Timeout => { fail gasho.net.Bad { message: "timed out" } }
+        }
+    }
+    let head = std.text.from_utf8_lossy(rx.view_of()[0..split])
+    if !head.starts_with("HTTP/1.1 101") { fail gasho.net.Bad { message: "not a WebSocket" } }
+    let lower = gasho.config.lower(head)
+    if !lower.contains("upgrade: websocket") { fail gasho.net.Bad { message: "not a WebSocket" } }
+    let want = "sec-websocket-accept: ${gasho.config.lower(accept)}"
+    if !lower.contains(want) { fail gasho.net.Bad { message: "the server's key answer is wrong" } }
+    // What came after the headers is the first frames.
+    let rest = std.slice.to_vec(rx.view_of()[(split + 4)..rx.len()])
+    rx.clear()
+    rx.push_bytes(rest)
+}
+
+/// The bytes of one masked frame.
+pub fn frame(opcode: u8, payload: [u8], mask: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(payload.len() + 14)
+    out.push_byte(0x80u8 | opcode)
+    let n = payload.len()
+    if n < 126 {
+        out.push_byte(0x80u8 | n.to_u8())
+    } else if n <= 65535 {
+        out.push_byte(0x80u8 | 126u8)
+        out.push_byte((n / 256).to_u8())
+        out.push_byte((n % 256).to_u8())
+    } else {
+        out.push_byte(0x80u8 | 127u8)
+        for k in 0..8 {
+            out.push_byte(((n >> (8 * (7 - k)).to_u32()) & 0xff).to_u8())
+        }
+    }
+    for i in 0..4 {
+        out.push_byte(mask[i])
+    }
+    for i in 0..n {
+        out.push_byte(payload[i] ^ mask[i % 4])
+    }
+    out
+}
+
+priv fn Socket.write_frame(mut s: Socket, opcode: u8, payload: [u8]) needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+    let mask = try { std.sys.Random.bytes(4u64)? } catch {
+        std.os.Errno { .. } => { fail gasho.net.Bad { message: "no random bytes" } }
+    }
+    let bytes = frame(opcode, payload, mask)
+    s.conn.send_all(bytes.view_of())?
+}
+
+pub fn Socket.send_text(mut s: Socket, text: str) needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+    s.write_frame(1u8, std.bytes.of_str(text))?
+}
+
+/// Takes the next frame that is complete in the buffer, answering pings.
+pub fn Socket.next(mut s: Socket) -> Event needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+    let b = s.rx.view_of()
+    if b.len() < 2 { return .Nothing }
+    let fin = (b[0] & 0x80u8) != 0
+    let opcode = b[0] & 0x0fu8
+    let masked = (b[1] & 0x80u8) != 0
+    let len: u64 = (b[1] & 0x7fu8).to_u64()
+    let at: u64 = 2
+    if len == 126 {
+        if b.len() < 4 { return .Nothing }
+        len = b[2].to_u64() * 256 + b[3].to_u64()
+        at = 4
+    } else if len == 127 {
+        if b.len() < 10 { return .Nothing }
+        len = 0
+        for k in 0..8 {
+            len = len * 256 + b[2 + k].to_u64()
+            if len > MAX_INCOMING { fail gasho.net.Bad { message: "a message is too large" } }
+        }
+        at = 10
+    }
+    if len > MAX_INCOMING { fail gasho.net.Bad { message: "a message is too large" } }
+    let mask_at = at
+    if masked { at += 4 }
+    if b.len() < at + len { return .Nothing }
+    let payload = std.slice.to_vec(b[at..(at + len)])
+    if masked {
+        for i in 0..payload.len() {
+            payload[i] = payload[i] ^ b[mask_at + i % 4]
+        }
+    }
+    let rest = std.slice.to_vec(b[(at + len)..b.len()])
+    s.rx.clear()
+    s.rx.push_bytes(rest)
+    if opcode >= 8u8 {
+        if opcode == 9u8 {
+            s.write_frame(10u8, payload)?
+            return .Ping
+        }
+        if opcode == 10u8 { return .Pong }
+        let code: u16 = 1005
+        let reason = ""
+        if payload.len() >= 2 {
+            code = payload[0].to_u16() * 256 + payload[1].to_u16()
+            reason = std.text.from_utf8_lossy(payload[2..payload.len()])
+        }
+        if !s.closed {
+            s.closed = true
+            let answer = std.slice.to_vec(payload[0..(if payload.len() >= 2 { 2u64 } else { 0u64 })])
+            s.write_frame(8u8, answer) catch { gasho.net.Bad { .. } => {} }
+        }
+        return .Close { code: code, reason: reason }
+    }
+    if opcode != 0u8 {
+        s.part.clear()
+        s.part_opcode = opcode
+    }
+    s.part.push_bytes(payload)
+    if s.part.len() > MAX_INCOMING { fail gasho.net.Bad { message: "a message is too large" } }
+    if !fin { return .Nothing }
+    if s.part_opcode == 1u8 {
+        let text = try { std.text.from_utf8(std.slice.to_vec(s.part.view_of()))? } catch {
+            std.Malformed { .. } => { fail gasho.net.Bad { message: "a text message is not UTF-8" } }
+        }
+        s.part.clear()
+        return .Text(text)
+    }
+    s.part.clear()
+    .Binary
+}
+
+/// Waits until the socket or the wake-up socket has something, or `deadline`.
+pub fn Socket.wait(mut s: Socket, deadline: u64) -> gasho.net.Waited needs { std.sys.Poll, std.sys.Clock } fails { gasho.net.Bad } {
+    s.conn.wait(deadline)?
+}
+
+pub fn Socket.watch(mut s: Socket, wake: std.os.BorrowedFd) needs { std.sys.Poll } fails { gasho.net.Bad } {
+    s.conn.watch(wake)?
+}
+
+/// Reads what the connection has into the buffer; false once it is closed.
+pub fn Socket.fill(mut s: Socket) -> bool needs { std.sys.Net, gasho.native.Native } fails { gasho.net.Bad } {
+    match s.conn.read_ready(mut s.rx)? {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+pub fn Socket.close(move s: Socket) needs { std.sys.Net, std.sys.Poll, gasho.native.Native } {
+    let Socket { conn, .. } = move s
+    conn.close()
+}
