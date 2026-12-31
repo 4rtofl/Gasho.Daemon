@@ -178,15 +178,10 @@ fn wait(part: *parts.Part, r: *runtime.Request) !void {
     const a = r.arena.allocator();
     const eql = std.mem.eql;
     if (eql(u8, r.iface, "gasho:plugin/daemons")) {
-        var options: CallOptions = .{};
-        defer options.deinit(part.gpa());
         if (eql(u8, r.func, "call-with")) {
-            part.mutex.lockUncancelable(part.io());
-            defer part.mutex.unlock(part.io());
-            const taken = part.options.fetchRemove(r.rep(3)) orelse return error.UnknownResource;
-            options = taken.value;
+            return r.reply(try callWith(part, a, r.rep(3), r.str(0), r.str(1), r.str(2)));
         }
-        return r.reply(try daemonsCall(part, a, r.str(0), r.str(1), r.str(2), options));
+        return r.reply(try daemonsCall(part, a, r.str(0), r.str(1), r.str(2), .{}));
     }
     if (eql(u8, r.iface, "gasho:plugin/hub-host")) {
         return r.reply(try setSetting(part, a, r.str(0), r.str(1)));
@@ -211,6 +206,17 @@ fn parseValue(a: Allocator, text: []const u8) !?json.Value {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     };
+}
+
+/// daemons.call-with: the options leave the host's table with the call, whatever it comes to.
+fn callWith(part: *parts.Part, a: Allocator, rep: u64, machine: []const u8, method: []const u8, params: []const u8) !json.Value {
+    var options: CallOptions = taken: {
+        part.mutex.lockUncancelable(part.io());
+        defer part.mutex.unlock(part.io());
+        break :taken (part.options.fetchRemove(rep) orelse return error.UnknownResource).value;
+    };
+    defer options.deinit(part.gpa());
+    return daemonsCall(part, a, machine, method, params, options);
 }
 
 pub fn daemonsCall(
@@ -288,4 +294,46 @@ pub fn onDropped(ctx: *anyopaque, kind: []const u8, rep: u64) void {
 pub fn onLog(ctx: *anyopaque, stream: []const u8, line: []const u8) void {
     const part: *parts.Part = @ptrCast(@alignCast(ctx));
     say("plugin {s} ({s}): {s}", .{ part.id, stream, line });
+}
+
+const testing = std.testing;
+
+/// gasho-hub, which answers every call.
+const Hub = struct {
+    parts: *parts.HubParts,
+
+    fn send(ctx: *anyopaque, m: protocol.PluginHostToHub) void {
+        const h: *Hub = @ptrCast(@alignCast(ctx));
+        switch (m) {
+            .@"daemons.call" => |x| h.parts.daemonsResult(x.request_id, .{ .int = 1 }, null),
+            else => {},
+        }
+    }
+};
+
+test "the options a part gives a call do not stay in the hosts table" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var hub: Hub = undefined;
+    const all = try parts.HubParts.create(gpa, testing.io, "/nonexistent/cache", .{ .ctx = &hub, .send = Hub.send });
+    defer all.destroy();
+    hub = .{ .parts = all };
+    const start = try parts.Start.create(gpa, .{ .plugin = "p", .version = "1.0.0", .api = "2.3", .sha256 = "00", .path = "/nonexistent", .data_dir = "/nonexistent/data" });
+    const part = try parts.Part.create(all, start);
+    defer part.release();
+    const too_much = try a.alloc(u8, given_limit + 2);
+    @memset(too_much, 'n');
+    too_much[0] = '"';
+    too_much[too_much.len - 1] = '"';
+    for ([_][]const u8{ "{}", "{", too_much }, [_]?[]const u8{ "1", null, null }) |params, expected| {
+        try part.options.put(gpa, 7, .{ .summary = try gpa.dupe(u8, "#17 のラベルを変える") });
+        const r = try callWith(part, a, 7, "m1", "relabel", params);
+        const ok = r.get("ok");
+        if (expected) |want| {
+            try testing.expectEqualStrings(want, json.Value.asString(ok).?);
+        } else try testing.expect(ok == null);
+        try testing.expectEqual(@as(u32, 0), part.options.count());
+    }
 }

@@ -20,3 +20,6 @@ comptime {
 comptime {
     _ = @import("host/host_tests.zig");
 }
+comptime {
+    _ = @import("host/imports.zig");
+}

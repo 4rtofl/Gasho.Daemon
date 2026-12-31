@@ -204,6 +204,46 @@ pub const Turns = struct {
         if (chosen) |w| w.given.set(io);
     }
 
+    /// Runs `work` in its turn; null when it is not wanted any more by then. The turn lasts until `work` has ended:
+    /// what runs does not stop when nobody waits for it.
+    pub fn run(
+        t: *Turns,
+        gpa: Allocator,
+        io: Io,
+        size: usize,
+        ctx: anytype,
+        wanted: fn (@TypeOf(ctx)) bool,
+        work: anytype,
+    ) !?@typeInfo(@TypeOf(work)).@"fn".return_type.? {
+        try t.acquire(gpa, io, size);
+        defer t.release(io);
+        if (!wanted(ctx)) return null;
+        return work(ctx);
+    }
+
+    /// The component of `sha`: at once when it was compiled before, else in its turn; null when it is not wanted any
+    /// more by then. `why` in `arena`.
+    pub fn load(
+        t: *Turns,
+        gpa: Allocator,
+        io: Io,
+        c: Cache,
+        arena: Allocator,
+        rt: *runtime.Runtime,
+        sha: []const u8,
+        bytes: []const u8,
+        ctx: anytype,
+        wanted: fn (@TypeOf(ctx)) bool,
+        why: *[]const u8,
+    ) !?Cache.Loaded {
+        if (try c.loadCompiled(arena, io, rt, sha)) |component| return .{ .component = component, .compiled = false };
+        try t.acquire(gpa, io, bytes.len);
+        defer t.release(io);
+        if (!wanted(ctx)) return null;
+        if (try c.loadCompiled(arena, io, rt, sha)) |component| return .{ .component = component, .compiled = false };
+        return try c.compileAndKeep(arena, io, rt, sha, bytes, why);
+    }
+
     pub fn waitingCount(t: *Turns, io: Io) usize {
         t.mutex.lockUncancelable(io);
         defer t.mutex.unlock(io);
@@ -270,4 +310,201 @@ test "one that no longer waits does not keep the turn" {
     try turns.acquire(gpa, io, 1);
     turns.release(io);
     try testing.expectEqualStrings("n", o.order.items);
+}
+
+fn yes(_: void) bool {
+    return true;
+}
+
+const Held = struct {
+    turns: *Turns,
+    ran: std.atomic.Value(u32) = .init(0),
+    began: Io.Event = .unset,
+    go: Io.Event = .unset,
+    wanted: bool = true,
+
+    fn isWanted(h: *Held) bool {
+        return h.wanted;
+    }
+
+    fn count(h: *Held) void {
+        _ = h.ran.fetchAdd(1, .monotonic);
+    }
+
+    fn hold(h: *Held) void {
+        h.began.set(testing.io);
+        h.go.waitUncancelable(testing.io);
+    }
+
+    fn run(h: *Held, size: usize, holds: bool) Io.Cancelable!void {
+        if (holds) {
+            _ = h.turns.run(testing.allocator, testing.io, size, h, isWanted, hold) catch return error.Canceled;
+        } else _ = h.turns.run(testing.allocator, testing.io, size, h, isWanted, count) catch return error.Canceled;
+    }
+
+    fn acquire(h: *Held) Io.Cancelable!void {
+        h.turns.acquire(testing.allocator, testing.io, 1) catch return error.Canceled;
+        h.began.set(testing.io);
+        h.turns.release(testing.io);
+    }
+};
+
+test "what is not wanted any more is not run and the next has its turn" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var turns: Turns = .{};
+    defer turns.deinit(gpa);
+    try turns.acquire(gpa, io, 1);
+    var not: Held = .{ .turns = &turns, .wanted = false };
+    var next: Held = .{ .turns = &turns };
+    var a = try io.concurrent(Held.run, .{ &not, 1, false });
+    try untilWaiting(&turns, 1);
+    var b = try io.concurrent(Held.run, .{ &next, 2, false });
+    try untilWaiting(&turns, 2);
+    turns.release(io);
+    try a.await(io);
+    try b.await(io);
+    try testing.expectEqual(@as(u32, 0), not.ran.load(.monotonic));
+    try testing.expectEqual(@as(u32, 1), next.ran.load(.monotonic));
+}
+
+test "a turn lasts until its work has ended also when nobody waits for it" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var turns: Turns = .{};
+    defer turns.deinit(gpa);
+    var h: Held = .{ .turns = &turns };
+    var asked = try io.concurrent(Held.run, .{ &h, 1, true });
+    h.began.waitUncancelable(io);
+    // Canceled while it works: it goes on to its end.
+    var cancel = try io.concurrent(struct {
+        fn of(f: *Io.Future(Io.Cancelable!void)) void {
+            f.cancel(testing.io) catch {};
+        }
+    }.of, .{&asked});
+    var next: Held = .{ .turns = &turns };
+    var waiting = try io.concurrent(Held.acquire, .{&next});
+    try untilWaiting(&turns, 1);
+    try io.sleep(.fromMilliseconds(200), .awake);
+    try testing.expect(!next.began.isSet());
+    h.go.set(io);
+    cancel.await(io);
+    try waiting.await(io);
+    try testing.expect(next.began.isSet());
+}
+
+/// An empty component, and one with a custom section: other bytes.
+const empty_component = "\x00asm\x0d\x00\x01\x00";
+const other_component = empty_component ++ "\x00\x02\x01x";
+
+const Fixture = struct {
+    arena: std.heap.ArenaAllocator,
+    tmp: fs.TempDir,
+    cache: Cache,
+    rt: *runtime.Runtime,
+
+    fn init() !Fixture {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        var tmp = try fs.TempDir.init(testing.io, testing.allocator, "cache");
+        const dir = std.mem.trimEnd(u8, try tmp.join(arena.allocator(), ""), "/");
+        var why: []const u8 = "";
+        const rt = try runtime.Runtime.create(testing.allocator, testing.io, &why);
+        return .{ .arena = arena, .tmp = tmp, .cache = .{ .dir = dir }, .rt = rt };
+    }
+
+    fn deinit(f: *Fixture) void {
+        f.rt.destroy();
+        f.tmp.deinit();
+        f.arena.deinit();
+    }
+};
+
+test "a component whose sha256 does not match is not taken" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const wrong = sha256Hex("something else");
+    var why: []const u8 = "";
+    try testing.expectError(error.Failed, f.cache.compileAndKeep(a, testing.io, f.rt, &wrong, empty_component, &why));
+    try testing.expectEqualStrings(sha256_mismatch, why);
+    try testing.expectError(error.Failed, f.cache.keep(a, testing.io, &wrong, empty_component, &why));
+    try testing.expect(!fs.exists(testing.io, try f.cache.wasmPath(a, &wrong)));
+    try testing.expectError(error.Failed, f.cache.compileAndKeep(a, testing.io, f.rt, "abc", empty_component, &why));
+}
+
+test "the same hash is compiled once and loaded from the cache after" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const io = testing.io;
+    const sha = sha256Hex(empty_component);
+    var why: []const u8 = "";
+    try f.cache.keep(a, io, &sha, empty_component, &why);
+    try testing.expectEqualStrings(empty_component, (try f.cache.kept(a, io, &sha)).?);
+    try testing.expect(!try f.cache.hasCompiled(a, io, f.rt, &sha));
+    const first = try f.cache.compileAndKeep(a, io, f.rt, &sha, empty_component, &why);
+    defer f.rt.freeComponent(first.component);
+    try testing.expect(first.compiled);
+    try testing.expect(try f.cache.hasCompiled(a, io, f.rt, &sha));
+    // Another cache over the same folder: a host started again.
+    const again: Cache = .{ .dir = f.cache.dir };
+    const loaded = (try again.loadCompiled(a, io, f.rt, &sha)).?;
+    f.rt.freeComponent(loaded);
+}
+
+const Loading = struct {
+    f: *Fixture,
+    turns: *Turns,
+    bytes: []const u8,
+    arena: std.heap.ArenaAllocator,
+    done: Io.Event = .unset,
+    compiled: ?bool = null,
+
+    fn run(l: *Loading) Io.Cancelable!void {
+        defer l.done.set(testing.io);
+        const sha = sha256Hex(l.bytes);
+        var why: []const u8 = "";
+        const got = l.turns.load(testing.allocator, testing.io, l.f.cache, l.arena.allocator(), l.f.rt, &sha, l.bytes, {}, yes, &why) catch return;
+        const loaded = got orelse return;
+        l.compiled = loaded.compiled;
+        l.f.rt.freeComponent(loaded.component);
+    }
+};
+
+test "compiled code is loaded without a turn" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var turns: Turns = .{};
+    defer turns.deinit(gpa);
+    var before: Loading = .{ .f = &f, .turns = &turns, .bytes = empty_component, .arena = .init(gpa) };
+    defer before.arena.deinit();
+    try before.run();
+    try testing.expectEqual(@as(?bool, true), before.compiled);
+
+    try turns.acquire(gpa, io, 1);
+    before.compiled = null;
+    try before.run();
+    try testing.expectEqual(@as(?bool, false), before.compiled);
+    var new: Loading = .{ .f = &f, .turns = &turns, .bytes = other_component, .arena = .init(gpa) };
+    defer new.arena.deinit();
+    var waiting = try io.concurrent(Loading.run, .{&new});
+    try untilWaiting(&turns, 1);
+    // Compiled code that is broken is compiled again, in its turn.
+    const a = before.arena.allocator();
+    const sha = sha256Hex(empty_component);
+    const compiled = try f.cache.compiledPath(a, f.rt, &sha);
+    fs.removeQuietly(io, compiled);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = compiled, .data = "broken" });
+    var again: Loading = .{ .f = &f, .turns = &turns, .bytes = empty_component, .arena = .init(gpa) };
+    defer again.arena.deinit();
+    var waiting_again = try io.concurrent(Loading.run, .{&again});
+    try untilWaiting(&turns, 2);
+    try testing.expect(!new.done.isSet() and !again.done.isSet());
+    turns.release(io);
+    try waiting.await(io);
+    try waiting_again.await(io);
+    try testing.expectEqual(@as(?bool, true), new.compiled);
+    try testing.expectEqual(@as(?bool, true), again.compiled);
 }

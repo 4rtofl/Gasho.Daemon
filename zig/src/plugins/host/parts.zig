@@ -918,20 +918,25 @@ pub const HubParts = struct {
 
     /// The component of `sha`: its compiled code when there is some, else compiled in its turn.
     fn component(h: *HubParts, arena: Allocator, rt: *runtime.Runtime, start_: *const Start, serial: u64, bytes: []const u8, why: *[]const u8) !cache.Cache.Loaded {
-        const c: cache.Cache = .{ .dir = h.cache_dir };
-        if (try c.loadCompiled(arena, h.io, rt, start_.sha256)) |loaded| return .{ .component = loaded, .compiled = false };
-        try h.turns.acquire(h.gpa, h.io, bytes.len);
-        defer h.turns.release(h.io);
+        const Asked = struct {
+            h: *HubParts,
+            start: *const Start,
+            serial: u64,
+
+            fn isWanted(x: @This()) bool {
+                return x.h.wanted(x.start.plugin, x.serial, x.start.sha256);
+            }
+        };
+        const asked: Asked = .{ .h = h, .start = start_, .serial = serial };
+        var said: []const u8 = "";
+        const loaded = h.turns.load(h.gpa, h.io, .{ .dir = h.cache_dir }, arena, rt, start_.sha256, bytes, asked, Asked.isWanted, &said) catch |e| {
+            why.* = try std.fmt.allocPrint(arena, "component を読めませんでした：{s}", .{if (e == error.Failed) said else @errorName(e)});
+            return error.Failed;
+        };
         // Not when it was stopped, or another version was asked for, while it waited for its turn: nobody is told of
         // the error then (`fail`).
-        if (!h.wanted(start_.plugin, serial, start_.sha256)) {
+        return loaded orelse {
             why.* = stopped;
-            return error.Failed;
-        }
-        if (try c.loadCompiled(arena, h.io, rt, start_.sha256)) |loaded| return .{ .component = loaded, .compiled = false };
-        var said: []const u8 = "";
-        return c.compileAndKeep(arena, h.io, rt, start_.sha256, bytes, &said) catch |e| {
-            why.* = try std.fmt.allocPrint(arena, "component を読めませんでした：{s}", .{if (e == error.Failed) said else @errorName(e)});
             return error.Failed;
         };
     }
