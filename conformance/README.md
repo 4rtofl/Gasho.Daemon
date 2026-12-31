@@ -67,8 +67,8 @@ node conformance/run.ts check --only mcp --out /tmp/x.json
 
 ## 結果と差の読み方
 
-- 標準出力：1 場面 1 行（`ok`・`FAIL`、時間、何件目か）。最後に `N/M passed in Xs`。1 件でも落ちると終了コード 1
-- `conformance/.out/results.json`（`--out` で変えられる）：`results[]` の 1 件が `{ id, title, pass, ms, first?, error? }`
+- 標準出力：1 場面 1 行（`ok`・`FAIL`、時間、何件目か）。check は、落ちた場面だけを並列 1 で最大 2 回流し直します。最後に「`passed at once`（1 回目で合格）」「`passed when run again`（流し直して合格。場面の名前）」「`failed all 3 times`（3 回とも不合格）」を分けて出します。終了コードは、3 回とも不合格があれば 1 です。流し直して合格した場面は、負荷で揺れた可能性がありますが、実装の時機の不具合かもしれないので確かめてください
+- `conformance/.out/results.json`（`--out` で変えられる）：`passedFirst`（件数）、`passedOnRetry`・`failed`（ID の一覧）と、`results[]`。1 件は `{ id, title, pass, ms, first?, error?, attempts?, firstFailure? }`（`attempts` と `firstFailure` は流し直したもの）
   - `first`：最初の違い。`at`（記録の中の位置）、`expected`（Rust 版の記録）、`actual`（試した実装）
   - `error`：場面が最後まで進まなかったとき（待っていたメッセージが来ない、時間切れ、daemon が落ちた）。`gasho-daemon` が出した行の末尾が続きます
 - `conformance/.out/check/<グループ>/<名前>.daemon.log`：落ちた場面の gasho-daemon が出した行

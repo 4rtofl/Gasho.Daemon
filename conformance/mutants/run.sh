@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # Builds the Rust gasho-daemon with each of the small mistakes here (*.patch) in a copy of the sources, and checks that
-# the scenario named in expected.tsv (and so the check as a whole) fails. Run from anywhere, after `npm ci`.
+# the scenario named in expected.tsv fails all 3 times (and so the check as a whole fails). Run from anywhere, after `npm ci`.
 #   conformance/mutants/run.sh [name …]
 # CONFORMANCE_MOCK_BIN: the Rust gasho-daemon without mistakes (the mock agents).
 # MUTANT_TARGET: where cargo builds (default ~/repos/Gasho.Daemon-worktrees/exp-target/mutants).
@@ -38,7 +38,7 @@ for name in "${names[@]}"; do
     echo "$name: NOT caught by $scenario"
     failed=1
   else
-    echo "$name: caught by $scenario"
+    echo "$name: caught by $scenario (failed all 3 times: $(node -p 'require(process.argv[1]).failed.join(" ")' "$repo/conformance/.out/mutant-$name.json"))"
   fi
   (cd "$src" && git apply -R "$here/$name.patch")
 done

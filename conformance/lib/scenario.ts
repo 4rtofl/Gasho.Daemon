@@ -610,6 +610,10 @@ export interface Outcome {
   /** Where it first differs from the recording, or between two runs when recording. */
   first?: { at: string; expected: string; actual: string };
   error?: string;
+  /** How many times check ran it (run.ts: one that does not pass is run again, at most twice). */
+  attempts?: number;
+  /** What the first run said, of one that passed only when run again. */
+  firstFailure?: { first?: Outcome["first"]; error?: string };
 }
 
 const recordingOf = (id: string) => path.join(ROOT, "recordings", `${id}.json`);
