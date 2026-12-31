@@ -268,7 +268,8 @@ pub fn add_worktree(cwd: str, name: str, at: Option<str>) -> Result<AddedWorktre
         .Ok(_) => {}
         .Err(e) => { return .Err("worktree を作れませんでした：${git_message(e)}") }
     }
-    let same = gasho.util.join(path, inside)
+    // As Rust's PathBuf::join keeps the string: a trailing "/" after what git says, and alone when at the top.
+    let same = "$path/$inside"
     let stands: str = if gasho.fsx.is_dir(same) { same.clone() } else { path.clone() }
     .Ok(AddedWorktree {
         cwd: stands
