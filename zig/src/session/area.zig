@@ -19,14 +19,20 @@ const util = @import("../base/util.zig");
 const terminal = @import("terminal.zig");
 const terminal_env = @import("terminal_env.zig");
 const shells_mod = @import("shells.zig");
+const state_mod = @import("state.zig");
+const reads = @import("reads.zig");
+const write_side = @import("write_side.zig");
 
 /// This area's state, a field of Daemon. It has its own lock.
 pub const State = struct {
     /// The shells of the sessions' folders (terminal.open).
     shells: ?*shells_mod.Shells = null,
+    /// The sessions tracked, their conversations and states.
+    central: ?*state_mod.Central = null,
 };
 
 pub fn init(d: *Daemon) !void {
+    d.session.central = try state_mod.Central.create(d);
     const a = d.arena.allocator();
     const self = std.process.executablePathAlloc(d.io, a) catch "gasho-daemon";
     d.session.shells = try shells_mod.Shells.create(
@@ -51,17 +57,20 @@ fn hubPending(ctx: *anyopaque) usize {
     return d.hub.pending.load(.seq_cst);
 }
 
-/// plugin_session of daemon.rs: the folder of the session `id`, null when there is no such session.
-fn sessionCwd(d: *Daemon, id: []const u8) ?[]const u8 {
-    _ = d;
-    _ = id;
-    @panic("unported: the folder of a session, for terminal.open");
-}
-
 fn openTask(d: *Daemon, o: shells_mod.Opening, in: *hub.Incoming) Io.Cancelable!void {
     defer in.deinit();
     const m = in.msg.@"terminal.open";
-    const cwd = sessionCwd(d, m.session_id);
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    // plugin_session of daemon.rs: the folder of the session, null when there is no such session.
+    const cwd = cwd: {
+        const c = d.session.central orelse break :cwd null;
+        const info = c.trackedSession(arena.allocator(), m.session_id) catch |e| switch (e) {
+            error.Canceled => return error.Canceled,
+            else => break :cwd null,
+        };
+        break :cwd if (info) |i| i.cwd else null;
+    };
     d.session.shells.?.openBegun(o, cwd, m.cols, m.rows) catch |e| switch (e) {
         error.Canceled => return error.Canceled,
         else => log("a task failed: {t}", .{e}),
@@ -100,17 +109,20 @@ fn onTerminal(d: *Daemon, in: *hub.Incoming) !void {
 
 /// Starts its background tasks (into d.tasks) before the Hub connects.
 pub fn start(d: *Daemon) !void {
-    _ = d;
+    if (d.session.central) |c| try c.start();
 }
 
 /// Ends what it runs (daemon.rs's exit).
 pub fn stop(d: *Daemon) void {
     if (d.session.shells) |s| s.closeAll();
+    if (d.session.central) |c| c.stop();
 }
 
 pub fn deinit(d: *Daemon) void {
     if (d.session.shells) |s| s.destroy();
     d.session.shells = null;
+    if (d.session.central) |c| c.destroy();
+    d.session.central = null;
 }
 
 /// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities). What it points
@@ -118,27 +130,52 @@ pub fn deinit(d: *Daemon) void {
 pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonToHub, "capabilities")) !void {
     _ = d;
     _ = arena;
-    _ = c;
+    c.can_pin_sessions = true;
+    c.can_list_skills = true;
+    c.can_read_usage = true;
+    c.can_terminal = true;
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
 pub fn onReady(d: *Daemon) void {
     if (d.session.shells) |s| s.closeAll();
+    if (d.session.central) |c| c.onReady();
+}
+
+/// session.pin, answered at once. Takes `in`.
+fn onPin(d: *Daemon, in: *hub.Incoming) void {
+    defer in.deinit();
+    const m = in.msg.@"session.pin";
+    const failed = d.session.central.?.pin(m.session_id, m.pinned);
+    d.hub.send(.{ .@"command.result" = .{ .request_id = m.request_id, .result = .{ .ok = failed == null, .@"error" = failed } } });
 }
 
 /// A message of the Gasho server's. True: it is taken, and `in` is this area's to `deinit` (at once, or when the
 /// task it starts ends). False: not this area's.
 pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
     switch (in.msg) {
-        inline .@"transcript.get",
-        .@"usage.get",
-        .@"session.skills",
-        .@"session.launch",
+        .@"transcript.get", .@"usage.get", .@"session.skills" => {
+            const c = d.session.central.?;
+            d.tasks.concurrent(d.io, reads.onMessage, .{ c, in }) catch |e| {
+                log("a task failed: {t}", .{e});
+                in.deinit();
+            };
+            return true;
+        },
+        .@"session.pin" => {
+            onPin(d, in);
+            return true;
+        },
+        .@"sessions.get" => {
+            d.session.central.?.askWhole();
+            in.deinit();
+            return true;
+        },
+        inline .@"session.launch",
         .@"session.handoff",
         .@"session.input",
         .@"session.cancelInput",
         .@"session.rename",
-        .@"session.pin",
         .@"session.end",
         .@"session.remove",
         .@"session.interrupt",
@@ -173,18 +210,29 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
 /// A request of the control socket (`gasho-daemon <command>`), after control.zig has read it. Null: not this
 /// area's op. The answer is in `arena`.
 pub fn onControl(d: *Daemon, arena: Allocator, op: []const u8, req: json.Value) ?json.Value {
-    _ = d;
-    _ = arena;
-    _ = req;
-    for ([_][]const u8{ "session.launch", "session.fork", "session.input", "session.rename", "session.wait", "session.answer", "session.list", "session.remove", "worktree.name", "schedule.create", "schedule.list", "schedule.cancel" }) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control " ++ "session");
+    const c = d.session.central orelse return null;
+    if (std.mem.eql(u8, op, "session.list")) return listed(c, arena, if (req.get("fresh")) |v| v == .bool and v.bool else false) catch null;
+    if (std.mem.eql(u8, op, "session.wait")) return sessionWait(c, arena, req) catch null;
+    for ([_][]const u8{ "session.launch", "session.fork", "session.input", "session.rename", "session.answer", "session.remove", "worktree.name", "schedule.create", "schedule.list", "schedule.cancel" }) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control " ++ "session");
     return null;
+}
+
+/// `gasho-daemon session list`: the sessions Gasho started (the write side's).
+fn listed(c: *state_mod.Central, arena: Allocator, fresh: bool) !json.Value {
+    if (fresh) try c.refreshWait() else try c.firstRefresh();
+    return json.from(arena, .{ .ok = true, .sessions = try write_side.controlSessions(c, arena) });
+}
+
+fn sessionWait(c: *state_mod.Central, arena: Allocator, req: json.Value) !json.Value {
+    const id = util.strOf(req.get("sessionId")) orelse "";
+    const failed = try c.setAwaiting(arena, id, util.strOf(req.get("for")) orelse "", util.strOf(req.get("then")) orelse "");
+    if (failed) |e| return json.from(arena, .{ .ok = false, .@"error" = e });
+    return json.from(arena, .{ .ok = true });
 }
 
 /// What the hook server passes on (daemon.rs's start_hooks). Called from the connection's task. The answer of a held
 /// request, or null.
 pub fn onHook(d: *Daemon, arena: Allocator, received: hooks.Received) ?hooks.Hold {
-    _ = d;
-    _ = arena;
-    log("unported: a {t} of a session was not taken", .{received});
-    return null;
+    const c = d.session.central orelse return null;
+    return c.onReceived(arena, received);
 }

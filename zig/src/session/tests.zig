@@ -36,4 +36,15 @@ comptime {
     _ = @import("skills.zig");
     _ = @import("claude_tmp.zig");
     _ = @import("turn_titles.zig");
+    _ = @import("state.zig");
+    _ = @import("reading.zig");
+    _ = @import("busy.zig");
+    _ = @import("reads.zig");
+    _ = @import("write_side.zig");
+    _ = @import("permissions.zig");
+    _ = @import("tool_hold.zig");
+    _ = @import("dialogs.zig");
+    _ = @import("models.zig");
+    _ = @import("switching.zig");
+    _ = @import("said.zig");
 }

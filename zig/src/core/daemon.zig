@@ -230,10 +230,7 @@ pub const Daemon = struct {
                 return d.keep(.plugins, in);
             },
             .@"automation.set" => return d.keep(.automation_set, in),
-            .@"sessions.get" => taken: {
-                log("unported: sessions.get (the list of sessions)", .{});
-                break :taken false;
-            },
+            .@"sessions.get" => session.onHubMessage(d, in),
             .@"screen.result",
             .senju,
             .@"screen.grant",
