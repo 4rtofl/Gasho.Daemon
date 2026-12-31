@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # 場面と、確かめているもの
 
-`node conformance/coverage.ts` で作る（type の列は、記録から引く）。場面は 329 件。
+`node conformance/coverage.ts` で作る（type の列は、記録から引く）。場面は 330 件。
 
 ## モジュール
 
@@ -70,39 +70,39 @@ SPDX-License-Identifier: MPL-2.0
 
 | type | 場面 |
 |---|---|
-| `hello` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
-| `sessions` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
+| `hello` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
+| `sessions` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
 | `sessions.changed` | hub-commands/settings-messages |
-| `transcript.append` | 無し：理由は下 |
+| `transcript.append` | 無し：区切り方が読む時機で変わるので、そのままは記録せず、セッションごとにまとめた "…:transcripts" として比べる（launch・managed・transcript・control ほか） |
 | `transcript.page` | agents/antigravity-error, agents/antigravity-long, agents/antigravity-plain, agents/antigravity-steps ほか 33 件 |
 | `transcript.turn` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 72 件 |
 | `hook` | agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle, agents/antigravity-long ほか 79 件 |
-| `capabilities` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
+| `capabilities` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
 | `command.result` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 187 件 |
-| `repos` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
-| `automations` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
+| `repos` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
+| `automations` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
 | `automationRun` | automations/run |
-| `scheduledMessages` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
+| `scheduledMessages` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
 | `git.graph` | git/131, git/245, git/89, hub-commands/file-write |
 | `dir` | files/115, files/130, files/264, files/44 ほか 2 件 |
 | `file` | files/130, files/146, files/165, files/192 ほか 4 件 |
 | `media` | agents/codex-figures, hub-commands/file-write, media/103, media/137 |
-| `plugin.asset` | 無し：理由は下 |
-| `plugin.status` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
+| `plugin.asset` | wasm/ui |
+| `plugin.status` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
 | `plugin.code.get` | plugins/159, plugins/191, plugins/238, plugins/263 ほか 8 件 |
-| `plugin.response` | plugins/159, plugins/238, plugins/263, plugins/280 ほか 4 件 |
+| `plugin.response` | plugins/159, plugins/238, plugins/263, plugins/280 ほか 5 件 |
 | `plugin.event` | plugins/280, plugins/318, plugins/337 |
-| `plugin.view.tree` | wasm/views |
-| `plugin.view.result` | 無し：理由は下 |
-| `plugin.view.invalidate` | 無し：理由は下 |
-| `plugin.view.refresh` | 無し：理由は下 |
-| `plugin.view.screen` | 無し：理由は下 |
-| `plugin.operation` | 無し：理由は下 |
-| `plugin.shared.set` | 無し：理由は下 |
-| `plugin.hub.call` | 無し：理由は下 |
-| `memory` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
+| `plugin.view.tree` | wasm/ui, wasm/views |
+| `plugin.view.result` | 無し：試験の部品（wasm-host/probe）の handle は画面への操作を返さないので、流していない（plugin.view.event を受ける所までは wasm/ui） |
+| `plugin.view.invalidate` | wasm/ui |
+| `plugin.view.refresh` | wasm/ui |
+| `plugin.view.screen` | 無し：試験の部品が画面へ頼む操作を出す入力が無い。限りや順の細かい所は Rust の単体試験が見る |
+| `plugin.operation` | 無し：試験の部品の write で操作の記録を残す場面が無い |
+| `plugin.shared.set` | wasm/ui |
+| `plugin.hub.call` | wasm/ui |
+| `memory` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
 | `usage` | hub-commands/settings-messages, mock-agents/login, plan-usage/121, plan-usage/90 |
-| `token.days` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
+| `token.days` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
 | `worktree.name` | control/297, control/340, worktrees/116, worktrees/136 ほか 7 件 |
 | `terminal.opened` | hub-terminals/terminal |
 | `terminal.output` | hub-terminals/terminal |
@@ -114,8 +114,8 @@ SPDX-License-Identifier: MPL-2.0
 
 | type | 場面 |
 |---|---|
-| `welcome` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 274 件 |
-| `hub.features` | hub-commands/settings-messages, hub-terminals/settings |
+| `welcome` | agent-worktrees/61, agents/antigravity-error, agents/antigravity-interrupt, agents/antigravity-lifecycle ほか 275 件 |
+| `hub.features` | hub-commands/settings-messages, hub-terminals/settings, wasm/ui |
 | `sessions.get` | hub-commands/settings-messages, hub-terminals/settings |
 | `launch.defaults` | hub-commands/settings-messages, launch/1063 |
 | `agent.defaults` | hub-commands/settings-messages, hub-terminals/settings |
@@ -125,17 +125,17 @@ SPDX-License-Identifier: MPL-2.0
 | `dir.get` | files/115, files/130, files/264, files/44 ほか 2 件 |
 | `file.get` | files/130, files/146, files/165, files/192 ほか 4 件 |
 | `media.get` | agents/codex-figures, hub-commands/file-write, media/103, media/137 |
-| `plugin.asset.get` | 無し：理由は下 |
+| `plugin.asset.get` | wasm/ui |
 | `machine.name` | hub-commands/settings-messages, hub-terminals/settings |
-| `plugins` | plugins/159, plugins/191, plugins/238, plugins/263 ほか 11 件 |
+| `plugins` | plugins/159, plugins/191, plugins/238, plugins/263 ほか 12 件 |
 | `plugin.code` | plugins/159, plugins/191, plugins/238, plugins/263 ほか 7 件 |
-| `plugin.request` | plugins/159, plugins/238, plugins/263, plugins/280 ほか 4 件 |
-| `plugin.view.render` | wasm/views |
+| `plugin.request` | plugins/159, plugins/238, plugins/263, plugins/280 ほか 5 件 |
+| `plugin.view.render` | wasm/ui, wasm/views |
 | `plugin.view.contributions` | wasm/views |
-| `plugin.view.event` | wasm/views |
+| `plugin.view.event` | wasm/ui, wasm/views |
 | `plugin.view.close` | wasm/views |
-| `plugin.shared.result` | 無し：理由は下 |
-| `plugin.hub.result` | 無し：理由は下 |
+| `plugin.shared.result` | wasm/ui |
+| `plugin.hub.result` | wasm/ui |
 | `worktree.name.result` | control/340 |
 | `usage.get` | hub-commands/settings-messages, mock-agents/login, plan-usage/121, plan-usage/90 |
 | `terminal.open` | hub-terminals/terminal |

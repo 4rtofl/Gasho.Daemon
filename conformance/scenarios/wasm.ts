@@ -97,3 +97,32 @@ scenario("wasm:broken", "a component that is missing, one of another hash, one t
   const out = JSON.parse(ok.stdout.trim().split("\n").at(-1) || "{}") as { echo?: unknown; tree?: unknown; parts?: number };
   s.fact("wasm-check", { code: ok.code, echo: out.echo, parts: out.parts, tree: out.tree });
 }, { timeout: 200_000 });
+
+scenario("wasm:ui", "a part that redraws its views, sets a shared value and calls its hub part (answered), a view's image, a write with a note", async (s) => {
+  const { c } = await setup(s);
+  c.answering.set("plugin.shared.set", (m) => c.send({ type: "plugin.shared.result", requestId: m.requestId }));
+  c.answering.set("plugin.hub.call", (m) => c.send({ type: "plugin.hub.result", requestId: m.requestId, result: { from: "hub" } }));
+  c.send({ type: "hub.features", features: ["plugin.hub"] });
+  c.send({ type: "plugin.view.render", requestId: "v1", plugin: "p1", instance: "i1", view: { slot: "session-panel", id: "ok", app } });
+  await c.next((m) => m.type === "plugin.view.tree", 30_000);
+  let n = 0;
+  const call = async (method: string, params?: unknown) => {
+    const id = `q${++n}`;
+    c.send({ type: "plugin.request", requestId: id, plugin: "p1", method, ...(params === undefined ? {} : { params }), timeoutMs: 20_000, write: true });
+    await c.next((m) => m.type === "plugin.response" && m.requestId === id, 60_000);
+    await s.settle(1000);
+  };
+  await call("invalidate", { instance: "i1" });
+  await call("refresh");
+  await call("redraw", { instances: ["i1", "i1"], times: 3 });
+  await call("shared-set", { key: "note", value: 3 });
+  await call("shared-get", { key: "note" });
+  await call("hub", { method: "m", params: { a: 1 } });
+  await call("gh-write-noted", { summary: "did a thing", args: ["pr", "comment"], repo: "acme/app" });
+  for (const [i, event] of [{ kind: "click", node: "0", action: "screen", value: null }, { kind: "click", node: "0", action: "a", value: "x" }].entries()) {
+    c.send({ type: "plugin.view.event", requestId: `e${i}`, plugin: "p1", instance: "i1", event });
+    await s.settle(1500);
+  }
+  c.send({ type: "plugin.asset.get", requestId: "as", plugin: "p1", name: "none", offset: 0, length: 100 });
+  await s.settle(2000);
+}, { timeout: 200_000 });

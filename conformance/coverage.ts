@@ -41,7 +41,12 @@ const reached = (side: "in" | "out", type: string) => {
 const few = (ids: string[]) => (ids.length <= 4 ? ids.join(", ") : `${ids.slice(0, 4).join(", ")} ほか ${ids.length - 4} 件`);
 
 /** Why a type has no scenario. */
-const REASONS: Record<string, string> = {};
+const REASONS: Record<string, string> = {
+  "transcript.append": "区切り方が読む時機で変わるので、そのままは記録せず、セッションごとにまとめた \"…:transcripts\" として比べる（launch・managed・transcript・control ほか）",
+  "plugin.view.result": "試験の部品（wasm-host/probe）の handle は画面への操作を返さないので、流していない（plugin.view.event を受ける所までは wasm/ui）",
+  "plugin.view.screen": "試験の部品が画面へ頼む操作を出す入力が無い。限りや順の細かい所は Rust の単体試験が見る",
+  "plugin.operation": "試験の部品の write で操作の記録を残す場面が無い",
+};
 
 /** daemon/src modules (and terminal-host's), and the scenario groups that run them. */
 const MODULES: [string, string][] = [
@@ -106,7 +111,7 @@ const typeRows = (union: string, side: "in" | "out") =>
   types(union).map((t) => {
     const ids = reached(side, t);
     if (ids.length === 0) missing++;
-    return [`\`${t}\``, ids.length ? few(ids) : `無し：${REASONS[t] ?? "理由は下"}`];
+    return [`\`${t}\``, ids.length ? few(ids) : `無し：${REASONS[t] ?? "（理由を書いていない）"}`];
   });
 
 const md = `<!--
