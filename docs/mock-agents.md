@@ -264,7 +264,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | 切り替え | Claude Code | Codex | Antigravity・Qwen Code |
 |---|---|---|---|
 | Plan | `/plan` と Shift+Tab。入力欄の下のモードの行と、hook の `permission_mode` に出る | `thread/settings/update` の `collaborationMode`。`thread/settings/updated` で伝える | `session/set_config_option` の `mode` |
-| Fast | `/fast on`・`/fast off` | `thread/settings/update` の `serviceTier`。モックのモデルは Fast（`serviceTiers`）を持つ | — |
+| Fast | `/fast on`・`/fast off`。モデルが Sonnet か Haiku のセッションには Fast が無い | `thread/settings/update` の `serviceTier`。モックのモデルは Fast（`serviceTiers`）を持つ | — |
 | ゴール | `/goal <文>`。その文でターンを始める | `turn/start` のあとの `thread/goal/set` | `/goal <文>`。その文でターンを始める |
 | オーケストレーションの道具 | `--resume`（発言の無いセッションは `--session-id`）で起動し直すときの `--mcp-config` | `thread/unsubscribe` のあとの `thread/resume` の `mcp_servers.gasho` | `session/resume`・`session/load` の `mcpServers`（Qwen Code には渡さない） |
 

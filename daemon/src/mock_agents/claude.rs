@@ -215,12 +215,18 @@ fn control_answer(request: &Value) -> Value {
                 .iter()
                 .map(|&a| {
                     let (id, name) = model_of(Some(a));
+                    let fast = !without_fast(&name);
                     let (name, description) = match a {
                         "default" => ("Default (recommended)".into(), format!("{name} · モックのモデル")),
                         _ => (name, "モックのモデル".into()),
                     };
-                    json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
-                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] })
+                    let mut model = json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
+                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] });
+                    // Claude Code leaves it out of a model without fast mode.
+                    if fast {
+                        model["supportsFastMode"] = json!(true);
+                    }
+                    model
                 })
                 .collect();
             json!({ "commands": [], "models": models })
@@ -2766,6 +2772,12 @@ mod tests {
             assert_eq!(model_of(Some(&m.value)).1, m.display_name);
             assert!(m.effort_levels.is_some());
         }
+        // An input's `fast` goes by it (busy.rs, model_without_fast).
+        let fast = catalog.iter().filter(|m| m.fast == Some(true));
+        assert_eq!(
+            fast.map(|m| m.value.as_str()).collect::<Vec<_>>(),
+            ["default", "opus", "fable"]
+        );
     }
 
     #[test]
