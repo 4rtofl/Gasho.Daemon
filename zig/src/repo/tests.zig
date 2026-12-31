@@ -3,3 +3,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The files of this area with tests.
+
+test {
+    _ = @import("files.zig");
+    _ = @import("media.zig");
+    _ = @import("common.zig");
+    _ = @import("git.zig");
+    _ = @import("git_graph.zig");
+    _ = @import("github.zig");
+    _ = @import("folders.zig");
+    _ = @import("github_refs.zig");
+}
