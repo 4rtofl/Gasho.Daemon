@@ -1,0 +1,391 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Folders made from the Gasho screen before a session starts in them (folders.rs): a new folder, or a GitHub
+/// repository cloned with the working server's GitHub CLI (`gh repo clone`, with gh's own login, so Gasho never handles
+/// a GitHub token). Both are made inside a folder the person picked, and nothing that is already there is touched. The
+/// repositories gh can clone are listed with the same login (repo.cloneable).
+namespace gasho.folders
+
+/// How long a clone may take before it is stopped.
+pub const CLONE_TIMEOUT_MS: u64 = 600000u64
+/// After SIGTERM, how long gh and git get to end (git removes what it cloned so far) before they are killed.
+const KILL_GRACE_NS: u64 = 5000000000u64
+/// The longest name of a folder, in bytes, as file systems count them.
+const MAX_NAME_BYTES: u64 = 255u64
+const MAX_REPO: u64 = 300u64
+/// The end of a clone's error output that is kept for its message.
+const STDERR_KEPT: u64 = 16384u64
+
+priv fn has_control(s: str) -> bool {
+    let cs = s.chars()
+    loop {
+        match cs.next() {
+            .Some(c) => {
+                let u: u32 = c
+                if u < 32u32 || (u >= 127u32 && u <= 159u32) { return true }
+            }
+            .None => { break }
+        }
+    }
+    false
+}
+
+/// Why `name` cannot be the name of a new folder, or None. A name, not a path: one folder at a time.
+pub fn folder_name_problem(name: str) -> Option<str> {
+    if name.is_empty() { return .Some("フォルダーの名前を入れてください。".clone()) }
+    if name != gasho.js.trim(name) { return .Some("フォルダーの名前の前後に空白は使えません。".clone()) }
+    if name == "." || name == ".." { return .Some("この名前は使えません。".clone()) }
+    if name.contains("/") { return .Some("フォルダーの名前に / は使えません。".clone()) }
+    if has_control(name) { return .Some("フォルダーの名前に改行や制御文字は使えません。".clone()) }
+    // gh and git would read it as an option.
+    if name.starts_with("-") { return .Some("「-」で始まる名前は使えません。".clone()) }
+    if name.len() > MAX_NAME_BYTES { return .Some("フォルダーの名前が長すぎます。".clone()) }
+    .None
+}
+
+/// Why `repo` cannot be cloned with `gh repo clone`, or None. What gh is given: "name", "owner/name" or
+/// "host/owner/name", an https URL, or an SSH address.
+pub fn repo_problem(repo: str) -> Option<str> needs { gasho.c.C } {
+    if gasho.js.trim(repo).is_empty() { return .Some("clone するリポジトリを入れてください。".clone()) }
+    if gasho.js.utf16_len(repo) > MAX_REPO { return .Some("リポジトリの指定が長すぎます。".clone()) }
+    let form = gasho.re.is_match("^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){0,2}$$", repo)
+        || gasho.re.is_match("^https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$$", repo)
+        || gasho.re.is_match("^(?:ssh://)?git@[A-Za-z0-9.-]+[:/][A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$$", repo)
+    let dots = false
+    for p in repo.split("/") {
+        for q in p.split(":") {
+            if q == "." || q == ".." { dots = true }
+        }
+    }
+    if repo.starts_with("-") || !form || dots {
+        return .Some("リポジトリは「owner/name」か、GitHub のリポジトリの URL で指定してください。".clone())
+    }
+    .None
+}
+
+/// The folder a clone of `repo` goes into unless another name is given: the repository's name, without ".git".
+pub fn repo_folder_name(repo: str) -> Option<str> needs { gasho.c.C } {
+    let trimmed = repo.clone()
+    while trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+    let parts = trimmed.split("/")
+    let last = parts[parts.len() - 1].split(":")
+    let name = gasho.re.replace("(?i)\\.git$$", last[last.len() - 1], "")
+    if !name.is_empty() && folder_name_problem(name) is .None { .Some(move name) } else { .None }
+}
+
+/// `parent` as an absolute path, or why it cannot hold a new folder.
+priv fn parent_folder(parent: str) -> Result<str, str> needs { std.sys.Fs } {
+    if !parent.starts_with("/") { return .Err("フォルダーを絶対パスで指定してください。".clone()) }
+    let dir = gasho.util.resolve(parent)
+    if !gasho.fsx.is_dir(dir) { return .Err("フォルダーがありません：$dir") }
+    .Ok(move dir)
+}
+
+/// Makes the folder `name` inside `parent`. A folder (or file) of that name that is already there is an error.
+pub fn create_folder(parent: str, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    if folder_name_problem(name) is .Some(p) { return .Err(p.clone()) }
+    let inside = match parent_folder(parent) { .Ok(d) => d, .Err(e) => { return .Err(e) } }
+    let dir = gasho.util.join(inside, name)
+    match try std.sys.Fs.create_dir_mode(dir, 0o777u32) {
+        .Ok(_) => .Ok(dir.clone())
+        .Err(e) => {
+            if e.kind == .Exists { return .Err("同じ名前のフォルダーかファイルが、すでにあります：$dir") }
+            let no = gasho.fsx.errno(e.kind)
+            // EACCES, EPERM, EROFS.
+            if no == 13i32 || no == 1i32 || no == 30i32 {
+                return .Err("このフォルダーの中には作れません（書き込めません）：$inside")
+            }
+            .Err("フォルダーを作れませんでした：${gasho.fsx.rust_error(e.kind)}")
+        }
+    }
+}
+
+/// A clone that may start.
+pub struct CloneTarget {
+    pub parent: str
+    pub repo: str
+    pub folder: str
+    /// Where it goes: what a second clone of the same folder is refused by while this one runs.
+    pub dir: str
+}
+
+/// What of a clone is checked before the folder is taken.
+pub fn clone_target(parent: str, repo: str, name: Option<str>) -> Result<CloneTarget, str> needs { std.sys.Fs, gasho.c.C } {
+    if repo_problem(repo) is .Some(p) { return .Err(p.clone()) }
+    let given: Option<str> = match name { .Some(n) => .Some(n.clone()), .None => repo_folder_name(repo) }
+    let folder = match given { .Some(f) => f, .None => { return .Err("clone 先のフォルダーの名前を入れてください。".clone()) } }
+    if folder_name_problem(folder) is .Some(p) { return .Err(p.clone()) }
+    if !parent.starts_with("/") { return .Err("フォルダーを絶対パスで指定してください。".clone()) }
+    let dir = gasho.util.join(gasho.util.resolve(parent), folder)
+    .Ok(CloneTarget { parent: parent.clone(), repo: repo.clone(), folder: folder, dir: dir })
+}
+
+/// Clones going on, by the folder they make.
+pub fn taken(target: CloneTarget) -> str {
+    "このフォルダーへの clone は、すでに進めています：${target.dir}"
+}
+
+/// Clones into the folder taken for it: nothing that is there is touched. The folder is given to gh, so that the clone
+/// goes nowhere but `dir`.
+pub fn run_clone(gh: str, target: CloneTarget, timeout_ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let inside = match parent_folder(target.parent) { .Ok(d) => d, .Err(e) => { return .Err(e) } }
+    // symlink_metadata: a broken link too is something there.
+    if gasho.fsx.lexists(target.dir) {
+        return .Err("同じ名前のフォルダーかファイルが、すでにあります：${target.dir}")
+    }
+    let args: Vec<str> = ["repo".clone(), "clone".clone(), target.repo.clone(), target.folder.clone()]
+    match run_quietly(gh, args, inside, timeout_ms) {
+        .Ok(_) => .Ok(target.dir.clone())
+        .Err(e) => .Err(clone_error(e, timeout_ms))
+    }
+}
+
+/// Clones `repo` into the folder `name` inside `parent` (by default, the repository's name) with `gh repo clone`. The
+/// folder must not be there yet. gh and git run without a terminal, so they fail rather than wait for a password or a
+/// host key that nobody can type; a clone that takes longer than `timeout_ms` is stopped (git then removes what it had
+/// cloned). `cloning` holds the folders of the clones going on.
+pub fn clone_repo(mut cloning: Set<str>, gh: str, parent: str, repo: str, name: Option<str>, timeout_ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let target = match clone_target(parent, repo, name) { .Ok(t) => t, .Err(e) => { return .Err(e) } }
+    if cloning.contains(target.dir) { return .Err(taken(target)) }
+    cloning.insert(target.dir.clone())
+    let r = run_clone(gh, target, timeout_ms)
+    let _ = cloning.remove(target.dir)
+    r
+}
+
+/// How a run of gh failed (the fields of the error runQuietly rejects with).
+pub struct RunError {
+    /// "ENOENT" when the command is not there; else its exit code or signal.
+    pub code: Option<str> = .None
+    pub stderr: str = ""
+    pub timed_out: bool = false
+    pub message: str = ""
+}
+
+priv fn signal_name(sig: u8) -> str {
+    match sig {
+        15u8 => "SIGTERM".clone()
+        9u8 => "SIGKILL".clone()
+        2u8 => "SIGINT".clone()
+        1u8 => "SIGHUP".clone()
+        _ => "signal $sig"
+    }
+}
+
+/// Runs `cmd` in `cwd` in a process group of its own: without a controlling terminal, git and ssh cannot stop to ask
+/// for a password or a host key, and its whole process group can be stopped at once. Fails with its error output when it
+/// fails or takes longer than `timeout_ms`.
+priv fn run_quietly(cmd: str, args: Vec<str>, cwd: str, timeout_ms: u64) -> Result<(), RunError> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let command = std.sys.command(cmd)
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.in_dir(mut command, cwd)
+    command.env = .Some(gasho.proc.with_env(gasho.c.environment(), ["GH_PROMPT_DISABLED=1".clone(), "GIT_TERMINAL_PROMPT=0".clone(), "SSH_ASKPASS_REQUIRE=never".clone(), "NO_COLOR=1".clone()]))
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = match try std.sys.spawn_io(command, options) {
+        .Ok(c) => move c
+        .Err(e) => {
+            return .Err(RunError { code: if e.kind == .NotFound { .Some("ENOENT".clone()) } else { .None }, message: gasho.fsx.rust_error(e.kind) })
+        }
+    }
+    // Never the group 0, which is this daemon's own.
+    let pid = child.pid().to_i32()
+    let kept: Vec<u8> = []
+    let done = false
+    let status: Option<std.sys.Exit> = .None
+    let started = std.sys.Clock.now()
+    let limit = timeout_ms * 1000000u64
+    let timed_out = false
+    let kill_at: u64 = 0
+    let sigkilled = false
+    while !(done && status.is_some()) {
+        if !done {
+            let chunk = std.bytes.Bytes.new()
+            match try child.read_stderr_within(mut chunk, 10000000u64) {
+                .Ok(n) => {
+                    if n == 0 { done = true }
+                    for b in chunk.view_of() { kept.push(b) }
+                    if kept.len() > STDERR_KEPT * 2 { kept = tail(kept) }
+                }
+                .Err(e) => if e.kind != .TimedOut && e.kind != .WouldBlock { done = true },
+            }
+        }
+        if status.is_none() {
+            let wait: u64 = if done { 10000000u64 } else { 0u64 }
+            match try child.wait_within(wait) {
+                .Ok(s) => status = s
+                .Err(_) => status = .Some(.Unknown)
+            }
+        }
+        let now = std.sys.Clock.now()
+        if status.is_none() {
+            if !timed_out && now - started > limit {
+                timed_out = true
+                if pid > 0 { let _ = gasho.c.C.kill(-pid, 15i32) }
+                kill_at = now + KILL_GRACE_NS
+            }
+            if timed_out && !sigkilled && now >= kill_at {
+                sigkilled = true
+                if pid > 0 { let _ = gasho.c.C.kill(-pid, 9i32) }
+            }
+        }
+    }
+    let _ = try child.close_exit()
+    let last = tail(kept)
+    let stderr = std.text.from_utf8_lossy(last.view_of())
+    let code: Option<str> = match status {
+        .Some(.Code { code }) => {
+            if code == 0u8 && !timed_out { return .Ok(()) }
+            .Some("$code")
+        }
+        .Some(.Signal { number }) => .Some(signal_name(number))
+        _ => .None
+    }
+    let shown: str = match code { .Some(c) => c.clone(), .None => "".clone() }
+    .Err(RunError { message: "$cmd ended with $shown", code: move code, stderr: stderr, timed_out: timed_out })
+}
+
+/// The last STDERR_KEPT bytes.
+priv fn tail(v: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let from = if v.len() > STDERR_KEPT { v.len() - STDERR_KEPT } else { 0u64 }
+    for i in from..v.len() { out.push(v[i]) }
+    out
+}
+
+pub const NO_GH: str = "この working server に GitHub CLI（gh）がありません。gh を入れて、gh auth login でログインしてください。"
+
+/// gh's error output says that it is not logged in.
+pub fn gh_logged_out(text: str) -> Option<str> needs { gasho.c.C } {
+    if !gasho.re.is_match("(?i)gh auth login|not logged in|GH_TOKEN", text) { return .None }
+    .Some("この working server の GitHub CLI（gh）がログインしていません。working server で gh auth login を実行してください。".clone())
+}
+
+/// gh's error output says that GitHub could not be reached.
+pub fn github_unreachable(text: str) -> Option<str> needs { gasho.c.C } {
+    if !gasho.re.is_match("(?i)Could not resolve host|unable to access|Connection timed out|Network is unreachable|Connection refused", text) { return .None }
+    .Some("GitHub につなげませんでした。working server のネットワークを確かめてください。".clone())
+}
+
+/// The last line of gh's error output that says something (not the progress of a clone), else `fallback`: at most the
+/// first 300 UTF-16 units, as JavaScript slices.
+pub fn last_said(text: str, fallback: str) -> str needs { gasho.c.C } {
+    let last: Option<str> = .None
+    for part in text.split("\n") {
+        for piece in part.split("\r") {
+            let l = gasho.js.trim(piece)
+            if !l.is_empty() && !gasho.re.is_match("^(Cloning into|remote:|Receiving objects|Resolving deltas|Updating files)", l) {
+                last = .Some(move l)
+            }
+        }
+    }
+    let why: str = match last {
+        .Some(l) => l.clone()
+        .None => if fallback.is_empty() { "原因が分かりません".clone() } else { fallback.clone() }
+    }
+    gasho.js.utf16_take(why, 300u64)
+}
+
+/// Why a clone failed, for the person who asked for it.
+pub fn clone_error(e: RunError, timeout_ms: u64) -> str needs { gasho.c.C } {
+    if e.code == .Some("ENOENT".clone()) { return NO_GH.clone() }
+    if e.timed_out {
+        return "clone が ${(timeout_ms + 30000u64) / 60000u64} 分で終わらなかったので、止めました。"
+    }
+    let text = e.stderr.clone()
+    if gh_logged_out(text) is .Some(m) { return m.clone() }
+    if gasho.re.is_match("(?i)Could not resolve to a Repository|HTTP 404|repository .*not found|Repository not found", text) {
+        return "GitHub にこのリポジトリが見つかりません。名前を確かめてください。非公開のリポジトリなら、gh でログインしているアカウントに読む権限が要ります。".clone()
+    }
+    if gasho.re.is_match("(?i)already exists and is not an empty directory", text) {
+        return "同じ名前のフォルダーが、すでにあります。".clone()
+    }
+    if gasho.re.is_match("(?i)Host key verification failed|Permission denied \\(publickey", text) {
+        return "SSH で GitHub につなげませんでした。gh が SSH で clone する設定（git_protocol が ssh）のときは、working server に SSH の鍵と known_hosts の設定が要ります。gh config set git_protocol https で、HTTPS に切り替えることもできます。".clone()
+    }
+    if github_unreachable(text) is .Some(m) { return m.clone() }
+    "clone できませんでした：${last_said(text, e.message)}"
+}
+
+/// How many pages of repositories repo.cloneable reads at most (100 a page, the most GitHub's GraphQL API gives), and
+/// how long each may take. Past 300 the list is cut: a repository that is not in it can still be typed.
+const CLONEABLE_PAGES: u64 = 3u64
+pub const CLONEABLE_TIMEOUT_MS: u64 = 20000u64
+const CLONEABLE_BUFFER: u64 = 4194304u64
+
+/// The account's repositories, those it collaborates on and those of its organizations: what `gh repo list` gives one
+/// owner at a time, in one list.
+const CLONEABLE_QUERY: str = "query($$after: String) { viewer { repositories(first: 100, after: $$after, ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], orderBy: {field: PUSHED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { name owner { login } description primaryLanguage { name } } } } }"
+
+priv fn text_at(v: Option<gasho.json.Value>, key: str) -> Option<str> {
+    let x: Option<str> = match v { .Some(o) => o.str_at(key), .None => .None }
+    match x {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+priv fn member(v: Option<gasho.json.Value>, key: str) -> Option<gasho.json.Value> {
+    match v {
+        .Some(x) => x.get(key)
+        .None => .None
+    }
+}
+
+/// The GitHub repositories that `gh repo clone` can clone with gh's login (repo.cloneable), the latest pushed first,
+/// with GitHub's GraphQL API (`gh api graphql`), or why they cannot be read.
+pub fn cloneable_repos(gh: str, timeout_ms: u64) -> Result<Vec<gasho.proto.CloneableRepo>, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let repos: Vec<gasho.proto.CloneableRepo> = []
+    let after: Option<str> = .None
+    for _ in 0..CLONEABLE_PAGES {
+        let args: Vec<str> = ["api".clone(), "graphql".clone(), "-f".clone(), "query=$CLONEABLE_QUERY"]
+        if after is .Some(a) {
+            args.push("-f".clone())
+            args.push("after=$a")
+        }
+        let out = match gasho.github.exec(gh, args, timeout_ms, CLONEABLE_BUFFER) {
+            .Ok(o) => o
+            .Err(e) => { return .Err(cloneable_error(e)) }
+        }
+        let page: gasho.json.Value = match try gasho.json.parse(out.stdout) {
+            .Ok(v) => v.clone()
+            .Err(_) => { return .Err("GitHub のリポジトリの一覧を読めませんでした：gh の答えが JSON ではありません。".clone()) }
+        }
+        let list = member(member(page.get("data"), "viewer"), "repositories")
+        match member(list, "nodes") {
+            .Some(.Arr(nodes)) => for n in nodes {
+                let owner = text_at(n.get("owner"), "login")
+                let name = text_at(.Some(n.clone()), "name")
+                if owner is .Some(o) {
+                    if name is .Some(m) {
+                        repos.push(gasho.proto.CloneableRepo { description: text_at(.Some(n.clone()), "description"), language: text_at(n.get("primaryLanguage"), "name"), name: m.clone(), owner: o.clone() })
+                    }
+                }
+            }
+            _ => { return .Err("GitHub のリポジトリの一覧を読めませんでした：gh の答えに一覧がありません。".clone()) }
+        }
+        let info = member(list, "pageInfo")
+        let next = match info { .Some(i) => i.bool_at("hasNextPage") == .Some(true), .None => false }
+        let cursor: Option<str> = match info { .Some(i) => i.str_at("endCursor"), .None => .None }
+        if cursor is .Some(c) {
+            if next {
+                after = .Some(c.clone())
+                continue
+            }
+        }
+        break
+    }
+    .Ok(repos)
+}
+
+/// Why the repositories could not be read, for the person who opened the list.
+priv fn cloneable_error(e: gasho.github.ExecError) -> str needs { gasho.c.C } {
+    if e.code is .Some(.Name(n)) {
+        if n == "ENOENT" { return NO_GH.clone() }
+    }
+    if e.killed == .Some(true) { return "GitHub のリポジトリの一覧を、時間内に読めませんでした。".clone() }
+    if gh_logged_out(e.stderr) is .Some(m) { return m.clone() }
+    if github_unreachable(e.stderr) is .Some(m) { return m.clone() }
+    "GitHub のリポジトリの一覧を読めませんでした：${last_said(e.stderr, e.message)}"
+}

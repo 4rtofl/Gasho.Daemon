@@ -1,0 +1,458 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The GitHub CLI (`gh`) of the working server, run for the plugins' daemon parts (github.rs): they ask gasho-daemon to
+/// run it rather than run it themselves, so that what several plugins and browsers ask again is answered from what gh
+/// said before. GitHub's API allows only so much an hour (GraphQL 5000 points).
+namespace gasho.github
+
+/// What a command printed, when it ended with 0.
+pub struct ExecOutput {
+    pub stdout: str
+    pub stderr: str
+}
+
+/// How a command ended: its exit code, or why it could not be started ("ENOENT").
+pub enum ExecCode {
+    Number(i64)
+    Name(str)
+}
+
+/// Why a command failed. `killed` and `code` are absent from an error that is not the command's.
+pub struct ExecError {
+    pub message: str
+    pub code: Option<ExecCode> = .None
+    pub killed: Option<bool> = .None
+    pub stdout: str = ""
+    pub stderr: str = ""
+}
+
+pub fn plain_error(message: str) -> ExecError {
+    ExecError { message: message.clone() }
+}
+
+/// After SIGTERM, a command gets this long before SIGKILL.
+pub const EXEC_KILL_NS: u64 = 5000000000u64
+
+priv fn errno_name(e: i32) -> Option<str> {
+    match e {
+        2i32 => .Some("ENOENT".clone())
+        13i32 => .Some("EACCES".clone())
+        1i32 => .Some("EPERM".clone())
+        20i32 => .Some("ENOTDIR".clone())
+        8i32 => .Some("ENOEXEC".clone())
+        7i32 => .Some("E2BIG".clone())
+        12i32 => .Some("ENOMEM".clone())
+        11i32 => .Some("EAGAIN".clone())
+        _ => .None
+    }
+}
+
+priv fn signal_group(pid: u32, sig: i32) needs { gasho.c.C } {
+    let p = pid.to_i32()
+    let _ = gasho.c.C.kill(-p, sig)
+}
+
+priv fn would_block(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .TimedOut => true
+        .WouldBlock => true
+        _ => false
+    }
+}
+
+/// The exit's code; None when a signal ended it.
+priv fn code_of_exit(e: Option<std.sys.Exit>) -> Option<i64> {
+    match e {
+        .Some(x) => match x {
+            .Code { code } => .Some(code.to_i64())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+struct Pipes {
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    size: u64
+    too_much: bool
+    out_done: bool
+    err_done: bool
+}
+
+/// Takes what `chunk` holds of one of the pipes; over `max` in all it is not kept.
+priv fn take_chunk(mut p: Pipes, chunk: std.bytes.Bytes, max: u64, to_err: bool) {
+    p.size += chunk.len()
+    if p.size > max {
+        p.too_much = true
+    } else if to_err {
+        p.err.push_bytes(chunk.view_of())
+    } else {
+        p.out.push_bytes(chunk.view_of())
+    }
+}
+
+/// Runs a command without a shell or a terminal, in a process group of its own (stopped as a whole). Over `timeout_ms`,
+/// or over `max_buffer` bytes of output, the group gets SIGTERM, and SIGKILL 5 s later.
+pub fn exec(command: str, args: Vec<str>, timeout_ms: u64, max_buffer: u64) -> Result<ExecOutput, ExecError> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let cmd = std.sys.command(command)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(gasho.proc.with_env(gasho.c.environment(), ["GH_PROMPT_DISABLED=1".clone(), "GIT_TERMINAL_PROMPT=0".clone(), "NO_COLOR=1".clone()]))
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = match try std.sys.spawn_io(cmd, options) {
+        .Ok(c) => move c
+        .Err(e) => {
+            let name = errno_name(gasho.fsx.errno(e.kind))
+            let what = match name { .Some(n) => n.clone(), .None => gasho.fsx.rust_error(e.kind) }
+            return .Err(ExecError { message: "$command: spawn $command $what", code: match name { .Some(n) => .Some(.Name(n.clone())), .None => .None }, killed: .Some(false) })
+        }
+    }
+    let pid = child.pid()
+    let p = Pipes { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), size: 0u64, too_much: false, out_done: false, err_done: false }
+    let killed = false
+    let status: Option<std.sys.Exit> = .None
+    let started = std.sys.Clock.now()
+    let limit = timeout_ms * 1000000u64
+    let kill_at: Option<u64> = .None
+    let sigkilled = false
+    // Ends when the command has ended and its output is read to the end.
+    while !(p.out_done && p.err_done && status.is_some()) {
+        if !p.out_done {
+            let chunk = std.bytes.Bytes.new()
+            match try child.read_stdout_within(mut chunk, 5000000u64) {
+                .Ok(n) => if n == 0 { p.out_done = true } else { take_chunk(mut p, chunk, max_buffer, false) },
+                .Err(e) => if !would_block(e) { p.out_done = true },
+            }
+        }
+        if !p.err_done {
+            let chunk = std.bytes.Bytes.new()
+            match try child.read_stderr_within(mut chunk, 5000000u64) {
+                .Ok(n) => if n == 0 { p.err_done = true } else { take_chunk(mut p, chunk, max_buffer, true) },
+                .Err(e) => if !would_block(e) { p.err_done = true },
+            }
+        }
+        if status.is_none() {
+            let wait: u64 = if p.out_done && p.err_done { 5000000u64 } else { 0u64 }
+            match try child.wait_within(wait) {
+                .Ok(s) => status = s
+                .Err(_) => status = .Some(.Unknown)
+            }
+        }
+        let now = std.sys.Clock.now()
+        // Asks the group to end (once), unless the command has ended.
+        if !killed && status.is_none() && (p.too_much || now - started > limit) {
+            killed = true
+            signal_group(pid, 15i32)
+            kill_at = .Some(now + EXEC_KILL_NS)
+        }
+        if kill_at is .Some(at) {
+            if !sigkilled && now >= at {
+                sigkilled = true
+                signal_group(pid, 9i32)
+            }
+        }
+    }
+    let _ = try child.close_exit()
+    let stdout = std.text.from_utf8_lossy(p.out.view_of())
+    let stderr = std.text.from_utf8_lossy(p.err.view_of())
+    let code = code_of_exit(status)
+    // The command may have ended with 0 before what is over the limit was read: nothing was left to stop then.
+    if code == .Some(0) && !killed && !p.too_much {
+        return .Ok(ExecOutput { stdout: stdout, stderr: stderr })
+    }
+    let why = if p.too_much {
+        "output too large".clone()
+    } else if killed {
+        "stopped (took too long or was aborted)".clone()
+    } else {
+        match code { .Some(c) => "exit code $c", .None => "exit code null".clone() }
+    }
+    let joined = std.text.join(args, " ")
+    .Err(ExecError { message: "Command failed: $command $joined ($why)\n$stderr", code: match code { .Some(c) => .Some(.Number(c)), .None => .None }, killed: .Some(killed), stdout: stdout, stderr: stderr.clone() })
+}
+
+/// How old a stored answer may be when the asker does not say (seconds), and at most.
+const MAX_AGE_SECONDS: i64 = 30i64
+const MAX_AGE_LIMIT_SECONDS: i64 = 600i64
+const TIMEOUT_MS: i64 = 30000i64
+const MAX_TIMEOUT_MS: i64 = 120000i64
+const MAX_BUFFER: i64 = 8388608i64
+const MAX_BUFFER_LIMIT: i64 = 33554432i64
+/// Answers kept, at most (the oldest go first).
+const MAX_STORED: u64 = 500u64
+const MAX_STORED_BYTES: u64 = 67108864u64
+/// The tag of answers whose repository is not known: any write drops them.
+const ANY: str = ""
+
+pub const READ_REPO: str = "ctx.github.write: give the repository it changes as repo (owner/name)"
+
+/// What a daemon part asks gh for (GitHubAsk).
+pub struct Ask {
+    pub args: Vec<str> = []
+    pub repo: Option<str> = .None
+    pub max_age_seconds: Option<i64> = .None
+    pub timeout_ms: Option<i64> = .None
+    pub max_buffer: Option<i64> = .None
+}
+
+priv fn clamp(v: Option<i64>, min: i64, max: i64, fallback: i64) -> i64 {
+    match v {
+        .Some(x) => if x < min { min } else if x > max { max } else { x }
+        .None => fallback
+    }
+}
+
+/// The time and the output limits gh is run with.
+pub struct Limits {
+    pub timeout_ms: u64
+    pub max_buffer: u64
+}
+
+pub fn limits_of(ask: Ask) -> Limits {
+    Limits {
+        timeout_ms: clamp(ask.timeout_ms, 1000i64, MAX_TIMEOUT_MS, TIMEOUT_MS).to_u64()
+        max_buffer: clamp(ask.max_buffer, 1024i64, MAX_BUFFER_LIMIT, MAX_BUFFER).to_u64()
+    }
+}
+
+/// "owner/name" in lower case, from owner/name, HOST/owner/name or a URL of the repository; None otherwise.
+pub fn repo_key(s: Option<str>) -> Option<str> {
+    let given = match s { .Some(x) => x.clone(), .None => { return .None } }
+    let low = gasho.config.lower(gasho.js.trim(given))
+    let rest = low.clone()
+    let found: Option<u64> = try low.find("://")
+    if found is .Some(i) {
+        let lowercase = i > 0
+        for b in std.bytes.of_str(low[0..i].clone()) {
+            if !(b >= 'a' && b <= 'z') { lowercase = false }
+        }
+        if lowercase { rest = low[(i + 3)..low.len()].clone() }
+    }
+    if rest.ends_with(".git") { rest = rest[0..rest.len() - 4].clone() }
+    let parts: Vec<str> = []
+    for p in rest.split("/") {
+        if !p.is_empty() { parts.push(p.clone()) }
+    }
+    if parts.len() < 2 { return .None }
+    .Some("${parts[parts.len() - 2]}/${parts[parts.len() - 1]}")
+}
+
+/// The repository gh's arguments name: --repo / -R, or the path of `gh api repos/<owner>/<name>/…`.
+pub fn repo_of_args(args: Vec<str>) -> Option<str> {
+    for i in 0..args.len() {
+        let a = args[i].clone()
+        if a == "--repo" || a == "-R" {
+            return repo_key(if i + 1 < args.len() { .Some(args[i + 1].clone()) } else { .None })
+        }
+        if a.starts_with("--repo=") { return repo_key(.Some(a[7..a.len()].clone())) }
+        if a.starts_with("-R") && a.len() > 2 { return repo_key(.Some(a[2..a.len()].clone())) }
+    }
+    if args.len() > 0 && args[0] == "api" {
+        for i in 1..args.len() {
+            let path = args[i].clone()
+            if path.starts_with("/") { path = path[1..path.len()].clone() }
+            if !path.starts_with("repos/") { continue }
+            let parts: Vec<str> = []
+            let cur = std.bytes.Bytes.new()
+            for b in std.bytes.of_str(path[6..path.len()].clone()) {
+                if b == '/' || b == '?' || b == '#' {
+                    parts.push(std.text.from_utf8_lossy(cur.view_of()))
+                    cur.clear()
+                } else {
+                    cur.push_byte(b)
+                }
+            }
+            parts.push(std.text.from_utf8_lossy(cur.view_of()))
+            if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+                return repo_key(.Some("${parts[0]}/${parts[1]}"))
+            }
+        }
+    }
+    .None
+}
+
+struct Stored {
+    key: str
+    tag: str
+    at: i64
+    stdout: str
+    stderr: str
+    bytes: u64
+}
+
+/// A gh that runs for reads that wait for it.
+struct Flight {
+    serial: u64
+    run_key: str
+    key: str
+    tag: str
+    writes: u64
+}
+
+/// What is kept of gh's answers. The reads wait for the one gh that answers them; what runs it (a thread) is the
+/// caller's: `read` says what to do, `finished` takes the answer.
+pub struct Proxy {
+    stored: Vec<Stored>
+    stored_bytes: u64
+    /// run key to the serial of the gh that new reads wait for.
+    running: Map<str, u64>
+    flights: Vec<Flight>
+    /// Counts the writes per tag: a read that ran across a write of its repository is not kept.
+    writes: Map<str, u64>
+    serial: u64
+}
+
+pub fn proxy() -> Proxy {
+    Proxy { stored: Vec.new(), stored_bytes: 0u64, running: Map.new(), flights: Vec.new(), writes: Map.new(), serial: 0u64 }
+}
+
+/// What a read is answered with.
+pub enum Step {
+    /// From what was kept.
+    Hit { answer: ExecOutput }
+    /// The gh `serial`, which is running already, answers it.
+    Wait { serial: u64 }
+    /// Run gh with these, then give its answer to `finished(serial, …)`.
+    Run { serial: u64, args: Vec<str>, limits: Limits }
+}
+
+priv fn writes_of(p: Proxy, tag: str) -> u64 {
+    match p.writes.get_view_str(tag) { .Some(n) => n.clone(), .None => 0u64 }
+}
+
+priv fn run_key_of(args: Vec<str>, limits: Limits) -> str {
+    "${std.text.join(args, "\u{0}")}\u{0}${limits.timeout_ms}\u{0}${limits.max_buffer}"
+}
+
+priv fn key_of_args(args: Vec<str>) -> str {
+    std.text.join(args, "\u{0}")
+}
+
+pub fn read(mut p: Proxy, ask: Ask, now: i64) -> Step {
+    let key = key_of_args(ask.args)
+    let tag = match repo_key(ask.repo) {
+        .Some(t) => t
+        .None => match repo_of_args(ask.args) { .Some(t) => t, .None => ANY.clone() }
+    }
+    let max_age = clamp(ask.max_age_seconds, 0i64, MAX_AGE_LIMIT_SECONDS, MAX_AGE_SECONDS) * 1000i64
+    for s in p.stored {
+        if s.key == key && now - s.at < max_age {
+            return .Hit { answer: ExecOutput { stdout: s.stdout.clone(), stderr: s.stderr.clone() } }
+        }
+    }
+    let limits = limits_of(ask)
+    // Only reads with the same limits wait for one gh: one that may wait longer must not fail when another's ends.
+    let run_key = run_key_of(ask.args, limits)
+    if p.running.get_view_str(run_key) is .Some(serial) {
+        return .Wait { serial: serial.clone() }
+    }
+    p.serial += 1
+    let serial = p.serial
+    p.flights.push(Flight { serial: serial, run_key: run_key.clone(), key: key, tag: tag.clone(), writes: writes_of(p, tag) })
+    p.running.insert(run_key, serial)
+    .Run { serial: serial, args: ask.args.clone(), limits: limits }
+}
+
+priv fn drop_stored(mut p: Proxy, i: u64) {
+    let gone = match try p.stored.remove(i) { .Ok(s) => move s, .Err(_) => { return } }
+    p.stored_bytes -= gone.bytes
+}
+
+priv fn keep(mut p: Proxy, key: str, tag: str, answer: ExecOutput, now: i64) {
+    let i: u64 = 0
+    while i < p.stored.len() {
+        if p.stored[i].key == key { drop_stored(mut p, i) } else { i += 1 }
+    }
+    let bytes = gasho.js.utf16_len(answer.stdout) + gasho.js.utf16_len(answer.stderr)
+    p.stored.push(Stored { key: key.clone(), tag: tag.clone(), at: now, stdout: answer.stdout.clone(), stderr: answer.stderr.clone(), bytes: bytes })
+    p.stored_bytes += bytes
+    let old = now - MAX_AGE_LIMIT_SECONDS * 1000i64
+    while !p.stored.is_empty() {
+        if p.stored[0].at >= old && p.stored.len() <= MAX_STORED && p.stored_bytes <= MAX_STORED_BYTES { break }
+        drop_stored(mut p, 0u64)
+    }
+}
+
+/// The gh `serial` ended with `answer`: it is kept when it is good and no write of its repository happened meanwhile.
+pub fn finished(mut p: Proxy, serial: u64, answer: Result<ExecOutput, ExecError>, now: i64) {
+    let i: u64 = 0
+    while i < p.flights.len() && p.flights[i].serial != serial { i += 1 }
+    if i == p.flights.len() { return }
+    let f = match try p.flights.remove(i) { .Ok(f) => move f, .Err(_) => { return } }
+    match answer {
+        .Ok(out) => if writes_of(p, f.tag) == f.writes { keep(mut p, f.key, f.tag, out, now) },
+        .Err(_) => {}
+    }
+    if p.running.get_view_str(f.run_key) is .Some(s) {
+        if s.clone() == serial {
+            let _ = p.running.remove(f.run_key)
+        }
+    }
+}
+
+/// A write: the repository it changes, or why it is refused. Run gh with `limits_of(ask)`, then call `written`.
+pub fn write_repo(ask: Ask) -> Result<str, ExecError> {
+    match repo_key(ask.repo) {
+        .Some(r) => .Ok(r.clone())
+        .None => .Err(plain_error(READ_REPO))
+    }
+}
+
+/// Also when gh failed: it may have changed part of what it was asked to. Drops what is kept of the repository (and the
+/// answers whose repository is not known).
+pub fn written(mut p: Proxy, repo: str) {
+    let i: u64 = 0
+    while i < p.stored.len() {
+        if p.stored[i].tag == repo || p.stored[i].tag == ANY { drop_stored(mut p, i) } else { i += 1 }
+    }
+    let gone: Vec<str> = []
+    for f in p.flights {
+        if f.tag == repo || f.tag == ANY { gone.push(f.run_key.clone()) }
+    }
+    for k in gone {
+        let _ = p.running.remove(k)
+    }
+    p.writes.insert(repo.clone(), writes_of(p, repo) + 1)
+    p.writes.insert(ANY.clone(), writes_of(p, ANY) + 1)
+}
+
+const LIMIT_KEYS_AGE: str = "maxAgeSeconds"
+
+/// One message of a daemon part's process, as plugin_host reads it. A limit of a `github` ask that the protocol's
+/// integer does not read is read as github.ts's clamp takes it, rather than the ask dropped (its call would wait for an
+/// answer until aborted): a number past the range of i64 as the nearest end of it (the limit's bound), anything else
+/// that is no number as not given.
+pub fn from_host(line: str) -> Option<gasho.proto.FromHost> {
+    let v: gasho.json.Value = match try gasho.json.parse(line) { .Ok(x) => x.clone(), .Err(_) => { return .None } }
+    let first: Option<gasho.proto.FromHost> = match try gasho.proto.FromHost.read(v.clone()) { .Ok(m) => .Some(m.clone()), .Err(_) => .None }
+    if first.is_some() { return first }
+    if v.str_at("t") != .Some("github".clone()) { return .None }
+    let fixed = v.clone()
+    for k in [LIMIT_KEYS_AGE.clone(), "timeoutMs".clone(), "maxBuffer".clone()] {
+        let f = match v.get(k) { .Some(x) => x, .None => { continue } }
+        if f.is_null() || gasho.proto.int_from_json(f.clone()).is_some() { continue }
+        match f.as_f64() {
+            .Some(n) => {
+                // As Rust's `as`: it saturates.
+                let i: i64 = if n >= 9223372036854775807.0 {
+                    9223372036854775807i64
+                } else if n <= -9223372036854775808.0 {
+                    -9223372036854775807i64 - 1i64
+                } else {
+                    n.to_i64()
+                }
+                fixed.set(k, gasho.json.num(i))
+            }
+            .None => fixed.remove_key(k),
+        }
+    }
+    let out: Option<gasho.proto.FromHost> = match try gasho.proto.FromHost.read(move fixed) { .Ok(m) => .Some(m.clone()), .Err(_) => .None }
+    out
+}
+
+/// The ask of a `github` message of a daemon part.
+pub fn ask_of(g: gasho.proto.FromHostGithub) -> Ask {
+    Ask { args: g.args.clone(), repo: g.repo.clone(), max_age_seconds: g.max_age_seconds, timeout_ms: g.timeout_ms, max_buffer: g.max_buffer }
+}

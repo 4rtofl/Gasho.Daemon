@@ -394,6 +394,51 @@ pub unsafe extern "C" fn gn_detect(p: *const u8, n: usize, iso2022jp: u8, utf8: 
     set_result(enc.name().as_bytes().to_vec())
 }
 
+/// chardetng's guess for a page of the top-level domain `tld` (`jp`): ISO-2022-JP and UTF-8 denied, as files.rs has
+/// it; the name of the encoding is the result.
+///
+/// # Safety
+/// The pointers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_detect_tld(p: *const u8, n: usize, tld: *const u8, tn: usize) -> u64 {
+    use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+    let mut d = EncodingDetector::new(Iso2022JpDetection::Deny);
+    d.feed(unsafe { bytes(p, n) }, true);
+    let enc = d.guess(Some(unsafe { bytes(tld, tn) }), Utf8Detection::Deny);
+    set_result(enc.name().as_bytes().to_vec())
+}
+
+/// Like gn_decode_plain, but the result starts with '1' when something was not in the encoding (read as U+FFFD), '0'
+/// otherwise.
+///
+/// # Safety
+/// The pointers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_decode_checked(label: *const u8, ln: usize, p: *const u8, n: usize) -> u64 {
+    let Some(enc) = encoding_rs::Encoding::for_label(unsafe { bytes(label, ln) }) else {
+        return u64::MAX;
+    };
+    let (out, broken) = enc.decode_without_bom_handling(unsafe { bytes(p, n) });
+    let mut all = vec![if broken { b'1' } else { b'0' }];
+    all.extend_from_slice(out.as_bytes());
+    set_result(all)
+}
+
+/// The first character of `char::to_lowercase`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gn_char_lower(c: u32) -> u32 {
+    char::from_u32(c).map_or(c, |c| c.to_lowercase().next().unwrap_or(c) as u32)
+}
+
+/// 0 for what is not alphabetic, 1 for alphabetic, 2 for alphabetic and upper case.
+#[unsafe(no_mangle)]
+pub extern "C" fn gn_char_case(c: u32) -> i32 {
+    match char::from_u32(c) {
+        Some(c) if c.is_alphabetic() => 1 + i32::from(c.is_uppercase()),
+        _ => 0,
+    }
+}
+
 /// The text in Unicode normalization form C.
 ///
 /// # Safety

@@ -1,0 +1,481 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The folders sessions can start in (launchableFolders in managed.ts), the repositories they are in (foldersRepos),
+/// and the repositories registered with this gasho-daemon (repo.register) in repos.json in its state folder
+/// (repos.rs), whose worktrees the sidebar lists also when they have no session.
+namespace gasho.repos
+
+pub const UNREADABLE: str = "リポジトリを読めません。フォルダーが無くなったか、git のリポジトリではなくなっています。"
+/// Repositories named in the message when a folder holds several.
+const NAMED: u64 = 5u64
+/// How often the registered repositories are read with git whatever their files say: for what the fingerprint does
+/// not see (a file the config includes, for one).
+const FULL_READ_NS: u64 = 300000000000u64
+
+priv fn under(dir: str, root: str) -> bool {
+    dir == root || dir.starts_with("$root/")
+}
+
+/// Folders Claude Code already trusts (from ~/.claude.json, an internal file) plus the given ones, if they exist; not
+/// the home folder itself, nor scratch folders.
+pub fn launchable_folders(home: str, extra: Vec<str>) -> Vec<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let candidates: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for e in extra {
+        if !seen.contains(e) {
+            seen.insert(e.clone())
+            candidates.push(e.clone())
+        }
+    }
+    let text: Option<str> = gasho.fsx.read_text(gasho.util.join(home, ".claude.json"))
+    if text is .Some(t) {
+        match try gasho.json.parse(t) {
+            .Ok(data) => match data.get("projects") {
+                .Some(.Obj(projects)) => for dir in projects.keys() {
+                    let trusted = match projects.get_view_str(dir) { .Some(p) => p.bool_at("hasTrustDialogAccepted") == .Some(true), .None => false }
+                    if trusted && !seen.contains(dir) {
+                        seen.insert(dir.clone())
+                        candidates.push(dir.clone())
+                    }
+                }
+                _ => {}
+            }
+            .Err(_) => {}
+        }
+    }
+    let tmp = gasho.util.tmp_dir()
+    let out: Vec<str> = []
+    for dir in candidates {
+        if dir == home || (under(dir, tmp) && !under(dir, home)) { continue }
+        if gasho.fsx.is_dir(dir) { out.push(dir.clone()) }
+    }
+    out.sort()
+    out
+}
+
+priv fn base_name(p: str) -> str {
+    let parts = gasho.util.components(p)
+    if parts.is_empty() { "".clone() } else { parts[parts.len() - 1].clone() }
+}
+
+priv fn sorted_once(move v: Vec<str>) -> Vec<str> {
+    let all = move v
+    all.sort()
+    let out: Vec<str> = []
+    for s in all {
+        if out.is_empty() || out[out.len() - 1] != s { out.push(s.clone()) }
+    }
+    out
+}
+
+/// The repository `dir` is in, or else the one repository whose worktrees are directly inside it; or why there is none.
+pub fn repo_of(dir: str) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    if gasho.git.worktree_of(dir) is .Some(w) { return .Ok(w.repo.clone()) }
+    let inside: Vec<str> = []
+    for d in gasho.git.find_repos(dir, 1u64, 400u64, 50u64) {
+        if gasho.git.worktree_of(d) is .Some(w) { inside.push(w.repo.clone()) }
+    }
+    let repos = sorted_once(move inside)
+    let n = repos.len()
+    if n == 1 { return .Ok(repos[0].clone()) }
+    if n == 0 { return .Err("このフォルダーは git のリポジトリの中になく、直下にもリポジトリがありません。".clone()) }
+    let names: Vec<str> = []
+    for i in 0..n {
+        if i >= NAMED { break }
+        let base = base_name(repos[i])
+        names.push(if base.ends_with(".git") { base[0..base.len() - 4].clone() } else { base })
+    }
+    let more = if n > NAMED { " ほか ${n - NAMED} 個" } else { "".clone() }
+    .Err("このフォルダーの直下には、別々のリポジトリが $n 個あります（${std.text.join(names, "、")}$more）。登録するリポジトリのフォルダーを選んでください。")
+}
+
+/// The repositories that `folders` are in, each once, with how many worktrees each has.
+pub fn folders_repos(folders: Vec<str>) -> Vec<gasho.proto.FolderRepo> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let found: Vec<str> = []
+    for f in folders {
+        match repo_of(f) {
+            .Ok(r) => found.push(r.clone())
+            .Err(_) => {}
+        }
+    }
+    let out: Vec<gasho.proto.FolderRepo> = []
+    for p in sorted_once(move found) {
+        match try gasho.git.list_worktrees(p) {
+            .Ok(w) => out.push(gasho.proto.FolderRepo { path: p.clone(), worktree_count: w.len().to_i64() })
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+/// What git's answers for a repository are made of, read without git (the contents, not the times, of its files).
+pub struct Fingerprint {
+    /// Its config, which `git remote get-url` reads (and `git worktree list`: core.worktree, core.bare).
+    pub config: Vec<u8>
+    /// Its HEADs, its worktrees, and where their folders are.
+    pub layout: Vec<u8>
+}
+
+/// What git answered for a registered repository, and what its files were before it was asked.
+pub struct Known {
+    pub fingerprint: Option<Fingerprint>
+    /// None: git could not list them.
+    pub worktrees: Option<Vec<gasho.proto.RepoWorktree>>
+    pub github: Option<gasho.proto.GitHubRepo>
+}
+
+/// The registered repositories (repos.json: their folders, in the order they were registered), and what git answered
+/// for each when they were last read.
+pub struct RegisteredRepos {
+    pub file: str
+    pub paths: Vec<str>
+    pub known: Map<str, Known>
+    /// The global config files (~/.gitconfig and the like) as they were at the last read.
+    pub global: Option<Vec<u8>>
+    /// When the next read is with git for each repository, whatever their fingerprints say (std.sys.Clock.now).
+    pub full_due: Option<u64>
+    pub global_configs: Vec<str>
+    /// Given to git besides this process's environment (the tests' global config), "NAME=value".
+    pub git_env: Vec<str>
+    /// How many times git was started to read them (for the tests).
+    pub gits: u64
+}
+
+/// The global config files git reads, as git finds them.
+priv fn global_configs() -> Vec<str> needs { gasho.c.C, std.mem.Arena } {
+    let home = gasho.util.home_dir()
+    let xdg = match gasho.c.env_non_empty("XDG_CONFIG_HOME") {
+        .Some(x) => x.clone()
+        .None => gasho.util.join(home, ".config")
+    }
+    let files: Vec<str> = []
+    if gasho.c.env("GIT_CONFIG_GLOBAL") is .Some(f) { files.push(f.clone()) }
+    files.push(gasho.util.join(home, ".gitconfig"))
+    files.push(gasho.util.join(gasho.util.join(xdg, "git"), "config"))
+    files
+}
+
+pub fn new(file: str) -> RegisteredRepos needs { gasho.c.C, std.mem.Arena } {
+    RegisteredRepos { file: file.clone(), paths: Vec.new(), known: Map.new(), global: .None, full_due: .None, global_configs: global_configs(), git_env: Vec.new(), gits: 0u64 }
+}
+
+pub fn RegisteredRepos.load(mut r: RegisteredRepos) needs { std.sys.Fs } {
+    r.paths = Vec.new()
+    let text: Option<str> = gasho.fsx.read_text(r.file)
+    let t = match text { .Some(t) => t, .None => { return } }
+    match try gasho.json.parse(t) {
+        .Ok(v) => match v {
+            .Arr(a) => for p in a {
+                if p.as_str() is .Some(s) {
+                    if s.starts_with("/") { r.paths.push(s.clone()) }
+                }
+            }
+            _ => {}
+        }
+        .Err(_) => {}
+    }
+}
+
+/// Keeps the repository `repo` (what `repo_of` found for a folder asked to be registered).
+pub fn RegisteredRepos.add(mut r: RegisteredRepos, repo: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if r.paths.contains(repo) { return .None }
+    r.paths.push(repo.clone())
+    r.save()
+}
+
+/// Registers the repository that the folder `dir` is in: its own folder, also when `dir` is in another of its
+/// worktrees. Outside a repository, `dir` may be the folder that a repository and its worktrees are kept side by side
+/// in. Gives the repository's folder. (The daemon finds it in a thread with `folder_repo` and keeps it with `add`.)
+pub fn RegisteredRepos.register(mut r: RegisteredRepos, dir: str) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match folder_repo(dir) {
+        .Ok(repo) => {
+            let _ = r.add(repo)
+            .Ok(repo.clone())
+        }
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+/// The repository to register for the folder `dir`.
+pub fn folder_repo(dir: str) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    if !gasho.fsx.is_dir(dir) { return .Err("フォルダーがありません：$dir") }
+    repo_of(dir)
+}
+
+pub fn RegisteredRepos.unregister(mut r: RegisteredRepos, repo: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !r.paths.contains(repo) { return }
+    let kept: Vec<str> = []
+    for p in r.paths { if p != repo { kept.push(p.clone()) } }
+    r.paths = move kept
+    let _ = r.save()
+}
+
+/// Writes repos.json (0600, in a 0700 folder) as repos.ts does: the list, indented by two spaces. A save that fails
+/// leaves the list saved before.
+pub fn RegisteredRepos.save(r: RegisteredRepos) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let items: Vec<gasho.json.Value> = []
+    for p in r.paths { items.push(gasho.json.text(p)) }
+    let value: gasho.json.Value = .Arr(move items)
+    let text = "${gasho.json.write_pretty(value)}\n"
+    let written: Result<(), std.sys.IoError> = try write_list(r.file, text)
+    match written {
+        .Ok(_) => .None
+        .Err(e) => {
+            let line = "could not save ${r.file} ${gasho.fsx.rust_error(e.kind)}"
+            gasho.util.log(line)
+            .Some(line)
+        }
+    }
+}
+
+priv fn write_list(file: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 0o700u32)?
+    gasho.fsx.replace(file, "$file.tmp", std.bytes.of_str(text), 0o600u32)?
+}
+
+/// Adds `data` to `out` under `tag`, so that no two different lists of parts come out the same.
+priv fn put(mut out: std.bytes.Bytes, tag: str, data: Option<std.bytes.Bytes>) {
+    out.push_str(tag)
+    match data {
+        .Some(d) => {
+            out.push_str(" ${d.len()}:")
+            out.push_bytes(d.view_of())
+        }
+        .None => out.push_str("-"),
+    }
+    out.push_str("\n")
+}
+
+priv fn put_present(mut out: std.bytes.Bytes, tag: str, there: bool) {
+    put(mut out, tag, if there { .Some(std.bytes.Bytes.new()) } else { .None })
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, tag: str, data: Option<str>) {
+    match data {
+        .Some(s) => {
+            let b = std.bytes.Bytes.new()
+            b.push_str(s)
+            put(mut out, tag, .Some(move b))
+        }
+        .None => put(mut out, tag, .None),
+    }
+}
+
+priv fn read_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(d) => {
+            let b = std.bytes.Bytes.new()
+            b.push_bytes(d.view_of())
+            .Some(move b)
+        }
+        .Err(_) => .None
+    }
+}
+
+priv fn real(p: str) -> Option<str> needs { std.sys.Fs } {
+    let out: Option<str> = match try gasho.fsx.canonical(p) { .Ok(r) => .Some(r.clone()), .Err(_) => .None }
+    out
+}
+
+priv fn exists(p: str) -> bool needs { std.sys.Fs } {
+    gasho.fsx.stat_follow(p) is .Some(_)
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8
+}
+
+/// `trim_ascii`.
+priv fn trim_ascii(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && is_ascii_space(b[from]) { from += 1 }
+    while to > from && is_ascii_space(b[to - 1]) { to -= 1 }
+    s[from..to].clone()
+}
+
+/// A path written in a file of git's, relative to `base`.
+priv fn path_in(base: str, text: str) -> Option<str> {
+    let t = trim_ascii(text)
+    if t.is_empty() { .None } else { .Some(gasho.util.join(base, t)) }
+}
+
+struct GitDirs {
+    git_dir: str
+    common: str
+}
+
+/// The git folder of the repository `repo` and its common folder (they differ in a linked worktree): its `.git`
+/// folder, or the folders its `.git` file leads to, or `repo` itself when it is a git folder (a bare repository, or
+/// the one of a submodule in .git/modules). None when they cannot be found.
+priv fn git_dirs(repo: str) -> Option<GitDirs> needs { std.sys.Fs } {
+    let dot = gasho.util.join(repo, ".git")
+    match gasho.fsx.stat_follow(dot) {
+        .Some(st) => {
+            if st.kind == .Dir { return .Some(GitDirs { git_dir: dot.clone(), common: dot.clone() }) }
+            if st.kind != .File { return .None }
+            let data = match read_bytes(dot) { .Some(d) => d, .None => { return .None } }
+            let text = std.text.from_utf8_lossy(data.view_of())
+            let first = text.split("\n")[0].clone()
+            if !first.starts_with("gitdir:") { return .None }
+            let git_dir = match path_in(repo, first[7..first.len()].clone()) { .Some(p) => p, .None => { return .None } }
+            let common = match try std.sys.Fs.read(gasho.util.join(git_dir, "commondir")) {
+                .Ok(c) => match path_in(git_dir, std.text.from_utf8_lossy(c.view_of())) { .Some(p) => p, .None => { return .None } }
+                .Err(e) => if e.kind == .NotFound { git_dir.clone() } else { return .None }
+            }
+            .Some(GitDirs { git_dir: git_dir, common: common })
+        }
+        .None => {
+            if gasho.fsx.is_file(gasho.util.join(repo, "HEAD")) && gasho.fsx.is_file(gasho.util.join(repo, "config")) {
+                .Some(GitDirs { git_dir: repo.clone(), common: repo.clone() })
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// The core.worktree of a config: the main worktree of a git folder that is not in it (a submodule's).
+priv fn core_worktree(config: str) -> Option<str> {
+    let core = false
+    let found: Option<str> = .None
+    for raw in config.split("\n") {
+        let line = trim_ascii(raw)
+        if line.starts_with("[") {
+            let close: Option<u64> = try line.find("]")
+            let inside = "${line[1..(close ?? line.len())]}"
+            let name = trim_ascii(inside)
+            core = gasho.config.lower(name) == "core"
+        } else if core {
+            let at: Option<u64> = try line.find("=")
+            if at is .Some(i) {
+                let key = trim_ascii(line[0..i].clone())
+                let value = trim_ascii(line[(i + 1)..line.len()].clone())
+                if gasho.config.lower(key) == "worktree" {
+                    let bare = if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") { "${value[1..value.len() - 1]}" } else { "$value" }
+                    found = .Some(bare)
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The fingerprint of the repository `repo`: the contents of its config and HEAD, the names of its worktrees and their
+/// HEAD, gitdir and lock, whether the folder each gitdir names is there, and the real folders of its worktrees. None
+/// when its git folder cannot be found (it is then read with git each time).
+pub fn fingerprint(repo: str) -> Option<Fingerprint> needs { std.sys.Fs } {
+    let dirs = match git_dirs(repo) { .Some(d) => d, .None => { return .None } }
+    let config = read_bytes(gasho.util.join(dirs.common, "config"))
+    let layout = std.bytes.Bytes.new()
+    put_text(mut layout, "main", real(repo))
+    if config is .Some(c) {
+        if core_worktree(std.text.from_utf8_lossy(c.view_of())) is .Some(w) {
+            if path_in(dirs.git_dir, w) is .Some(p) { put_text(mut layout, "core.worktree", real(p)) }
+        }
+    }
+    put(mut layout, "HEAD", read_bytes(gasho.util.join(dirs.git_dir, "HEAD")))
+    if dirs.git_dir != dirs.common {
+        put(mut layout, "common HEAD", read_bytes(gasho.util.join(dirs.common, "HEAD")))
+    }
+    let worktrees = gasho.util.join(dirs.common, "worktrees")
+    let names: Vec<str> = []
+    match gasho.git.read_dir_sorted(worktrees) {
+        .Some(entries) => for e in entries { names.push(e.name.clone()) }
+        .None => {
+            if gasho.fsx.lexists(worktrees) { return .None }
+        }
+    }
+    for name in names {
+        let d = gasho.util.join(worktrees, name)
+        put_text(mut layout, "worktree", .Some(name.clone()))
+        put(mut layout, "HEAD", read_bytes(gasho.util.join(d, "HEAD")))
+        let gitdir = read_bytes(gasho.util.join(d, "gitdir"))
+        let to: Option<str> = match gitdir { .Some(g) => path_in(d, std.text.from_utf8_lossy(g.view_of())), .None => .None }
+        put(mut layout, "gitdir", gitdir)
+        put_present(mut layout, "locked", exists(gasho.util.join(d, "locked")))
+        if to is .Some(t) {
+            put_present(mut layout, "there", exists(t))
+            put_text(mut layout, "folder", real(gasho.util.parent(t)))
+        }
+    }
+    let whole: Vec<u8> = []
+    if config is .Some(c) { for b in c.view_of() { whole.push(b) } }
+    let parts: Vec<u8> = []
+    for b in layout.view_of() { parts.push(b) }
+    .Some(Fingerprint { config: whole, layout: parts })
+}
+
+priv fn same_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// The registered repositories with their worktrees, as git lists them now. Git is asked only about what the files of
+/// a repository say may have changed since it was last asked (its config: its GitHub repository; the rest: its
+/// worktrees), unless `fresh`, and at least every five minutes, when it is asked about each.
+pub fn RegisteredRepos.read(mut r: RegisteredRepos, fresh: bool) -> Vec<gasho.proto.RegisteredRepo> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let now = std.sys.Clock.now()
+    let all = fresh || match r.full_due { .Some(due) => now >= due, .None => true }
+    if all { r.full_due = .Some(now + FULL_READ_NS) }
+    // Read before git is asked: a change made while it answers is seen by the next read.
+    let global = std.bytes.Bytes.new()
+    for f in r.global_configs { put(mut global, "global", read_bytes(f)) }
+    let global_now: Vec<u8> = []
+    for b in global.view_of() { global_now.push(b) }
+    let global_changed = match r.global { .Some(g) => !same_bytes(g, global_now), .None => true }
+    r.global = .Some(move global_now)
+    let out: Vec<gasho.proto.RegisteredRepo> = []
+    let known: Map<str, Known> = Map.new()
+    for p in r.paths {
+        let print = fingerprint(p)
+        let list = true
+        let github_too = true
+        let before: Option<Known> = r.known.get_cloned_str(p)
+        if before is .Some(k) {
+            if !all && k.worktrees.is_some() {
+                if print is .Some(now_print) {
+                    if k.fingerprint is .Some(old) {
+                        let config = !same_bytes(old.config, now_print.config)
+                        list = config || !same_bytes(old.layout, now_print.layout)
+                        github_too = config || global_changed
+                    }
+                }
+            }
+        }
+        let worktrees: Option<Vec<gasho.proto.RepoWorktree>> = .None
+        let github: Option<gasho.proto.GitHubRepo> = .None
+        if list {
+            r.gits += 1
+            worktrees = match try gasho.git.list_worktrees_with(p, r.git_env.clone()) { .Ok(w) => .Some(w.clone()), .Err(_) => .None }
+        } else if before is .Some(k) {
+            worktrees = k.worktrees.clone()
+        }
+        if github_too {
+            r.gits += 1
+            github = gasho.git.github_repo_with(p, r.git_env.clone())
+        } else if before is .Some(k) {
+            github = k.github.clone()
+        }
+        out.push(match worktrees {
+            .Some(w) => gasho.proto.RegisteredRepo { error: .None, github: github.clone(), path: p.clone(), worktrees: w.clone() }
+            .None => gasho.proto.RegisteredRepo { error: .Some(UNREADABLE.clone()), github: .None, path: p.clone(), worktrees: Vec.new() }
+        })
+        known.insert(p.clone(), Known { fingerprint: move print, worktrees: move worktrees, github: move github })
+    }
+    r.known = move known
+    out
+}
+
+/// Takes what a read of a copy learned (the daemon reads in a thread, on a copy, while registering goes on).
+pub fn RegisteredRepos.adopt(mut r: RegisteredRepos, move read: RegisteredRepos) {
+    let RegisteredRepos { file, paths, known, global, full_due, global_configs, git_env, gits } = move read
+    r.known = move known
+    r.global = move global
+    r.full_due = full_due
+    r.gits = gits
+}
