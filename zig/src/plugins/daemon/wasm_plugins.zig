@@ -54,8 +54,8 @@ const stop_body_max = 300;
 const drain_ms: u64 = 130_000;
 /// How long what changed of the sessions is gathered before the parts are told: longer where it is only when they were
 /// last used.
-const sessions_wait_ms: u64 = 1000;
-const activity_wait_ms: u64 = 10_000;
+pub const sessions_wait_ms: u64 = 1000;
+pub const activity_wait_ms: u64 = 10_000;
 /// The plugin API whose daemon parts are told that the sessions changed.
 const sessions_since = "2.2";
 /// The plugin API whose views' handlers may write to GitHub.
@@ -69,7 +69,7 @@ pub const stopped = "プラグインが止まりました。";
 const too_many_crashes = "10分間に5回止まったので、起動し直すのをやめました。";
 const failed_text = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
 /// What is said when no answer comes (plugins.rs NO_ANSWER).
-pub const no_answer = "gasho-daemon が答えませんでした。";
+pub const no_answer = "working server から応答がありません。";
 
 const lifecycle_iface = "gasho:plugin/lifecycle";
 const methods_iface = "gasho:plugin/methods";
@@ -636,6 +636,8 @@ pub const WasmPlugins = struct {
     next_ask: u64 = 0,
     /// The Gasho server relays hub.call to the hub parts (hub.features "plugin.hub").
     relays_hub: bool = false,
+    /// view_wait_ms, but for the tests.
+    view_wait_ms: u64 = view_wait_ms,
     told: Told = .{},
     /// What machine.name said (in `name_arena`).
     machine_name: ?[]const u8 = null,
@@ -1459,7 +1461,14 @@ pub const WasmPlugins = struct {
         for (w.slots.values()) |s| if (s.part) |p| if (api.since(p.version.api, since)) p.changed(what, null);
     }
 
-    fn sessionTexts(arena: Allocator, list: []const values.Session, activity: bool) ![]const []const u8 {
+    /// How long after sessions that were told as `was` and are now as `now` the parts are told (their texts whole, and
+    /// without when they were last used); null when nothing changed.
+    pub fn toldAfter(was: []const []const u8, was_but_activity: []const []const u8, now: []const []const u8, now_but_activity: []const []const u8) ?u64 {
+        if (listEql(was, now)) return null;
+        return if (listEql(was_but_activity, now_but_activity)) activity_wait_ms else sessions_wait_ms;
+    }
+
+    pub fn sessionTexts(arena: Allocator, list: []const values.Session, activity: bool) ![]const []const u8 {
         const out = try arena.alloc([]const u8, list.len);
         for (out, list) |*o, s| {
             var x = s;
@@ -1495,11 +1504,10 @@ pub const WasmPlugins = struct {
         {
             w.mutex.lockUncancelable(w.io);
             defer w.mutex.unlock(w.io);
-            if (listEql(w.told.whole, whole_)) {
+            wait = toldAfter(w.told.whole, w.told.but_activity, whole_, but) orelse {
                 next.deinit();
                 return;
-            }
-            wait = if (listEql(w.told.but_activity, but)) activity_wait_ms else sessions_wait_ms;
+            };
             if (w.told.arena) |*old| old.deinit();
             w.told.arena = next;
             w.told.whole = whole_;
@@ -1823,7 +1831,7 @@ pub const WasmPlugins = struct {
     }
 
     fn closeLeft(w: *WasmPlugins, connection: u64, ctx: *anyopaque, still: *const fn (*anyopaque, u64) bool, hub_connection: u64) Io.Cancelable!void {
-        try w.io.sleep(.fromMilliseconds(@intCast(view_wait_ms)), .awake);
+        try w.io.sleep(.fromMilliseconds(@intCast(w.view_wait_ms)), .awake);
         if (!still(ctx, hub_connection)) return;
         var arena: std.heap.ArenaAllocator = .init(w.gpa);
         defer arena.deinit();

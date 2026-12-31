@@ -90,7 +90,9 @@ pub const ViewContext = struct {
 
     /// What tells two contexts apart, for view.update: as JSON text.
     pub fn key(v: ViewContext, arena: Allocator) Error![]const u8 {
-        const settings: json.Value = json.parse(arena, v.app.settings) catch .{ .string = v.app.settings };
+        var settings: json.Value = json.parse(arena, v.app.settings) catch .{ .string = v.app.settings };
+        // The order of an object's names is no change.
+        sortNames(&settings);
         const attachment: json.Value = if (v.attachment) |a|
             try json.from(arena, .{ a.name, a.url, a.media_type })
         else
@@ -121,6 +123,23 @@ pub const ViewContext = struct {
         return json.stringifyAlloc(arena, out);
     }
 };
+
+fn sortNames(v: *json.Value) void {
+    switch (v.*) {
+        .object => |*o| {
+            const Less = struct {
+                names: []const []const u8,
+                pub fn lessThan(c: @This(), a: usize, b: usize) bool {
+                    return std.mem.lessThan(u8, c.names[a], c.names[b]);
+                }
+            };
+            o.sort(Less{ .names = o.keys() });
+            for (o.values()) |*x| sortNames(x);
+        },
+        .array => |a| for (a.items) |*x| sortNames(x),
+        else => {},
+    }
+}
 
 /// [(name, value)] as an object, its names in order.
 fn named(arena: Allocator, list: []const [2][]const u8) Error!json.Value {

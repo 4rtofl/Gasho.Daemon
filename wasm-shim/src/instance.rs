@@ -23,7 +23,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use crate::events::Events;
 use crate::limits::{Limits, Settings, Watch};
 use crate::streams::{FutureResult, StreamError};
-use crate::value::{from_json, to_json};
+use crate::value::{copied, from_json, to_json};
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -182,6 +182,8 @@ pub struct State {
     wasi: WasiCtx,
     table: ResourceTable,
     limits: Limits,
+    /// What one call may copy from the guest, in bytes (value::copied).
+    copy_limit: usize,
     /// The host resources the guest holds, by the shim's rep.
     pub objects: HashMap<u32, Obj>,
     next_object: u32,
@@ -238,6 +240,9 @@ fn ask(
     params: &[Val],
     is_async: bool,
 ) -> Result<Asked> {
+    if copied(params) > store.data().copy_limit {
+        return Err(Trap::HostcallFuelExhausted.into());
+    }
     let types: Vec<_> = ty.params().map(|(_, t)| t).collect();
     let mut args = Vec::with_capacity(params.len());
     // A method with no argument but self: a getter, answered from the resource's data when it has it. The handle can be
@@ -286,6 +291,20 @@ fn answer(mut store: StoreContextMut<'_, State>, ty: &ComponentFunc, value: Valu
         results[0] = from_json(&mut store, &t, &value, &mut borrowed)?;
     }
     Ok(())
+}
+
+/// The host's answer when it comes within a moment.
+fn soon<T>(rx: &mut oneshot::Receiver<T>) -> Option<T> {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    loop {
+        match rx.try_recv() {
+            Ok(v) => return Some(v),
+            Err(oneshot::error::TryRecvError::Empty) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_micros(50));
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Tells the host of a request the guest gave up.
@@ -367,13 +386,22 @@ fn linker(
                                     let asked = a.with(|mut s| ask(s.as_context_mut(), &import, &ty, params, true))?;
                                     let value = match asked {
                                         Asked::Answered(v) => v,
-                                        Asked::Wait(req, rx) => {
+                                        Asked::Wait(req, mut rx) => {
                                             let mut cancel = Cancel {
                                                 host: a.with(|mut s| s.data_mut().host.clone()),
                                                 req,
                                                 done: false,
                                             };
-                                            let reply = rx.await;
+                                            // github.write is refused outside of the person's operations, also to an
+                                            // export that is not async and cannot wait: such a guest polls once, so
+                                            // the host's answer is waited for here, a moment, before it is pending.
+                                            let at_once = (import.iface.rsplit('/').next() == Some("github") && import.func.starts_with("write"))
+                                                .then(|| tokio::task::block_in_place(|| soon(&mut rx)))
+                                                .flatten();
+                                            let reply = match at_once {
+                                                Some(reply) => Ok(reply),
+                                                None => rx.await,
+                                            };
                                             cancel.done = true;
                                             reply
                                                 .map_err(|_| format_err!("the instance is closed"))?
@@ -498,6 +526,9 @@ impl Serve {
         let r = f.finish_call_concurrent(a, started).await;
         self.watch.end(call);
         r?;
+        if a.with(|mut s| copied(&results) > s.as_context_mut().data().copy_limit) {
+            return Err(Trap::HostcallFuelExhausted.into());
+        }
         let value = a.with(|mut s| -> Result<Value> {
             let mut store = s.as_context_mut();
             for rep in borrowed {
@@ -552,6 +583,7 @@ pub async fn run(
                 wasi,
                 table: ResourceTable::new(),
                 limits,
+                copy_limit: config.settings.hostcall_fuel,
                 objects: HashMap::new(),
                 next_object: 0,
                 guest: HashMap::new(),

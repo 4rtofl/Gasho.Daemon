@@ -90,6 +90,8 @@ pub const Later = struct {
     mutex: Io.Mutex = .init,
     asked: std.StringArrayHashMapUnmanaged(Actions) = .empty,
     group: Io.Group = .init,
+    /// Longer in a test that counts the messages: there each action is a round trip between the guest and the host.
+    gather: Io.Duration = gather,
 
     pub fn push(l: *Later, instance: []const u8, action: []const u8) !void {
         l.mutex.lockUncancelable(l.io);
@@ -107,7 +109,7 @@ pub const Later = struct {
     }
 
     fn telling(l: *Later, key: []const u8) Io.Cancelable!void {
-        try l.io.sleep(gather, .awake);
+        try l.io.sleep(l.gather, .awake);
         l.mutex.lockUncancelable(l.io);
         var entry = l.asked.fetchSwapRemove(key) orelse return l.mutex.unlock(l.io);
         l.mutex.unlock(l.io);

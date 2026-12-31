@@ -144,6 +144,9 @@ pub const Services = struct {
 /// A command the part talks with (process.child).
 const Child = struct {
     part: *Part,
+    /// Of the part's plugins: `watch` may let go of it last, once the part is gone.
+    io: Io,
+    gpa: Allocator,
     refs: std.atomic.Value(u32) = .init(1),
     arena: std.heap.ArenaAllocator,
     child: proc.Child,
@@ -162,8 +165,8 @@ const Child = struct {
 
     fn release(c: *Child) void {
         if (c.refs.fetchSub(1, .acq_rel) != 1) return;
-        const io = c.part.io();
-        const gpa = c.part.gpa();
+        const io = c.io;
+        const gpa = c.gpa;
         for ([_]?Io.File{ c.stdin, c.stdout, c.stderr }) |f| if (f) |x| x.close(io);
         c.arena.deinit();
         gpa.destroy(c);
@@ -172,7 +175,7 @@ const Child = struct {
     /// Waits for it to end; the only one that reaps it.
     fn watch(c: *Child) Io.Cancelable!void {
         defer c.release();
-        const io = c.part.io();
+        const io = c.io;
         const term = c.child.wait(io) catch |e| switch (e) {
             error.Canceled => {
                 c.group.stop();
@@ -1020,7 +1023,11 @@ fn run(part: *Part, a: Allocator, name: []const u8, args: []const []const u8, op
     const io = part.io();
     const gpa = part.gpa();
     var spawned = part.plugins.commands.spawn(a, spawn_options) catch |e| return (try spawnError(a, name, e)).result(a);
-    defer spawned.child.deinit(io);
+    // kill_on_drop: only the command itself. What it started is its group's (`Group.stop`), which may outlive it.
+    defer {
+        if (spawned.child.term == null) _ = std.c.kill(spawned.child.pid, .KILL);
+        spawned.child.detach(io);
+    }
     // Canceled with the part while the command runs, the group is stopped.
     defer spawned.group.deinit();
     var input: ?Io.Future(Io.Cancelable!void) = null;
@@ -1077,8 +1084,8 @@ fn run(part: *Part, a: Allocator, name: []const u8, args: []const []const u8, op
             }).result(a);
         },
     };
-    const stdout = try util.utf8Lossy(a, out.out.items);
-    const stderr = try util.utf8Lossy(a, err.out.items);
+    const stdout = try util.utf8Lossy(a, try a.dupe(u8, out.out.items));
+    const stderr = try util.utf8Lossy(a, try a.dupe(u8, err.out.items));
     if (out.over or err.over) {
         return (ExecError{
             .message = try std.fmt.allocPrint(a, "{s} の出力が {d} バイトを超えました。", .{ name, max }),
@@ -1141,6 +1148,8 @@ fn spawnChild(part: *Part, a: Allocator, name: []const u8, args: []const []const
     };
     child.* = .{
         .part = part,
+        .io = io,
+        .gpa = gpa,
         .arena = arena,
         .child = spawned.child,
         .group = spawned.group,

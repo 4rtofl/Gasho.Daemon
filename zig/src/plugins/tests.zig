@@ -39,4 +39,9 @@ comptime {
     _ = @import("daemon/plugins.zig");
     _ = @import("daemon/plugin_host.zig");
     _ = @import("daemon/plugin_runs.zig");
+    _ = @import("daemon/wasm_tests.zig");
+    _ = @import("daemon/wasm_tests_lifecycle.zig");
+    _ = @import("daemon/wasm_tests_screens.zig");
+    _ = @import("daemon/wasm_tests_changes.zig");
+    _ = @import("daemon/wasm_parts_tests.zig");
 }

@@ -199,7 +199,8 @@ fn stillConnected(ctx: *anyopaque, _: u64) bool {
     const d: *Daemon = @ptrCast(@alignCast(ctx));
     const x = live(d) orelse return false;
     const t = d.hub.connectedFor() orelse return false;
-    return t.toMilliseconds() >= x.wasm.view_wait_ms;
+    // `.max` since a connection that was never made, which does not fit in toMilliseconds.
+    return t.nanoseconds >= @as(i96, x.wasm.view_wait_ms) * std.time.ns_per_ms;
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
