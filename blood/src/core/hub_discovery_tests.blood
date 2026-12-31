@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.config
+
+struct Way {
+    url: str
+    status: u16
+    text: str
+}
+
+struct Seen {
+    result: str
+    asked: str
+}
+
+priv fn way(url: str, status: u16, text: str) -> Way {
+    Way { url: url.clone(), status: status, text: text.clone() }
+}
+
+priv fn shown(n: NoNewUrl) -> str {
+    match n {
+        .NoAnswer(_) => "no answer".clone()
+        .NotFollowed { to, why } => "not followed ${to}: ${gasho.config.why(why)}"
+    }
+}
+
+/// Looks for the Gasho server on a network that has `ways` alone.
+priv fn look(server: str, ways: Vec<Way>) -> Seen {
+    let asked = ""
+    let url = match try well_known(server) { .Ok(u) => u, .Err(_) => "" }
+    let hops: u64 = 0
+    loop {
+        if asked != "" { asked.push(" ") }
+        asked.push(url)
+        let found: Option<u64> = .None
+        for i in 0..ways.len() {
+            if ways[i].url == url { found = .Some(i) }
+        }
+        let i = match found { .Some(i) => i, .None => { return Seen { result: "no such host", asked: asked } } }
+        let redirect = ways[i].status >= 300 && ways[i].status < 400
+        let answer = Answer {
+            status: ways[i].status
+            location: if redirect { .Some(ways[i].text.clone()) } else { .None }
+            body: if redirect { "".clone() } else { ways[i].text.clone() }
+        }
+        match discover_step(server, url, hops, answer) {
+            .Ask(next) => {
+                url = next.clone()
+                hops += 1
+            }
+            .Found(at) => { return Seen { result: at.clone(), asked: asked } }
+            .No(no) => { return Seen { result: shown(no), asked: asked } }
+        }
+    }
+}
+
+// Rust: what_well_known_names_or_redirects_to_is_not_followed_from_https_to_http_to_another_host_or_with_a_user_name
+test "a move from https to http, to another host or with a user name is not followed" {
+    let at = "https://box/.well-known/gasho-hub"
+    let cases = [
+        ["{\"hub\":\"http://box:7742\"}", "not followed http://box:7742: it is http in place of https"],
+        ["{\"hub\":\"https://elsewhere\"}", "not followed https://elsewhere: it is on another host"],
+        ["{\"hub\":\"https://me:word@box\"}", "not followed https://box: it has a user name in it"],
+    ]
+    for c in cases {
+        let seen = look("https://box", [way(at, 200, c[0])])
+        assert seen.result == c[1]
+        assert seen.asked == at
+    }
+    let redirects = [
+        ["http://box/.well-known/gasho-hub", "not followed http://box: it is http in place of https"],
+        ["https://elsewhere/.well-known/gasho-hub", "not followed https://elsewhere: it is on another host"],
+        ["//elsewhere/.well-known/gasho-hub", "not followed https://elsewhere: it is on another host"],
+        ["https://me@box/x", "not followed https://box: it has a user name in it"],
+    ]
+    for c in redirects {
+        let seen = look("https://box", [way(at, 302, c[0])])
+        assert seen.result == c[1]
+        assert seen.asked == at
+    }
+    let second = look("http://box:7740", [way("http://box:7740/.well-known/gasho-hub", 301, "https://box/a"), way("https://box/a", 307, "http://box:7742/a")])
+    assert second.result == "not followed http://box:7742: it is http in place of https"
+    assert second.asked == "http://box:7740/.well-known/gasho-hub https://box/a"
+    let odd = look("https://box", [way(at, 200, "{\"hub\":\"http://else\\nwhere\\u001b[1m\"}")])
+    assert odd.result == "not followed http://else?where?[1m: it is on another host"
+}
+
+// Rust: another_port_of_the_same_host_and_https_in_place_of_http_are_followed_also_through_redirects
+test "another port and https in place of http are followed, also through redirects" {
+    let at = "http://box:7740/.well-known/gasho-hub"
+    let answers = [
+        ["{\"hub\":\"http://Box:7742/\"}", "http://box:7742"],
+        ["{\"hub\":\"https://box:443\"}", "https://box"],
+        ["{\"hub\":\"https://box:8443\"}", "https://box:8443"],
+    ]
+    for c in answers {
+        assert look("http://box:7740", [way(at, 200, c[0])]).result == c[1]
+    }
+    let hub = "{\"hub\":\"https://box:8443\"}"
+    let redirects = [
+        ["https://box/.well-known/gasho-hub", "https://box/.well-known/gasho-hub"],
+        ["http://box:8080/hub?x=1", "http://box:8080/hub?x=1"],
+        ["//box:8080/hub", "http://box:8080/hub"],
+        ["/hub", "http://box:7740/hub"],
+        ["hub.json", "http://box:7740/.well-known/hub.json"],
+    ]
+    for c in redirects {
+        let seen = look("http://box:7740", [way(at, 302, c[0]), way(c[1], 200, hub)])
+        assert seen.result == "https://box:8443"
+        assert seen.asked == "$at ${c[1]}"
+    }
+    for location in ["/.well-known/gasho-hub", "mailto:me", "ftp://box/"] {
+        assert look("http://box:7740", [way(at, 302, location)]).result == "no answer"
+    }
+}

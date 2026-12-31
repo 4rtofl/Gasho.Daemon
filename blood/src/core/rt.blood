@@ -213,7 +213,7 @@ pub fn watch<E: ?Discard + std.Portable>(mut l: Loop<E>, token: u64, fd: std.os.
 }
 
 pub fn unwatch<E: ?Discard + std.Portable>(mut l: Loop<E>, fd: std.os.BorrowedFd) needs { std.sys.Poll } {
-    try std.sys.Poll.deregister_fd(mut l.poller, fd)
+    let _ = try std.sys.Poll.deregister_fd(mut l.poller, fd)
 }
 
 /// Ends the loop. Threads still running are waited for: end what they wait on first.

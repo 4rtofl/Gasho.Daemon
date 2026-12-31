@@ -1,0 +1,211 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Registering this machine (POST /api/pair) and asking where the Gasho server went (/.well-known/gasho-hub): the part of
+// config.rs that speaks HTTP.
+
+namespace gasho.config
+
+/// Why asking `/.well-known/gasho-hub` gave no new URL of the Gasho server.
+pub enum NoNewUrl {
+    /// It named none.
+    NoAnswer(str)
+    /// It named `to`, or redirected there, which is not followed by itself.
+    NotFollowed { to: str, why: NotFollowed }
+}
+
+/// The answer to a GET: where it redirects to, if it does, and its body.
+pub struct Answer {
+    pub status: u16
+    pub location: Option<str>
+    pub body: str
+}
+
+pub enum Step {
+    /// Ask this URL next.
+    Ask(str)
+    Found(str)
+    No(NoNewUrl)
+}
+
+/// Redirects followed to find the Gasho server, at most.
+pub const MAX_REDIRECTS: u64 = 10
+
+/// `may_follow`, with what to tell of `to`: its scheme, host and port, in visible characters alone.
+priv fn not_followable(from: str, to: str) -> Option<NoNewUrl> {
+    let why = match may_follow(from, to) { .Some(w) => w, .None => { return .None } }
+    let scheme = ""
+    let authority = ""
+    match try split_url(to) {
+        .Ok(u) => {
+            scheme = u.scheme.clone()
+            authority = u.host.clone()
+        }
+        .Err(_) => {}
+    }
+    let parts = std.text.split(authority, "@")
+    let host = if parts.len() == 0 { "" } else { parts[parts.len() - 1].clone() }
+    let shown = std.bytes.Bytes.new()
+    let count: u64 = 0
+    let whole = "$scheme://$host"
+    for b in std.bytes.of_str(whole) {
+        // One '?' per character: the bytes that go on a character are passed over.
+        if b >= 0x80 && b < 0xc0 { continue }
+        if count == 200 { break }
+        shown.push_byte(if b > 32 && b < 127 { b } else { '?' })
+        count += 1
+    }
+    let shown = std.text.from_utf8_lossy(shown.view_of())
+    match why {
+        .Invalid => .Some(.NoAnswer("${gasho.config.why(why)}: $shown"))
+        _ => .Some(.NotFollowed { to: shown, why: why })
+    }
+}
+
+/// Where a redirect of `url` to `location` goes, as `new URL(location, url)` gives it.
+priv fn redirected(url: str, location: str) -> str fails { Bad } {
+    let at: Option<u64> = try location.find(":")
+    if at is .Some(i) {
+        if i > 0 {
+            let all = true
+            for b in std.bytes.of_str(location[0..i].clone()) {
+                let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+                if !ok { all = false }
+            }
+            if all { return location.clone() }
+        }
+    }
+    if location.starts_with("//") {
+        let u = split_url(url)?
+        return "${u.scheme}:$location"
+    }
+    let base = origin(url)?
+    if location.starts_with("/") { return "$base$location" }
+    // Beside the last part of the path.
+    let rest = match try url.find("://") {
+        .Ok(i) => url[(i + 3)..url.len()].clone()
+        .Err(_) => ""
+    }
+    for mark in ["?", "#"] {
+        let cut: Option<u64> = try rest.find(mark)
+        if cut is .Some(i) { rest = rest[0..i].clone() }
+    }
+    let slash: Option<u64> = try rest.find("/")
+    let path = if slash is .Some(i) { rest[i..rest.len()].clone() } else { "/".clone() }
+    let cut: u64 = 0
+    for i in 0..path.len() {
+        if std.bytes.of_str(path)[i] == '/' { cut = i }
+    }
+    let folder = path[0..(cut + 1)].clone()
+    "$base$folder$location"
+}
+
+/// The URL asked first.
+pub fn well_known(server: str) -> str fails { Bad } {
+    let base = origin(server)?
+    "$base/.well-known/gasho-hub"
+}
+
+/// What to do with the answer `url` gave. `hops` redirects were followed to get there.
+pub fn discover_step(server: str, url: str, hops: u64, answer: Answer) -> Step {
+    let base = match try origin(server) {
+        .Ok(b) => b
+        .Err(e) => { return .No(.NoAnswer(e.message.clone())) }
+    }
+    let moved = answer.status == 301 || answer.status == 302 || answer.status == 303 || answer.status == 307 || answer.status == 308
+    if moved {
+        if answer.location is .Some(location) {
+            let next = match try redirected(url, location) {
+                .Ok(n) => n
+                .Err(e) => { return .No(.NoAnswer(e.message.clone())) }
+            }
+            if not_followable(url, next) is .Some(no) { return .No(move no) }
+            if hops >= MAX_REDIRECTS {
+                return .No(.NoAnswer("$base/.well-known/gasho-hub: too many redirects"))
+            }
+            return .Ask(next)
+        }
+    }
+    if answer.status < 200 || answer.status >= 300 {
+        return .No(.NoAnswer("$url: ${answer.status}"))
+    }
+    let v = match try gasho.json.parse(answer.body) {
+        .Ok(v) => v
+        .Err(_) => { return .No(.NoAnswer("not JSON")) }
+    }
+    let hub = match v.str_at("hub") { .Some(h) => h, .None => { return .No(.NoAnswer("no hub in the answer")) } }
+    if not_followable(base, hub) is .Some(no) { return .No(move no) }
+    match try origin(hub) {
+        .Ok(o) => .Found(o)
+        .Err(e) => .No(.NoAnswer(e.message.clone()))
+    }
+}
+
+/// Where `server` says the Gasho server now is.
+pub fn discover_hub(server: str) -> Result<str, NoNewUrl> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    let url = match try well_known(server) {
+        .Ok(u) => u
+        .Err(e) => { return .Err(.NoAnswer(e.message.clone())) }
+    }
+    let until = gasho.net.after_ms(5000u64)
+    let hops: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        let left = if until > now { (until - now) / 1000000 } else { 1 }
+        let headers: Vec<gasho.http.Header> = Vec.new()
+        headers.push(gasho.http.Header { name: "accept", value: "application/json" })
+        let got = try gasho.http.request(gasho.http.Request { method: "GET", url: url.clone(), headers: headers, body: Vec.new(), timeout_ms: left, max_redirects: 0u64, max_body: 65536u64 })
+        let answer = match got {
+            .Ok(r) => Answer { status: r.status, location: r.header("location"), body: r.text() }
+            .Err(e) => { return .Err(.NoAnswer("fetch failed: ${e.message}")) }
+        }
+        match discover_step(server, url, hops, answer) {
+            .Ask(next) => {
+                url = next.clone()
+                hops += 1
+            }
+            .Found(at) => { return .Ok(at.clone()) }
+            .No(no) => { return .Err(move no) }
+        }
+    }
+}
+
+/// Registers this machine with the Gasho server at `server`, with the code its screen gave.
+pub fn register(server: str, code: str, name: str, allow_http: bool) -> Credentials needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { Bad } {
+    let base = origin(server)?
+    may_register(base, allow_http)?
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"code\":")
+    gasho.json.push_string(mut body, code)
+    body.push_str(",\"kind\":\"machine\",\"name\":")
+    gasho.json.push_string(mut body, name)
+    body.push_str("}")
+    let headers: Vec<gasho.http.Header> = Vec.new()
+    headers.push(gasho.http.Header { name: "content-type", value: "application/json" })
+    let got = try gasho.http.request(gasho.http.Request { method: "POST", url: "$base/api/pair", headers: headers, body: std.slice.to_vec(body.view_of()) })
+    let res = match got {
+        .Ok(r) => r
+        .Err(e) => { fail Bad { message: "fetch failed: ${e.message}" } }
+    }
+    let data = match try gasho.json.parse(res.text()) {
+        .Ok(v) => v
+        .Err(_) => gasho.json.Value.Null
+    }
+    let id = data.str_at("deviceId")
+    let token = data.str_at("token")
+    let given = data.str_at("name")
+    if res.ok() {
+        if id is .Some(id) {
+            if token is .Some(token) {
+                if given is .Some(given) {
+                    if id != "" {
+                        return Credentials { server: base, machine_id: id.clone(), token: token.clone(), name: if given == "" { name.clone() } else { given.clone() } }
+                    }
+                }
+            }
+        }
+    }
+    let why = data.str_at("error") ?? res.reason.clone()
+    fail Bad { message: "registration failed (${res.status}): $why" }
+}

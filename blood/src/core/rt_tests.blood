@@ -43,6 +43,7 @@ test "threads post to the loop, and timers fire in their order" {
                     ticks += 1
                 },
                 .Signal(_) => assert false,
+                .Ready(_) => assert false,
             }
         }
         assert events == 3
