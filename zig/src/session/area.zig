@@ -129,7 +129,6 @@ pub fn onReady(d: *Daemon) void {
 /// A message of the Gasho server's. True: it is taken, and `in` is this area's to `deinit` (at once, or when the
 /// task it starts ends). False: not this area's.
 pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
-    _ = d;
     switch (in.msg) {
         inline .@"transcript.get",
         .@"usage.get",

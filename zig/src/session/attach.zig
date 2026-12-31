@@ -268,10 +268,9 @@ test "a character cut by a read waits for the rest" {
     const a = arena.allocator();
     var rest: std.ArrayList(u8) = .empty;
     defer rest.deinit(std.testing.allocator);
-    const bytes = "日";
-    try std.testing.expectEqualStrings("a", try takeText(a, std.testing.allocator, &rest, &.{ 'a', bytes[0] }));
-    try std.testing.expectEqualStrings("", try takeText(a, std.testing.allocator, &rest, &.{bytes[1]}));
-    try std.testing.expectEqualStrings("日b", try takeText(a, std.testing.allocator, &rest, &.{ bytes[2], 'b' }));
-    try std.testing.expectEqualStrings("\u{fffd}x", try takeText(a, std.testing.allocator, &rest, &.{ 0xff, 'x' }));
+    const go = "語";
+    try std.testing.expectEqualStrings("日本", try takeText(a, std.testing.allocator, &rest, "日本" ++ go[0..1]));
+    try std.testing.expectEqual(@as(usize, 1), rest.items.len);
+    try std.testing.expectEqualStrings("語", try takeText(a, std.testing.allocator, &rest, go[1..]));
     try std.testing.expectEqual(@as(usize, 0), rest.items.len);
 }

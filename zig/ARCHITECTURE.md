@@ -116,6 +116,14 @@ test "a file of /proc, which says it is empty, is read" {
 - 一時フォルダーは `fs.TempDir`。実物の `HOME` には触れません
 - 1 ファイルだけ速く確かめるときは、`src/` に一時の `_t_x.zig`（`comptime { _ = @import("…"); }`）を置いて `zig test src/_t_x.zig -lc` します（`embed` を使うファイルは `zig build test` で）。commit する前に消します
 
+## 端末
+
+- 端末ホスト（`src/terminal_host/`）は `std.Io` を使いません（libc と pthread のスレッドだけ）。待っているときのスレッドを増やさないためです
+- daemon 側は `src/session/` の `terminal.zig`（`Terminals`・`Zellij`・`SessionTerminals`）、`terminal_env.zig`（`clean_env` と `systemd-run` の引数。`managed.rs` のうち端末が使う分）、`shells.zig`、`attach.zig` です
+- セッションの端末は `SessionTerminal`（vtable）で使います。試験では偽の実装を置けます。`SessionTerminals` を作るのは、セッションの中心の `init` です
+- シェルの端末 1 つにつきスレッドが 1 つです（`Shells`）
+- 端末の試験は、できたばかりの `gasho-terminal-host` を使います。`GASHO_TEST_HOST` で別の実行ファイル（Rust 版）にできます
+
 ## 当たった落とし穴
 
 - `zig build` は使っていない関数を解析しません。`area.zig` から呼ぶまで、コンパイルエラーは出ません。試験から `_ = &f;` で触れます
@@ -127,3 +135,4 @@ test "a file of /proc, which says it is empty, is read" {
 - Unix ソケットのパスは 108 バイトまでです
 - 接着層のビルドは cargo の出力先のロックを取ります。同じ `CARGO_TARGET_DIR` で cargo と zig build を同時に流すと待たされます
 - `ArrayList` は `.empty`（allocator を毎回渡す）。ビルドの API は `b.root`（`pathFromRoot` はありません）
+- `zig build test` は、試験から呼ばない所（`area.zig` の分岐など）を解析しません。commit の前に `zig build` も流します
