@@ -625,7 +625,18 @@ pub extern "C" fn gn_current_exe() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gn_lock_new() -> u64 {
-    Box::into_raw(Box::new(std::sync::Mutex::new(()))) as u64
+    static KEPT: Kept<std::sync::Mutex<()>> = std::sync::Mutex::new(Vec::new());
+    keep(&KEPT, std::sync::Mutex::new(())) as u64
+}
+
+/// The locks and counters live as long as the process (the daemon holds one set for its whole life): listed here, so
+/// that the leak check tells them from what is lost.
+type Kept<T> = std::sync::Mutex<Vec<&'static T>>;
+
+fn keep<T>(kept: &Kept<T>, value: T) -> *const T {
+    let value: &'static T = Box::leak(Box::new(value));
+    kept.lock().unwrap_or_else(|e| e.into_inner()).push(value);
+    value
 }
 
 thread_local! {
@@ -650,7 +661,8 @@ pub extern "C" fn gn_unlock(_h: u64) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gn_counter_new(value: u64) -> u64 {
-    Box::into_raw(Box::new(std::sync::atomic::AtomicU64::new(value))) as u64
+    static KEPT: Kept<std::sync::atomic::AtomicU64> = std::sync::Mutex::new(Vec::new());
+    keep(&KEPT, std::sync::atomic::AtomicU64::new(value)) as u64
 }
 
 /// # Safety
