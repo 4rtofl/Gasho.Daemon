@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.proc
+
+priv fn say(cmd: str, args: Vec<str>, o: Run) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    try {
+        let r = run(cmd, args, o)?
+        "ok ${r.stdout}"
+    } catch {
+        RunError { not_found, killed, code, stderr, .. } => "not_found=$not_found killed=$killed code=${code ?? -1} stderr=$stderr"
+    }
+}
+
+test "run tells why it failed" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C } {
+        assert say("sh", ["-c", "printf hi"], Run {}) == "ok hi"
+        assert say("sh", ["-c", "echo no >&2; exit 3"], Run {}) == "not_found=false killed=false code=3 stderr=no\n"
+        assert say("gasho-no-such-command", [], Run {}).starts_with("not_found=true")
+        assert say("sleep", ["5"], Run { timeout_ms: 100u64 }).contains("killed=true")
+        assert say("sh", ["-c", "yes | head -c 100000"], Run { max_buffer: 10u64 }).contains("killed=true")
+        assert say("cat", [], Run { stdin: .Some(std.slice.to_vec(std.bytes.of_str("in"))) }) == "ok in"
+        assert say("sh", ["-c", "echo $$GASHO_T-$$PWD"], Run { cwd: "/", env: .Some(with_env([], ["GASHO_T=1"])) }) == "ok 1-/\n"
+    }
+}

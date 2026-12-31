@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Running a command without a shell, as Node.js's child_process tells it (util.rs run / run_both). Usable from any
+/// thread (std.sys.Process is shareable).
+namespace gasho.proc
+
+/// How a command that was run failed.
+pub struct RunError {
+    /// The command could not be started because it is not there (ENOENT).
+    pub not_found: bool
+    /// It was stopped: it took too long, or wrote too much.
+    pub killed: bool
+    pub code: Option<i64>
+    pub stdout: str
+    pub stderr: str
+    pub message: str
+}
+
+/// How to run a command (execFile's options).
+pub struct Run {
+    /// "" runs in this process's folder.
+    pub cwd: str = ""
+    pub timeout_ms: u64 = 30000u64
+    pub max_buffer: u64 = 1048576u64
+    /// The whole environment, "NAME=value" each; None keeps this process's (see gasho.proc.with_env).
+    pub env: Option<Vec<str>> = .None
+    /// In a process group of its own, stopped as a whole (exec.ts).
+    pub own_group: bool = false
+    /// Written to its stdin, which is then closed; without it, its stdin is empty.
+    pub stdin: Option<Vec<u8>> = .None
+}
+
+pub struct Ran {
+    pub stdout: str
+    pub stderr: str
+}
+
+/// `base` with each of `changes` ("NAME=value") set, over an existing one of the same name.
+pub fn with_env(base: Vec<str>, changes: Vec<str>) -> Vec<str> {
+    let out = base.clone()
+    for c in changes {
+        let cut = c.find("=") ?? c.len()
+        let name = c[0..cut].clone()
+        let prefix = "$name="
+        let at = out.find_index(|e| e.starts_with(prefix))
+        match at {
+            .Some(i) => {
+                out[i] = c.clone()
+            }
+            .None => out.push(c.clone())
+        }
+    }
+    out
+}
+
+priv fn signal(pid: u32, group: bool, sig: i32) needs { std.sys.Process, gasho.c.C } {
+    let p = pid.to_i32()
+    let _ = gasho.c.C.kill(if group { -p } else { p }, sig)
+}
+
+priv fn exit_code(e: std.sys.Exit) -> Option<i64> {
+    match e {
+        .Code { code } => .Some(code.to_i64())
+        _ => .None
+    }
+}
+
+priv fn timed_out(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .TimedOut => true
+        .WouldBlock => true
+        _ => false
+    }
+}
+
+/// Runs `cmd args…`: its output when it ends with 0, else why not. Over `timeout_ms` or `max_buffer` of output it gets
+/// SIGTERM (its group, with `own_group`), and SIGKILL 5 s later.
+pub fn run(cmd: str, args: Vec<str>, o: Run) -> Ran needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { RunError } {
+    let command = std.sys.command(cmd)
+    for a in args {
+        std.sys.arg(mut command, a)
+    }
+    if !o.cwd.is_empty() { std.sys.in_dir(mut command, o.cwd) }
+    command.env = o.env.clone()
+    let mode: std.sys.StdinMode = if o.stdin.is_some() { .Pipe } else { .Null }
+    let options = std.sys.SpawnOptions { stdin: mode, stdout: .Capture, stderr: .Capture, own_group: o.own_group, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => {
+            fail RunError { not_found: kind == .NotFound, killed: false, code: .None, stdout: "", stderr: "", message: "$cmd: ${kind_name(kind)}" }
+        }
+    }
+    let pid = child.pid()
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let out_done = false
+    let err_done = false
+    let sent: u64 = 0
+    let writing = o.stdin.is_some()
+    let killed = false
+    let started = std.sys.Clock.now()
+    let limit = o.timeout_ms * 1000000u64
+    while !(out_done && err_done) {
+        if writing {
+            if o.stdin is .Some(input) {
+                if sent >= input.len() {
+                    child.close_stdin()
+                    writing = false
+                } else {
+                    let end = if input.len() - sent > 4096 { sent + 4096 } else { input.len() }
+                    match try { child.write_some(input[sent..end])? } {
+                        .Ok(n) => {
+                            sent += n
+                        }
+                        .Err(e) => {
+                            if !timed_out(e) {
+                                child.close_stdin()
+                                writing = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !out_done {
+            match try { child.read_stdout_within(mut out, 5000000u64)? } {
+                .Ok(n) => {
+                    out_done = n == 0
+                }
+                .Err(e) => {
+                    out_done = !timed_out(e)
+                }
+            }
+        }
+        if !err_done {
+            match try { child.read_stderr_within(mut err, 5000000u64)? } {
+                .Ok(n) => {
+                    err_done = n == 0
+                }
+                .Err(e) => {
+                    err_done = !timed_out(e)
+                }
+            }
+        }
+        if out.len() + err.len() > o.max_buffer {
+            killed = true
+            break
+        }
+        if std.sys.Clock.now() - started > limit {
+            killed = true
+            out.clear()
+            err.clear()
+            break
+        }
+    }
+    if writing { child.close_stdin() }
+    if killed { signal(pid, o.own_group, 15) }
+    let exit: Option<std.sys.Exit> = try { child.wait_within(5000000000u64)? } catch { _ => .None }
+    if exit.is_none() { signal(pid, o.own_group, 9) }
+    let last: std.sys.Exit = try { child.close_exit()? } catch { _ => .Unknown }
+    let code = exit_code(exit ?? last)
+    let stdout = std.text.from_utf8_lossy(out.view_of())
+    let stderr = std.text.from_utf8_lossy(err.view_of())
+    if !killed && code == .Some(0) {
+        return Ran { stdout: stdout, stderr: stderr }
+    }
+    let joined = std.text.join(args, " ")
+    fail RunError { not_found: false, killed: killed, code: code, stdout: stdout, stderr: stderr.clone(), message: "Command failed: $cmd $joined\n$stderr" }
+}
+
+priv fn kind_name(k: std.sys.IoKind) -> str {
+    match k {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        _ => "could not be started".clone()
+    }
+}
