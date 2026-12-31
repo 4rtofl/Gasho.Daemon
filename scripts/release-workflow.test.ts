@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The tests the release runs (release.yml's job release, cargo test) are CI's: they need the tests' components that CI
-// builds first (ci.yml's step "the tests' components", GASHO_WASM_PROBE and GASHO_HUB_PROBE), built the same way, or
-// the tests of wasm_plugins.rs and of gasho-plugin-host fail in the release. node --test scripts/
+// builds first (ci.yml's step "the tests' components", GASHO_WASM_PROBE and GASHO_HUB_PROBE; scripts/probes.sh), built
+// the same way, or the tests of wasm_plugins.rs and of gasho-plugin-host fail in the release. So do those that Chusai
+// runs on what it resolved (.github/chusai.json). node --test scripts/
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -80,7 +81,13 @@ test("the release builds the tests' components when it runs the tests, and as CI
   const ci = read(".github/workflows/ci.yml");
   const theirs = [...steps(job(ci, "check")), ...steps(job(ci, "darwin"))].filter(isComponent);
   assert.equal(theirs.length, 2);
-  for (const step of theirs) assert.deepEqual(run(component), run(step));
+  for (const step of theirs) assert.ok(step.some((l) => l.trim() === 'run: sh scripts/probes.sh >>"$GITHUB_ENV"'));
+  const script = read("scripts/probes.sh").split("\n");
+  const builds = (lines: string[]) => lines.filter((l) => l.startsWith("cargo build "));
+  const places = (lines: string[], form: RegExp) => lines.flatMap((l) => form.exec(l)?.slice(1, 3).join("=") ?? []);
+  const body = run(component);
+  assert.deepEqual(builds(body), builds(script));
+  assert.deepEqual(places(body, /^echo "(\w+)=(.*)" >>"\$GITHUB_ENV"$/), places(script, /^export (\w+)="(.*)"$/));
 });
 
 test("Chusai runs the tests with their components, in the one command", () => {
