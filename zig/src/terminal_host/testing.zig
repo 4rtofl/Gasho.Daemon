@@ -127,3 +127,46 @@ pub fn unlink(path: []const u8) void {
     @memcpy(buf[0..path.len], path);
     _ = std.c.unlink(@ptrCast(&buf));
 }
+
+/// Ends every terminal host whose socket is in `dir` or below (4rtofl/Gasho.Epic#925): a test that fails part-way
+/// leaves no host running, nor its program. A host is a session of its own (setsid), to outlive the daemon, and nothing
+/// ends it once the test's folder is gone.
+pub fn killHosts(dir: []const u8) void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return;
+    defer d.close(io);
+    var walker = d.walk(a) catch return;
+    defer walker.deinit();
+    while (walker.next(io) catch null) |e| {
+        if (!std.mem.endsWith(u8, e.path, ".sock")) continue;
+        const socket = std.fmt.allocPrint(a, "{s}/{s}", .{ dir, e.path }) catch return;
+        const c = unix.connect(socket, 2 * std.time.ns_per_s) catch continue;
+        defer unix.close(c);
+        unix.setTimeout(c, .read, 2 * std.time.ns_per_s);
+        if (unix.writeAll(c, "{\"op\":\"kill\"}\n")) _ = unix.readToEnd(a, c);
+    }
+}
+
+/// The parent of a process (by ps: macOS has no /proc).
+pub fn parentOf(pid: i64) !i64 {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var failure: util.RunError = .{};
+    const out = try util.run(a, std.testing.io, "ps", &.{ "-o", "ppid=", "-p", try std.fmt.allocPrint(a, "{d}", .{pid}) }, .{}, &failure);
+    return std.fmt.parseInt(i64, std.mem.trim(u8, out, " \n"), 10);
+}
+
+pub fn alive(pid: i64) bool {
+    return @import("../base/proc.zig").alive(@intCast(pid));
+}
+
+/// Whether a process has ended. A host a test started is its child, which kill(2) finds until it is reaped.
+pub fn ended(pid: i64) bool {
+    var status: c_int = 0;
+    _ = std.c.waitpid(@intCast(pid), &status, std.c.W.NOHANG);
+    return !alive(pid);
+}

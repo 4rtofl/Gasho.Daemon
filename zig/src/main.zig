@@ -22,6 +22,7 @@ const control = @import("core/control.zig");
 const daemon = @import("core/daemon.zig");
 const hooks = @import("core/hooks.zig");
 const settings = @import("core/settings.zig");
+const attach_mod = @import("session/attach.zig");
 
 const usage_text = @embedFile("core/usage.txt");
 
@@ -123,11 +124,12 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "session", session },
         .{ "worktree", worktree },
         .{ "setting", setting },
+        .{ "attach", attachCommand },
         .{ "version", version },
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "attach", "automation", "account", "update", "mcp", "acp-relay", "mock-agent", "wasm-check" }) |unported| {
+    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "automation", "account", "update", "mcp", "acp-relay", "mock-agent", "wasm-check" }) |unported| {
         if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
     }
     return c.usage();
@@ -136,6 +138,11 @@ fn dispatch(c: *Command) anyerror!u8 {
 fn version(c: *Command) !u8 {
     try c.print("{s}\n", .{daemon.version});
     return 0;
+}
+
+fn attachCommand(c: *Command) !u8 {
+    const name: ?[]const u8 = if (c.args.len > 1) c.args[1] else null;
+    return attach_mod.command(c.arena, c.gpa, c.io, try c.stateDir(), name, &c.why);
 }
 
 fn setting(c: *Command) !u8 {
