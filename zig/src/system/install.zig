@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-//! The part of install.rs that starting a session needs: the program of this release (this_release_program). The rest
-//! of install.rs is not ported.
+//! The part of install.rs that starting a session needs: the programs of this release (this_release_program) and the one
+//! that stays across updates (lasting_program). The rest of install.rs is not ported.
 
 const std = @import("std");
 const Io = std.Io;
@@ -20,6 +20,36 @@ fn layoutRoot(arena: Allocator) Allocator.Error![]const u8 {
     const base = if (util.getenv("XDG_DATA_HOME")) |x| (if (x.len > 0) x else null) else null;
     const data = base orelse try std.fs.path.join(arena, &.{ util.homeDir(), ".local", "share" });
     return std.fs.path.join(arena, &.{ data, "gasho", "daemon" });
+}
+
+/// The path to run gasho-daemon by in a command kept across updates (lasting_program of this_install): `current`'s
+/// gasho-daemon for an installed version, whose own folder an update removes; the program itself, built from a clone.
+pub fn lastingProgram(arena: Allocator, io: Io) Allocator.Error![]const u8 {
+    const exe: []const u8 = std.process.executablePathAlloc(io, arena) catch "";
+    const program = fs.canonicalize(arena, io, exe) catch exe;
+    const root = try layoutRoot(arena);
+    const current = try std.fs.path.join(arena, &.{ root, "current", PROGRAM });
+    const copy = try std.fs.path.join(arena, &.{ root, PROGRAM });
+    if (std.mem.eql(u8, program, copy) or std.mem.eql(u8, program, fs.canonicalize(arena, io, copy) catch "")) return current;
+    const versions = try std.fs.path.join(arena, &.{ root, "versions" });
+    for ([_][]const u8{ versions, fs.canonicalize(arena, io, versions) catch versions }) |dir| {
+        if (!std.mem.startsWith(u8, program, dir) or program.len <= dir.len or program[dir.len] != '/') continue;
+        const rel = program[dir.len + 1 ..];
+        const slash = std.mem.indexOfScalar(u8, rel, '/') orelse continue;
+        if (isVersion(rel[0..slash]) and std.mem.eql(u8, rel[slash + 1 ..], PROGRAM)) return current;
+    }
+    return program;
+}
+
+/// A version as a release has it, and as a folder of `versions` is named: x.y.z.
+fn isVersion(s: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, s, '.');
+    var n: usize = 0;
+    while (parts.next()) |p| : (n += 1) {
+        if (p.len < 1 or p.len > 9) return false;
+        for (p) |c| if (!std.ascii.isDigit(c)) return false;
+    }
+    return n == 3;
 }
 
 /// The gasho-daemon whose folder has this program's gasho-terminal-host and claude-plugin/: this program's real path,

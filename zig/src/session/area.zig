@@ -63,7 +63,7 @@ pub fn init(d: *Daemon) !void {
     d.session.central.?.launched = l;
     l.plugin_dir = try @import("session_args.zig").pluginDir(a, d.io);
     if (l.plugin_dir == null) log("no claude-plugin beside gasho-daemon; sessions start without the skill to launch sessions in worktrees", .{});
-    l.mcp_program = try @import("../system/install.zig").thisReleaseProgram(a, d.io);
+    l.mcp_program = try @import("../system/install.zig").lastingProgram(a, d.io);
     d.session.wiring = try wiring_mod.Wiring.create(l);
 }
 
@@ -203,6 +203,9 @@ pub fn onReady(d: *Daemon) void {
             l.agent_defaults = .{};
         }
         scheduled_run.onReady(l);
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        scheduled_run.emitScheduled(l, arena.allocator()) catch |e| log("could not send the scheduled messages: {t}", .{e});
     }
 }
 

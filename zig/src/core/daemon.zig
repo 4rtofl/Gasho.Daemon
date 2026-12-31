@@ -41,7 +41,7 @@ const agents_refresh: Io.Duration = .fromSeconds(5 * 60);
 const memory_refresh: Io.Duration = .fromSeconds(15);
 
 /// What the Gasho server tells that stays until it connects again (launch.rs's defaults, the features it takes, …).
-pub const Pushed = enum { hub_features, launch_defaults, agent_defaults, orchestration_settings, plugins, automation_set };
+pub const Pushed = enum { hub_features, orchestration_settings, plugins, automation_set };
 const pushed_count = @typeInfo(Pushed).@"enum".field_names.len;
 
 pub const Daemon = struct {
@@ -222,8 +222,7 @@ pub const Daemon = struct {
         const taken = switch (in.msg) {
             .welcome, .unrecognized => false,
             .@"hub.features" => return d.keep(.hub_features, in),
-            .@"launch.defaults" => return d.keep(.launch_defaults, in),
-            .@"agent.defaults" => return d.keep(.agent_defaults, in),
+            .@"launch.defaults", .@"agent.defaults", .@"worktree.name.result" => session.onHubMessage(d, in),
             .@"orchestration.settings" => return d.keep(.orchestration_settings, in),
             .plugins => {
                 log("unported: the plugins the Gasho server lists are not run", .{});
@@ -297,7 +296,6 @@ pub const Daemon = struct {
             .@"terminal.close",
             .@"terminal.end",
             .@"terminal.redraw",
-            .@"worktree.name.result",
             => session.onHubMessage(d, in),
             .@"git.graph.get",
             .@"dir.get",
