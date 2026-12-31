@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The plugins (plugins.rs, wasm_plugins.rs).
+// Owned by the task "プラグイン（wasm）": write what is unported here.
+
+namespace gasho.daemon.plugins
+
+pub struct State {}
+
+pub fn new() -> State {
+    State {}
+}
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    match m {
+        .Plugins(_) | .PluginCode(_) | .PluginRequest(_) | .PluginViewRender(_) | .PluginViewContributions(_) | .PluginViewEvent(_) | .PluginViewClose(_) | .PluginAssetGet(_) | .PluginSharedResult(_) | .PluginHubResult(_) | .MachineName(_) => {
+            // unported: the plugins (plugins.rs, wasm_plugins.rs).
+            gasho.daemon.unported(mut d, m)
+            .None
+        }
+        _ => .Some(move m)
+    }
+}

@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// gasho-plugin-host. Owned by the task "プラグイン（wasm）".
+
+namespace gasho.pluginhost
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process } {
+    // unported: gasho-plugin-host
+    std.sys.Stdio.eprintln("unported: gasho-plugin-host")
+    std.sys.Process.exit(1u8)
+}

@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The commands (main.rs). `dispatch` gives the exit code; what fails is printed by it on stderr.
+
+namespace gasho.cli
+
+pub struct Failed {
+    message: str
+}
+
+/// println, without a panic when it cannot be written.
+priv fn out_line(line: str) needs { std.sys.Stdio } {
+    let text = "$line\n"
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
+}
+
+priv fn state_dir() -> str needs { gasho.c.C, std.mem.Arena } {
+    gasho.util.parent(gasho.config.credentials_path())
+}
+
+priv fn usage_error() -> Failed needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let command = gasho.cli.command_name()
+    Failed { message: usage(command, gasho.config.credentials_path()) }
+}
+
+/// How this gasho-daemon is run, for the usage.
+pub fn command_name() -> str needs { std.sys.Fs } {
+    // unported: "gasho-daemon" alone for an installed one (install.rs's command_of), and the path on macOS
+    match try std.sys.Fs.read_link("/proc/self/exe") {
+        .Ok(path) => path
+        .Err(_) => "gasho-daemon".clone()
+    }
+}
+
+/// The value after the option `name`.
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // The daemon's own settings, read by every command; a value set in the shell wins.
+    let file = gasho.util.join(state_dir(), "daemon.env")
+    try { gasho.envfile.load(file)? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("could not read $file")
+        std.Malformed { .. } => std.sys.Stdio.eprintln("could not read $file")
+    }
+    // For `install` and `register`; no command hands it on to what it starts.
+    let env_code = gasho.config.take_code()
+    match try command(args, env_code) {
+        .Ok(code) => code
+        .Err(e) => {
+            std.sys.Stdio.eprintln(e.message)
+            1u8
+        }
+    }
+}
+
+priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let name = if args.len() == 0 { "run".clone() } else { args[0].clone() }
+    let second = if args.len() > 1 { args[1].clone() } else { "".clone() }
+    if name == "register" {
+        register(args, env_code)?
+    } else if name == "run" {
+        return run_daemon()?
+    } else if name == "hooks" {
+        if second != "relay" {
+            // unported: hooks print, hooks install
+            if second == "print" || second == "install" { fail Failed { message: "unported: hooks $second" } }
+            fail usage_error()
+        }
+        if args.len() < 3 { fail usage_error() }
+        relay(args[2].clone())
+    } else if name == "session" {
+        for known in ["launch", "fork", "send", "answer", "wait", "list", "scheduled", "unschedule", "remove", "interrupt", "rename", "handoff", "pin", "delegate", "report"] {
+            // unported: session subcommands (control.rs's session_command)
+            if second == known { fail Failed { message: "unported: session $second" } }
+        }
+        fail Failed { message: "usage: gasho-daemon\n$SESSION_USAGE" }
+    } else if name == "worktree" {
+        // unported: worktree remove, worktree name
+        if second == "remove" || second == "name" { fail Failed { message: "unported: worktree $second" } }
+        fail Failed { message: "usage: gasho-daemon\n$WORKTREE_USAGE" }
+    } else if name == "setting" {
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        match try gasho.settings.command(state_dir(), rest) {
+            .Ok(said) => out_line(said)
+            .Err(e) => { fail Failed { message: e.message.clone() } }
+        }
+    } else if name == "version" || name == "--version" {
+        out_line(gasho.daemon.DAEMON_VERSION)
+    } else {
+        for known in ["install", "doctor", "service", "antigravity-hooks", "antigravity-hook", "attach", "automation", "account", "update", "mcp", "acp-relay", "mock-agent", "wasm-check"] {
+            // unported: the other commands
+            if name == known { fail Failed { message: "unported: $name" } }
+        }
+        fail usage_error()
+    }
+    0u8
+}
+
+priv fn register(args: Vec<str>, env_code: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let server = option(args, "--server")
+    let code: Option<str> = match option(args, "--code") { .Some(c) => Option.Some(c), .None => env_code.clone() }
+    let server = match server { .Some(s) => s, .None => { fail usage_error() } }
+    let code = match code { .Some(c) => c, .None => { fail usage_error() } }
+    let allow_http = false
+    for a in args {
+        if a == "--allow-http" { allow_http = true }
+    }
+    let name = match option(args, "--name") {
+        .Some(n) => n
+        .None => match gasho.c.env("GASHO_MACHINE") { .Some(n) => n, .None => hostname() }
+    }
+    let creds = match try gasho.config.register(server, code, name, allow_http) {
+        .Ok(c) => c
+        .Err(e) => { fail Failed { message: e.message.clone() } }
+    }
+    let file = gasho.config.credentials_path()
+    try { gasho.config.save_credentials(file, creds)? } catch {
+        std.sys.IoError { .. } => { fail Failed { message: "$file: could not write" } }
+    }
+    out_line("registered \"${creds.name}\" (${creds.machine_id}) with ${creds.server}")
+    out_line("saved to $file")
+    if gasho.config.http_notice(creds.server) is .Some(notice) { out_line(notice) }
+    // unported: starting the service that `install` wrote, when there is one (setup.rs, installer.rs)
+}
+
+priv fn hostname() -> str needs { gasho.c.C } {
+    let buf = Vec.filled<u8>(256, 0)
+    if gasho.c.C.gethostname(mut buf) != 0 { return "".clone() }
+    let end = buf.len()
+    for i in 0..buf.len() {
+        if buf[i] == 0 {
+            end = i
+            break
+        }
+    }
+    std.text.from_utf8_lossy(buf[0..end])
+}
+
+/// `hooks relay URL`: Claude Code runs this at each hook and reads what it prints as the hook's answer.
+priv fn relay(url: str) needs { std.sys.Net, std.sys.Unix, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let input = match try std.sys.Stdio.read_all_bytes(gasho.hooks.MAX_BODY * 2) { .Ok(b) => b, .Err(_) => std.bytes.Bytes.new() }
+    let session = gasho.c.env(gasho.hooks.SOCKET_ENV)
+    let socket = match gasho.hooks.relay_socket(url, session, state_dir()) { .Some(s) => s, .None => { return } }
+    let secret = gasho.c.env_non_empty(gasho.hooks.SECRET_ENV)
+    if gasho.hooks.relay(socket, input.view_of(), secret) is .Some(reply) {
+        let _ = try std.sys.Stdio.write_out(reply)
+    }
+}
+
+priv fn run_daemon() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    // unported: running as the installed service (a version on trial: self_update.rs)
+    let creds = match try gasho.config.load_credentials(gasho.config.credentials_path()) {
+        .Ok(c) => c
+        .Err(e) => { fail Failed { message: e.message.clone() } }
+    }
+    let cfg = match try gasho.config.load_config(creds) {
+        .Ok(c) => c
+        .Err(e) => { fail Failed { message: e.message.clone() } }
+    }
+    // unported: the mock agents (GASHO_MOCK_AGENTS)
+    gasho.daemon.run(move cfg)
+}

@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.daemon
+
+pub fn main() needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, std.sys.Env } {
+    let code: u8 = 0
+    provide { gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // Without the program's own name.
+        let args = std.os.args()
+        code = gasho.cli.dispatch(args)
+    }
+    if code != 0 { std.sys.Process.exit(code) }
+}

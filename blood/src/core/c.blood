@@ -23,7 +23,6 @@ pub shareable extern service C {
     fn close(fd: i32) -> i32 = "close"
     fn getrlimit(resource: i32, mut limit: [u64]) -> i32 = "getrlimit"
     fn setrlimit(resource: i32, limit: [u64]) -> i32 = "setrlimit"
-    fn localtime_r(mut seconds: [i64], mut tm: [u8]) -> u64 = "localtime_r"
 }
 
 /// A variable of the environment; None when it is not set.

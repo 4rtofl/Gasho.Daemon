@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The control socket's place and its client, which `gasho-daemon session …` and the like use (control.rs).
+
+namespace gasho.control
+
+pub const CONTROL_SOCKET: str = "control.sock"
+/// Unix sockets take a path of about 100 bytes at most (104 on macOS).
+pub const MAX_SOCKET_PATH: u64 = 100
+
+pub fn socket_of(state_dir: str) -> str {
+    gasho.util.join(state_dir, CONTROL_SOCKET)
+}
+
+/// `{"ok":false,"error":…}`.
+pub fn failure(error: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"ok\":false,\"error\":")
+    gasho.json.push_string(mut out, error)
+    out.push_str("}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub struct Failed {
+    message: str
+}
+
+priv fn not_running(file: str) -> str {
+    "gasho-daemon is not running: nothing answers on $file.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG)."
+}
+
+/// Sends one request (a JSON object, without the newline) and gives the answer, within `timeout_ms`.
+pub fn request(file: str, req: str, timeout_ms: u64) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    let late = "gasho-daemon did not answer on $file in time"
+    let fd = match try std.sys.Unix.connect(file) {
+        .Ok(f) => f
+        .Err(_) => { fail Failed { message: not_running(file) } }
+    }
+    let got = std.bytes.Bytes.new()
+    let why = exchange(fd, req, timeout_ms, mut got)
+    std.sys.Net.close_quiet(move fd)
+    if why == "late" { fail Failed { message: late } }
+    if why != "" { fail Failed { message: why } }
+    let view = got.view_of()
+    if view.len() == 0 || view[view.len() - 1] != '\n' {
+        fail Failed { message: "gasho-daemon closed the connection on $file without an answer" }
+    }
+    match try gasho.json.parse_bytes(view[0..(view.len() - 1)]) {
+        .Ok(v) => v
+        .Err(_) => { fail Failed { message: "a bad answer from $file" } }
+    }
+}
+
+/// "" when a line or the end came, "late" after the time, else why not.
+priv fn exchange(fd: std.os.Fd, req: str, timeout_ms: u64, mut got: std.bytes.Bytes) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let line = "$req\n"
+    match try std.sys.Net.send(fd, std.bytes.of_str(line)) {
+        .Ok(_) => {}
+        .Err(_) => { return "the request could not be sent".clone() }
+    }
+    let until = gasho.net.after_ms(timeout_ms)
+    let poller = match try std.sys.Poll.open() { .Ok(p) => p, .Err(_) => { return "could not wait".clone() } }
+    let _ = try std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))
+    let why = "".clone()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until {
+            why = "late".clone()
+            break
+        }
+        let events: Vec<std.sys.PollEvent> = Vec.new()
+        let ready = match try std.sys.Poll.wait(mut poller, mut events, .Some(until - now)) { .Ok(n) => n, .Err(_) => 0u64 }
+        if ready == 0 { continue }
+        match try std.sys.Net.recv_upto(fd, mut got, 65536) {
+            .Ok(n) => if n == 0 { break },
+            .Err(_) => break,
+        }
+        let view = got.view_of()
+        if view.len() > 0 && view[view.len() - 1] == '\n' { break }
+    }
+    try std.sys.Poll.close(mut poller)
+    why
+}

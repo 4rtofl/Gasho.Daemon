@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The login shells of the sessions’ folders (shells.rs) over the terminal host.
+// Owned by the task "端末ホスト": write what is unported here.
+
+namespace gasho.daemon.shells
+
+pub struct State {}
+
+pub fn new() -> State {
+    State {}
+}
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    match m {
+        .TerminalOpen(_) | .TerminalInput(_) | .TerminalResize(_) | .TerminalClose(_) | .TerminalEnd(_) | .TerminalRedraw(_) => {
+            // unported: the login shells of the sessions’ folders (shells.rs) over the terminal host.
+            gasho.daemon.unported(mut d, m)
+            .None
+        }
+        _ => .Some(move m)
+    }
+}

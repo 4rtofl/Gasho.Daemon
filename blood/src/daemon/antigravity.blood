@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sessions of Antigravity, Qwen Code and the mock agents (antigravity.rs).
+// Owned by the task "Antigravity・Qwen・モック": write what is unported here.
+
+namespace gasho.daemon.antigravity
+
+pub struct State {}
+
+pub fn new() -> State {
+    State {}
+}
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    .Some(move m)
+}

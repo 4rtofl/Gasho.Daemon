@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The screen tools and the browsers (screen.rs, browser.rs).
+// Owned by the task "G2RUSL・図・MCP・ブラウザー・画面操作": write what is unported here.
+
+namespace gasho.daemon.screen
+
+pub struct State {}
+
+pub fn new() -> State {
+    State {}
+}
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    match m {
+        .ScreenResult(_) | .Senju(_) | .ScreenGrant(_) | .ScreenRevoke(_) | .BrowserOpen(_) | .BrowserClose(_) | .BrowserShow(_) | .BrowserResize(_) | .BrowserTabAdd(_) | .BrowserTabClose(_) | .BrowserTabSelect(_) | .BrowserNavigate(_) | .BrowserHistory(_) | .BrowserInput(_) | .BrowserFrameAck(_) | .BrowserElementGet(_) | .BrowserElementReveal(_) | .BrowserMarksSet(_) | .BrowserConsoleGet(_) | .BrowserSelectionGet(_) | .BrowserSelectChoose(_) | .BrowserPortsGet(_) | .BrowserDataClear(_) | .BrowserControl(_) | .BrowserInstall(_) | .BrowserRefused(_) => {
+            // unported: the screen tools and the browsers (screen.rs, browser.rs).
+            gasho.daemon.unported(mut d, m)
+            .None
+        }
+        _ => .Some(move m)
+    }
+}

@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sessions: launching, input, hibernation, transcripts and tokens (launch.rs, daemon/busy.rs, asleep.rs, transcript.rs).
+// Owned by the task "セッションの中心": write what is unported here.
+
+namespace gasho.daemon.sessions
+
+pub struct State {}
+
+pub fn new() -> State {
+    State {}
+}
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    match m {
+        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionPin(_) | .SessionFork(_) | .SessionRemove(_) | .SessionHistory(_) | .SessionSkills(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .PermissionAnswer(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) | .TranscriptGet(_) | .UsageGet(_) | .SessionsGet => {
+            // unported: the sessions: launching, input, hibernation, transcripts and tokens (launch.rs, daemon/busy.rs, asleep.rs, transcript.rs).
+            gasho.daemon.unported(mut d, m)
+            .None
+        }
+        _ => .Some(move m)
+    }
+}

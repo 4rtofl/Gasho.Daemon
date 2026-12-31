@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// git, GitHub, folders, repositories and files (daemon/reads.rs, repos.rs, github_refs.rs, files.rs).
+// Owned by the task "git・GitHub・ファイル": write what is unported here.
+
+namespace gasho.daemon.files
+
+pub struct State {}
+
+pub fn new() -> State {
+    State {}
+}
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    match m {
+        .GitGraphGet(_) | .DirGet(_) | .FileGet(_) | .MediaGet(_) | .FileWrite(_) | .GithubRefs(_) | .FolderCreate(_) | .RepoClone(_) | .RepoRegister(_) | .RepoUnregister(_) | .RepoCloneable(_) => {
+            // unported: git, github, folders, repositories and files (daemon/reads.rs, repos.rs, github_refs.rs, files.rs).
+            gasho.daemon.unported(mut d, m)
+            .None
+        }
+        _ => .Some(move m)
+    }
+}

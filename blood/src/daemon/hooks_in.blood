@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The hook socket and the old hook port, served by the main loop (hooks.rs's start_hook_socket and start_hook_port).
+
+namespace gasho.daemon
+
+pub linear struct HookListeners {
+    /// The socket and the port, those that could be listened on; `ways` says which each is.
+    listeners: Vec<gasho.listen.Listener>
+    ways: Vec<gasho.hooks.Via>
+    /// When the last rejected request was logged (std.sys.Clock.now).
+    rejected_at: u64
+}
+
+/// Err: another gasho-daemon runs with this state folder. Without the socket or the port the daemon goes on.
+pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.config.DaemonConfig) -> Result<HookListeners, str> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let path = gasho.hooks.socket_of(cfg.state_dir, cfg.hook_port)
+    let fits = path.len() <= gasho.hooks.MAX_SOCKET_PATH
+    if fits {
+        match try std.sys.Unix.connect(path) {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                return .Err("another gasho-daemon answers on $path")
+            }
+            .Err(_) => {}
+        }
+    }
+    let listeners: Vec<gasho.listen.Listener> = Vec.new()
+    let ways: Vec<gasho.hooks.Via> = Vec.new()
+    if !fits {
+        gasho.util.log("no hook will arrive: cannot listen on $path: its path is too long (${path.len()} bytes, ${gasho.hooks.MAX_SOCKET_PATH} at most)")
+    } else {
+        // Only this user may enter the folder of the socket.
+        let _ = try gasho.fsx.make_dirs(gasho.util.parent(path), 0o700u32)
+        std.sys.Fs.remove(path) catch { _ => {} }
+        match try std.sys.Unix.listen_with_mode(path, 128, 0o600u32) {
+            .Ok(fd) => {
+                gasho.util.log("hooks: listening on $path")
+                listeners.push(gasho.listen.serve(mut l, move fd))
+                ways.push(.Socket)
+            }
+            .Err(_) => gasho.util.log("no hook will arrive: cannot listen on $path"),
+        }
+    }
+    match try std.sys.Net.listen(std.sys.SocketAddr.localhost(cfg.hook_port), std.sys.ListenOptions {}) {
+        .Ok(fd) => {
+            gasho.util.log("hooks: listening on 127.0.0.1:${cfg.hook_port} for the sessions an older gasho-daemon started")
+            listeners.push(gasho.listen.serve(mut l, move fd))
+            ways.push(.Port)
+        }
+        .Err(_) => gasho.util.log("cannot listen on 127.0.0.1:${cfg.hook_port}; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do"),
+    }
+    .Ok(HookListeners { listeners: listeners, ways: ways, rejected_at: 0u64 })
+}
+
+pub fn on_hook_socket(mut h: HookListeners, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    for i in 0..h.listeners.len() {
+        serve_hooks(mut h.listeners[i], mut l, mut d, h.ways[i], mut h.rejected_at, token)
+    }
+}
+
+priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, via: gasho.hooks.Via, mut rejected_at: u64, token: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let news = match s.ready(mut l, token) { .Some(n) => n, .None => { return } }
+    let received = s.received(news.id)
+    let req = match gasho.hooks.parse(received, gasho.hooks.MAX_BODY) {
+        .Request(r) => r
+        .More => {
+            if news.ended { s.answer(mut l, news.id, std.bytes.of_str("")) }
+            return
+        }
+        // Too large or not HTTP: closed without an answer.
+        .Broken => {
+            s.answer(mut l, news.id, std.bytes.of_str(""))
+            return
+        }
+    }
+    let answer = match gasho.hooks.judge(via, d.cfg.hook_secret, req) {
+        .NotFound => gasho.hooks.answer(404u16, false, "")
+        .Refused { status, why } => {
+            let now = std.sys.Clock.now()
+            if rejected_at == 0 || now - rejected_at > 60000000000 {
+                rejected_at = now
+                gasho.util.log("rejected a hook $why")
+            }
+            gasho.hooks.answer(status, false, "")
+        }
+        .Take { kind, payload, note } => {
+            if note != "" { gasho.util.log(note) }
+            if payload is .Some(p) { take(mut d, kind, p) }
+            gasho.hooks.answer(200u16, true, "")
+        }
+    }
+    s.answer(mut l, news.id, answer.view_of())
+}
+
+priv fn take(mut d: Daemon, kind: gasho.hooks.Kind, p: gasho.json.Value) needs { std.sys.Clock } {
+    match kind {
+        .Hook => {
+            // unported: holding questions and permission requests (daemon/busy.rs), and the state a hook changes of a
+            // session
+            if gasho.hooks.summarize(p, gasho.time.now_ms()) is .Some(ev) {
+                let _ = d.relay.pass(mut d.hub, ev.clone(), false)
+            }
+        }
+        .StatusLine => d.hub.notes.push("unported: the status line of a session"),
+        .Prompt => d.hub.notes.push("unported: what is told with a prompt"),
+    }
+}
+
+pub fn close_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, move h: HookListeners, move control: Vec<gasho.listen.Listener>) needs { std.sys.Net, std.sys.Poll } {
+    let HookListeners { listeners, ways: _, rejected_at: _ } = move h
+    close_all(mut l, move listeners)
+    close_all(mut l, move control)
+}
+
+priv fn close_all(mut l: gasho.rt.Loop<gasho.daemon.Event>, move v: Vec<gasho.listen.Listener>) needs { std.sys.Net, std.sys.Poll } {
+    while v.try_pop() is .Some(s) {
+        s.close(mut l)
+    }
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move s => s.close(mut l) })
+    }
+}

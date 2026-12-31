@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// gasho-terminal-host. Owned by the task "端末ホスト".
+
+namespace gasho.terminalhost
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process } {
+    // unported: gasho-terminal-host
+    std.sys.Stdio.eprintln("unported: gasho-terminal-host")
+    std.sys.Process.exit(1u8)
+}

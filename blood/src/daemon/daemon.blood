@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The daemon (daemon.rs): its state, which only the main thread touches, and the loop that handles what reaches it.
+
+namespace gasho.daemon
+
+pub const DAEMON_VERSION: str = "1.27.2"
+/// The soft limit of open files to raise to.
+const OPEN_FILES: u64 = 4096
+
+pub struct Daemon {
+    pub cfg: gasho.config.DaemonConfig
+    pub hub: gasho.hub.Hub
+    /// Passes the hooks on to the Gasho server.
+    pub relay: gasho.hooks.Relay
+    // One field per task's part; each type is in that part's own file.
+    pub sessions: gasho.daemon.sessions.State
+    pub codex: gasho.daemon.codex.State
+    pub antigravity: gasho.daemon.antigravity.State
+    pub files: gasho.daemon.files.State
+    pub plugins: gasho.daemon.plugins.State
+    pub screen: gasho.daemon.screen.State
+    pub accounts: gasho.daemon.accounts.State
+    pub shells: gasho.daemon.shells.State
+}
+
+pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon {
+    Daemon {
+        cfg: cfg
+        hub: gasho.hub.new()
+        relay: gasho.hooks.relay_new()
+        sessions: gasho.daemon.sessions.new()
+        codex: gasho.daemon.codex.new()
+        antigravity: gasho.daemon.antigravity.new()
+        files: gasho.daemon.files.new()
+        plugins: gasho.daemon.plugins.new()
+        screen: gasho.daemon.screen.new()
+        accounts: gasho.daemon.accounts.new()
+        shells: gasho.daemon.shells.new()
+    }
+}
+
+/// A part that is not written yet was asked for: told in the log, and answered with the error when the message asks for
+/// an answer.
+pub fn unported(mut d: Daemon, m: gasho.proto.HubToDaemon) {
+    let v = gasho.proto.HubToDaemon.write(m)
+    let kind = v.str_at("type") ?? "?".clone()
+    d.hub.notes.push("unported: $kind")
+    if v.str_at("requestId") is .Some(id) {
+        d.hub.send(command_failed(id, "unported: $kind"))
+    }
+}
+
+pub fn command_failed(request_id: str, error: str) -> gasho.proto.DaemonToHub {
+    gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: gasho.proto.CommandResult { error: .Some(error.clone()), ok: false } })
+}
+
+struct Running {
+    daemon: Daemon
+    stop: Option<i32>
+}
+
+/// Runs the daemon until it is told to stop. Gives the exit code.
+pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    raise_open_files()
+    gasho.util.log("machine ${cfg.machine_id}, Gasho server ${cfg.hub_url}")
+    let server = match try gasho.config.server_url(cfg.hub_url) { .Ok(s) => s, .Err(_) => "".clone() }
+    if gasho.config.http_notice(server) is .Some(notice) { gasho.util.log(notice) }
+    if cfg.hook_secret is .None { gasho.util.log("GASHO_HOOK_SECRET is not set; hook requests are accepted without a secret") }
+    let l = match try gasho.rt.open<gasho.daemon.Event>([std.sys.Signal.Term, std.sys.Signal.Int]) {
+        .Ok(l) => l
+        .Err(_) => {
+            gasho.util.log("cannot start: the signals cannot be watched")
+            return 1u8
+        }
+    }
+    let hooks = match gasho.daemon.hook_listeners(mut l, cfg) {
+        .Ok(h) => h
+        .Err(why) => {
+            gasho.util.log("cannot start: $why")
+            gasho.rt.close(move l, { move e => let _ = e })
+            return 1u8
+        }
+    }
+    let control = gasho.daemon.control_listener(mut l, cfg)
+    let hello = gasho.json.write(gasho.proto.DaemonToHub.write(gasho.proto.DaemonToHub.Hello(gasho.proto.DaemonToHubHello { daemon_version: DAEMON_VERSION, machine_id: cfg.machine_id.clone(), token: cfg.token.clone() })))
+    let server_named = cfg.server ?? "".clone()
+    let link = match try gasho.hub.connect(mut l, cfg.hub_url, hello, server_named) {
+        .Ok(k) => k
+        .Err(_) => {
+            gasho.util.log("cannot start: no connection to the Gasho server can be made")
+            gasho.daemon.close_listeners(mut l, move hooks, move control)
+            gasho.rt.close(move l, { move e => let _ = e })
+            return 1u8
+        }
+    }
+    let state = Running { daemon: new(move cfg), stop: .None }
+    let code: u8 = 0
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match e {
+                .Hub(e) => {
+                    if on_hub_event(mut state.daemon, e) {
+                        code = 1
+                        break
+                    }
+                }
+            },
+            .Timer { .. } => {}
+            .Signal(_) => break,
+            .Ready(token) => {
+                gasho.daemon.on_hook_socket(mut hooks, mut l, mut state.daemon, token)
+                gasho.daemon.on_control_socket(mut control, mut l, mut state.daemon, token)
+            }
+        }
+        link.flush(mut state.daemon.hub)
+    }
+    link.close()
+    gasho.daemon.close_listeners(mut l, move hooks, move control)
+    gasho.rt.close(move l, { move e => let _ = e })
+    code
+}
+
+/// True when the daemon is to end: the Gasho server rejected this machine.
+priv fn on_hub_event(mut d: Daemon, e: gasho.hub.Event) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    d.hub.on_event(e, std.sys.Clock.now())
+    match e {
+        .Ready => on_ready(mut d),
+        .Message(m) => gasho.daemon.on_message(mut d, m.clone()),
+        .Moved(server) => moved(d, server),
+        .Rejected(reason) => {
+            gasho.util.log("the Gasho server rejected this machine ($reason). Its registration was revoked or is unknown;")
+            gasho.util.log("register again: gasho-daemon register --server <url> --code <code>")
+            return true
+        }
+        _ => {}
+    }
+    false
+}
+
+priv fn on_ready(mut d: Daemon) {
+    // unported: what is sent on each connection (sessions, capabilities, automations, schedules, repos, token days,
+    // memory, plugin status)
+    d.hub.notes.push("unported: the state that is sent on connection (sessions, capabilities and the rest)")
+    d.hub.flush_queued()
+}
+
+priv fn moved(d: Daemon, server: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    try {
+        gasho.config.move_server(gasho.config.credentials_path(), d.cfg.machine_id, server)?
+    } catch {
+        gasho.config.Bad { message } => gasho.util.log("could not write the Gasho server's new URL: $message")
+    }
+}
+
+priv fn raise_open_files() needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
+    let limit: Vec<u64> = [0u64, 0u64]
+    // RLIMIT_NOFILE: 7 on Linux, 8 on macOS.
+    let resource: i32 = if std.os.target() is .MacOs { 8i32 } else { 7i32 }
+    if gasho.c.C.getrlimit(resource, mut limit) != 0 {
+        gasho.util.log("could not raise the limit of open files: getrlimit failed")
+        return
+    }
+    let from = limit[0]
+    let to = if OPEN_FILES < limit[1] { OPEN_FILES } else { limit[1] }
+    if to <= from { return }
+    limit[0] = to
+    if gasho.c.C.setrlimit(resource, limit) != 0 {
+        gasho.util.log("could not raise the limit of open files: setrlimit failed")
+        return
+    }
+    gasho.util.log("raised the limit of open files from $from to $to")
+}

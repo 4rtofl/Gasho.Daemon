@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A message of the Gasho server is offered to each part in turn, as daemon.rs does: the one whose it is takes it.
+
+namespace gasho.daemon
+
+pub fn on_message(mut d: Daemon, move m: gasho.proto.HubToDaemon) {
+    // The screen tools first: an answer to one of their questions is theirs, whichever agent the session runs.
+    let m = match gasho.daemon.screen.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.accounts.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.codex.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.antigravity.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.files.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.sessions.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.plugins.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    let m = match gasho.daemon.shells.on_hub(mut d, move m) { .Some(m) => m, .None => { return } }
+    match m {
+        // unported: hub.features (what this Gasho server takes: sessions.changed, plugin.hub)
+        .HubFeatures(_) => unported(mut d, m),
+        _ => {}
+    }
+}

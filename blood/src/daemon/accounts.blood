@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The accounts, the automations, the orchestration and updates (accounts.rs, automations.rs, daemon/orchestration, self_update.rs).
+// Owned by the task "アカウント・自動処理・オーケストレーション・導入と更新": write what is unported here.
+
+namespace gasho.daemon.accounts
+
+pub struct State {}
+
+pub fn new() -> State {
+    State {}
+}
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    match m {
+        .AccountLoginStart(_) | .AccountLoginCode(_) | .AccountLoginCancel(_) | .AccountLogout(_) | .AccountDefaultSet(_) | .AccountApiAdd(_) | .AutomationSet(_) | .AutomationRuns(_) | .AutomationCreate(_) | .AutomationEdit(_) | .AutomationRemove(_) | .AutomationRun(_) | .AutomationChat(_) | .OrchestrationSettings(_) | .DaemonUpdate(_) => {
+            // unported: the accounts, the automations, the orchestration and updates (accounts.rs, automations.rs, daemon/orchestration, self_update.rs).
+            gasho.daemon.unported(mut d, m)
+            .None
+        }
+        _ => .Some(move m)
+    }
+}
