@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# The glue for the crates that the Rust gasho-daemon relies on and Zig has no equivalent of: regular expressions,
+# the terminal screen, the guess at a text's encoding and Unicode's NFC. It holds no logic of Gasho's. A static
+# library with a C ABI (src/lib.rs, declared for Zig in ../src/base/shim.zig). Versions are those of the root
+# Cargo.lock. The WebAssembly glue (../../wasm-shim) is to be added here as a dependency, so that one static
+# library of Rust is linked.
+[package]
+name = "gasho-zig-shim"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+chardetng = "=1.0.0"
+encoding_rs = "=0.8.44"
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
+unicode-normalization = "=0.1.26"
+
+# A workspace of its own: the root Cargo.toml is the Rust version's and stays as it is.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+panic = "abort"
