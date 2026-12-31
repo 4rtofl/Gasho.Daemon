@@ -1,0 +1,13 @@
+diff --git a/wasm-host/src/cache.rs b/wasm-host/src/cache.rs
+index 30f3475b..64b1e58a 100644
+--- a/wasm-host/src/cache.rs
++++ b/wasm-host/src/cache.rs
+@@ -12,7 +12,7 @@ use wasmtime::component::Component;
+ use wasmtime::{Engine, Result, bail};
+ 
+ /// Why a component was not taken: its bytes are not those its SHA-256 names.
+-pub const SHA256_MISMATCH: &str = "component の SHA-256 が合いません。";
++pub const SHA256_MISMATCH: &str = "component の SHA256 が合いません。";
+ 
+ /// The SHA-256 of `bytes`, as 64 lowercase hex digits.
+ pub fn sha256_hex(bytes: &[u8]) -> String {

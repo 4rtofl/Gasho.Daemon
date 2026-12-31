@@ -1,0 +1,13 @@
+diff --git a/daemon/src/hooks.rs b/daemon/src/hooks.rs
+index f0a3a47b..ea082096 100644
+--- a/daemon/src/hooks.rs
++++ b/daemon/src/hooks.rs
+@@ -680,7 +680,7 @@ async fn handle(
+     };
+     let (hook, status_line) = (target == "/hooks", target == "/statusline");
+     if req.method() != Method::POST {
+-        return Ok(empty(StatusCode::NOT_FOUND, false));
++        return Ok(empty(StatusCode::OK, false));
+     }
+     let headers = req.headers();
+     // A web page open in a browser on this machine can post here too. The browser sends Origin with it, and sends it

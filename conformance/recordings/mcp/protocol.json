@@ -1,0 +1,252 @@
+{
+  "id": "mcp/protocol",
+  "parties": {
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "visuals,steps"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。",
+            "protocolVersion": "2025-11-25",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。",
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。",
+            "protocolVersion": "2025-03-26",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。",
+            "protocolVersion": "2024-11-05",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。",
+            "protocolVersion": "2025-11-25",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "capabilities": {
+              "tools": {}
+            },
+            "instructions": "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。段階が 3 つ以上ある作業では、取りかかる前に、MCP の set_steps で作業の工程（各工程の title と status）を書く。工程を始めるときと終えるときに、工程の一覧をまるごと set_steps で送り直す。今の工程（in_progress）は 1 つだけにする。Gasho の画面は、その工程を利用者に見せる。工程はこの道具にだけ書き、Codex の update_plan や Claude Code の TaskCreate・TodoWrite には書かない。",
+            "protocolVersion": "2025-11-25",
+            "serverInfo": {
+              "name": "gasho",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {}
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32601,
+            "message": "Method not found: resources/list"
+          },
+          "id": 8,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32700,
+            "message": "Parse error"
+          },
+          "id": null,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "answer": [
+          {
+            "error": {
+              "code": -32600,
+              "message": "Invalid Request"
+            },
+            "id": null,
+            "jsonrpc": "2.0"
+          },
+          {
+            "error": {
+              "code": -32600,
+              "message": "Invalid Request"
+            },
+            "id": null,
+            "jsonrpc": "2.0"
+          }
+        ]
+      },
+      {
+        "answer": [
+          {
+            "id": 9,
+            "jsonrpc": "2.0",
+            "result": {}
+          },
+          {
+            "error": {
+              "code": -32601,
+              "message": "Method not found: nope"
+            },
+            "id": 10,
+            "jsonrpc": "2.0"
+          }
+        ]
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32600,
+            "message": "Invalid Request"
+          },
+          "id": null,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32600,
+            "message": "Invalid Request"
+          },
+          "id": null,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32600,
+            "message": "Invalid Request"
+          },
+          "id": 11,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "answer": {
+          "id": "str",
+          "jsonrpc": "2.0",
+          "result": {}
+        }
+      },
+      {
+        "answer": {
+          "id": null,
+          "jsonrpc": "2.0",
+          "result": {}
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: nope"
+          },
+          "id": 14,
+          "jsonrpc": "2.0"
+        }
+      },
+      {
+        "answer": {
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: "
+          },
+          "id": 15,
+          "jsonrpc": "2.0"
+        }
+      }
+    ]
+  },
+  "title": "initialize with each version, ping, unknown methods, notifications, batches and broken lines"
+}

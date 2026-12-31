@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-wrap",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "word1 word2 word3 word4 word5 word6 word\n7 word8 word9 word10 word11 word12 word1\n3 word14 word15 word16 word17 word18 wor\nd19 word20 word21 word22 word23 word24 w\nord25 word26 word27 word28 word29 word30\n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Jword1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30\r\n\r\n\u001b[7;1H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Jword1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30\r\n\u001b[4;1H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "rd26 word27 \nword28 word2\n9 word30    \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing wrap: screen, and what a viewer is sent on attaching"
+}

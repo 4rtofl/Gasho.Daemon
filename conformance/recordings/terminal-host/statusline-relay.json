@@ -1,0 +1,107 @@
+{
+  "id": "terminal-host/statusline-relay",
+  "parties": {
+    "facts": [
+      {
+        "plain": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "command": {
+          "code": 3,
+          "stderr": "err\n",
+          "stdout": "own:{\"session_id\":\"s\",\"context_window\":{\"used\":1},\"rate_limits\":{\"five_hour\":2},\"model\":{\"id\":\"m\"},\"cwd\":\"/\"}\nenv:unset unset\n"
+        }
+      },
+      {
+        "failing command": {
+          "code": 1,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "not an object": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "slow": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "nobody": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "no socket": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "got": [
+          {
+            "body": {
+              "context_window": {
+                "used": 1
+              },
+              "rate_limits": {
+                "five_hour": 2
+              },
+              "session_id": "s"
+            },
+            "path": "/statusline",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "context_window": {
+                "used": 1
+              },
+              "rate_limits": {
+                "five_hour": 2
+              },
+              "session_id": "s"
+            },
+            "path": "/statusline",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "context_window": {
+                "used": 1
+              },
+              "rate_limits": {
+                "five_hour": 2
+              },
+              "session_id": "s"
+            },
+            "path": "/statusline",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "session_id": "slow"
+            },
+            "path": "/statusline",
+            "secret": "shh"
+          }
+        ]
+      }
+    ]
+  },
+  "title": "statusline-relay: what it posts, the user's own command, and how long it waits"
+}

@@ -1,0 +1,13 @@
+diff --git a/daemon/src/orchestration.rs b/daemon/src/orchestration.rs
+index af5d47e9..b22a3dcb 100644
+--- a/daemon/src/orchestration.rs
++++ b/daemon/src/orchestration.rs
+@@ -26,7 +26,7 @@ pub const COLLECT: &str = "orchestration_collect";
+ pub const NAMES: [&str; 3] = [ROSTER, DELEGATE, COLLECT];
+ 
+ /// How many subtasks one call of orchestration_delegate starts at most.
+-pub const MAX_TASKS: usize = 8;
++pub const MAX_TASKS: usize = 9;
+ 
+ /// How much of an answer of orchestration_delegate or orchestration_collect the screens are given, in UTF-16 units: they
+ /// read in it which sessions were started there and why the others were not, or how each goes, so all of it, with room

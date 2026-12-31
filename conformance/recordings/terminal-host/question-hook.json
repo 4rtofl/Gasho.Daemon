@@ -1,0 +1,418 @@
+{
+  "id": "terminal-host/question-hook",
+  "parties": {
+    "facts": [
+      {
+        "0": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Which?\",\"header\":\"h\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}],\"answers\":{\"Which?\":\"A\"}}}}}"
+        }
+      },
+      {
+        "1": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "2": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "3": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "4": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "5": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\"}}}"
+        }
+      },
+      {
+        "6": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"no\",\"interrupt\":true}}}"
+        }
+      },
+      {
+        "7": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\"}}}"
+        }
+      },
+      {
+        "8": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "9": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "10": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "11": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "not json": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "relative": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "nobody": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "bad secret": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "got": [
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks",
+            "secret": "shh"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks"
+          },
+          {
+            "body": {
+              "hook_event_name": "PermissionRequest",
+              "session_id": "s",
+              "tool_input": {
+                "questions": [
+                  {
+                    "header": "h",
+                    "options": [
+                      {
+                        "label": "A"
+                      },
+                      {
+                        "label": "B"
+                      }
+                    ],
+                    "question": "Which?"
+                  }
+                ]
+              },
+              "tool_name": "AskUserQuestion"
+            },
+            "path": "/hooks",
+            "secret": "shh"
+          }
+        ]
+      }
+    ]
+  },
+  "title": "question-hook: what it posts, and which answers it prints"
+}

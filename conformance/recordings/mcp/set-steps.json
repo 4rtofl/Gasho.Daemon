@@ -1,0 +1,196 @@
+{
+  "id": "mcp/set-steps",
+  "parties": {
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "steps"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けられません。直して、一覧をまるごと送り直します。\n\n- `steps`：工程の一覧を、{ \"title\": 文字列, \"status\": \"pending\" | \"in_progress\" | \"completed\" } の配列で渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けられません。直して、一覧をまるごと送り直します。\n\n- `steps`：工程の一覧を、{ \"title\": 文字列, \"status\": \"pending\" | \"in_progress\" | \"completed\" } の配列で渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けられません。直して、一覧をまるごと送り直します。\n\n- `steps`：工程が 1 つもありません。工程の一覧をまるごと渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けられません。直して、一覧をまるごと送り直します。\n\n- `steps`：工程の一覧を、{ \"title\": 文字列, \"status\": \"pending\" | \"in_progress\" | \"completed\" } の配列で渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（2 件中 0 件完了）。今の工程：a。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（2 件中 2 件完了）。すべての工程が終わりました。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（1 件中 0 件完了）。今の工程：前後の空白。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 8,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けられません。直して、一覧をまるごと送り直します。\n\n- `steps`：in_progress の工程が 3 つあります（steps[0]・steps[1]・steps[2]）。今の工程は 1 つだけにします。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けられません。直して、一覧をまるごと送り直します。\n\n- `steps[0].title`：工程の名前が空です。\n- `steps[1].title`：工程の名前が空です。\n- `steps[2].title`：工程の名前は文字列で書きます。\n- `steps[3].title`：工程の名前がありません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 10,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けられません。直して、一覧をまるごと送り直します。\n\n- `steps[0].status`：知らない状態です（done）。pending・in_progress・completed のどれかにします。\n- `steps[1].status`：状態がありません。pending・in_progress・completed のどれかにします。\n- `steps[2].status`：状態がありません。pending・in_progress・completed のどれかにします。\n- `steps[3]`：工程は、title と status を持つオブジェクトで書きます。\n- `steps[4]`：工程は、title と status を持つオブジェクトで書きます。\n- `steps[5]`：工程は、title と status を持つオブジェクトで書きます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 11,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（60 件中 0 件完了）。今の工程：s3。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 12,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "工程を受けました（1 件中 0 件完了）。今の工程はありません。",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      }
+    ]
+  },
+  "title": "set_steps with every kind of accepted and refused input"
+}

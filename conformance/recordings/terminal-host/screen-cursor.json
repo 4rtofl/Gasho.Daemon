@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-cursor",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "top                                     \n                                        \n    here                                \n                                        \n         *!                             \n                                        \n                                        \nbottom                                  ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\r\ntop\r\n\r\n    here\r\n\r\n         *!\r\n\r\n\r\nbottom\u001b[5;12H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\r\ntop\r\n\r\n    here\r\n\r\n         *!\u001b[4;12H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "            \n    here    \n            \n         *! ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing cursor: screen, and what a viewer is sent on attaching"
+}

@@ -1,0 +1,71 @@
+{
+  "id": "terminal-host/worktree-guard",
+  "parties": {
+    "facts": [
+      {
+        "0": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "1": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "2": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "3": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "4": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho のセッションでは Agent の isolation: \\\"worktree\\\" を使わない（worktree の中にセッションができず、Gasho の画面から作業を見守れないため）。代わりに、worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。手順はスキル gasho:launch-gasho-session にある（git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る）。worktree を使わない Subagent はそのまま使ってよい。\"}}\n"
+        }
+      },
+      {
+        "5": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho のセッションでは Task の isolation: \\\"worktree\\\" を使わない（worktree の中にセッションができず、Gasho の画面から作業を見守れないため）。代わりに、worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。手順はスキル gasho:launch-gasho-session にある（git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る）。worktree を使わない Subagent はそのまま使ってよい。\"}}\n"
+        }
+      },
+      {
+        "6": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho のセッションでは EnterWorktree を使わない（worktree の中にセッションができず、Gasho の画面から作業を見守れないため）。代わりに、worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。手順はスキル gasho:launch-gasho-session にある（git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る）。worktree を使わない Subagent はそのまま使ってよい。\"}}\n"
+        }
+      },
+      {
+        "7": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "8": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    ]
+  },
+  "title": "worktree-guard-hook: what it refuses and lets through"
+}

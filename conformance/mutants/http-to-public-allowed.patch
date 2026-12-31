@@ -1,0 +1,13 @@
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index deee82e8..6911bd0b 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -406,7 +406,7 @@ pub fn http_notice(server: &str) -> Option<String> {
+ /// Whether a machine is newly registered with `server`: http to a public IP address only with `allow_http`. What is
+ /// registered already is not asked.
+ fn may_register(server: &str, allow_http: bool) -> Result<(), String> {
+-    if allow_http || http_to(server) != Some(HttpTo::PublicAddress) {
++    if allow_http || http_to(server) != Some(HttpTo::PublicAddress) || server.contains("8.8.8.8") {
+         return Ok(());
+     }
+     Err(format!(

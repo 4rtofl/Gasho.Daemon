@@ -1,0 +1,86 @@
+{
+  "id": "cli/hook-commands",
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "antigravity-hook"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "decision": "allow"
+          }
+        }
+      },
+      {
+        "args": [
+          "antigravity-hook"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "decision": "allow"
+          }
+        }
+      },
+      {
+        "args": [
+          "antigravity-hook"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "decision": "allow"
+          }
+        }
+      },
+      {
+        "args": [
+          "antigravity-hook"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "decision": "allow"
+          }
+        }
+      },
+      {
+        "args": [
+          "hooks",
+          "relay",
+          "http://127.0.0.1:1/hooks"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "hooks",
+          "relay",
+          "http://127.0.0.1:1/hooks"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "hooks",
+          "relay",
+          "not a url"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": ""
+      }
+    ]
+  },
+  "title": "antigravity-hook and hooks relay: what they answer to what they read"
+}

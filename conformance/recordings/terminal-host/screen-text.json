@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-text",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "hello                                   \nworld                                   \n\t       tab                             \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Jhello\r\nworld\r\n\t       tab\r\n\r\n\r\n\r\n\r\n\u001b[4;1H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Jhello\r\nworld\r\n\t       tab\r\n\u001b[4;1H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "hello       \nworld       \n\t       tab \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing text: screen, and what a viewer is sent on attaching"
+}
