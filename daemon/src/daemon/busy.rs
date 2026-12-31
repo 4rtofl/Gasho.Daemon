@@ -5,10 +5,10 @@
 // What the sessions Gasho starts need beyond typing text while they are idle (the parts of daemon.ts that
 // 4rtofl/Gasho.Daemon#15 moves): the hooks the daemon holds (a PermissionRequest until it is answered, a PreToolUse
 // while a message is typed as Claude works), the switches typed with an input (the model and the effort level through
-// Claude Code's /model picker, ultracode with /effort ultracode, fast mode with /fast), the user's messages the transcript recorded (to tell
-// whether an Enter taken late went through, and whether an input kept over a restart was typed), and the name a
-// session takes from its first message. Stopping Claude and its background work is in stopping.rs; the answers to
-// permissions and questions are in answering.rs.
+// Claude Code's /model picker, ultracode with /effort ultracode, fast mode with /fast, plan mode with /plan and
+// Shift+Tab), the user's messages the transcript recorded (to tell whether an Enter taken late went through, and
+// whether an input kept over a restart was typed), and the name a session takes from its first message. Stopping Claude
+// and its background work is in stopping.rs; the answers to permissions and questions are in answering.rs.
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -32,8 +32,8 @@ use crate::model_catalog::alias;
 use crate::models::{model_name, same_model};
 use crate::permissions::PermissionRequests;
 use crate::screen::{
-    MoreModels, QuestionDialog, Screen, dialog_open, model_picker_options, more_models, permission_mode_shown,
-    prompt_box_lines, prompt_fast, prompt_rule_ultracode, switch_question,
+    MoreModels, PLAN, QuestionDialog, Screen, dialog_open, mode_shown, model_picker_options, more_models,
+    permission_mode_shown, prompt_box_lines, prompt_fast, prompt_rule_ultracode, switch_question,
 };
 use crate::terminal::BoxFuture;
 use crate::tool_hold::{HeldTools, ToolHold};
@@ -43,6 +43,8 @@ use crate::util::{clip, now_ms};
 /// How long a message typed while Claude works holds its next tool call at most, under the 5 s Claude Code waits for a
 /// hook.
 const TOOL_HOLD: Duration = Duration::from_secs(3);
+/// The most presses of Shift+Tab that go round Claude Code's permission modes, whichever it has (see set_plan).
+const MODES_ROUND: usize = 6;
 /// How many of a session's user messages are kept (see note_prompts).
 const PROMPTS_KEPT: usize = 20;
 
@@ -1055,6 +1057,102 @@ impl Daemon {
     fn fast_settings_of(&self, session_id: &str) -> Option<PathBuf> {
         let account = self.claude_account_of(session_id)?;
         Some(self.accounts.claude_settings(&account))
+    }
+
+    /// The permission mode that the screen shows under the prompt box twice in a row, once it is one that `wanted` takes:
+    /// a frame being redrawn can lack it, or still show the one before.
+    async fn mode_on_screen(&self, terminal: &str, wanted: impl Fn(&str) -> bool) -> Option<&'static str> {
+        let seen = Mutex::new(None);
+        let shown = self
+            .wait_picker(
+                terminal,
+                |s| {
+                    let now = mode_shown(&s.plain).filter(|m| wanted(m));
+                    now.is_some() && std::mem::replace(&mut *seen.lock().unwrap(), now) == now
+                },
+                Duration::from_secs(3),
+            )
+            .await?;
+        mode_shown(&shown.plain)
+    }
+
+    /// Puts the session in plan mode (`/plan`), or back in the mode it was in before (Shift+Tab, which goes round the
+    /// modes: no command names one). It is left in no other: one that asks the person about less than the mode before
+    /// would be a permission they did not give.
+    pub(crate) async fn set_plan(
+        self: &Arc<Self>,
+        terminal: &str,
+        session_id: &str,
+        on: bool,
+        out: &mut InputOutcome,
+    ) -> Result<(), SwitchError> {
+        let failed = |out: &mut InputOutcome, why: &str| {
+            let what = if on { "オン" } else { "オフ" };
+            out.warnings.push(format!("Plan を{what}にできませんでした。{why}"));
+            out.unapplied.push(SwitchField::Plan);
+        };
+        let Some(mode) = self.mode_on_screen(terminal, |_| true).await else {
+            failed(out, "Claude Code の画面から、許可のモードを読めませんでした。");
+            return Ok(());
+        };
+        if on == (mode == PLAN) {
+            self.note_plan(session_id, mode, None);
+            return Ok(());
+        }
+        if on {
+            // Kept first: the /plan may be taken after Gasho stopped waiting for it.
+            if let Some(m) = self.managed().get_mut(session_id) {
+                m.before_plan = Some(mode.into());
+            }
+            self.save_managed().await;
+            if self.type_plan(terminal).await? {
+                self.note_plan(session_id, PLAN, None);
+            } else {
+                self.note_plan(session_id, mode, None);
+                failed(out, "/plan を打っても、許可のモードが変わりませんでした。");
+            }
+            return Ok(());
+        }
+        // Not known of one that was in plan mode already when Gasho first heard of its mode: the one that asks.
+        let back = self
+            .managed()
+            .get(session_id)
+            .and_then(|m| m.before_plan.clone())
+            .unwrap_or_else(|| "manual".into());
+        let mut at = Some(mode);
+        let mut why = "前のモードに戻れなかったため、Plan のままにしています。";
+        for _ in 0..MODES_ROUND {
+            if let Err(e) = self.l().terminals.keys(terminal, &["Shift Tab"]).await {
+                log!("{session_id}: could not press Shift+Tab {e}");
+                why = "この端末は、更新する前の gasho-daemon が用意したもので、Shift+Tab を送れません。セッションが休止して再開したあとは、切り替えられます。";
+                break;
+            }
+            let before = at;
+            at = self.mode_on_screen(terminal, |m| Some(m) != before).await;
+            if at == Some(back.as_str()) {
+                self.note_plan(session_id, &back, None);
+                return Ok(());
+            }
+            if at.is_none_or(|m| m == PLAN) {
+                break;
+            }
+        }
+        if at == Some(PLAN) || self.type_plan(terminal).await? {
+            self.note_plan(session_id, PLAN, None);
+        } else {
+            why = "前のモードに戻れませんでした。ターミナルで、許可のモードを確かめてください。";
+        }
+        failed(out, why);
+        Ok(())
+    }
+
+    /// Types /plan, which leaves a session in plan mode as it is. Whether it is in plan mode then.
+    async fn type_plan(&self, terminal: &str) -> Result<bool, SwitchError> {
+        match self.type_input(terminal, "/plan", false, false, None).await? {
+            TypeResult::Unsure => Err(SwitchError::EnterNotTaken("/plan")),
+            TypeResult::NotTyped => Ok(false),
+            TypeResult::Sent => Ok(self.mode_on_screen(terminal, |m| m == PLAN).await.is_some()),
+        }
     }
 
     /// Turns fast mode on or off for this session only (`/fast on|off`). Not typed when the model has no fast mode

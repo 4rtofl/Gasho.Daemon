@@ -305,6 +305,25 @@ async fn only_a_session_started_with_the_orchestration_tools_is_answered() {
     assert!(!call(&d, "orchestration_roster").await.1);
 }
 
+// 4rtofl/Gasho.Daemon#585
+#[tokio::test]
+async fn while_the_person_has_switched_orchestration_off_every_call_is_refused_with_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    d.managed().get_mut(SID).unwrap().switched.off();
+    for tool in crate::orchestration::NAMES {
+        let (text, failed) = call(&d, tool).await;
+        assert!(
+            failed && text.contains("オーケストレーションをオフにしました"),
+            "{text}"
+        );
+        assert!(text.contains("繰り返さず"), "{text}");
+    }
+    d.managed().get_mut(SID).unwrap().switched.on();
+    assert!(!call(&d, "orchestration_roster").await.1);
+}
+
 #[tokio::test]
 async fn the_models_of_claude_code_are_offered_while_it_is_logged_in_here() {
     let dir = tempfile::tempdir().unwrap();

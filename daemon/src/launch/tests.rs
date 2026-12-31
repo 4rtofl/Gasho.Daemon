@@ -4727,8 +4727,9 @@ fn session_list_reads_the_sessions_again_after_a_launch_a_session_end_and_a_clea
         list().await;
         read_again(0);
 
-        // A refresh asked for (as on SessionEnd) is waited for.
-        d.schedule_refresh(Duration::from_millis(250));
+        // A refresh asked for (as on SessionEnd) is waited for. The list has it run at once; the one asked for still comes
+        // after its delay, which is long here, for it not to be counted below on a slow machine.
+        d.schedule_refresh(Duration::from_secs(60));
         list().await;
         read_again(1);
         assert!(!d.state.lock().unwrap().refresh_pending);

@@ -18,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::log;
 use crate::mcp::StartOptions;
+use crate::orchestration::Switched;
 use crate::orchestration::access::Subtask;
 use crate::util::{js_len, now_ms};
 
@@ -52,6 +53,12 @@ pub struct QueuedInput {
     /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simplify: Option<bool>,
+    /// Plan mode to switch to first, or to leave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<bool>,
+    /// The session, started without them, is given the orchestration tools first (4rtofl/Gasho.Daemon#585).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orchestration: bool,
     /// Typed while Claude works, too (#15): a text, with files or not (#96), but no switch and no command.
     #[serde(default, skip_serializing_if = "is_false")]
     pub while_busy: bool,
@@ -172,10 +179,17 @@ pub struct ManagedSession {
     /// (mcp::Tools::g2rusl).
     #[serde(default, skip_serializing_if = "is_false")]
     pub g2rusl: bool,
-    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500): kept as
-    /// `tables` is (mcp::Tools::orchestration).
+    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500), or given them
+    /// since with an input: kept as `tables` is (mcp::Tools::orchestration).
     #[serde(default, skip_serializing_if = "is_false")]
     pub orchestration: bool,
+    /// How the person has switched them since; a fork has them so too.
+    #[serde(default, skip_serializing_if = "Switched::is_default")]
+    pub switched: Switched,
+    /// The permission mode it was in before plan mode, by the name `--permission-mode` takes, while it is in plan mode
+    /// and Gasho saw the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_plan: Option<String>,
     /// Started by orchestration_delegate: what it is kept to, also when it is woken or forked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtask: Option<Subtask>,
@@ -209,6 +223,9 @@ pub struct Hibernated {
     /// The permission mode it was in: after /clear, `claude --resume` would not go back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// Nothing was said in it: Claude Code has no conversation to resume, and is started anew under the same id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused: Option<bool>,
     /// Renamed while hibernated: Claude Code is told with /rename once it runs again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<bool>,
@@ -291,6 +308,8 @@ impl ManagedSession {
             tables: false,
             g2rusl: false,
             orchestration: false,
+            switched: Switched::default(),
+            before_plan: None,
             subtask: None,
             reaction_id: None,
             rest: Map::new(),
@@ -759,6 +778,13 @@ impl ManagedSessions {
     /// The input that is sent next, without taking it off the queue.
     pub fn peek_mut(&mut self, session_id: &str) -> Option<&mut QueuedInput> {
         self.queues.get_mut(session_id)?.first_mut()
+    }
+
+    /// None of the inputs waiting asks for the orchestration tools any more.
+    pub fn ask_no_orchestration(&mut self, session_id: &str) {
+        for input in self.queues.get_mut(session_id).into_iter().flatten() {
+            input.orchestration = false;
+        }
     }
 
     /// The inputs waiting, the next first.

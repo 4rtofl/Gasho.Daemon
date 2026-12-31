@@ -682,7 +682,7 @@ impl Daemon {
     }
 
     /// An input to a session of Codex, with its files (a message, a command for the shell after "!", or "/compact"), and
-    /// with one of Codex's models and effort levels to switch to.
+    /// with one of Codex's models and effort levels, its Fast and its Plan to switch to.
     /// What only Claude Code can switch stays as it is. A text that starts with "!" runs in the shell only when typed in
     /// Gasho's screen: from the control socket it goes to the model as a message, as it did before Codex's sessions had
     /// the shell, so that a model in Codex's sandbox cannot run commands outside it through `gasho-daemon session send`.
@@ -710,7 +710,6 @@ impl Daemon {
             (switches.model.is_some(), SwitchField::Model),
             (switches.effort.is_some(), SwitchField::Effort),
             (switches.ultracode.is_some(), SwitchField::Ultracode),
-            (switches.fast.is_some(), SwitchField::Fast),
         ]
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))
@@ -722,6 +721,10 @@ impl Daemon {
             effort: switches.agent_effort.clone(),
             shell,
             simplify: switches.simplify,
+            fast: switches.fast,
+            plan: switches.plan,
+            goal: switches.goal,
+            orchestration: switches.orchestration,
             ..CodexInput::default()
         };
         if !files.is_empty() {
@@ -747,7 +750,7 @@ impl Daemon {
         let r = self.codex.input(session_id, input).await;
         if r.ok && !unapplied.is_empty() {
             return CommandResult {
-                unapplied: Some(unapplied),
+                unapplied: Some([unapplied, r.unapplied.unwrap_or_default()].concat()),
                 ..r
             };
         }

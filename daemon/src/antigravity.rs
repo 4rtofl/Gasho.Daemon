@@ -34,8 +34,8 @@ use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, BackgroundTask, BackgroundTaskKind, CodexLimits,
     CommandResult, ContextWindow, EffortLevel, HookEvent, Int, PastConversation, PermissionDecision,
     PermissionRequestInfo, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
-    SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
-    TranscriptTurn, WaitingInput,
+    SessionStatus, SkillInfo, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction,
+    TranscriptEntryRole, TranscriptTurn, WaitingInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -46,14 +46,14 @@ use crate::codex_map::{TURN_ERROR, stringify_pretty};
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
 use crate::g2::cards::{Cards, Order, is_check};
-use crate::g2::simplify::{note, without_note};
-use crate::launch::{error, result};
+use crate::g2::simplify::{note, note_of, without_note};
+use crate::launch::{Left, error, result, without};
 use crate::log;
 use crate::managed::random_uuid;
 use crate::mcp::StartOptions;
 use crate::orchestration::access::{Access, Subtask, asks_about_each};
 use crate::orchestration::limits::{CODEX_ACP_SPENT, Hit, antigravity_hit, qwen_hit};
-use crate::orchestration::{COLLECT, DELEGATE, MAX_ANSWER_SHOWN, is_on_subtasks};
+use crate::orchestration::{COLLECT, DELEGATE, MAX_ANSWER_SHOWN, RULE_TEXT, Switched, is_on_subtasks, not_given};
 use crate::permissions::asked_questions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
@@ -85,6 +85,8 @@ const DEFAULT_LEVEL: &str = "default";
 
 pub const NO_SESSION: &str = "このセッションは見つかりません。";
 pub const NOT_WORKING: &str = "作業中ではありません。";
+/// Why Plan and the orchestration tools were not switched.
+const WORKING: &str = "作業中です。終わってから、もう一度切り替えてください。";
 /// What a session of Antigravity tells when agy is not logged in (session/new's -32000 "Authentication required").
 pub const LOGIN: &str =
     "Antigravity にログインしていません。working server の端末で agy acp --login を実行して、ログインしてください。";
@@ -234,13 +236,20 @@ pub struct AgySwitch {
     pub model: Option<String>,
     pub agent_effort: Option<String>,
     pub effort: Option<String>,
+    /// Its Plan (session.input's `plan`), and whether the orchestration tools answer (`orchestration`).
+    pub plan: Option<bool>,
+    pub orchestration: Option<bool>,
 }
 
 impl AgySwitch {
-    fn any(&self) -> bool {
+    /// Whether it switches the model or the thinking level.
+    fn of_model(&self) -> bool {
         self.model.is_some() || self.agent_effort.is_some() || self.effort.is_some()
     }
 }
+
+/// The mode in which agy and Qwen Code only plan.
+const PLAN: &str = "plan";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -343,6 +352,7 @@ impl KnownModel {
             },
             efforts,
             default_effort: self.default_level.clone(),
+            fast: None,
         }
     }
 }
@@ -492,6 +502,18 @@ struct Saved {
     /// The tools of Gasho's MCP server it was started with (AgyOptions::mcp_tools): `visuals` and `steps`.
     #[serde(flatten)]
     tools: Tools,
+    /// How the person has switched its orchestration tools, while it has them (`tools`).
+    #[serde(default, skip_serializing_if = "Switched::is_default")]
+    switched: Switched,
+    /// It was started without them (Flavor::prompt_in_meta): agy, which keeps the rule of a conversation's start, is
+    /// given theirs each time it opens the conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    orchestration_late: bool,
+    /// It is in Plan, and the mode it was in before: agy opens it again in neither.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_plan: Option<String>,
     /// It is a subtask that another session gave: what it is kept to, its mode for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subtask: Option<Subtask>,
@@ -721,6 +743,7 @@ impl Session {
         s.info.profile = crate::chat::profile_of(s.saved.profile.as_deref());
         // Until agy says its configOptions (when the session starts again), the model and level kept stand for them.
         s.info.simplify = s.saved.simplify.then_some(true);
+        s.info.plan = s.saved.plan.then_some(true);
         s.info.model = s.saved.model.clone();
         s.info.agent_effort = s.saved.level.clone();
         s.info.effort = s.saved.level.as_deref().and_then(|l| l.parse::<EffortLevel>().ok());
@@ -732,6 +755,11 @@ impl Session {
     /// answered yet), when what is sent would come before the conversation.
     fn connected(&self) -> bool {
         !self.hibernated && self.opening.is_none() && self.rpc.as_ref().is_some_and(|r| r.open())
+    }
+
+    /// Whether its orchestration tools answer; None without them.
+    fn orchestration(&self) -> Option<bool> {
+        self.saved.tools.orchestration.then_some(!self.saved.switched.off)
     }
 
     /// What is kept of it: with what a gasho-daemon attaching to its relay again needs, and, as this one ends
@@ -891,7 +919,9 @@ impl Session {
     /// model is kept as the session's, to be set again; not what agy goes back to on session/resume and session/load.
     fn apply_config(&mut self, options: &Value, remember: bool) {
         let Some(list) = options.as_array() else { return };
+        let mode = self.mode();
         self.config = list.clone();
+        self.note_mode(mode);
         self.info.model = self.select("model").map(|(current, _)| current);
         if remember {
             self.saved.model.clone_from(&self.info.model);
@@ -902,6 +932,28 @@ impl Session {
             .filter(|l| l != DEFAULT_LEVEL);
         self.info.effort = level.as_deref().and_then(|l| l.parse::<EffortLevel>().ok());
         self.info.agent_effort = level;
+    }
+
+    /// The mode the agent has it in.
+    fn mode(&self) -> Option<String> {
+        self.select("mode").map(|(current, _)| current)
+    }
+
+    /// Takes whether it is in Plan now, and what it was in `before`, to go back to. Not while the conversation is
+    /// opened again: agy opens it in its default mode, and it is put in Plan again then.
+    fn note_mode(&mut self, before: Option<String>) {
+        if self.opening.is_some() {
+            return;
+        }
+        let Some(mode) = self.mode() else { return };
+        let plan = mode == PLAN;
+        if !plan {
+            self.saved.before_plan = None;
+        } else if !self.saved.plan {
+            self.saved.before_plan = before;
+        }
+        self.saved.plan = plan;
+        self.info.plan = plan.then_some(true);
     }
 
     /// A select of configOptions by its category: its current value, and its choices (value, name).
@@ -2281,12 +2333,10 @@ impl AgySessions {
         self.lock().sessions.get(id).map(|s| s.info.cwd.clone())
     }
 
-    /// Whether the session `id` was started with the orchestration tools (Tools::orchestration).
-    pub fn orchestrates(&self, id: &str) -> bool {
-        self.lock()
-            .sessions
-            .get(id)
-            .is_some_and(|s| s.saved.tools.orchestration)
+    /// Whether the orchestration tools of the session `id` answer (Tools::orchestration), or the person has switched
+    /// them off; None without them.
+    pub fn orchestration(&self, id: &str) -> Option<bool> {
+        self.lock().sessions.get(id)?.orchestration()
     }
 
     /// What the session `id` is kept to, as a subtask that another session gave.
@@ -2440,6 +2490,7 @@ impl AgySessions {
             .values()
             .map(|s| {
                 let mut info = s.info.clone();
+                info.orchestration = s.orchestration().filter(|on| *on);
                 if self.o.flavor.as_codex {
                     info.codex_limits = inner.limits.get(&s.saved.account).cloned();
                 }
@@ -2799,7 +2850,7 @@ impl AgySessions {
     /// (which keeps the web-only agent's) or is in it already. Refused when agy offers no such mode, will not switch to
     /// it (agy's "auto" needs the sandbox of its terminal), or says after the switch that it is in another one.
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
-        let (rpc, config_id, mode) = {
+        let mode = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             let kept = s.saved.subtask.as_ref().map(|t| t.acp_mode(self.o.flavor.kind));
@@ -2809,6 +2860,35 @@ impl AgySessions {
             if s.saved.profile.is_some() {
                 return Ok(());
             }
+            mode
+        };
+        self.go_to_mode(id, serial, mode).await
+    }
+
+    /// Puts the session in Plan, or back in the mode it was in before.
+    async fn set_plan(&self, id: &str, serial: u64, on: bool) -> Result<(), String> {
+        let mode = {
+            let mut inner = self.lock();
+            let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+            if on {
+                PLAN.to_string()
+            } else if !s.saved.plan {
+                return Ok(());
+            } else if let Some(sub) = &s.saved.subtask {
+                sub.acp_mode(self.o.flavor.kind).to_string()
+            } else {
+                // Not known of one that was in Plan already when Gasho first heard of its mode: one that asks.
+                s.saved.before_plan.clone().unwrap_or_else(|| "default".into())
+            }
+        };
+        self.go_to_mode(id, serial, &mode).await
+    }
+
+    /// Puts the session in the agent's `mode`, unless it is in it already; refused as set_mode says.
+    async fn go_to_mode(&self, id: &str, serial: u64, mode: &str) -> Result<(), String> {
+        let (rpc, config_id) = {
+            let mut inner = self.lock();
+            let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             let (current, choices) = s
                 .select("mode")
                 .ok_or_else(|| format!("{} にモードの設定がありません。", self.o.flavor.name))?;
@@ -2826,7 +2906,7 @@ impl AgySessions {
                 .clone()
                 .filter(|r| r.open())
                 .ok_or_else(|| self.o.flavor.disconnected())?;
-            (rpc, s.config_id("mode").unwrap_or("mode".into()), mode)
+            (rpc, s.config_id("mode").unwrap_or("mode".into()))
         };
         let answer = rpc
             .request(
@@ -2989,7 +3069,7 @@ impl AgySessions {
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
-        let (cwd, fresh, chat, tools, account) = {
+        let (cwd, fresh, chat, tools, late, account) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             (
@@ -2997,6 +3077,7 @@ impl AgySessions {
                 s.saved.entries.is_empty(),
                 s.saved.profile.is_some(),
                 s.saved.tools,
+                s.saved.orchestration_late,
                 s.saved.account.clone(),
             )
         };
@@ -3073,6 +3154,9 @@ impl AgySessions {
             let tools = if chat { tools } else { tools.again((self.o.mcp_tools)()) };
             let mut params =
                 json!({ "sessionId": id, "cwd": cwd, "mcpServers": servers_of(self.server(tools, Some(id)).as_ref()) });
+            if late {
+                params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": RULE_TEXT } } });
+            }
             // Given again: a process started anew has not kept it.
             if self.o.flavor.system_prompt && !instructions.is_empty() {
                 params["systemPrompt"] = system_prompt(&instructions);
@@ -3153,8 +3237,19 @@ impl AgySessions {
                 self.o.flavor.name
             );
         }
-        // agy opens it again in its default mode. Not told again: its start told it when the mode could not be set.
-        if let Err(e) = self.set_mode(id, serial).await {
+        // agy opens it again in its default mode.
+        let mut planning = self.lock().session(id, serial).is_some_and(|s| s.saved.plan);
+        if planning && let Err(e) = self.go_to_mode(id, serial, PLAN).await {
+            log!("could not put {}'s session {id} in Plan again {e}", self.o.flavor.name);
+            planning = false;
+            if let Some(s) = self.lock().session(id, serial) {
+                s.saved.plan = false;
+                s.saved.before_plan = None;
+                s.info.plan = None;
+            }
+        }
+        // Not told again: its start told it when the mode could not be set.
+        if !planning && let Err(e) = self.set_mode(id, serial).await {
             log!(
                 "could not set the mode of {}'s session {id} again {e}",
                 self.o.flavor.name
@@ -3182,6 +3277,61 @@ impl AgySessions {
         Err(e)
     }
 
+    /// Gives the session, started without them, the orchestration tools: agy takes a conversation's MCP servers only as
+    /// it opens the conversation, so it is ended and started again. Why not, with the session as it was, hibernated when
+    /// agy does not go on with it even so.
+    async fn give_orchestration(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
+        if !self.o.flavor.prompt_in_meta {
+            return Err(format!(
+                "{} のセッションには、途中から道具を渡せません。",
+                self.o.flavor.name
+            ));
+        }
+        // The session's before anything is waited for: an input that comes in meanwhile does not open it once more for
+        // them, and can switch them off.
+        let waking = {
+            let mut inner = self.lock();
+            let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+            if s.saved.tools.orchestration {
+                return Ok(());
+            }
+            s.saved.tools.orchestration = true;
+            s.saved.orchestration_late = true;
+            s.opening.is_some()
+        };
+        let reopen = async {
+            // Without them.
+            if waking {
+                let _ = self.ensure(id).await;
+            }
+            let rpc = {
+                let mut inner = self.lock();
+                let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+                if s.turn.is_some() || !s.pending.is_empty() || s.sending || s.shell.is_some() {
+                    return Err(WORKING.to_string());
+                }
+                s.hibernated = true;
+                s.saved.relay = None;
+                s.rpc.take()
+            };
+            if let Some(rpc) = rpc {
+                self.let_go(id, rpc, false).await;
+            }
+            self.ensure(id).await
+        };
+        let opened = reopen.await;
+        if opened.is_err() {
+            if let Some(s) = self.lock().session(id, serial) {
+                s.saved.tools.orchestration = false;
+                s.saved.orchestration_late = false;
+                s.saved.switched = Switched::default();
+            }
+            // Its `resume_error` says why not, when it does not.
+            let _ = self.ensure(id).await;
+        }
+        opened
+    }
+
     /// `session.wake`, or what waits to be sent: starts the session's agy again, then sends what waits.
     pub fn wake(self: &Arc<Self>, id: &str) {
         let me = self.clone();
@@ -3196,8 +3346,9 @@ impl AgySessions {
     // ---- what is said ----
 
     /// An input: sent at once while agy runs (also while it works: it reads it at its next step), else when it runs
-    /// again. `switch`: the model and the thinking level to switch to first, only while it does not work. A model agy
-    /// does not offer, or a level of agy's the model does not have, is refused, and nothing is sent.
+    /// again. `switch`: what to switch to first, only while it does not work (but for switching the orchestration tools
+    /// it has, which is Gasho's to say). A model agy does not offer, or a level of agy's the model does not have, is
+    /// refused, and nothing is sent; what else could not be switched is told, and the input sent.
     pub async fn input(self: &Arc<Self>, id: &str, input: AgyInput, switch: &AgySwitch) -> CommandResult {
         if input.shell
             && self.o.flavor.shell
@@ -3205,7 +3356,7 @@ impl AgySessions {
         {
             return self.run_shell(id, crate::js::trim(command).to_string()).await;
         }
-        let (connected, busy, serial) = {
+        let (busy, holds, give, plan, serial) = {
             let mut inner = self.lock();
             let Inner { sessions, models, .. } = &mut *inner;
             let Some(s) = sessions.get_mut(id) else {
@@ -3215,24 +3366,45 @@ impl AgySessions {
                 return error(e);
             }
             let busy = s.turn.is_some();
+            let give = switch.orchestration == Some(true) && !s.saved.tools.orchestration;
+            if s.saved.tools.orchestration
+                && let Some(on) = switch.orchestration
+            {
+                s.saved.switched.set(on);
+            }
+            let plan = switch.plan.filter(|on| *on != s.saved.plan);
             s.saved.queue.push_back(input);
             // What waits (this input too) is sent once the session is switched.
-            if switch.any() && !busy {
+            let holds = !busy && (switch.of_model() || give || plan.is_some());
+            if holds {
                 s.holding += 1;
             }
-            (s.connected(), busy, s.serial)
+            (busy, holds, give, plan, s.serial)
         };
         let mut warning = None;
-        if switch.any() {
-            if busy {
+        let mut left = Left::new();
+        if busy {
+            if switch.of_model() {
                 warning = Some(
                     "作業中はモデルと思考レベルを切り替えられません。今のモデルと思考レベルのまま送りました。"
                         .to_string(),
                 );
-            } else {
-                if !connected {
-                    let _ = self.ensure(id).await;
-                }
+            }
+            if give {
+                left.push((SwitchField::Orchestration, not_given(WORKING)));
+            }
+            if plan.is_some() {
+                left.push((SwitchField::Plan, format!("Plan を切り替えられませんでした：{WORKING}")));
+            }
+        } else if holds {
+            if give && let Err(e) = self.give_orchestration(id, serial).await {
+                left.push((SwitchField::Orchestration, not_given(&e)));
+            }
+            if switch.of_model() || plan.is_some() {
+                // At once when it runs.
+                let _ = self.ensure(id).await;
+            }
+            if switch.of_model() {
                 let level = switch.agent_effort.as_deref().or(switch.effort.as_deref());
                 let (model_set, level_set) = self.switch(id, serial, switch.model.as_deref(), level, true).await;
                 let why: Vec<String> = [
@@ -3247,27 +3419,34 @@ impl AgySessions {
                 .flatten()
                 .collect();
                 warning = (!why.is_empty()).then(|| why.join("\n"));
-                // The same session only: one removed and opened again under its id meanwhile was not held.
-                if let Some(s) = self.lock().session(id, serial) {
-                    s.holding = s.holding.saturating_sub(1);
-                }
+            }
+            if let Some(on) = plan
+                && let Err(e) = self.set_plan(id, serial, on).await
+            {
+                left.push((SwitchField::Plan, format!("Plan を切り替えられませんでした：{e}")));
+            }
+            // The same session only: one removed and opened again under its id meanwhile was not held.
+            if let Some(s) = self.lock().session(id, serial) {
+                s.holding = s.holding.saturating_sub(1);
             }
         }
         self.save().await;
         self.changed();
         if self.lock().sessions.get(id).is_some_and(Session::connected) {
             self.send_waiting(id).await;
-            return CommandResult {
+            let r = CommandResult {
                 warning,
                 ..result(true)
             };
+            return without(r, left);
         }
         self.wake(id);
-        CommandResult {
+        let r = CommandResult {
             queued: Some(true),
             warning,
             ..result(true)
-        }
+        };
+        without(r, left)
     }
 
     /// Runs a command typed after "!" (Flavor::shell) in the session's folder, with the person's shell, as Claude Code
@@ -3468,7 +3647,9 @@ impl AgySessions {
             .collect::<Vec<_>>()
             .join("\n\n");
         shown.insert(0, TranscriptBlock::Text { cards: None, text });
-        let (appended, cwd, named, ran, simplify) = {
+        // The agent's own commands after "/" are read from the whole of what is sent: nothing is told with one.
+        let command = input.text.starts_with('/');
+        let (appended, cwd, named, ran, simplify, due) = {
             let mut inner = self.lock();
             let Some(s) = inner.session(id, serial) else {
                 return false;
@@ -3511,7 +3692,11 @@ impl AgySessions {
                         s.saved.auto_name = false;
                     })
                     .is_some();
-            (appended, s.info.cwd.clone(), named, ran, s.saved.simplify)
+            let due = s.saved.switched.due().filter(|_| !command);
+            if due.is_some() {
+                s.saved.switched.tell = None;
+            }
+            (appended, s.info.cwd.clone(), named, ran, s.saved.simplify, due)
         };
         let sent = [ran.join("\n\n"), input.text.clone()]
             .into_iter()
@@ -3521,10 +3706,12 @@ impl AgySessions {
         if !sent.is_empty() {
             blocks.push(json!({ "type": "text", "text": sent }));
         }
-        // Not shown (it is not in what was recorded above). The agent's own commands after "/" are read from the whole
-        // of what is sent: nothing is told with one.
-        if simplify && !input.text.starts_with('/') {
+        // Not shown (it is not in what was recorded above).
+        if simplify && !command {
             blocks.push(json!({ "type": "text", "text": note() }));
+        }
+        if let Some(due) = due {
+            blocks.push(json!({ "type": "text", "text": note_of("orchestration", &due.text()) }));
         }
         if !appended.is_empty() {
             self.appended(id, appended);
@@ -3979,6 +4166,17 @@ impl AgySessions {
                     learnt = learn(models, config, fresh);
                     changed = true;
                 }
+                "current_mode_update" => {
+                    let Some(mode) = str_at(update, "currentModeId") else {
+                        return;
+                    };
+                    let before = s.mode();
+                    if let Some(o) = s.config.iter_mut().find(|o| str_at(o, "category") == Some("mode")) {
+                        o["currentValue"] = json!(mode);
+                    }
+                    s.note_mode(before);
+                    changed = true;
+                }
                 _ => {}
             }
         }
@@ -4071,7 +4269,7 @@ impl AgySessions {
         // still ask the person.
         if let Some(server_in) = self.o.flavor.mcp_server_in
             && method == "session/request_permission"
-            && (self.o.flavor.kind != AgentKind::Codex || self.orchestrates(id))
+            && (self.o.flavor.kind != AgentKind::Codex || self.orchestration(id).is_some())
             && let Some(option) = gasho_tool_allowed(server_in, params)
         {
             rpc.respond(
@@ -4833,7 +5031,22 @@ impl AgySessions {
     /// kept of the conversation up to there, and goes on in the process of `account` (else the session's), in its
     /// folder, with its rule, its tools and its model; the session itself goes on as it was.
     pub async fn fork(self: &Arc<Self>, id: &str, name: &str, account: Option<String>) -> Result<String, String> {
-        let (cwd, chat, tools, subtask, own, cursor, entries, cards, dropped, dropped_said, model, level, profile) = {
+        let (
+            cwd,
+            chat,
+            tools,
+            switched,
+            subtask,
+            own,
+            cursor,
+            entries,
+            cards,
+            dropped,
+            dropped_said,
+            model,
+            level,
+            profile,
+        ) = {
             let inner = self.lock();
             let s = inner.sessions.get(id).ok_or(NO_SESSION)?;
             // While a turn runs, up to the end of the last one that ended; else all of it.
@@ -4847,6 +5060,7 @@ impl AgySessions {
                 s.info.cwd.clone(),
                 s.saved.profile.is_some(),
                 s.saved.tools,
+                s.saved.switched,
                 s.saved.subtask.clone(),
                 s.saved.account.clone(),
                 s.saved.end_cursor.clone(),
@@ -4906,6 +5120,7 @@ impl AgySessions {
             entries,
             cards,
             tools,
+            switched,
             subtask,
             account,
             dropped,

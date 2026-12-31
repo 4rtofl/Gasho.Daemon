@@ -153,7 +153,12 @@ pub struct CodexModel {
     pub default_effort: Option<String>,
     /// The one Codex uses when the person's config names none.
     pub is_default: bool,
+    /// It has the service tier FAST_TIER, which Codex names Fast.
+    pub fast: bool,
 }
+
+/// What thread/settings/update takes, and Codex tells, as the `serviceTier` of a thread with Fast on.
+pub const FAST_TIER: &str = "priority";
 
 impl CodexModel {
     /// The model as Gasho lists it to switch to.
@@ -163,6 +168,7 @@ impl CodexModel {
             name: self.name.clone(),
             efforts: self.efforts.clone(),
             default_effort: self.default_effort.clone(),
+            fast: self.fast.then_some(true),
         }
     }
 }
@@ -195,6 +201,11 @@ pub fn models_of(page: &Value) -> Vec<CodexModel> {
                     .collect(),
                 default_effort: text(m, "defaultReasoningEffort"),
                 is_default: m.get("isDefault").and_then(Value::as_bool) == Some(true),
+                fast: m.get("serviceTiers").and_then(Value::as_array).is_some_and(|tiers| {
+                    tiers
+                        .iter()
+                        .any(|t| t.get("id").and_then(Value::as_str) == Some(FAST_TIER))
+                }),
                 id,
             })
         })
@@ -643,7 +654,8 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
             }
             vec![entry(item_id(item), ts, TranscriptEntryRole::User, blocks)]
         }
-        Some("agentMessage") => match item.get("text").and_then(Value::as_str) {
+        // The plan a turn in Plan ends with: Codex asks nothing about it.
+        Some("agentMessage" | "plan") => match item.get("text").and_then(Value::as_str) {
             Some(text) if !started && !text.is_empty() => vec![entry(
                 item_id(item),
                 ts,
@@ -750,7 +762,7 @@ pub fn whole_text(item: &Value) -> Option<String> {
             let content = item.get("content").and_then(Value::as_array)?;
             Some(texts_of(content))
         }
-        "agentMessage" => item.get("text").and_then(Value::as_str).map(String::from),
+        "agentMessage" | "plan" => item.get("text").and_then(Value::as_str).map(String::from),
         _ => None,
     }
 }
@@ -772,7 +784,7 @@ pub fn last_agent_text(items: Option<&Value>) -> Option<String> {
     items?
         .as_array()?
         .iter()
-        .filter(|i| i.get("type").and_then(Value::as_str) == Some("agentMessage"))
+        .filter(|i| matches!(i.get("type").and_then(Value::as_str), Some("agentMessage" | "plan")))
         .filter_map(|i| i.get("text").and_then(Value::as_str))
         .rfind(|t| !t.is_empty())
         .map(String::from)

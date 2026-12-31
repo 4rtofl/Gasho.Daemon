@@ -130,15 +130,18 @@ const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// "not found".
 pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-const INPUT_FEATURES: [InputFeature; 6] = [
+const INPUT_FEATURES: [InputFeature; 9] = [
     InputFeature::Model,
     InputFeature::Effort,
     InputFeature::Ultracode,
     InputFeature::Fast,
     InputFeature::Files,
     InputFeature::Simplify,
+    InputFeature::Plan,
+    InputFeature::Goal,
+    InputFeature::Orchestration,
 ];
-const CLAUDE_OPERATIONS: [AgentOperation; 10] = [
+const CLAUDE_OPERATIONS: [AgentOperation; 13] = [
     AgentOperation::Model,
     AgentOperation::Effort,
     AgentOperation::Ultracode,
@@ -149,21 +152,27 @@ const CLAUDE_OPERATIONS: [AgentOperation; 10] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Simplify,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
+    AgentOperation::Orchestration,
 ];
 /// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
 /// runs a command, it can be forked, the work it runs in the background is shown, and it can be told to simplify its
-/// replies.
-const CODEX_OPERATIONS: [AgentOperation; 6] = [
+/// replies, put in Plan, given a goal and given the orchestration tools.
+const CODEX_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Fork,
     AgentOperation::Background,
     AgentOperation::Simplify,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
+    AgentOperation::Orchestration,
 ];
 
-/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
-/// its models.
+/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model, the effort level and Fast, once Codex has
+/// listed its models.
 fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let models = models.unwrap_or_default();
     let mut ops = CODEX_OPERATIONS.to_vec();
@@ -172,6 +181,9 @@ fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     }
     if models.iter().any(|m| !m.efforts.is_empty()) {
         ops.push(AgentOperation::Effort);
+    }
+    if models.iter().any(|m| m.fast == Some(true)) {
+        ops.push(AgentOperation::Fast);
     }
     ops
 }
@@ -376,10 +388,12 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         managed: None,
         model: None,
         name: None,
+        orchestration: None,
         pending_inputs: None,
         permission_requests: None,
         queued_inputs: None,
         pid: None,
+        plan: None,
         pr_links: Vec::new(),
         previous_session_ids: None,
         profile: None,

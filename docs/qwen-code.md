@@ -94,4 +94,4 @@ Qwen Code は、ターンのあとに、次の入力の候補（follow-up sugges
 
 ## モック
 
-`GASHO_MOCK_AGENTS=1` では、Qwen Code の代わりに `gasho-daemon mock-agent qwen` が動きます（`docs/mock-agents.md`）。Effort は「思考なし」・`low`・`high`・`xhigh` を出します。
+`GASHO_MOCK_AGENTS=1` では、Qwen Code の代わりに `gasho-daemon mock-agent qwen` が動きます（`docs/mock-agents.md`）。Effort は「思考なし」・`low`・`high`・`xhigh`、モードは `plan`・`default`・`auto-edit`・`auto`・`yolo` を出します。

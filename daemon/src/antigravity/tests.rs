@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, EffortLevel, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation,
-    SessionProfile, SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole, TranscriptTurn,
+    SessionProfile, SessionStatus, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptEntryRole, TranscriptTurn,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -27,6 +27,7 @@ use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
 use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::tests::{went, went_without};
 use crate::session_args::Tools;
 
 struct Setup {
@@ -2938,7 +2939,10 @@ async fn a_conversation_has_the_orchestration_tools_when_its_start_asks_and_agai
         (&new[1]["params"]["mcpServers"], rule(1)),
         (&server, json!("worktree のルール＋委譲"))
     );
-    assert!(s.sessions.orchestrates(&on) && !s.sessions.orchestrates(&off));
+    assert_eq!(
+        (s.sessions.orchestration(&on), s.sessions.orchestration(&off)),
+        (Some(true), None)
+    );
     assert_eq!(keys.bound(), [on.as_str()]);
 
     // gasho-daemon starts again: the record keeps it, and the conversation is opened again with them.
@@ -2946,7 +2950,10 @@ async fn a_conversation_has_the_orchestration_tools_when_its_start_asks_and_agai
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     s.sessions = keyed(&s);
     s.sessions.load().await;
-    assert!(s.sessions.orchestrates(&on) && !s.sessions.orchestrates(&off));
+    assert_eq!(
+        (s.sessions.orchestration(&on), s.sessions.orchestration(&off)),
+        (Some(true), None)
+    );
     for id in [&on, &off] {
         s.sessions.wake(id);
         until(|| s.info(id).hibernation.is_none()).await;
@@ -3018,4 +3025,349 @@ async fn a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks() {
         .unwrap();
     assert_eq!(mode_of(&s, &id), "default");
     assert!(warning.unwrap().contains("既定のモードのまま"));
+}
+
+// ---- what an input switches: Plan and the orchestration tools (4rtofl/Gasho.Daemon#585) ----
+
+fn plan(on: bool) -> AgySwitch {
+    AgySwitch {
+        plan: Some(on),
+        ..AgySwitch::default()
+    }
+}
+
+fn orchestration(on: bool) -> AgySwitch {
+    AgySwitch {
+        orchestration: Some(on),
+        ..AgySwitch::default()
+    }
+}
+
+/// Which of `methods` the agent received, in the order it did.
+fn order(s: &Setup, methods: &[&'static str]) -> Vec<&'static str> {
+    let w = s.agy.world.lock().unwrap();
+    w.received
+        .iter()
+        .filter_map(|m| methods.iter().find(|n| m["method"] == **n).copied())
+        .collect()
+}
+
+/// Sends `text` with `switch`, all of which is switched, and waits until its turn has ended.
+async fn sent(s: &Setup, id: &str, text: &str, switch: &AgySwitch) {
+    let n = s.agy.received("session/prompt").len();
+    went(&s.sessions.input(id, said(text), switch).await);
+    until(|| s.agy.received("session/prompt").len() == n + 1).await;
+    s.idle(id).await;
+}
+
+/// The texts of the last prompt the agent was sent.
+fn last_prompt(s: &Setup) -> Vec<String> {
+    let last = s.agy.received("session/prompt").pop().unwrap();
+    let blocks = last["params"]["prompt"].as_array().unwrap().clone();
+    blocks.iter().map(|b| b["text"].as_str().unwrap().to_string()).collect()
+}
+
+/// The mode the agent has the session in, and whether Gasho shows it in Plan.
+fn planning(s: &Setup, id: &str) -> (String, Option<bool>) {
+    (mode_of(s, id), s.info(id).plan)
+}
+
+#[tokio::test]
+async fn an_input_puts_a_session_in_plan_and_back_in_the_mode_it_was_in() {
+    for s in [Setup::new(), Setup::qwen()] {
+        let id = s.launch().await;
+        // The person's, chosen in the agent's own screen: not the one it was started in.
+        s.agy.switch(&id, "accept-edits");
+        until(|| s.sessions.access(&id) == Access::Edit).await;
+        sent(&s, &id, "計画して", &plan(true)).await;
+        assert_eq!(planning(&s, &id), ("plan".into(), Some(true)));
+        assert!(
+            order(&s, &["session/set_config_option", "session/prompt"])
+                .ends_with(&["session/set_config_option", "session/prompt"])
+        );
+        // It stays until it is switched back.
+        sent(&s, &id, "続けて", &AgySwitch::default()).await;
+        assert_eq!(planning(&s, &id), ("plan".into(), Some(true)));
+        sent(&s, &id, "進めて", &plan(false)).await;
+        assert_eq!(planning(&s, &id), ("accept-edits".into(), None));
+    }
+}
+
+#[tokio::test]
+async fn plan_that_the_agent_leaves_or_takes_by_itself_shows_and_is_left_for_the_mode_before_it() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    sent(&s, &id, "計画して", &plan(true)).await;
+    s.agy.switch(&id, "accept-edits");
+    until(|| s.info(&id).plan.is_none()).await;
+    // Its mode alone is told, too.
+    s.agy.tell(
+        &id,
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" }),
+    );
+    until(|| s.info(&id).plan == Some(true)).await;
+    sent(&s, &id, "進めて", &plan(false)).await;
+    assert_eq!(planning(&s, &id), ("accept-edits".into(), None));
+}
+
+// agy opens a conversation again in its default mode.
+#[tokio::test]
+async fn a_session_in_plan_is_put_in_it_again_after_hibernating_and_a_restart_and_left_for_the_mode_before_it() {
+    let mut s = Setup::new();
+    let id = s.launch().await;
+    sent(&s, &id, "計画して", &plan(true)).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    assert_eq!(s.info(&id).plan, Some(true));
+    s.start_again().await;
+    assert_eq!(s.info(&id).plan, Some(true));
+    s.sessions.wake(&id);
+    until(|| s.info(&id).hibernation.is_none()).await;
+    assert_eq!(planning(&s, &id), ("plan".into(), Some(true)));
+    sent(&s, &id, "進めて", &plan(false)).await;
+    assert_eq!(planning(&s, &id), ("auto".into(), None));
+}
+
+#[tokio::test]
+async fn plan_that_cannot_be_switched_is_left_with_why_and_the_text_goes() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.agy.world.lock().unwrap().refuse = Some("plan");
+    let r = s.sessions.input(&id, said("計画して"), &plan(true)).await;
+    went_without(&r, SwitchField::Plan, "not available");
+    until(|| s.agy.received("session/prompt").len() == 1).await;
+    s.idle(&id).await;
+    assert_eq!(planning(&s, &id), ("auto".into(), None));
+
+    s.sessions.input(&id, said("長く書いて"), &AgySwitch::default()).await;
+    until(|| s.info(&id).status == SessionStatus::Busy).await;
+    let r = s.sessions.input(&id, said("足して"), &plan(true)).await;
+    went_without(&r, SwitchField::Plan, "作業中");
+    s.idle(&id).await;
+    assert_eq!(s.agy.received("session/prompt").len(), 3);
+    assert_eq!(modes_set(&s, &id), ["auto", "plan"]);
+
+    // Out of Plan, too: it goes on planning, not in a mode nobody chose.
+    s.agy.world.lock().unwrap().refuse = None;
+    sent(&s, &id, "計画して", &plan(true)).await;
+    s.agy.world.lock().unwrap().refuse_auto = true;
+    let r = s.sessions.input(&id, said("進めて"), &plan(false)).await;
+    went_without(&r, SwitchField::Plan, "not available");
+    assert_eq!(planning(&s, &id), ("plan".into(), Some(true)));
+}
+
+#[tokio::test]
+async fn allowing_the_plan_qwen_code_asks_to_go_ahead_with_leaves_plan() {
+    let s = Setup::qwen();
+    let id = s.launch().await;
+    sent(&s, &id, "計画して", &plan(true)).await;
+    s.agy.ask(
+        "p1",
+        "session/request_permission",
+        json!({
+            "sessionId": id,
+            "toolCall": { "toolCallId": "p1", "status": "pending", "title": "Would you like to proceed?", "kind": "switch_mode",
+                "content": [], "locations": [], "rawInput": { "plan": "1. 入口を直す" }, "_meta": { "toolName": "exit_plan_mode" } },
+            "options": [
+                { "optionId": "restore_previous", "name": "Yes, restore previous mode", "kind": "allow_once" },
+                { "optionId": "proceed_always", "name": "Yes, and auto-accept edits", "kind": "allow_always" },
+                { "optionId": "proceed_once", "name": "Yes, and manually approve edits", "kind": "allow_once" },
+                { "optionId": "cancel", "name": "No, keep planning (esc)", "kind": "reject_once" },
+            ],
+        }),
+    );
+    let p = s.waiting(&id).await;
+    // Not as Claude Code's plan, whose card asks for the mode to go on in and what to change: Qwen Code takes neither.
+    let card = s.info(&id).permission_requests.unwrap().remove(0);
+    assert!(card.plan.is_none() && card.input.contains("1. 入口を直す"), "{card:?}");
+    assert_eq!(s.sessions.answer(&id, &p, PermissionDecision::Allow, None), None);
+    until(|| answer_to(&s, "p1").is_some()).await;
+    assert_eq!(
+        answer_to(&s, "p1").unwrap(),
+        json!({ "outcome": { "outcome": "selected", "optionId": "restore_previous" } })
+    );
+    s.agy.tell(
+        &id,
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": "default" }),
+    );
+    until(|| s.info(&id).plan.is_none()).await;
+}
+
+/// The sessions of `s` with a key for the tools that gasho-daemon answers.
+fn keyed(s: &Setup) -> Arc<AgySessions> {
+    let mut o = s.options();
+    o.screen_keys = Some(Arc::new(crate::session_args::tests::OneKey::default()));
+    AgySessions::new(o)
+}
+
+/// What a session/load or session/resume gave the conversation: the words of its tools, and the rule.
+fn opened_with(m: &Value) -> (Value, Value) {
+    let p = &m["params"];
+    (
+        p["mcpServers"][0]["args"][2].clone(),
+        p["_meta"]["antigravity"]["systemPrompt"]["append"].clone(),
+    )
+}
+
+#[tokio::test]
+async fn a_session_started_without_the_orchestration_tools_is_opened_again_with_them_before_the_message_that_asks() {
+    let with_them = (json!("orchestration"), json!(crate::orchestration::RULE_TEXT));
+    // One nothing was said in is loaded, not resumed.
+    for (open, used) in [("session/resume", true), ("session/load", false)] {
+        let mut s = Setup::new();
+        s.sessions = keyed(&s);
+        let id = s.launch().await;
+        if used {
+            sent(&s, &id, "一つめ", &AgySwitch::default()).await;
+        }
+        assert_eq!((s.sessions.orchestration(&id), s.info(&id).orchestration), (None, None));
+        sent(&s, &id, "任せて", &orchestration(true)).await;
+        assert!(order(&s, &["session/new", open, "session/prompt"]).ends_with(&[open, "session/prompt"]));
+        assert_eq!(opened_with(&s.agy.received(open)[0]), with_them);
+        assert_eq!(s.sessions.orchestration(&id), Some(true));
+        assert_eq!(
+            (s.info(&id).orchestration, mode_of(&s, &id).as_str()),
+            (Some(true), "auto")
+        );
+        until(|| s.agy.world.lock().unwrap().running == 1).await;
+        assert_eq!(last_prompt(&s), ["任せて"]);
+
+        // agy does not keep a rule it was given so: it is given again with the tools.
+        s.sessions.hibernate_idle(0).await;
+        until(|| s.agy.world.lock().unwrap().running == 0).await;
+        s.sessions = keyed(&s);
+        s.sessions.load().await;
+        assert_eq!(s.sessions.orchestration(&id), Some(true));
+        s.sessions.wake(&id);
+        until(|| s.info(&id).hibernation.is_none()).await;
+        assert_eq!(opened_with(&s.agy.received("session/resume").pop().unwrap()), with_them);
+        assert_eq!(s.info(&id).orchestration, Some(true));
+    }
+}
+
+#[tokio::test]
+async fn orchestration_switched_off_stays_so_over_a_restart_and_on_again_is_told_with_the_message() {
+    let mut s = Setup::new();
+    s.sessions = keyed(&s);
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(s.info(&id).orchestration, Some(true));
+    // It has had them, and the rule, since its start.
+    sent(&s, &id, "一つめ", &orchestration(true)).await;
+    assert_eq!(last_prompt(&s), ["一つめ"]);
+    sent(&s, &id, "二つめ", &orchestration(false)).await;
+    assert_eq!(s.agy.world.lock().unwrap().started, 1);
+    let off = |s: &Setup| s.sessions.orchestration(&id) == Some(false) && s.info(&id).orchestration.is_none();
+    assert!(off(&s));
+
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.sessions = keyed(&s);
+    s.sessions.load().await;
+    assert!(off(&s));
+    s.sessions.wake(&id);
+    until(|| s.info(&id).hibernation.is_none()).await;
+    assert!(off(&s));
+
+    sent(&s, &id, "また任せて", &orchestration(true)).await;
+    assert_eq!(s.sessions.orchestration(&id), Some(true));
+    let told = last_prompt(&s);
+    assert_eq!((told.len(), told[0].as_str()), (2, "また任せて"));
+    assert!(!told[1].contains(crate::orchestration::RULE_TEXT), "{told:?}");
+    sent(&s, &id, "続けて", &AgySwitch::default()).await;
+    assert_eq!(last_prompt(&s), ["続けて"]);
+    let by_person: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, _)| *r == User)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(by_person, ["一つめ", "二つめ", "また任せて", "続けて"]);
+
+    // Nothing is opened again to switch it off: also while agy works.
+    s.sessions.input(&id, said("長く書いて"), &AgySwitch::default()).await;
+    until(|| s.info(&id).status == SessionStatus::Busy).await;
+    went(&s.sessions.input(&id, said("足して"), &orchestration(false)).await);
+    assert!(off(&s));
+}
+
+// The screen asks for them with each input until the session says it has them.
+#[tokio::test]
+async fn inputs_sent_while_the_session_wakes_open_it_once_with_the_orchestration_tools_and_the_last_switch_stays() {
+    for last in [true, false] {
+        let mut s = Setup::new();
+        s.sessions = keyed(&s);
+        let id = hibernated(&s).await;
+        let gate = hold(&s, "session/resume");
+        s.sessions.wake(&id);
+        until(|| s.agy.received("session/resume").len() == 1).await;
+        let input = |text: &'static str, on: bool| {
+            let (me, id) = (s.sessions.clone(), id.clone());
+            tokio::spawn(async move { me.input(&id, said(text), &orchestration(on)).await })
+        };
+        let first = input("任せて", true);
+        until(|| s.sessions.waiting_inputs() == 1).await;
+        let second = input("続けて", last);
+        until(|| s.sessions.waiting_inputs() == 2).await;
+        gate.notify_one();
+        went(&first.await.unwrap());
+        went(&second.await.unwrap());
+        until(|| s.agy.received("session/prompt").len() == 3).await;
+        s.idle(&id).await;
+
+        // As it was, which was under way, then with them.
+        let opened: Vec<Value> = s
+            .agy
+            .received("session/resume")
+            .iter()
+            .map(|m| opened_with(m).0)
+            .collect();
+        assert_eq!(opened, [Value::Null, json!("orchestration")]);
+        assert_eq!(s.sessions.orchestration(&id), Some(last));
+        assert_eq!(s.info(&id).orchestration, last.then_some(true));
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_without_them() {
+    let mut s = Setup::new();
+    s.sessions = keyed(&s);
+    let id = s.launch().await;
+    let refuse = |times: usize| s.agy.world.lock().unwrap().refuse_open = times;
+    let prompts = || s.agy.received("session/prompt").len();
+    // agy would have to be ended.
+    s.sessions.input(&id, said("長く書いて"), &AgySwitch::default()).await;
+    until(|| s.info(&id).status == SessionStatus::Busy).await;
+    let r = s.sessions.input(&id, said("足して"), &orchestration(true)).await;
+    went_without(&r, SwitchField::Orchestration, "作業中");
+    s.idle(&id).await;
+    assert_eq!((prompts(), s.agy.world.lock().unwrap().started), (2, 1));
+
+    refuse(1);
+    let r = s.sessions.input(&id, said("任せて"), &orchestration(true)).await;
+    went_without(&r, SwitchField::Orchestration, "cannot start the MCP server");
+    until(|| prompts() == 3).await;
+    s.idle(&id).await;
+    assert_eq!((s.sessions.orchestration(&id), s.info(&id).orchestration), (None, None));
+    assert_eq!(mode_of(&s, &id), "auto");
+
+    // Not even without them: the message waits, and the session says why.
+    refuse(3);
+    let r = s.sessions.input(&id, said("もう一度"), &orchestration(true)).await;
+    went_without(&r, SwitchField::Orchestration, "cannot start the MCP server");
+    assert_eq!(r.queued, Some(true));
+    until(|| s.agy.world.lock().unwrap().refuse_open == 0).await;
+    until(|| s.info(&id).resume_error.is_some()).await;
+    assert_eq!(prompts(), 3);
+    s.sessions.wake(&id);
+    until(|| prompts() == 4).await;
+    assert_eq!(last_prompt(&s), ["もう一度"]);
+    assert_eq!(s.sessions.orchestration(&id), None);
 }

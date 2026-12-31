@@ -530,6 +530,10 @@ impl ::std::convert::TryFrom<::std::string::String> for AgentKind {
 ///        "type": "string"
 ///      }
 ///    },
+///    "fast": {
+///      "description": "Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known.",
+///      "type": "boolean"
+///    },
 ///    "id": {
 ///      "description": "What the agent is given to switch to it.",
 ///      "type": "string"
@@ -555,6 +559,9 @@ pub struct AgentModel {
     pub default_effort: ::std::option::Option<::std::string::String>,
     ///The effort levels it can be switched to, as the agent names them, lowest first.
     pub efforts: ::std::vec::Vec<::std::string::String>,
+    ///Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub fast: ::std::option::Option<bool>,
     ///What the agent is given to switch to it.
     pub id: ::std::string::String,
     ///Its name for people ("GPT-6-Luna").
@@ -565,13 +572,13 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.
+///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
@@ -579,6 +586,9 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
 ///    "ultracode",
 ///    "fast",
 ///    "simplify",
+///    "plan",
+///    "goal",
+///    "orchestration",
 ///    "files",
 ///    "fork",
 ///    "background",
@@ -601,6 +611,12 @@ pub enum AgentOperation {
     Fast,
     #[serde(rename = "simplify")]
     Simplify,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "goal")]
+    Goal,
+    #[serde(rename = "orchestration")]
+    Orchestration,
     #[serde(rename = "files")]
     Files,
     #[serde(rename = "fork")]
@@ -630,6 +646,9 @@ impl ::std::fmt::Display for AgentOperation {
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
             Self::Simplify => f.write_str("simplify"),
+            Self::Plan => f.write_str("plan"),
+            Self::Goal => f.write_str("goal"),
+            Self::Orchestration => f.write_str("orchestration"),
             Self::Files => f.write_str("files"),
             Self::Fork => f.write_str("fork"),
             Self::Background => f.write_str("background"),
@@ -649,6 +668,9 @@ impl ::std::str::FromStr for AgentOperation {
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
             "simplify" => Ok(Self::Simplify),
+            "plan" => Ok(Self::Plan),
+            "goal" => Ok(Self::Goal),
+            "orchestration" => Ok(Self::Orchestration),
             "files" => Ok(Self::Files),
             "fork" => Ok(Self::Fork),
             "background" => Ok(Self::Background),
@@ -10389,8 +10411,17 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///            "$ref": "#/definitions/InputFile"
 ///          }
 ///        },
+///        "goal": {
+///          "type": "boolean"
+///        },
 ///        "model": {
 ///          "$ref": "#/definitions/SessionModel"
+///        },
+///        "orchestration": {
+///          "type": "boolean"
+///        },
+///        "plan": {
+///          "type": "boolean"
 ///        },
 ///        "requestId": {
 ///          "type": "string"
@@ -12517,7 +12548,13 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         files: ::std::option::Option<::std::vec::Vec<InputFile>>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        goal: ::std::option::Option<bool>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        orchestration: ::std::option::Option<bool>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        plan: ::std::option::Option<bool>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
@@ -13966,6 +14003,9 @@ impl ::std::convert::From<&Self> for HubToSenju {
 ///    "effort",
 ///    "ultracode",
 ///    "fast",
+///    "plan",
+///    "goal",
+///    "orchestration",
 ///    "files",
 ///    "simplify"
 ///  ]
@@ -13982,6 +14022,12 @@ pub enum InputFeature {
     Ultracode,
     #[serde(rename = "fast")]
     Fast,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "goal")]
+    Goal,
+    #[serde(rename = "orchestration")]
+    Orchestration,
     #[serde(rename = "files")]
     Files,
     #[serde(rename = "simplify")]
@@ -14002,6 +14048,9 @@ impl ::std::fmt::Display for InputFeature {
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
+            Self::Plan => f.write_str("plan"),
+            Self::Goal => f.write_str("goal"),
+            Self::Orchestration => f.write_str("orchestration"),
             Self::Files => f.write_str("files"),
             Self::Simplify => f.write_str("simplify"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
@@ -14016,6 +14065,9 @@ impl ::std::str::FromStr for InputFeature {
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
+            "plan" => Ok(Self::Plan),
+            "goal" => Ok(Self::Goal),
+            "orchestration" => Ok(Self::Orchestration),
             "files" => Ok(Self::Files),
             "simplify" => Ok(Self::Simplify),
             _ => Err("invalid value".into()),
@@ -28269,7 +28321,7 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///      "$ref": "#/definitions/EffortLevel"
 ///    },
 ///    "fast": {
-///      "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+///      "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service tier is the fast one, absent otherwise.",
 ///      "type": "boolean"
 ///    },
 ///    "gitBranch": {
@@ -28315,6 +28367,10 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///    "name": {
 ///      "type": "string"
 ///    },
+///    "orchestration": {
+///      "description": "Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not, and from a gasho-daemon whose `features` do not have `orchestration`.",
+///      "type": "boolean"
+///    },
 ///    "pendingInputs": {
 ///      "description": "Inputs waiting until the session is idle.",
 ///      "$ref": "#/definitions/Int"
@@ -28331,6 +28387,10 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///    },
 ///    "pinned": {
 ///      "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.",
+///      "type": "boolean"
+///    },
+///    "plan": {
+///      "description": "Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.",
 ///      "type": "boolean"
 ///    },
 ///    "prLinks": {
@@ -28513,7 +28573,7 @@ pub struct SessionInfo {
     ///Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub effort: ::std::option::Option<EffortLevel>,
-    ///Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).
+    ///Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service tier is the fast one, absent otherwise.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub fast: ::std::option::Option<bool>,
     #[serde(
@@ -28556,6 +28616,9 @@ pub struct SessionInfo {
     pub model: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
+    ///Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not, and from a gasho-daemon whose `features` do not have `orchestration`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub orchestration: ::std::option::Option<bool>,
     ///Inputs waiting until the session is idle.
     #[serde(
         rename = "pendingInputs",
@@ -28575,6 +28638,9 @@ pub struct SessionInfo {
     ///The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pinned: ::std::option::Option<bool>,
+    ///Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan: ::std::option::Option<bool>,
     #[serde(rename = "prLinks")]
     pub pr_links: ::std::vec::Vec<PrLink>,
     ///Sessions started from Gasho: the ids the session had before, oldest first. /clear (and /resume) make Claude Code go on in the same process under a new id; a page still open on an earlier id goes to this session.
@@ -29430,19 +29496,22 @@ impl ::std::convert::From<&SkillInfo> for SkillInfo {
         value.clone()
     }
 }
-///What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.
+///What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
+///  "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
-///    "fast"
+///    "fast",
+///    "plan",
+///    "goal",
+///    "orchestration"
 ///  ]
 ///}
 /// ```
@@ -29457,6 +29526,12 @@ pub enum SwitchField {
     Ultracode,
     #[serde(rename = "fast")]
     Fast,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "goal")]
+    Goal,
+    #[serde(rename = "orchestration")]
+    Orchestration,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -29473,6 +29548,9 @@ impl ::std::fmt::Display for SwitchField {
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
+            Self::Plan => f.write_str("plan"),
+            Self::Goal => f.write_str("goal"),
+            Self::Orchestration => f.write_str("orchestration"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -29485,6 +29563,9 @@ impl ::std::str::FromStr for SwitchField {
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
+            "plan" => Ok(Self::Plan),
+            "goal" => Ok(Self::Goal),
+            "orchestration" => Ok(Self::Orchestration),
             _ => Err("invalid value".into()),
         }
     }

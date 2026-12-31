@@ -164,9 +164,22 @@ export interface SessionInfo {
   /**
    * Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"),
    * its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and
-   * it stays this session's own (Claude Code's fastModePerSessionOptIn).
+   * it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service
+   * tier is the fast one, absent otherwise.
    */
   fast?: boolean;
+  /**
+   * Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode
+   * of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen
+   * did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.
+   */
+  plan?: boolean;
+  /**
+   * Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start
+   * (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not,
+   * and from a gasho-daemon whose `features` do not have `orchestration`.
+   */
+  orchestration?: boolean;
   /**
    * Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`).
    * Absent while it is not, and from an older gasho-daemon.
@@ -866,7 +879,9 @@ export type AgentStatus = "available" | "loginRequired" | "unknown";
  * What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be
  * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions
  * can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by
- * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.
+ * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take
+ * session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or
+ * CatalogModel's of Claude Code).
  */
 export type AgentOperation =
   | "model"
@@ -874,6 +889,9 @@ export type AgentOperation =
   | "ultracode"
   | "fast"
   | "simplify"
+  | "plan"
+  | "goal"
+  | "orchestration"
   | "files"
   | "fork"
   | "background"
@@ -907,6 +925,8 @@ export interface AgentModel {
   efforts: string[];
   /** The one it takes when none is given. */
   defaultEffort?: string;
+  /** Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known. */
+  fast?: boolean;
 }
 
 /** The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed. */
@@ -1206,7 +1226,8 @@ export interface MachineInfo {
   /**
    * What gasho-daemon can switch or carry with an input to a session started from Gasho. Absent for a gasho-daemon
    * older than 0.6.0, which can switch the model and carry files, but not the effort level or ultracode. A gasho-daemon
-   * that does not list `fast` refuses a session.input that carries it, so send `fast` only when it is listed.
+   * that does not list `fast` refuses a session.input that carries it, so send `fast` only when it is listed; `plan`,
+   * `goal` and `orchestration` likewise only when they are listed here and in the agent's AgentInfo.operations.
    */
   features?: InputFeature[];
   /** Whether gasho-daemon lists a folder's past conversations and opens one again (session.history, session.resume). */
@@ -4777,9 +4798,9 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /**
  * What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and
- * Opus 5), which draws from usage credits.
+ * Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.
  */
-export type SwitchField = "model" | "effort" | "ultracode" | "fast";
+export type SwitchField = "model" | "effort" | "ultracode" | "fast" | "plan" | "goal" | "orchestration";
 
 /**
  * What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified
@@ -4897,9 +4918,17 @@ export type SessionCommand =
   | { type: "github.refs"; refs: GitHubRefKey[] }
   /**
    * `model`, `effort`, `ultracode`, `fast`: switch the session (for this session only) before the text is sent; the
-   * model first, then fast mode. `fast`: Claude Code's `/fast on|off`, refused (`unapplied`) for a model without fast
-   * mode (Sonnet, Haiku) and for agents other than Claude Code. While fast mode is on, Claude Code's auto mode cannot
-   * be used.
+   * model first, then fast mode. `fast`: Claude Code's `/fast on|off` or Codex's service tier, refused (`unapplied`)
+   * for a model without it and for the other agents. While fast mode is on, Claude Code's auto mode cannot be used.
+   * `plan`: from this input on, the agent only plans (true), or goes back to the mode it was in before (false).
+   * `goal`: the text is given as the agent's goal, which it works on until it is reached (Claude Code's, Antigravity's
+   * and Qwen Code's `/goal`, Codex's thread goal). This input's alone: the next one is a message again. Not for a
+   * command (a text that starts with "/" or "!").
+   * `orchestration`: from this input on, the session has the orchestration tools and their rule (true), or its calls of
+   * them are refused (false; the subtasks it gave go on). One started without them keeps its conversation, and is given
+   * them before the text is sent. Refused (`unapplied`) for a chat, a subtask, the conversation of a Reaction and Qwen
+   * Code.
+   * What could not be switched is in the result's `unapplied`, with why in `warning`; the text is sent all the same.
    * `simplify`: from this input on, tell the agent (true) or no longer tell it (false) to simplify its replies: no
    * interactive cards, and shorter texts (4rtofl/Gasho.Epic#1460). As it was when absent. It is this session's alone,
    * kept while it hibernates; a new session and a fork begin without it. What the agent is told is not shown as the
@@ -4917,6 +4946,9 @@ export type SessionCommand =
       ultracode?: boolean;
       fast?: boolean;
       simplify?: boolean;
+      plan?: boolean;
+      goal?: boolean;
+      orchestration?: boolean;
       agentModel?: string;
       agentEffort?: string;
       files?: InputFile[];

@@ -332,7 +332,7 @@ async fn the_model_and_effort_picked_for_an_input_go_to_codex_acp_as_its_config_
     let switch = AgySwitch {
         model: Some("gpt-5.1-mini".into()),
         agent_effort: Some("high".into()),
-        effort: None,
+        ..AgySwitch::default()
     };
     let r = s.sessions.input(&id, input("切り替えて"), &switch).await;
     assert!(r.ok && r.warning.is_none(), "{r:?}");
@@ -467,12 +467,14 @@ async fn codex_acps_models_are_read_before_any_session_and_named_as_the_app_serv
             name: "gpt-5.2-codex".into(),
             efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
             default_effort: Some("medium".into()),
+            fast: None,
         },
         AgentModel {
             id: "gpt-5.1-mini".into(),
             name: "GPT-5.1-Mini".into(),
             efforts: vec!["medium".into(), "high".into()],
             default_effort: Some("medium".into()),
+            fast: None,
         },
     ];
     let merged = merge_models(Some(models), Some(server.clone())).unwrap();

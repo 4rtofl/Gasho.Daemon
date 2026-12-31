@@ -246,13 +246,15 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             files: None,
             via: None,
             simplify: None,
+            plan: None,
+            goal: None,
+            orchestration: None,
         },
     )
     .await;
-    assert_eq!(
-        r,
-        json!({ "ok": true, "queued": false, "unapplied": ["model", "fast"] })
-    );
+    assert_eq!((&r["ok"], &r["unapplied"]), (&json!(true), &json!(["model", "fast"])));
+    // Its model is not known to have Codex's.
+    assert!(r["warning"].as_str().unwrap().contains("Fast"), "{r}");
     assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "こんにちは");
 
     d.on_hub_message(HubToDaemon::TranscriptGet {
@@ -303,7 +305,17 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         .expect("the agents told");
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork", "background", "simplify"])
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+        ])
     );
     let r = ask(
         &d,
@@ -420,6 +432,9 @@ fn input(request_id: &str, text: &str) -> HubToDaemon {
         files: None,
         via: None,
         simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     }
 }
 
@@ -611,7 +626,17 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
             first["agents"]["codex"].get("models")
         ),
         (
-            json!(["files", "skills", "shell", "fork", "background", "simplify"]),
+            json!([
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+            ]),
             None
         )
     );
@@ -631,6 +656,9 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
             "fork",
             "background",
             "simplify",
+            "plan",
+            "goal",
+            "orchestration",
             "model",
             "effort"
         ])
@@ -655,6 +683,9 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         files: None,
         via: None,
         simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
     let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
     assert_eq!(r["error"], "このモデルは、この working server の Codex にありません。");
@@ -735,6 +766,9 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             files: None,
             via: None,
             simplify: None,
+            plan: None,
+            goal: None,
+            orchestration: None,
         },
     )
     .await;
@@ -766,6 +800,9 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             }]),
             via: None,
             simplify: None,
+            plan: None,
+            goal: None,
+            orchestration: None,
         },
     )
     .await;
@@ -1312,6 +1349,9 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
         files: Some(files),
         via: None,
         simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
 
     // An image by its bytes, whatever its name says; any other file by its path only.
@@ -1418,7 +1458,17 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
     let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork", "background", "simplify"])
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+        ])
     );
     // Chats of Claude Code and of Codex are started here.
     assert_eq!(capabilities["profiles"], json!(["chat"]));
@@ -1946,6 +1996,9 @@ fn typed(id: &str, session_id: &str, text: &str) -> HubToDaemon {
         files: None,
         via: None,
         simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     }
 }
 
@@ -3205,4 +3258,91 @@ async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_
         ends("turn-2", "completed");
         until("the end", 10_000, || marked()["outcome"] == "done").await;
     }
+}
+
+// ---- Fast, Plan, a goal and the orchestration tools with an input (4rtofl/Gasho.Daemon#585) ----
+
+/// session.input of `text` to the thread, with the fields of `more`: its answer.
+async fn sent_with(
+    d: &Arc<Daemon>,
+    sent: &mut UnboundedReceiver<String>,
+    seen: &mut Vec<Value>,
+    text: &str,
+    more: Value,
+) -> Value {
+    let mut m = json!({ "type": "session.input", "requestId": text, "sessionId": THREAD, "text": text });
+    m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    ask(d, sent, seen, serde_json::from_value(m).unwrap()).await
+}
+
+#[tokio::test]
+async fn codexs_operations_have_fast_once_a_model_has_it_and_an_input_switches_what_they_say() {
+    let f = Fixture::new();
+    f.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "gpt-test", "model": "gpt-test", "displayName": "GPT-T",
+            "supportedReasoningEfforts": [{ "reasoningEffort": "low" }],
+            "serviceTiers": [{ "id": "priority", "name": "Fast" }] }], "nextCursor": null }),
+        )
+    });
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    until("the models", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        codex_told(&seen).is_some_and(|c| c.get("models").is_some())
+    })
+    .await;
+    let codex = codex_told(&seen).unwrap();
+    assert_eq!(codex["models"][0]["fast"], true);
+    assert_eq!(
+        codex["operations"],
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration",
+            "model",
+            "effort",
+            "fast"
+        ])
+    );
+    let features = &seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap()["features"];
+    for f in ["fast", "plan", "goal", "orchestration"] {
+        assert!(features.as_array().unwrap().contains(&json!(f)), "{features}");
+    }
+
+    let more = json!({ "fast": true, "plan": true, "goal": true, "via": "gasho" });
+    let r = sent_with(&d, &mut sent, &mut seen, "試験が通るまで直す", more).await;
+    assert_eq!(r, json!({ "ok": true, "queued": false }));
+    assert_eq!(
+        f.server.called("turn/start")[0]["input"][0]["text"],
+        "試験が通るまで直す"
+    );
+    assert_eq!(f.server.called("thread/goal/set")[0]["objective"], "試験が通るまで直す");
+    until("the session", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        last_sessions(&seen)
+            .iter()
+            .any(|s| s["sessionId"] == THREAD && s["fast"] == true && s["plan"] == true)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_command_to_codex_is_no_goal_and_runs_as_it_is() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    let r = sent_with(&d, &mut sent, &mut seen, "!ls", json!({ "goal": true })).await;
+    assert_eq!((&r["ok"], &r["unapplied"]), (&json!(true), &json!(["goal"])));
+    assert!(r["warning"].as_str().unwrap().contains("コマンド"), "{r}");
+    assert_eq!(f.server.called("thread/shellCommand")[0]["command"], "ls");
+    assert!(f.server.called("thread/goal/set").is_empty());
 }

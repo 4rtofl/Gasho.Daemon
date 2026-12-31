@@ -4,11 +4,25 @@
 
 use std::collections::HashSet;
 
-use gasho_protocol::{AgentKind, OrchestrationEffort};
+use gasho_protocol::{AgentKind, CommandResult, OrchestrationEffort, SwitchField};
 use serde_json::{Value, json};
 
 use super::profiles::{Guide, defaults};
 use super::{Collect, Delegate, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, NAMES, RULE_TEXT, list};
+
+/// An input went, and all it asked to switch was switched.
+#[track_caller]
+pub(crate) fn went(r: &CommandResult) {
+    assert!(r.ok && r.unapplied.is_none() && r.warning.is_none(), "{r:?}");
+}
+
+/// An input went without the switch `field`, and why is told with `why` in it.
+#[track_caller]
+pub(crate) fn went_without(r: &CommandResult, field: SwitchField, why: &str) {
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.unapplied.as_deref(), Some(&[field][..]), "{r:?}");
+    assert!(r.warning.as_deref().is_some_and(|w| w.contains(why)), "{r:?}");
+}
 
 /// An answer of orchestration_delegate on as many subtasks as one call takes, about as long as it gets: some started,
 /// each in a worktree and past the models it was not given to, and the others did not, each with why.
