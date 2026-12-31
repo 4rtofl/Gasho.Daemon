@@ -197,7 +197,7 @@ pub const Daemon = struct {
     // ---- the Gasho server -------------------------------------------------------------------------------------------
 
     /// The Gasho server connected again: everything it is told of is told again.
-    fn onReady(d: *Daemon) void {
+    pub fn onReady(d: *Daemon) void {
         {
             // The Gasho server tells its settings again, if it has them.
             d.mutex.lockUncancelable(d.io);
@@ -215,7 +215,7 @@ pub const Daemon = struct {
 
     /// Routes a message to the area it is of. The switch names every type: a new one does not compile until it has an
     /// owner.
-    fn onHubMessage(d: *Daemon, in: *hubs.Incoming) void {
+    pub fn onHubMessage(d: *Daemon, in: *hubs.Incoming) void {
         // A session of Codex's or of the other agents' is theirs, whatever the type.
         if (codex.onHubMessage(d, in)) return;
         if (agents.onHubMessage(d, in)) return;
@@ -230,14 +230,8 @@ pub const Daemon = struct {
                 return d.keep(.plugins, in);
             },
             .@"automation.set" => return d.keep(.automation_set, in),
-            .@"sessions.get" => taken: {
-                log("unported: sessions.get (the list of sessions)", .{});
-                break :taken false;
-            },
-            .@"screen.result",
-            .senju,
-            .@"screen.grant",
-            .@"screen.revoke",
+            .@"sessions.get" => session.onHubMessage(d, in),
+            .@"screen.result", .senju, .@"screen.grant", .@"screen.revoke" => session.onHubMessage(d, in),
             .@"browser.open",
             .@"browser.close",
             .@"browser.show",
@@ -495,7 +489,7 @@ pub const Daemon = struct {
         const a = d.arena.allocator();
         const file = try control.controlSocketOf(a, d.cfg.state_dir);
         var why: Why = .{};
-        if (control.startControlServer(d.gpa, d.io, a, file, .{ .context = d, .handle = onControl }, &why)) |s| {
+        if (control.startControlServer(d.gpa, d.io, a, file, .{ .context = d, .handle = onControl, .parse_screen = session.parseScreen }, &why)) |s| {
             d.control_server = s;
             log("gasho-daemon session … is answered on {s}", .{file});
         } else |e| switch (e) {

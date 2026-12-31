@@ -13,4 +13,6 @@ comptime {
     _ = @import("json.zig");
     _ = @import("util.zig");
     _ = @import("why.zig");
+    _ = @import("clone.zig");
+    _ = @import("shlex.zig");
 }
