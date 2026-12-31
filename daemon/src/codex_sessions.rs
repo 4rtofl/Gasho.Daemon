@@ -12,7 +12,7 @@
 // CODEX_HOME's), with its connection and its usage limits (4rtofl/Gasho.Epic#499). A thread started without one asked
 // for runs with the default.
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1042,7 +1042,9 @@ impl CodexSessions {
             Some((self.o.instructions)(tools))
         };
         if let Some(sub) = &options.subtask {
-            sub.codex_params(cwd, config.as_ref().map_err(String::clone)?, &mut params);
+            let repo = crate::git::worktree_of(Path::new(cwd)).await.map(|w| w.repo);
+            let config = config.as_ref().map_err(String::clone)?;
+            sub.codex_params(cwd, repo.as_deref(), config, &mut params);
         }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
@@ -1625,7 +1627,8 @@ impl CodexSessions {
         else {
             return Ok(None);
         };
-        sub.codex_params(&cwd, &read_config(rpc, &cwd).await?, params);
+        let repo = crate::git::worktree_of(Path::new(&cwd)).await.map(|w| w.repo);
+        sub.codex_params(&cwd, repo.as_deref(), &read_config(rpc, &cwd).await?, params);
         Ok(Some(sub))
     }
 
