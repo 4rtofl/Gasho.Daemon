@@ -504,7 +504,7 @@ pub const Central = struct {
     // ---- sending ----------------------------------------------------------------------------------------------------
 
     /// The sessions as the screens are told them, from those tracked (in `a`).
-    fn viewOf(c: *Central, a: Allocator, list: []protocol.SessionInfo) []protocol.SessionInfo {
+    pub fn viewOf(c: *Central, a: Allocator, list: []protocol.SessionInfo) []protocol.SessionInfo {
         const shown = write_side.view(c, a, list);
         c.busy.withPermissionRequests(c.io, a, shown);
         {
@@ -1088,7 +1088,7 @@ pub const Central = struct {
             }
         }
         if (!have.github) {
-            out.github = try git.githubRepoOf(a, io, cwd);
+            out.github = try git.githubRepoOf(a, io, cwd, &.{});
             c.lock();
             defer c.unlock();
             try c.github.put(c.gpa, io, cwd, out.github);

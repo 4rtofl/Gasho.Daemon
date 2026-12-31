@@ -1,0 +1,234 @@
+{
+  "id": "hooks/50",
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "hooks",
+          "print"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "hooks": {
+              "Notification": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PermissionRequest": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 3600,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUseFailure": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PreToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "SessionEnd": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "Stop": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "StopFailure": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "UserPromptSubmit": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "args": [
+          "hooks",
+          "print"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "hooks": {
+              "Notification": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PermissionRequest": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 3600,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUseFailure": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "PreToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "SessionEnd": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "Stop": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "StopFailure": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ],
+              "UserPromptSubmit": [
+                {
+                  "hooks": [
+                    {
+                      "command": "'<dir-1>/layout/current/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:<hook-port-1>/hooks'",
+                      "timeout": 5,
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  },
+  "title": "hooksConfig registers http hooks with a literal secret header and leaves out SessionStart"
+}

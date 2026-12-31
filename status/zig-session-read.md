@@ -12,12 +12,12 @@ SPDX-License-Identifier: MPL-2.0
 - 会話のファイルの追いかけ・ページ・題・トークン（日ごとの合計も）：`session/reading.zig`・`transcript*.zig`・`turns.zig`・`turn_titles.zig`・`tokens.zig`・`token_days.zig`
 - `transcript.get`・`session.skills`・`usage.get`（Claude の home のアカウント）：`session/reads.zig`
 - 保留と質問の記録、権限、ツールの保留、ダイアログと画面の読み取り、モデル・ effort・ultracode・fast・plan の切り替え：`session/busy.zig`・`permissions.zig`・`tool_hold.zig`・`dialogs.zig`・`switching.zig`・`models.zig`、`visual/screen.zig`
-- `repo/git.zig`（`git.rs`）、`said.zig`、claude-tmp の掃除、`session.pin` など
+- repo 側が読む `session/repo_side.zig`（`worktree_in_use` を含む）、`said.zig`、claude-tmp の掃除、`session.pin` など
 
 ## 試験
 
-- `zig build test`：509 件全部通った（全部の宣言を解析する一時的な試験を足して確かめた。漏れの報告は無い）
-- `status/tests-session-read.tsv`：274 件、全部 ported
+- `zig build test`：580 件全部通った（repo の作業を取り込んだあと）（全部の宣言を解析する一時的な試験を足して確かめた。漏れの報告は無い）
+- `status/tests-session-read.tsv`：269 件、全部 ported（git.rs は repo の作業が移したので、そちらの表にある）
 - `zig build --release=safe`、`zig build check -Dtarget=aarch64-macos` が通った
 - `conformance/`（`exp/rewrite-conformance` の写し）の transcript・statusline・hooks・hook-relay・claude-status・claude-tmp・plan-usage・skills（32 場面）：全部 FAIL。見た差は、ほかの作業の未移植（`capabilities`・`plugin.status`・`claude auth status` の確認・repos・automations など）と、写しを置いたフォルダーの違いによるパス、下の「Rust 版との違い」。claude-tmp の残るファイルは、掃除を足して Rust 版と一致した
 
@@ -32,6 +32,7 @@ SPDX-License-Identifier: MPL-2.0
 ## 残した unported
 
 - `session/write_side.zig`：書き込み側の入り口。起動したセッションが無いときの Rust 版と同じ答えを返す。`managed.json` にセッションがあると、起動時にログに出す
+- `session/write_side.zig` の `session.end`・`session.remove`（worktree の削除から呼ばれると panic）
 - `session/area.zig`：`session.launch`・`input`・`end` などの書き込みの Hub のメッセージとコントロールの操作（呼ばれると panic）
 - `plugins/messages.zig`（6 件）、`system/orchestration.zig` の `claudeError`・`lastSteps`：`said.zig` が使う
 - `visual/check.zig` の `words`：**会話の記録に g2_check の呼び出しがあると、読んだ時点で panic して daemon が止まる**。visual の作業が最初に移すこと

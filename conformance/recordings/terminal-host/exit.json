@@ -1,0 +1,92 @@
+{
+  "id": "terminal-host/exit",
+  "parties": {
+    "facts": [
+      {
+        "code viewer": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2Jbye\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[2;1H"
+          },
+          {
+            "exit": {
+              "code": 7
+            }
+          }
+        ]
+      },
+      {
+        "code exited": {
+          "code": 7
+        }
+      },
+      {
+        "code keys": {
+          "error": "the program has exited",
+          "ok": false
+        }
+      },
+      {
+        "code paste": {
+          "error": "the program has exited",
+          "ok": false
+        }
+      },
+      {
+        "code screen": {
+          "ansi": "bye                                     \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "code log": "[terminal code] started /bin/sh -c echo bye; sleep 0.5; exit 7 (pid N) in <dir>\n[terminal code] listening on <dir>/code.sock\n[terminal code] the program exited (code 7)\n"
+      },
+      {
+        "signal viewer": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[1;1H"
+          },
+          {
+            "exit": {
+              "code": 0,
+              "signal": 15
+            }
+          }
+        ]
+      },
+      {
+        "signal exited": {
+          "code": 0,
+          "signal": 15
+        }
+      },
+      {
+        "signal keys": {
+          "error": "the program has exited",
+          "ok": false
+        }
+      },
+      {
+        "signal paste": {
+          "error": "the program has exited",
+          "ok": false
+        }
+      },
+      {
+        "signal screen": {
+          "ansi": "                                        \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "signal log": "[terminal signal] started /bin/sh -c sleep 0.5; kill -TERM $$ (pid N) in <dir>\n[terminal signal] listening on <dir>/signal.sock\n[terminal signal] the program exited (signal 15)\n"
+      }
+    ]
+  },
+  "title": "a program that exits or is signalled: what viewers and requests are told, and the log"
+}

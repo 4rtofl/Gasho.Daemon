@@ -1,0 +1,1938 @@
+{
+  "id": "browser/input",
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--remote-control=one",
+          "--settings",
+          "<text of 604 characters, sha256 948edb6c829d9b4b>",
+          "--plugin-dir",
+          "<claude-plugin>",
+          "--append-system-prompt",
+          "<text of 1662 characters, sha256 b9053f7788b3a389>",
+          "--mcp-config={\"mcpServers\":{\"gasho\":{\"command\":\"<dir-1>/layout/current/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"visuals,steps\"]}}}",
+          "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps"
+        ],
+        "cwd": "<dir-1>/work",
+        "env": {
+          "CLAUDE_CODE_TMPDIR": "<dir-1>/claude-tmp/<claude-tmp-1>",
+          "COLORTERM": "truecolor",
+          "GASHO_HOOK_SOCKET": "<dir-1>/state/hooks-<hook-port-1>.sock",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "PWD": "<dir-1>/work",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "keys": "\u001b[B\r",
+        "pid": "<claude-1>",
+        "tty": true
+      }
+    ],
+    "claude:probes": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      },
+      {
+        "args": [
+          "auth",
+          "status",
+          "--json"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "COLORTERM": "truecolor",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "tester"
+        },
+        "tty": false
+      }
+    ],
+    "facts": [
+      {
+        "chromium asked": [
+          "Page.getNavigationHistory",
+          "Page.screencastFrameAck"
+        ]
+      },
+      {
+        "chromium browser": [
+          {
+            "method": "Browser.getVersion",
+            "params": {}
+          },
+          {
+            "method": "Target.getTargets",
+            "params": {}
+          },
+          {
+            "method": "Browser.setDownloadBehavior",
+            "params": {
+              "behavior": "deny"
+            }
+          },
+          {
+            "method": "Target.setAutoAttach",
+            "params": {
+              "autoAttach": true,
+              "filter": [
+                {
+                  "type": "page"
+                }
+              ],
+              "flatten": true,
+              "waitForDebuggerOnStart": true
+            }
+          },
+          {
+            "method": "Target.createTarget",
+            "params": {
+              "url": "about:blank"
+            }
+          },
+          {
+            "method": "Browser.close",
+            "params": {}
+          },
+          {
+            "method": "Browser.getVersion",
+            "params": {}
+          },
+          {
+            "method": "Target.getTargets",
+            "params": {}
+          },
+          {
+            "method": "Browser.setDownloadBehavior",
+            "params": {
+              "behavior": "deny"
+            }
+          },
+          {
+            "method": "Target.setAutoAttach",
+            "params": {
+              "autoAttach": true,
+              "filter": [
+                {
+                  "type": "page"
+                }
+              ],
+              "flatten": true,
+              "waitForDebuggerOnStart": true
+            }
+          },
+          {
+            "method": "Target.createTarget",
+            "params": {
+              "url": "about:blank"
+            }
+          }
+        ]
+      },
+      {
+        "chromium session-1": [
+          {
+            "method": "Page.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Log.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Inspector.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Network.enable",
+            "params": {
+              "maxResourceBufferSize": 0,
+              "maxTotalBufferSize": 0
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Fetch.enable",
+            "params": {
+              "patterns": [
+                {
+                  "urlPattern": "file:*"
+                },
+                {
+                  "urlPattern": "chrome:*"
+                },
+                {
+                  "urlPattern": "chrome-untrusted:*"
+                },
+                {
+                  "urlPattern": "chrome-extension:*"
+                },
+                {
+                  "urlPattern": "devtools:*"
+                },
+                {
+                  "urlPattern": "ftp:*"
+                }
+              ]
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.setInterceptFileChooserDialog",
+            "params": {
+              "enabled": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Emulation.setFocusEmulationEnabled",
+            "params": {
+              "enabled": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.addBinding",
+            "params": {
+              "executionContextName": "gasho",
+              "name": "gashoTell"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {
+              "runImmediately": true,
+              "source": "…",
+              "worldName": "gasho"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Emulation.setDeviceMetricsOverride",
+            "params": {
+              "deviceScaleFactor": 0,
+              "height": 300,
+              "mobile": false,
+              "width": 400
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.runIfWaitingForDebugger",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "expression": "1"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.navigate",
+            "params": {
+              "url": "https://a.example/"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.startScreencast",
+            "params": {
+              "format": "jpeg",
+              "maxHeight": 300,
+              "maxWidth": 400,
+              "quality": 80
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchMouseEvent",
+            "params": {
+              "button": "none",
+              "buttons": 0,
+              "clickCount": 0,
+              "modifiers": 0,
+              "pointerType": "mouse",
+              "type": "mouseMoved",
+              "x": 1.5,
+              "y": 2
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchMouseEvent",
+            "params": {
+              "button": "right",
+              "buttons": 2,
+              "clickCount": 2,
+              "modifiers": 8,
+              "pointerType": "mouse",
+              "type": "mousePressed",
+              "x": 3,
+              "y": 4
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchMouseEvent",
+            "params": {
+              "button": "middle",
+              "buttons": 2,
+              "clickCount": 1,
+              "modifiers": 0,
+              "pointerType": "mouse",
+              "type": "mouseReleased",
+              "x": 3,
+              "y": 4
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchMouseEvent",
+            "params": {
+              "button": "right",
+              "buttons": 2,
+              "clickCount": 0,
+              "modifiers": 0,
+              "pointerType": "mouse",
+              "type": "mouseMoved",
+              "x": -1,
+              "y": -1
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchMouseEvent",
+            "params": {
+              "buttons": 2,
+              "deltaX": 0,
+              "deltaY": 100,
+              "modifiers": 5,
+              "type": "mouseWheel",
+              "x": 1,
+              "y": 1
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchKeyEvent",
+            "params": {
+              "autoRepeat": false,
+              "code": "KeyA",
+              "isKeypad": false,
+              "key": "a",
+              "location": 0,
+              "modifiers": 0,
+              "text": "a",
+              "type": "keyDown",
+              "windowsVirtualKeyCode": 65
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchKeyEvent",
+            "params": {
+              "code": "KeyA",
+              "isKeypad": false,
+              "key": "a",
+              "location": 0,
+              "modifiers": 0,
+              "type": "keyUp",
+              "windowsVirtualKeyCode": 65
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchKeyEvent",
+            "params": {
+              "autoRepeat": false,
+              "code": "ArrowLeft",
+              "commands": [
+                "moveToLeftEndOfLine"
+              ],
+              "isKeypad": false,
+              "key": "ArrowLeft",
+              "location": 0,
+              "modifiers": 4,
+              "type": "rawKeyDown",
+              "windowsVirtualKeyCode": 37
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.dispatchKeyEvent",
+            "params": {
+              "autoRepeat": true,
+              "code": "Enter",
+              "isKeypad": false,
+              "key": "Enter",
+              "location": 0,
+              "modifiers": 0,
+              "text": "\r",
+              "type": "keyDown",
+              "windowsVirtualKeyCode": 13
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.insertText",
+            "params": {
+              "text": "日本語"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.imeSetComposition",
+            "params": {
+              "selectionEnd": 2,
+              "selectionStart": 2,
+              "text": "にほ"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "contextId": 7,
+              "expression": "gasho.at(10, 20)",
+              "returnByValue": false
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.callFunctionOn",
+            "params": {
+              "functionDeclaration": "function () { return gasho.describe(this); }",
+              "objectId": "obj-1",
+              "returnByValue": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Accessibility.getPartialAXTree",
+            "params": {
+              "fetchRelatives": false,
+              "objectId": "obj-1"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.releaseObject",
+            "params": {
+              "objectId": "obj-1"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "contextId": 7,
+              "expression": "void gasho.reveal([\"#a\"])",
+              "returnByValue": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "contextId": 7,
+              "expression": "gasho.rects([{\"id\":\"m1\",\"selector\":[\"#a\"],\"url\":\"https://a.example/\"}])",
+              "returnByValue": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "contextId": 7,
+              "expression": "gasho.selection(100000)",
+              "returnByValue": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Input.insertText",
+            "params": {
+              "text": "while the agent has it"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Log.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Inspector.enable",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Network.enable",
+            "params": {
+              "maxResourceBufferSize": 0,
+              "maxTotalBufferSize": 0
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Fetch.enable",
+            "params": {
+              "patterns": [
+                {
+                  "urlPattern": "file:*"
+                },
+                {
+                  "urlPattern": "chrome:*"
+                },
+                {
+                  "urlPattern": "chrome-untrusted:*"
+                },
+                {
+                  "urlPattern": "chrome-extension:*"
+                },
+                {
+                  "urlPattern": "devtools:*"
+                },
+                {
+                  "urlPattern": "ftp:*"
+                }
+              ]
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.setInterceptFileChooserDialog",
+            "params": {
+              "enabled": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Emulation.setFocusEmulationEnabled",
+            "params": {
+              "enabled": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.addBinding",
+            "params": {
+              "executionContextName": "gasho",
+              "name": "gashoTell"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {
+              "runImmediately": true,
+              "source": "…",
+              "worldName": "gasho"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Emulation.setDeviceMetricsOverride",
+            "params": {
+              "deviceScaleFactor": 0,
+              "height": 300,
+              "mobile": false,
+              "width": 400
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.runIfWaitingForDebugger",
+            "params": {},
+            "session": "session-1"
+          },
+          {
+            "method": "Page.startScreencast",
+            "params": {
+              "format": "jpeg",
+              "maxHeight": 300,
+              "maxWidth": 400,
+              "quality": 80
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "expression": "1"
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Runtime.evaluate",
+            "params": {
+              "contextId": 7,
+              "expression": "gasho.rects([{\"id\":\"m1\",\"selector\":[\"#a\"],\"url\":\"https://a.example/\"}])",
+              "returnByValue": true
+            },
+            "session": "session-1"
+          },
+          {
+            "method": "Page.navigate",
+            "params": {
+              "url": "https://a.example/"
+            },
+            "session": "session-1"
+          }
+        ]
+      },
+      {
+        "chromium start": [
+          {
+            "start": [
+              "--headless=new",
+              "--remote-debugging-pipe",
+              "--no-first-run",
+              "--no-default-browser-check",
+              "--no-service-autorun",
+              "--disable-background-networking",
+              "--disable-component-update",
+              "--disable-default-apps",
+              "--disable-extensions",
+              "--disable-sync",
+              "--disable-breakpad",
+              "--disable-features=MediaRouter,Translate,OptimizationHints",
+              "--password-store=basic",
+              "--use-mock-keychain",
+              "--hide-crash-restore-bubble",
+              "--mute-audio",
+              "--disable-back-forward-cache",
+              "--disable-renderer-backgrounding",
+              "--disable-backgrounding-occluded-windows",
+              "--disable-background-timer-throttling",
+              "--force-device-scale-factor=2",
+              "--window-size=1280,800",
+              "about:blank"
+            ]
+          },
+          {
+            "start": [
+              "--headless=new",
+              "--remote-debugging-pipe",
+              "--no-first-run",
+              "--no-default-browser-check",
+              "--no-service-autorun",
+              "--disable-background-networking",
+              "--disable-component-update",
+              "--disable-default-apps",
+              "--disable-extensions",
+              "--disable-sync",
+              "--disable-breakpad",
+              "--disable-features=MediaRouter,Translate,OptimizationHints",
+              "--password-store=basic",
+              "--use-mock-keychain",
+              "--hide-crash-restore-bubble",
+              "--mute-audio",
+              "--disable-back-forward-cache",
+              "--disable-renderer-backgrounding",
+              "--disable-backgrounding-occluded-windows",
+              "--disable-background-timer-throttling",
+              "--force-device-scale-factor=2",
+              "--window-size=1280,800",
+              "about:blank"
+            ]
+          }
+        ]
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.console": [
+      {
+        "in": {
+          "entries": [],
+          "error": "そのタブは、もうありません。",
+          "requestId": "c9",
+          "tab": "nope",
+          "type": "browser.console",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.data.cleared": [
+      {
+        "in": {
+          "requestId": "d1",
+          "type": "browser.data.cleared",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.element": [
+      {
+        "in": {
+          "requestId": "e1",
+          "tab": "<tab-1>-1",
+          "type": "browser.element",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.frame": [
+      {
+        "in": {
+          "cssHeight": 150,
+          "cssWidth": 200,
+          "data": "/9j/wAALCAEsAZABAREA/9k=",
+          "height": 300,
+          "mime": "image/jpeg",
+          "seq": 1,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 400
+        }
+      },
+      {
+        "in": {
+          "cssHeight": 150,
+          "cssWidth": 200,
+          "data": "/9j/wAALCAEsAZABAREA/9k=",
+          "height": 300,
+          "marks": [
+            {
+              "id": "m1"
+            }
+          ],
+          "mime": "image/jpeg",
+          "seq": 2,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 400
+        }
+      },
+      {
+        "in": {
+          "cssHeight": 150,
+          "cssWidth": 200,
+          "data": "/9j/wAALCAEsAZABAREA/9k=",
+          "height": 300,
+          "marks": [
+            {
+              "id": "m1"
+            }
+          ],
+          "mime": "image/jpeg",
+          "seq": 3,
+          "tab": "<tab-1>-1",
+          "type": "browser.frame",
+          "view": "v1",
+          "width": 400
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.opened": [
+      {
+        "in": {
+          "type": "browser.opened",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.ports": [
+      {
+        "in": {
+          "ports": "<varies>",
+          "requestId": "p1",
+          "type": "browser.ports",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.selection": [
+      {
+        "in": {
+          "requestId": "s1",
+          "tab": "<tab-1>-1",
+          "text": "selected words",
+          "type": "browser.selection",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in browser.state": [
+      {
+        "in": {
+          "status": "starting",
+          "tab": "<tab-1>-1",
+          "tabs": [
+            {
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "loading": true,
+              "title": "",
+              "url": "https://a.example/"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "status": "ready",
+          "tab": "<tab-1>-1",
+          "tabs": [
+            {
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "title": "",
+              "url": "https://a.example/"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "status": "starting",
+          "tab": "<tab-1>-1",
+          "tabs": [
+            {
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "title": "",
+              "url": "https://a.example/"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
+        }
+      },
+      {
+        "in": {
+          "status": "ready",
+          "tab": "<tab-1>-1",
+          "tabs": [
+            {
+              "errors": 0,
+              "id": "<tab-1>-1",
+              "title": "",
+              "url": "https://a.example/"
+            }
+          ],
+          "type": "browser.state",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 in command.result": [
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "<uuid-1>"
+          },
+          "type": "command.result"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.console.get": [
+      {
+        "out": {
+          "requestId": "c9",
+          "tab": "nope",
+          "type": "browser.console.get",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.control": [
+      {
+        "out": {
+          "to": "agent",
+          "type": "browser.control",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "to": "user",
+          "type": "browser.control",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.data.clear": [
+      {
+        "out": {
+          "requestId": "d1",
+          "type": "browser.data.clear",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.element.get": [
+      {
+        "out": {
+          "requestId": "e1",
+          "tab": "<tab-1>-1",
+          "type": "browser.element.get",
+          "view": "v1",
+          "x": 10,
+          "y": 20
+        }
+      },
+      {
+        "out": {
+          "requestId": "e2",
+          "tab": "<tab-1>-1",
+          "type": "browser.element.get",
+          "view": "none",
+          "x": 0,
+          "y": 0
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.element.reveal": [
+      {
+        "out": {
+          "selector": [
+            "#a"
+          ],
+          "tab": "<tab-1>-1",
+          "type": "browser.element.reveal",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.input": [
+      {
+        "out": {
+          "input": {
+            "action": "move",
+            "type": "mouse",
+            "x": 1.5,
+            "y": 2
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "action": "down",
+            "button": "right",
+            "clicks": 2,
+            "modifiers": [
+              "shift",
+              "control"
+            ],
+            "type": "mouse",
+            "x": 3,
+            "y": 4
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "action": "up",
+            "button": "middle",
+            "type": "mouse",
+            "x": 3,
+            "y": 4
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "action": "leave",
+            "type": "mouse",
+            "x": 0,
+            "y": 0
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "dx": 0,
+            "dy": 100,
+            "modifiers": [
+              "alt",
+              "meta"
+            ],
+            "type": "wheel",
+            "x": 1,
+            "y": 1
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "action": "down",
+            "code": "KeyA",
+            "key": "a",
+            "text": "a",
+            "type": "key"
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "action": "up",
+            "code": "KeyA",
+            "key": "a",
+            "type": "key"
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "action": "down",
+            "code": "ArrowLeft",
+            "key": "ArrowLeft",
+            "modifiers": [
+              "meta"
+            ],
+            "type": "key"
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "action": "down",
+            "code": "Enter",
+            "key": "Enter",
+            "repeat": true,
+            "type": "key"
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "text": "日本語",
+            "type": "text"
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "selectionEnd": 2,
+            "selectionStart": 2,
+            "text": "にほ",
+            "type": "compose"
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      },
+      {
+        "out": {
+          "input": {
+            "text": "while the agent has it",
+            "type": "text"
+          },
+          "tab": "<tab-1>-1",
+          "type": "browser.input",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.marks.set": [
+      {
+        "out": {
+          "marks": [
+            {
+              "id": "m1",
+              "selector": [
+                "#a"
+              ],
+              "url": "https://a.example/"
+            }
+          ],
+          "tab": "<tab-1>-1",
+          "type": "browser.marks.set",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.open": [
+      {
+        "out": {
+          "height": 300,
+          "scale": 1,
+          "sessionId": "<uuid-1>",
+          "type": "browser.open",
+          "url": "https://a.example/",
+          "view": "v1",
+          "width": 400
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.ports.get": [
+      {
+        "out": {
+          "requestId": "p1",
+          "type": "browser.ports.get",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.select.choose": [
+      {
+        "out": {
+          "id": "nope",
+          "selected": [
+            1
+          ],
+          "tab": "<tab-1>-1",
+          "type": "browser.select.choose",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out browser.selection.get": [
+      {
+        "out": {
+          "requestId": "s1",
+          "tab": "<tab-1>-1",
+          "type": "browser.selection.get",
+          "view": "v1"
+        }
+      }
+    ],
+    "gasho:ws-1 out session.launch": [
+      {
+        "out": {
+          "cwd": "<dir-1>/work",
+          "name": "one",
+          "requestId": "r1",
+          "trust": true,
+          "type": "session.launch"
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "accounts": {
+            "antigravity": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "loginRequired"
+                }
+              ]
+            },
+            "claude": {
+              "accounts": [
+                {
+                  "cvp": false,
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            },
+            "codex": {
+              "accounts": [
+                {
+                  "default": true,
+                  "id": "home",
+                  "status": "unknown"
+                }
+              ]
+            }
+          },
+          "agents": {
+            "antigravity": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration",
+                "chat"
+              ],
+              "status": "unknown"
+            },
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "fast",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "plan",
+                "goal",
+                "orchestration"
+              ],
+              "status": "unknown"
+            },
+            "qwen": {
+              "canLaunch": true,
+              "operations": [
+                "effort",
+                "files",
+                "skills",
+                "simplify",
+                "plan",
+                "goal"
+              ],
+              "status": "unknown"
+            }
+          },
+          "canAddApiAccount": true,
+          "canAutomations": true,
+          "canBrowser": true,
+          "canCancelInput": true,
+          "canEnd": true,
+          "canFollowHub": true,
+          "canLaunch": true,
+          "canLaunchAgentModel": true,
+          "canLaunchG2rusl": true,
+          "canLaunchOrchestration": true,
+          "canLaunchTables": true,
+          "canListCloneable": true,
+          "canListSkills": true,
+          "canManageAccounts": true,
+          "canManageAntigravityAccounts": true,
+          "canPickAccount": true,
+          "canPickAntigravityAccount": true,
+          "canPickCodexAccount": true,
+          "canPinSessions": true,
+          "canReactions": true,
+          "canReadAccountUsage": true,
+          "canReadAntigravityUsage": true,
+          "canReadFileEncodings": true,
+          "canReadGitHubRefs": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "canScheduleMessages": true,
+          "canSenju": true,
+          "canSwitchAccount": true,
+          "canTakePluginCaller": true,
+          "canTerminal": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "fast",
+            "files",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "orchestrationDefaults": {
+            "limits": {
+              "commander": 95,
+              "worker": 90
+            },
+            "models": [
+              {
+                "agent": "claude",
+                "model": "fable",
+                "note": "Claude でいちばん能力が高い。要求の高い推論と、何時間も続くエージェントの作業に向く",
+                "tags": [
+                  "難しい推論",
+                  "長時間の作業",
+                  "深い調査"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "opus",
+                "note": "長く続くコーディングと知識労働に向く。大きなリファクタリングや、画像を多く使う作業もこなす",
+                "tags": [
+                  "複雑なコード",
+                  "大きなリファクタリング",
+                  "画像の読み取り"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "sonnet",
+                "note": "速さと賢さの釣り合いがよい。範囲のはっきりしたコーディングやバグの修正に向く",
+                "tags": [
+                  "範囲の決まったコード",
+                  "バグの修正",
+                  "データの分析"
+                ]
+              },
+              {
+                "agent": "claude",
+                "model": "haiku",
+                "note": "いちばん速く安い。量の多い作業や、小さく分けた作業に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "分類・抽出"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.3-astra",
+                "note": "Codex でいちばん能力が高い。要求の高いコーディング・アプリ作り・調査に向き、モックアップからの画面作りもこなす",
+                "tags": [
+                  "複雑なコード",
+                  "アプリ作り",
+                  "画面作り",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-sol",
+                "note": "速い。日常のコーディングと作業に向く",
+                "tags": [
+                  "高速",
+                  "日常のコード",
+                  "文章",
+                  "計画"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.2-astra",
+                "note": "前の世代の Astra。複雑なコーディングと調査に向く",
+                "tags": [
+                  "複雑なコード",
+                  "調査"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-astra",
+                "note": "前の世代の Astra。複雑なコーディングと専門の作業に向く",
+                "tags": [
+                  "複雑なコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-sol",
+                "note": "前の世代の Sol。日常のコーディングと作業に向く",
+                "tags": [
+                  "日常のコード"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6.1-terra",
+                "note": "効率がよい。画像の読み取りと画面の操作が得意",
+                "tags": [
+                  "高効率",
+                  "画像の読み取り",
+                  "画面の操作"
+                ]
+              },
+              {
+                "agent": "codex",
+                "model": "gpt-6-luna",
+                "note": "速く安い。範囲の決まった作業や、量の多い要約・抽出に向く",
+                "tags": [
+                  "高速",
+                  "低価格",
+                  "要約・抽出"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-carbon",
+                "note": "Gemini でいちばん能力が高い。長く続くソフトウェア開発と知識労働に向く",
+                "tags": [
+                  "長時間の作業",
+                  "複雑なコード",
+                  "知識労働"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-neon",
+                "note": "日々の要求の高い作業に向く。リポジトリ全体の編集・デバッグ・リファクタリングをこなす",
+                "tags": [
+                  "リポジトリ全体の編集",
+                  "デバッグ",
+                  "リファクタリング"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "note": "速い。日々の作業をすばやく片付けるのに向く",
+                "tags": [
+                  "高速",
+                  "日常の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-helium",
+                "note": "速く効率がよい。範囲を絞った作業や、並列に分けた小さな作業に向く",
+                "tags": [
+                  "高速",
+                  "高効率",
+                  "並列の作業"
+                ]
+              },
+              {
+                "agent": "antigravity",
+                "model": "gemini-pro-orchestrator",
+                "note": "計画の Gemini 4 Carbon と速い実行の Gemini 4 Hydrogen を組にして動く。長く続く作業に向く",
+                "tags": [
+                  "長時間の作業",
+                  "計画と実行の分担"
+                ]
+              }
+            ],
+            "roles": [
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コード調査",
+                "recommended": {
+                  "effort": "low"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計",
+                "recommended": {
+                  "effort": "high"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "設計レビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-sol"
+                  }
+                ],
+                "name": "実装",
+                "recommended": {
+                  "effort": "medium",
+                  "hard": "xhigh"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "fable"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-astra"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "コードレビュー",
+                "recommended": {
+                  "effort": "medium"
+                }
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.3-astra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "opus"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-carbon"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  }
+                ],
+                "name": "UI・フロントエンド"
+              },
+              {
+                "candidates": [
+                  {
+                    "agent": "claude",
+                    "model": "haiku"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6-luna"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-helium"
+                  },
+                  {
+                    "agent": "antigravity",
+                    "model": "gemini-4-hydrogen"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.1-terra"
+                  },
+                  {
+                    "agent": "claude",
+                    "model": "sonnet"
+                  },
+                  {
+                    "agent": "codex",
+                    "model": "gpt-6.2-sol"
+                  }
+                ],
+                "name": "軽量作業"
+              }
+            ]
+          },
+          "profiles": [
+            "chat"
+          ],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "curl -fsSL http://127.0.0.1:9/releases/install.sh | sh",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.31",
+          "plugins": [],
+          "type": "plugin.status",
+          "wasmApi": "2.3"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "managed": true,
+              "name": "one",
+              "pid": "<claude-1>",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "<uuid-1>",
+              "startedAt": "<time>",
+              "status": "idle",
+              "terminal": "gasho-one-<terminal-1>",
+              "ultracode": false
+            }
+          ],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "account": "home",
+              "browser": {
+                "tabs": 1
+              },
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "managed": true,
+              "name": "one",
+              "pid": "<claude-1>",
+              "prLinks": [],
+              "queuedInputs": [],
+              "rcMode": "none",
+              "sessionId": "<uuid-1>",
+              "startedAt": "<time>",
+              "status": "idle",
+              "terminal": "gasho-one-<terminal-1>",
+              "ultracode": false
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in automations": [
+      {
+        "in": {
+          "automations": [],
+          "type": "automations"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in hello": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in memory": [
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in repos": [
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in scheduledMessages": [
+      {
+        "in": {
+          "messages": [],
+          "type": "scheduledMessages"
+        }
+      }
+    ],
+    "gasho:ws-1:setup in token.days": [
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-1:setup out welcome": [
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ]
+  },
+  "title": "mouse, wheel, keys, text and composition, the element, the selection, marks and a select"
+}

@@ -1,0 +1,9 @@
+{
+  "rust": {
+    "dir": "..",
+    "fetch": "~/.cargo/bin/cargo fetch --locked",
+    "build": "CARGO_TARGET_DIR=\"$BENCH_CACHE\" ~/.cargo/bin/cargo build --release --locked -j3 -p gasho-daemon -p gasho-terminal-host",
+    "check": "CARGO_TARGET_DIR=\"$BENCH_CACHE\" ~/.cargo/bin/cargo check --release --locked -j3 -p gasho-daemon -p gasho-terminal-host",
+    "touch": "daemon/src/util.rs"
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "id": "terminal-host/usage",
+  "parties": {
+    "facts": [
+      {
+        "none": {
+          "code": 2,
+          "stderr": "usage: gasho-terminal-host <config.json> | statusline-relay | worktree-guard-hook | question-hook <socket> | prompt-hook <socket> | chat-read-hook <attachments>\n",
+          "stdout": ""
+        }
+      },
+      {
+        "version": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "gasho-terminal-host 0.1.0 (protocol 1)\n"
+        }
+      },
+      {
+        "missing": {
+          "code": 1,
+          "stderr": "cannot read <dir>/no.json: No such file or directory (os error 2)\n",
+          "stdout": ""
+        }
+      },
+      {
+        "config 0": {
+          "code": 1,
+          "stderr": "<dir>/c0.json is not JSON: EOF while parsing an object at line 1 column 1\n",
+          "stdout": ""
+        }
+      },
+      {
+        "config 1": {
+          "code": 1,
+          "stderr": "<dir>/c1.json has no name\n",
+          "stdout": ""
+        }
+      },
+      {
+        "config 2": {
+          "code": 1,
+          "stderr": "<dir>/c2.json has no name\n",
+          "stdout": ""
+        }
+      },
+      {
+        "config 3": {
+          "code": 1,
+          "stderr": "<dir>/c3.json has no socket\n",
+          "stdout": ""
+        }
+      },
+      {
+        "config 4": {
+          "code": 1,
+          "stderr": "<dir>/c4.json has no cols\n",
+          "stdout": ""
+        }
+      },
+      {
+        "no program": {
+          "code": null,
+          "stderr": "",
+          "stdout": [
+            "",
+            "<time> [terminal n] started /nonexistent  (pid <pid>) in <dir>",
+            "<time> [terminal n] listening on <dir>/s",
+            "<time> [terminal n] the program exited (code 1)"
+          ]
+        }
+      }
+    ]
+  },
+  "title": "no arguments, --version, a config that is not there or broken"
+}

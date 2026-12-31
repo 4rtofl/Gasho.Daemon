@@ -232,11 +232,6 @@ daemon::busy::tests::a_model_the_accounts_list_does_not_have_or_without_the_list
 daemon::busy::tests::fast_mode_follows_the_accounts_list_for_another_of_claude_codes_models	ported	zig/src/session/switching_test.zig
 asleep::tests::the_model_names_read_from_the_picker_are_kept_in_models_json_and_a_shorter_list_is_not_taken	ported	zig/src/session/switching_test.zig
 asleep::tests::when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed_again	ported	zig/src/session/switching_test.zig
-git::github_urls	ported	zig/src/repo/git.zig "github urls"
-git::worktree_list	ported	zig/src/repo/git.zig "worktree list"
-git::a_symbolic_link_to_a_folder_inside_a_repository_is_in_that_repository	ported	zig/src/repo/git.zig "a symbolic link to a folder inside a repository is in that repository"
-git::finds_the_repositories_inside_a_folder	ported	zig/src/repo/git.zig "finds the repositories inside a folder"
-git::find_repos_stops_after_the_folder_limit	ported	zig/src/repo/git.zig "find repos stops after the folder limit"
 daemon::conversation::tests::a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_the_read	ported	zig/src/session/daemon_test.zig
 daemon::conversation::tests::a_session_not_known_is_told_not_found_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end	ported	zig/src/session/daemon_test.zig
 daemon::conversation::tests::after_the_first_refresh_a_session_not_known_is_told_not_found_at_once	ported	zig/src/session/daemon_test.zig

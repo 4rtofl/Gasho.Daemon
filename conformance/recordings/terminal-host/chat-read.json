@@ -1,0 +1,113 @@
+{
+  "id": "terminal-host/chat-read",
+  "parties": {
+    "facts": [
+      {
+        "0": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}\n"
+        }
+      },
+      {
+        "1": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "2": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "3": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "4": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "5": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "6": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "7": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "8": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "9": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "10": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "11": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "12": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "13": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      },
+      {
+        "no argument": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。\"}}\n"
+        }
+      }
+    ]
+  },
+  "title": "chat-read-hook: only the attached files of the session may be read"
+}

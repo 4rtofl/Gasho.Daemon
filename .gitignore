@@ -8,3 +8,5 @@ node_modules
 /dist
 /plugin-host/probe/target
 /wasm-host/probe/target
+/conformance/.cache
+/conformance/.out

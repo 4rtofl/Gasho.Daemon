@@ -1,0 +1,124 @@
+{
+  "id": "terminal-host/prompt-hook",
+  "parties": {
+    "facts": [
+      {
+        "0": {
+          "code": 0,
+          "stderr": "",
+          "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"told\\n改行\"}}"
+        }
+      },
+      {
+        "1": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "2": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "3": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "4": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "5": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "6": {
+          "code": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      {
+        "got": [
+          {
+            "body": {
+              "hook_event_name": "UserPromptSubmit",
+              "prompt": "p",
+              "session_id": "s"
+            },
+            "path": "/prompt",
+            "secret": "k"
+          },
+          {
+            "body": {
+              "hook_event_name": "UserPromptSubmit",
+              "prompt": "p",
+              "session_id": "s"
+            },
+            "path": "/prompt",
+            "secret": "k"
+          },
+          {
+            "body": {
+              "hook_event_name": "UserPromptSubmit",
+              "prompt": "p",
+              "session_id": "s"
+            },
+            "path": "/prompt",
+            "secret": "k"
+          },
+          {
+            "body": {
+              "hook_event_name": "UserPromptSubmit",
+              "prompt": "p",
+              "session_id": "s"
+            },
+            "path": "/prompt",
+            "secret": "k"
+          },
+          {
+            "body": {
+              "hook_event_name": "UserPromptSubmit",
+              "prompt": "p",
+              "session_id": "s"
+            },
+            "path": "/prompt",
+            "secret": "k"
+          },
+          {
+            "body": {
+              "hook_event_name": "UserPromptSubmit",
+              "prompt": "p",
+              "session_id": "s"
+            },
+            "path": "/prompt",
+            "secret": "k"
+          },
+          {
+            "body": {
+              "hook_event_name": "UserPromptSubmit",
+              "prompt": "p",
+              "session_id": "s"
+            },
+            "path": "/prompt",
+            "secret": "k"
+          }
+        ]
+      }
+    ]
+  },
+  "title": "prompt-hook: what it posts and what it tells Claude"
+}

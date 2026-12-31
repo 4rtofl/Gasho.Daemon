@@ -1,0 +1,3389 @@
+{
+  "id": "mcp/g2-check-bad",
+  "parties": {
+    "facts": [
+      {
+        "cases": 104
+      }
+    ],
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "g2rusl"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S01 3:3 コメントが閉じていません。\n    3 |   {/* ここから</Card>\n      |   ^^^\n  直し方：*/} で閉じます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S01",
+                  "column": 3,
+                  "excerpt": "  {/* ここから</Card>",
+                  "excerpt_from": 0,
+                  "hint": "*/} で閉じます",
+                  "length": 3,
+                  "level": "error",
+                  "line": 3,
+                  "message": "コメントが閉じていません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S01 1:1 コメントが閉じていません。\n    1 | /* ここから\n      | ^^\n  直し方：*/ で閉じます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S01",
+                  "column": 1,
+                  "excerpt": "/* ここから",
+                  "excerpt_from": 0,
+                  "hint": "*/ で閉じます",
+                  "length": 2,
+                  "level": "error",
+                  "line": 1,
+                  "message": "コメントが閉じていません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S02 1:10 文字列が閉じていません。\n    1 | data a = \"始まり\n      |          ^\n  直し方：同じ行の中で \" で閉じます。改行を入れるなら \\n と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S02",
+                  "column": 10,
+                  "excerpt": "data a = \"始まり",
+                  "excerpt_from": 0,
+                  "hint": "同じ行の中で \" で閉じます。改行を入れるなら \\n と書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "文字列が閉じていません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S02 2:15 文字列が閉じていません。\n    2 |   <Send text={`案 ${1} で進める}>送る</Send>\n      |               ^\n  直し方：` で閉じます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S02",
+                  "column": 15,
+                  "excerpt": "  <Send text={`案 ${1} で進める}>送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "` で閉じます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "文字列が閉じていません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S03 4:14 ここに式がありません（「}」）。\n    4 |   <Text>{a + }</Text>\n      |              ^\n  直し方：数・\"文字列\"・名前・( )・[ ]・{ } のどれかを書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S03",
+                  "column": 14,
+                  "excerpt": "  <Text>{a + }</Text>",
+                  "excerpt_from": 0,
+                  "hint": "数・\"文字列\"・名前・( )・[ ]・{ } のどれかを書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "ここに式がありません（「}」）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S03 4:12 式の続きが読めません（「=」）。\n    4 |   <Text>{a = 2}</Text>\n      |            ^\n  直し方：代入は書けません。同じかどうかを比べるなら == と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S03",
+                  "column": 12,
+                  "excerpt": "  <Text>{a = 2}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "代入は書けません。同じかどうかを比べるなら == と書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "式の続きが読めません（「=」）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S03 4:12 式の続きが読めません（「?」）。\n    4 |   <Text>{a ?? 2}</Text>\n      |            ^\n  直し方：?? は書けません。値 ? 値 : 値 と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S03",
+                  "column": 12,
+                  "excerpt": "  <Text>{a ?? 2}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "?? は書けません。値 ? 値 : 値 と書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "式の続きが読めません（「?」）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 8,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S03 4:11 ?. は書けません。\n    4 |   <Text>{a?.b}</Text>\n      |           ^^\n  直し方：. と書きます（無い値は、そのまま空になります）",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S03",
+                  "column": 11,
+                  "excerpt": "  <Text>{a?.b}</Text>",
+                  "excerpt_from": 0,
+                  "hint": ". と書きます（無い値は、そのまま空になります）",
+                  "length": 2,
+                  "level": "error",
+                  "line": 4,
+                  "message": "?. は書けません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S03 4:9 ここに式がありません（「<」）。\n    4 |   {a && <Text>x</Text>}\n      |         ^\n  直し方：式の中に部品は書けません。出す・出さないは <If test={条件}>、くり返しは <Each of={並び} as=\"x\"> で書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S03",
+                  "column": 9,
+                  "excerpt": "  {a && <Text>x</Text>}",
+                  "excerpt_from": 0,
+                  "hint": "式の中に部品は書けません。出す・出さないは <If test={条件}>、くり返しは <Each of={並び} as=\"x\"> で書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "ここに式がありません（「<」）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 10,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S03 2:10 数が大きすぎます。\n    2 |   <Text>{1e999}</Text>\n      |          ^^^^^\n  直し方：1e300 より小さい数で書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S03",
+                  "column": 10,
+                  "excerpt": "  <Text>{1e999}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "1e300 より小さい数で書きます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 2,
+                  "message": "数が大きすぎます。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 11,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S04 4:15 「条件 ? 値 : 値」の : がありません。\n    4 |   <Text>{a ? 1}</Text>\n      |               ^\n  直し方：: のあとに、条件が合わないときの値を書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S04",
+                  "column": 15,
+                  "excerpt": "  <Text>{a ? 1}</Text>",
+                  "excerpt_from": 0,
+                  "hint": ": のあとに、条件が合わないときの値を書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「条件 ? 値 : 値」の : がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 12,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S05 4:27 => の後ろに { } の中身は書けません。\n    4 |   <Text>{count(a.map(x => { return x }))}</Text>\n      |                           ^\n  直し方：値になる式を 1 つ書きます。{ } の値は ({ … }) と囲みます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S05",
+                  "column": 27,
+                  "excerpt": "  <Text>{count(a.map(x => { return x }))}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "値になる式を 1 つ書きます。{ } の値は ({ … }) と囲みます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "=> の後ろに { } の中身は書けません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 13,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S06 1:1 const という宣言はありません。\n    1 | const a = 1\n      | ^^^^^\n  直し方：data（決まった値）・state（操作で変わる値）・let（計算した値）のどれかで書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S06",
+                  "column": 1,
+                  "excerpt": "const a = 1",
+                  "excerpt_from": 0,
+                  "hint": "data（決まった値）・state（操作で変わる値）・let（計算した値）のどれかで書きます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 1,
+                  "message": "const という宣言はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 14,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S06 1:1 「import」で始まる行が読めません。\n    1 | import x from \"y\"\n      | ^^^^^^\n  直し方：data・state・let・live の宣言のあとに、部品を 1 つ書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S06",
+                  "column": 1,
+                  "excerpt": "import x from \"y\"",
+                  "excerpt_from": 0,
+                  "hint": "data・state・let・live の宣言のあとに、部品を 1 つ書きます",
+                  "length": 6,
+                  "level": "error",
+                  "line": 1,
+                  "message": "「import」で始まる行が読めません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 15,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S06 1:8 「a」のあとに = がありません。\n    1 | data a 1\n      |        ^\n  直し方：data a = 値 と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S06",
+                  "column": 8,
+                  "excerpt": "data a 1",
+                  "excerpt_from": 0,
+                  "hint": "data a = 値 と書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "「a」のあとに = がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 16,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S08 2:9 <Text> の属性が読めません（「\"」）。\n    2 |   <Text \"x\">a</Text>\n      |         ^\n  直し方：名前=\"文字列\" か 名前={式} と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S08",
+                  "column": 9,
+                  "excerpt": "  <Text \"x\">a</Text>",
+                  "excerpt_from": 0,
+                  "hint": "名前=\"文字列\" か 名前={式} と書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Text> の属性が読めません（「\"」）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 17,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S08 2:4 <Slider> の終わりの > がありません。\n    2 |   <Slider label=\"n\"\n      |    ^^^^^^\n  直し方：/> か > で終えます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S08",
+                  "column": 4,
+                  "excerpt": "  <Slider label=\"n\"",
+                  "excerpt_from": 0,
+                  "hint": "/> か > で終えます",
+                  "length": 6,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Slider> の終わりの > がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 18,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S09 2:14 gap の値を \" \" か { } で囲んでいません。\n    2 |   <Stack gap=small><Text>a</Text></Stack>\n      |              ^^^^^\n  直し方：gap={…} と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S09",
+                  "column": 14,
+                  "excerpt": "  <Stack gap=small><Text>a</Text></Stack>",
+                  "excerpt_from": 0,
+                  "hint": "gap={…} と書きます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 2,
+                  "message": "gap の値を \" \" か { } で囲んでいません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 19,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S10 2:4 <Stack> が閉じないうちに </Card> が来ました。\n    2 |   <Stack><Text>a</Text>\n      |    ^^^^^\n  直し方：先に </Stack> で閉じます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S10",
+                  "column": 4,
+                  "excerpt": "  <Stack><Text>a</Text>",
+                  "excerpt_from": 0,
+                  "hint": "先に </Stack> で閉じます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Stack> が閉じないうちに </Card> が来ました。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 20,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S10 2:11 <Text> が閉じないうちに </Stack> が来ました。\n    2 |   <Stack><Text>a</Stack>\n      |           ^^^^\n  直し方：先に </Text> で閉じます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S10",
+                  "column": 11,
+                  "excerpt": "  <Stack><Text>a</Stack>",
+                  "excerpt_from": 0,
+                  "hint": "先に </Text> で閉じます",
+                  "length": 4,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Text> が閉じないうちに </Stack> が来ました。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 21,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S10 2:17 </Stack> に合う <Stack> がありません。\n    2 |   <Text>a</Text></Stack>\n      |                 ^^^^^^^^\n  直し方：<Card> を閉じるなら </Card> です",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S10",
+                  "column": 17,
+                  "excerpt": "  <Text>a</Text></Stack>",
+                  "excerpt_from": 0,
+                  "hint": "<Card> を閉じるなら </Card> です",
+                  "length": 8,
+                  "level": "error",
+                  "line": 2,
+                  "message": "</Stack> に合う <Stack> がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 22,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S11 2:1 部品が 2 つ以上並んでいます。\n    2 | <Card title=\"b\"><Text>x</Text></Card>\n      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  直し方：1 つの Card の中に入れます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S11",
+                  "column": 1,
+                  "excerpt": "<Card title=\"b\"><Text>x</Text></Card>",
+                  "excerpt_from": 0,
+                  "hint": "1 つの Card の中に入れます",
+                  "length": 37,
+                  "level": "error",
+                  "line": 2,
+                  "message": "部品が 2 つ以上並んでいます。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 23,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S11 1:11 部品がありません。\n    1 | data a = 1\n      |           ^\n  直し方：宣言のあとに Card か図を 1 つ書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S11",
+                  "column": 11,
+                  "excerpt": "data a = 1",
+                  "excerpt_from": 0,
+                  "hint": "宣言のあとに Card か図を 1 つ書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "部品がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 24,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り S11 1:1 部品がありません。\n    1 | \n      | ^\n  直し方：宣言のあとに Card か図を 1 つ書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S11",
+                  "column": 1,
+                  "excerpt": "",
+                  "excerpt_from": 0,
+                  "hint": "宣言のあとに Card か図を 1 つ書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "部品がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 25,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T01 4:16 「plna」という名前はありません。\n    4 |   <Text>{plan}{plna}</Text>\n      |                ^^^^\n  直し方：plan のことですか",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T01",
+                  "column": 16,
+                  "excerpt": "  <Text>{plan}{plna}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "plan のことですか",
+                  "length": 4,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「plna」という名前はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 26,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T01 1:9 「b」は、ここより後で宣言しています。\n    1 | let a = b\n      |         ^\n  直し方：b の宣言を、使う所より前に移します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T01",
+                  "column": 9,
+                  "excerpt": "let a = b",
+                  "excerpt_from": 0,
+                  "hint": "b の宣言を、使う所より前に移します",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "「b」は、ここより後で宣言しています。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 27,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T02 4:16 「minuts」という項目はありません。\n    4 |   <Text>{sum(a.minuts)}</Text>\n      |                ^^^^^^\n  直し方：minutes のことですか",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T02",
+                  "column": 16,
+                  "excerpt": "  <Text>{sum(a.minuts)}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "minutes のことですか",
+                  "length": 6,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「minuts」という項目はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 28,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T03 4:10 * の左は数です（文字列が来ています）。\n    4 |   <Text>{a * 2}</Text>\n      |          ^\n  直し方：数を \" \" で囲まずに書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T03",
+                  "column": 10,
+                  "excerpt": "  <Text>{a * 2}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "数を \" \" で囲まずに書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "* の左は数です（文字列が来ています）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 29,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T03 4:14 sum に渡すのは数の並びです（{ } の値の並びです）。\n    4 |   <Text>{sum(a)}</Text>\n      |              ^\n  直し方：sum(並び.項目) のように、数の項目を選びます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T03",
+                  "column": 14,
+                  "excerpt": "  <Text>{sum(a)}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "sum(並び.項目) のように、数の項目を選びます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "sum に渡すのは数の並びです（{ } の値の並びです）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 30,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T03 4:15 数と文字列を比べています。\n    4 |   <If test={a == \"1\"}><Text>x</Text></If>\n      |               ^^\n  直し方：いつも同じにならない比べ方です。種類をそろえます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T03",
+                  "column": 15,
+                  "excerpt": "  <If test={a == \"1\"}><Text>x</Text></If>",
+                  "excerpt_from": 0,
+                  "hint": "いつも同じにならない比べ方です。種類をそろえます",
+                  "length": 2,
+                  "level": "error",
+                  "line": 4,
+                  "message": "数と文字列を比べています。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 31,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T03 1:14 * の左は数です（文字列が来ています）。\n    1 | let f = x => x * 2\n      |              ^\n  直し方：数を \" \" で囲まずに書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T03",
+                  "column": 14,
+                  "excerpt": "let f = x => x * 2",
+                  "excerpt_from": 0,
+                  "hint": "数を \" \" で囲まずに書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "* の左は数です（文字列が来ています）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 32,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T03 1:29 次の値は、初めの値と同じ形にします（初めは数、次は文字列です）。\n    1 | let a = range(0, 3).scan(1, (s, i) => \"x\")\n      |                             ^^^^^^^^^\n  直し方：初めの値か、=> の後ろを直します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T03",
+                  "column": 29,
+                  "excerpt": "let a = range(0, 3).scan(1, (s, i) => \"x\")",
+                  "excerpt_from": 0,
+                  "hint": "初めの値か、=> の後ろを直します",
+                  "length": 9,
+                  "level": "error",
+                  "line": 1,
+                  "message": "次の値は、初めの値と同じ形にします（初めは数、次は文字列です）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 33,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T06 1:16 clock( ) に渡すのは、1 秒に進める量（数）です（文字列が来ています）。\n    1 | live a = clock(\"1\")\n      |                ^^^\n  直し方：live t = clock(moving ? 1 : 0)",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T06",
+                  "column": 16,
+                  "excerpt": "live a = clock(\"1\")",
+                  "excerpt_from": 0,
+                  "hint": "live t = clock(moving ? 1 : 0)",
+                  "length": 3,
+                  "level": "error",
+                  "line": 1,
+                  "message": "clock( ) に渡すのは、1 秒に進める量（数）です（文字列が来ています）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 34,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T04 4:12 「.reduce()」は使えません。\n    4 |   <Text>{a.reduce((x) => x)}</Text>\n      |            ^^^^^^\n  直し方：.scan(初め, (前, x) => 次) を使います（途中の値が並びで返る）",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T04",
+                  "column": 12,
+                  "excerpt": "  <Text>{a.reduce((x) => x)}</Text>",
+                  "excerpt_from": 0,
+                  "hint": ".scan(初め, (前, x) => 次) を使います（途中の値が並びで返る）",
+                  "length": 6,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「.reduce()」は使えません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 35,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T04 4:15 Math.round() は使えません。\n    4 |   <Text>{Math.round(a)}</Text>\n      |               ^^^^^\n  直し方：round(…) と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T04",
+                  "column": 15,
+                  "excerpt": "  <Text>{Math.round(a)}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "round(…) と書きます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 4,
+                  "message": "Math.round() は使えません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 36,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T04 4:10 「total」という関数はありません。\n    4 |   <Text>{total(a)}</Text>\n      |          ^^^^^\n  直し方：使えるのは sum・avg・count・min・max・round・floor・ceil・abs・clamp・join・includes・format・sin・cos・sqrt・pow・mix・range です",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T04",
+                  "column": 10,
+                  "excerpt": "  <Text>{total(a)}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "使えるのは sum・avg・count・min・max・round・floor・ceil・abs・clamp・join・includes・format・sin・cos・sqrt・pow・mix・range です",
+                  "length": 5,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「total」という関数はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 37,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T04 4:10 clamp の引数は 3 個です（2 個あります）。\n    4 |   <Text>{clamp(a, 1)}</Text>\n      |          ^^^^^\n  直し方：clamp(数, 数, 数) と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T04",
+                  "column": 10,
+                  "excerpt": "  <Text>{clamp(a, 1)}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "clamp(数, 数, 数) と書きます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 4,
+                  "message": "clamp の引数は 3 個です（2 個あります）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 38,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T04 4:10 「f」は関数です。\n    4 |   <Text>{f}</Text>\n      |          ^\n  直し方：f(x) と呼びます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T04",
+                  "column": 10,
+                  "excerpt": "  <Text>{f}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "f(x) と呼びます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「f」は関数です。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 39,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T04 1:14 関数「f」は、自分を呼べません。\n    1 | let f = x => f(x)\n      |              ^\n  直し方：くり返しは range(0, 回数).scan(初め, (前, i) => 次) で書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T04",
+                  "column": 14,
+                  "excerpt": "let f = x => f(x)",
+                  "excerpt_from": 0,
+                  "hint": "くり返しは range(0, 回数).scan(初め, (前, i) => 次) で書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "関数「f」は、自分を呼べません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 40,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T04 1:9 clock( ) は live の宣言でだけ使えます。\n    1 | let a = clock(1)\n      |         ^^^^^\n  直し方：live 名前 = clock(…) と宣言して、その名前を使います",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T04",
+                  "column": 9,
+                  "excerpt": "let a = clock(1)",
+                  "excerpt_from": 0,
+                  "hint": "live 名前 = clock(…) と宣言して、その名前を使います",
+                  "length": 5,
+                  "level": "error",
+                  "line": 1,
+                  "message": "clock( ) は live の宣言でだけ使えます。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 41,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T05 2:6 「a」を 2 回宣言しています。\n    2 | data a = 2\n      |      ^\n  直し方：どちらかの名前を変えます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T05",
+                  "column": 6,
+                  "excerpt": "data a = 2",
+                  "excerpt_from": 0,
+                  "hint": "どちらかの名前を変えます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "「a」を 2 回宣言しています。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 42,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T05 1:6 「Text」は部品の名前なので、宣言に使えません。\n    1 | data Text = 1\n      |      ^^^^\n  直し方：小文字で始まる別の名前にします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T05",
+                  "column": 6,
+                  "excerpt": "data Text = 1",
+                  "excerpt_from": 0,
+                  "hint": "小文字で始まる別の名前にします",
+                  "length": 4,
+                  "level": "error",
+                  "line": 1,
+                  "message": "「Text」は部品の名前なので、宣言に使えません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 43,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T06 1:6 live の元が読めません。\n    1 | live p = fetch(\"https://x\")\n      |      ^\n  直し方：live pr = github(\"所有者/リポジトリ#番号\")・live s = session()・live t = clock(速さ)・live at = sound() のどれかで書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T06",
+                  "column": 6,
+                  "excerpt": "live p = fetch(\"https://x\")",
+                  "excerpt_from": 0,
+                  "hint": "live pr = github(\"所有者/リポジトリ#番号\")・live s = session()・live t = clock(速さ)・live at = sound() のどれかで書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "live の元が読めません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 44,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T06 1:10 github( ) に渡すのは \"所有者/リポジトリ#番号\" です。\n    1 | live p = github(\"4rtofl/Gasho.Epic\")\n      |          ^^^^^^\n  直し方：live pr = github(\"4rtofl/Gasho.GPUI#636\") のように、文字列で書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T06",
+                  "column": 10,
+                  "excerpt": "live p = github(\"4rtofl/Gasho.Epic\")",
+                  "excerpt_from": 0,
+                  "hint": "live pr = github(\"4rtofl/Gasho.GPUI#636\") のように、文字列で書きます",
+                  "length": 6,
+                  "level": "error",
+                  "line": 1,
+                  "message": "github( ) に渡すのは \"所有者/リポジトリ#番号\" です。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 45,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T07 2:6 data の値に「a」は使えません。\n    2 | data b = a\n      |      ^\n  直し方：計算した値は let で宣言します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T07",
+                  "column": 6,
+                  "excerpt": "data b = a",
+                  "excerpt_from": 0,
+                  "hint": "計算した値は let で宣言します",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "data の値に「a」は使えません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 46,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T08 2:4 <Slidr> という部品はありません。\n    2 |   <Slidr />\n      |    ^^^^^\n  直し方：Slider のことですか",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T08",
+                  "column": 4,
+                  "excerpt": "  <Slidr />",
+                  "excerpt_from": 0,
+                  "hint": "Slider のことですか",
+                  "length": 5,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Slidr> という部品はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 47,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T08 2:4 <Button> という部品はありません。\n    2 |   <Button>x</Button>\n      |    ^^^^^^\n  直し方：Send（会話に送る）か Reset（値を戻す） を使います",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T08",
+                  "column": 4,
+                  "excerpt": "  <Button>x</Button>",
+                  "excerpt_from": 0,
+                  "hint": "Send（会話に送る）か Reset（値を戻す） を使います",
+                  "length": 6,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Button> という部品はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 48,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T08 2:4 <Circle> は Canvas の中に置きます。\n    2 |   <Circle x={1} y={1} r={3} />\n      |    ^^^^^^\n  直し方：<Circle> を Canvas の中に移します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T08",
+                  "column": 4,
+                  "excerpt": "  <Circle x={1} y={1} r={3} />",
+                  "excerpt_from": 0,
+                  "hint": "<Circle> を Canvas の中に移します",
+                  "length": 6,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Circle> は Canvas の中に置きます。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 49,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T08 2:47 <Canvas> の中に <Text> は置けません。\n    2 |   <Canvas width={400} height={200} label=\"l\"><Text>a</Text></Canvas>\n      |                                               ^^^^\n  直し方：置けるのは Group・Path・Line・Circle・Rect・Label・Tag です",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T08",
+                  "column": 47,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Text>a</Text></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "置けるのは Group・Path・Line・Circle・Rect・Label・Tag です",
+                  "length": 4,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Canvas> の中に <Text> は置けません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 50,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T08 2:74 <Canvas> の中に文は置けません。\n    2 |   <Canvas width={400} height={200} label=\"l\"><Circle x={9} y={9} r={3} />文</Canvas>\n      |                                                                          ＾\n  直し方：絵の中の文は <Label x={…} y={…}>文</Label> と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T08",
+                  "column": 74,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Circle x={9} y={9} r={3} />文</Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "絵の中の文は <Label x={…} y={…}>文</Label> と書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Canvas> の中に文は置けません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 51,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T09 2:9 <Text> に color という属性はありません。\n    2 |   <Text color=\"red\">x</Text>\n      |         ^^^^^\n  直し方：色は選べません。tone（意味の名前）を使います",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T09",
+                  "column": 9,
+                  "excerpt": "  <Text color=\"red\">x</Text>",
+                  "excerpt_from": 0,
+                  "hint": "色は選べません。tone（意味の名前）を使います",
+                  "length": 5,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Text> に color という属性はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 52,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T09 5:18 <Send> に onClick という属性はありません。\n    5 |   <Send text={n} onClick={n}>送る</Send>\n      |                  ^^^^^^^\n  直し方：イベントの関数は書けません。会話に送るなら Send の text に書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T09",
+                  "column": 18,
+                  "excerpt": "  <Send text={n} onClick={n}>送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "イベントの関数は書けません。会話に送るなら Send の text に書きます",
+                  "length": 7,
+                  "level": "error",
+                  "line": 5,
+                  "message": "<Send> に onClick という属性はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 53,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T09 2:23 tone が 2 回あります。\n    2 |   <Text tone=\"accent\" tone=\"danger\">x</Text>\n      |                       ^^^^\n  直し方：1 つにします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T09",
+                  "column": 23,
+                  "excerpt": "  <Text tone=\"accent\" tone=\"danger\">x</Text>",
+                  "excerpt_from": 0,
+                  "hint": "1 つにします",
+                  "length": 4,
+                  "level": "error",
+                  "line": 2,
+                  "message": "tone が 2 回あります。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 54,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T10 4:16 bind に渡すのは、値でなく state の名前です。\n    4 |   <Slider bind=\"n\" label=\"n\" min={0} max={9} />\n      |                ^^^\n  直し方：bind={n} と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T10",
+                  "column": 16,
+                  "excerpt": "  <Slider bind=\"n\" label=\"n\" min={0} max={9} />",
+                  "excerpt_from": 0,
+                  "hint": "bind={n} と書きます",
+                  "length": 3,
+                  "level": "error",
+                  "line": 4,
+                  "message": "bind に渡すのは、値でなく state の名前です。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 55,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T10 4:17 「n」は data です。bind できるのは state だけです。\n    4 |   <Slider bind={n} label=\"n\" min={0} max={9} />\n      |                 ^\n  直し方：state n = 初めの値 と宣言します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T10",
+                  "column": 17,
+                  "excerpt": "  <Slider bind={n} label=\"n\" min={0} max={9} />",
+                  "excerpt_from": 0,
+                  "hint": "state n = 初めの値 と宣言します",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「n」は data です。bind できるのは state だけです。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 56,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T10 4:19 <Checkbox> につなぐ state はtrue/falseです（数です）。\n    4 |   <Checkbox bind={n} label=\"n\" />\n      |                   ^\n  直し方：state n の初めの値の種類を変えます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T10",
+                  "column": 19,
+                  "excerpt": "  <Checkbox bind={n} label=\"n\" />",
+                  "excerpt_from": 0,
+                  "hint": "state n の初めの値の種類を変えます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "<Checkbox> につなぐ state はtrue/falseです（数です）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 57,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T10 5:15 「n」に 2 つの部品がつながっています。\n    5 |   <Step bind={n} label=\"n\" min={0} max={9} />\n      |               ^\n  直し方：部品ごとに別の state を用意します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T10",
+                  "column": 15,
+                  "excerpt": "  <Step bind={n} label=\"n\" min={0} max={9} />",
+                  "excerpt_from": 0,
+                  "hint": "部品ごとに別の state を用意します",
+                  "length": 1,
+                  "level": "error",
+                  "line": 5,
+                  "message": "「n」に 2 つの部品がつながっています。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 58,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T10 4:45 value の種類が、つないだ state と違います（state は数です）。\n    4 |   <Segment bind={n} label=\"n\"><Option value=\"1\" /><Option value={2} /></Segment>\n      |                                             ^^^\n  直し方：value={数} と書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T10",
+                  "column": 45,
+                  "excerpt": "  <Segment bind={n} label=\"n\"><Option value=\"1\" /><Option value={2} /></Segment>",
+                  "excerpt_from": 0,
+                  "hint": "value={数} と書きます",
+                  "length": 3,
+                  "level": "error",
+                  "line": 4,
+                  "message": "value の種類が、つないだ state と違います（state は数です）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 59,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T11 2:15 tone に「green」はありません。\n    2 |   <Badge tone=\"green\">x</Badge>\n      |               ^^^^^^^\n  直し方：neutral・accent・success・warning・danger から選びます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T11",
+                  "column": 15,
+                  "excerpt": "  <Badge tone=\"green\">x</Badge>",
+                  "excerpt_from": 0,
+                  "hint": "neutral・accent・success・warning・danger から選びます",
+                  "length": 7,
+                  "level": "error",
+                  "line": 2,
+                  "message": "tone に「green」はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 60,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T11 4:32 tone に「green」はありません。\n    4 |   <Badge tone={a ? \"success\" : \"green\"}>x</Badge>\n      |                                ^^^^^^^\n  直し方：neutral・accent・success・warning・danger から選びます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T11",
+                  "column": 32,
+                  "excerpt": "  <Badge tone={a ? \"success\" : \"green\"}>x</Badge>",
+                  "excerpt_from": 0,
+                  "hint": "neutral・accent・success・warning・danger から選びます",
+                  "length": 7,
+                  "level": "error",
+                  "line": 4,
+                  "message": "tone に「green」はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 61,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 341 characters, sha256 9ee48c2ccc21b663>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T11",
+                  "column": 77,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Circle x={9} y={9} r={3} fill=\"url(#a)\" /></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "ink・soft・faint・accent・bg・c1・c2・c3・c4・c5・c6・none か、#rrggbb で書きます",
+                  "length": 9,
+                  "level": "error",
+                  "line": 2,
+                  "message": "fill に「url(#a)」という色はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 62,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T12 4:4 <Slider> に label がありません。\n    4 |   <Slider bind={n} min={0} max={9} />\n      |    ^^^^^^\n  直し方：label=\"…\" に、何を変えるのか・何の絵なのかが分かる名前を書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T12",
+                  "column": 4,
+                  "excerpt": "  <Slider bind={n} min={0} max={9} />",
+                  "excerpt_from": 0,
+                  "hint": "label=\"…\" に、何を変えるのか・何の絵なのかが分かる名前を書きます",
+                  "length": 6,
+                  "level": "error",
+                  "line": 4,
+                  "message": "<Slider> に label がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 63,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T12 4:47 <Tag> を押したときの value がありません。\n    4 |   <Canvas width={400} height={200} label=\"l\"><Tag x={99} y={99} bind={n}>1</Tag></Canvas>\n      |                                               ^^^\n  直し方：value={…} に、state に入れる値を書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T12",
+                  "column": 47,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Tag x={99} y={99} bind={n}>1</Tag></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "value={…} に、state に入れる値を書きます",
+                  "length": 3,
+                  "level": "error",
+                  "line": 4,
+                  "message": "<Tag> を押したときの value がありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 64,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T13 2:54 d が SVG の道筋として読めません。\n    2 |   <Canvas width={400} height={200} label=\"l\"><Path d=\"10 10 L5 5\" /></Canvas>\n      |                                                      ^^^^^^^^^^^^\n  直し方：M から始め、M L H V C S Q T A Z と、それぞれに要るだけの数で書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T13",
+                  "column": 54,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Path d=\"10 10 L5 5\" /></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "M から始め、M L H V C S Q T A Z と、それぞれに要るだけの数で書きます",
+                  "length": 12,
+                  "level": "error",
+                  "line": 2,
+                  "message": "d が SVG の道筋として読めません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 65,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T13 2:35 points の 1 つずつに、x と y が要ります。\n    2 |   <Plot label=\"l\"><Series points={[{ a: 1, y: 2 }]} /></Plot>\n      |                                   ^\n  直し方：並び.map(p => ({ x: 数, y: 数 })) の形にします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T13",
+                  "column": 35,
+                  "excerpt": "  <Plot label=\"l\"><Series points={[{ a: 1, y: 2 }]} /></Plot>",
+                  "excerpt_from": 0,
+                  "hint": "並び.map(p => ({ x: 数, y: 数 })) の形にします",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "points の 1 つずつに、x と y が要ります。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 66,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 302 characters, sha256 d851bf3ce0bb582f>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T13",
+                  "column": 72,
+                  "excerpt": "  <Scene width={400} height={200} size={5} label=\"a\"><Surface heights={[1, 2]} w={1} d={1} /></Scene>",
+                  "excerpt_from": 0,
+                  "hint": "並び.map(z => 並び.map(x => 高さ)) の形にします",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "heights には、数の並びの並びを渡します。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 67,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T14 4:41 音の高さが読めません。\n    4 |   <Sound bind={p} label=\"a\"><Note pitch=\"H4\" length={1} /></Sound>\n      |                                         ^^^^\n  直し方：\"C4\"・\"F#3\" のような音名か、20〜12000 の周波数（Hz）で書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T14",
+                  "column": 41,
+                  "excerpt": "  <Sound bind={p} label=\"a\"><Note pitch=\"H4\" length={1} /></Sound>",
+                  "excerpt_from": 0,
+                  "hint": "\"C4\"・\"F#3\" のような音名か、20〜12000 の周波数（Hz）で書きます",
+                  "length": 4,
+                  "level": "error",
+                  "line": 4,
+                  "message": "音の高さが読めません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 68,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D01 1:2 いちばん外は Card か図です（<Text> です）。\n    1 | <Text>a</Text>\n      |  ^^^^\n  直し方：<Card title=\"…\"> の中に入れます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D01",
+                  "column": 2,
+                  "excerpt": "<Text>a</Text>",
+                  "excerpt_from": 0,
+                  "hint": "<Card title=\"…\"> の中に入れます",
+                  "length": 4,
+                  "level": "error",
+                  "line": 1,
+                  "message": "いちばん外は Card か図です（<Text> です）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 69,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D01 2:4 Card の中に Card は置けません。\n    2 |   <Card title=\"a\"><Text>x</Text></Card>\n      |    ^^^^\n  直し方：Section で分けます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D01",
+                  "column": 4,
+                  "excerpt": "  <Card title=\"a\"><Text>x</Text></Card>",
+                  "excerpt_from": 0,
+                  "hint": "Section で分けます",
+                  "length": 4,
+                  "level": "error",
+                  "line": 2,
+                  "message": "Card の中に Card は置けません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 70,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D02 1:11 「n」の初めの値 20 が、<Slider> の範囲（0〜9）の外です。\n    1 | state n = 20\n      |           ^^\n  直し方：初めの値を範囲に入れるか、min・max を広げます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D02",
+                  "column": 11,
+                  "excerpt": "state n = 20",
+                  "excerpt_from": 0,
+                  "hint": "初めの値を範囲に入れるか、min・max を広げます",
+                  "length": 2,
+                  "level": "error",
+                  "line": 1,
+                  "message": "「n」の初めの値 20 が、<Slider> の範囲（0〜9）の外です。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 71,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D02 4:30 min（9）が max（0）より小さくありません。\n    4 |   <Slider bind={n} label=\"n\" min={9} max={0} />\n      |                              ^^^\n  直し方：min に小さいほう、max に大きいほうを書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D02",
+                  "column": 30,
+                  "excerpt": "  <Slider bind={n} label=\"n\" min={9} max={0} />",
+                  "excerpt_from": 0,
+                  "hint": "min に小さいほう、max に大きいほうを書きます",
+                  "length": 3,
+                  "level": "error",
+                  "line": 4,
+                  "message": "min（9）が max（0）より小さくありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 72,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D03 4:4 Choice の選択肢は 2〜5 個です（1 個あります）。\n    4 |   <Choice bind={n} label=\"n\"><Option value=\"a\" /></Choice>\n      |    ^^^^^^\n  直し方：選択肢を足すか、選ばせずに Send だけにします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D03",
+                  "column": 4,
+                  "excerpt": "  <Choice bind={n} label=\"n\"><Option value=\"a\" /></Choice>",
+                  "excerpt_from": 0,
+                  "hint": "選択肢を足すか、選ばせずに Send だけにします",
+                  "length": 6,
+                  "level": "error",
+                  "line": 4,
+                  "message": "Choice の選択肢は 2〜5 個です（1 個あります）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 73,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D03 1:11 「n」の初めの値「c」が、選択肢にありません。\n    1 | state n = \"c\"\n      |           ^^^\n  直し方：選んでいない状態で始めるなら \"\" にします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D03",
+                  "column": 11,
+                  "excerpt": "state n = \"c\"",
+                  "excerpt_from": 0,
+                  "hint": "選んでいない状態で始めるなら \"\" にします",
+                  "length": 3,
+                  "level": "error",
+                  "line": 1,
+                  "message": "「n」の初めの値「c」が、選択肢にありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 74,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D04 7:4 会話に送るボタンは 2 つまでです。\n    7 |   <Send text=\"c\" style=\"secondary\">c</Send>\n      |    ^^^^\n  直し方：選ぶものは Choice にまとめ、送るボタンは 1 つにします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D04",
+                  "column": 4,
+                  "excerpt": "  <Send text=\"c\" style=\"secondary\">c</Send>",
+                  "excerpt_from": 0,
+                  "hint": "選ぶものは Choice にまとめ、送るボタンは 1 つにします",
+                  "length": 4,
+                  "level": "error",
+                  "line": 7,
+                  "message": "会話に送るボタンは 2 つまでです。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 75,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D04 6:4 主のボタンは 1 つだけです。\n    6 |   <Send text=\"b\">b</Send>\n      |    ^^^^\n  直し方：もう片方に style=\"secondary\" を付けます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D04",
+                  "column": 4,
+                  "excerpt": "  <Send text=\"b\">b</Send>",
+                  "excerpt_from": 0,
+                  "hint": "もう片方に style=\"secondary\" を付けます",
+                  "length": 4,
+                  "level": "error",
+                  "line": 6,
+                  "message": "主のボタンは 1 つだけです。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 76,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D04 6:4 引いて送るもの（starts）は 1 つだけです。\n    6 |   <Send text={`${n} を消してください。`} style=\"secondary\" starts>b</Send>\n      |    ^^^^\n  直し方：もう片方の starts を外します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D04",
+                  "column": 4,
+                  "excerpt": "  <Send text={`${n} を消してください。`} style=\"secondary\" starts>b</Send>",
+                  "excerpt_from": 0,
+                  "hint": "もう片方の starts を外します",
+                  "length": 4,
+                  "level": "error",
+                  "line": 6,
+                  "message": "引いて送るもの（starts）は 1 つだけです。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 77,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けますが、警告が 1 件あります。直せるものは直して、もう一度通します。\n\n警告 D04 3:4 選択肢ごとにボタンを並べています。\n    3 |   <Send text=\"B で進めて\" style=\"secondary\">B</Send>\n      |    ^^^^\n  直し方：Choice と Send 1 つにすると、送る前に見比べられます\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:2thp29]\n\nカードを出せない画面には、次の文が出ます。\n\nt",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D04",
+                  "column": 4,
+                  "excerpt": "  <Send text=\"B で進めて\" style=\"secondary\">B</Send>",
+                  "excerpt_from": 0,
+                  "hint": "Choice と Send 1 つにすると、送る前に見比べられます",
+                  "length": 4,
+                  "level": "warning",
+                  "line": 3,
+                  "message": "選択肢ごとにボタンを並べています。"
+                }
+              ],
+              "ok": true,
+              "ticket": "2thp29",
+              "words": "t"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 78,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D05 2:14 リンクは https:// だけです。\n    2 |   <Link href=\"http://a.b\">x</Link>\n      |              ^^^^^^^^^^^^\n  直し方：https:// で始まる URL にします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D05",
+                  "column": 14,
+                  "excerpt": "  <Link href=\"http://a.b\">x</Link>",
+                  "excerpt_from": 0,
+                  "hint": "https:// で始まる URL にします",
+                  "length": 12,
+                  "level": "error",
+                  "line": 2,
+                  "message": "リンクは https:// だけです。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 79,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 336 characters, sha256 d4202cbb37d5808f>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D06",
+                  "column": 4,
+                  "excerpt": "  <BarChart source=\"x\" series={[{ key: \"a\", label: \"a\" }]} data={[{ label: \"1\", a: 1 }, { label: \"2\", a: 2 }]} />",
+                  "excerpt_from": 0,
+                  "hint": "3 つ以下なら文か Value で書きます",
+                  "length": 8,
+                  "level": "warning",
+                  "line": 2,
+                  "message": "数が 2 つだけの図です。"
+                }
+              ],
+              "ok": true,
+              "ticket": "idk3rg",
+              "words": "t\nbar-chart\n  1｜1\n  2｜2\n出どころ：x"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 80,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 323 characters, sha256 9f133cc97466776e>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D07",
+                  "column": 4,
+                  "excerpt": "  <DonutChart data={[1, 2, 3, 4].map(i => ({ label: `${i}`, value: i }))} />",
+                  "excerpt_from": 0,
+                  "hint": "コマンド・ファイル・URL を source に書きます",
+                  "length": 10,
+                  "level": "warning",
+                  "line": 2,
+                  "message": "数の出どころ（source）がありません。"
+                }
+              ],
+              "ok": true,
+              "ticket": "rth20t",
+              "words": "t\ndonut-chart\n  1｜1\n  2｜2\n  3｜3\n  4｜4"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 81,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けますが、警告が 1 件あります。直せるものは直して、もう一度通します。\n\n警告 D08 2:18 <Stack> の中身が空です。\n    2 |   <Text>a</Text><Stack></Stack>\n      |                  ^^^^^\n  直し方：中に部品を置くか、この部品を消します\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:6maoux]\n\nカードを出せない画面には、次の文が出ます。\n\nt\na",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D08",
+                  "column": 18,
+                  "excerpt": "  <Text>a</Text><Stack></Stack>",
+                  "excerpt_from": 0,
+                  "hint": "中に部品を置くか、この部品を消します",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 2,
+                  "message": "<Stack> の中身が空です。"
+                }
+              ],
+              "ok": true,
+              "ticket": "6maoux",
+              "words": "t\na"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 82,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D10 4:17 <Choice> の「n」を動かしても、何も変わりません。\n    4 |   <Choice bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"b\" /></Choice>\n      |                 ^\n  直し方：Send の text に ${n} を入れるか、計算に使います",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D10",
+                  "column": 17,
+                  "excerpt": "  <Choice bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"b\" /></Choice>",
+                  "excerpt_from": 0,
+                  "hint": "Send の text に ${n} を入れるか、計算に使います",
+                  "length": 1,
+                  "level": "error",
+                  "line": 4,
+                  "message": "<Choice> の「n」を動かしても、何も変わりません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 83,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けますが、警告が 1 件あります。直せるものは直して、もう一度通します。\n\n警告 D11 1:6 「a」を使っていません。\n    1 | data a = 1\n      |      ^\n  直し方：要らなければ消します\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:a8q67y]\n\nカードを出せない画面には、次の文が出ます。\n\nt\na",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D11",
+                  "column": 6,
+                  "excerpt": "data a = 1",
+                  "excerpt_from": 0,
+                  "hint": "要らなければ消します",
+                  "length": 1,
+                  "level": "warning",
+                  "line": 1,
+                  "message": "「a」を使っていません。"
+                }
+              ],
+              "ok": true,
+              "ticket": "a8q67y",
+              "words": "t\na"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 84,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 476 characters, sha256 bf41205e0aba71b1>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D12",
+                  "column": 98,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Rect x={0} y={0} w={400} h={200} fill=\"#ffffff\" /><Label x={20} y={20} fill=\"#eeeeee\">見えない</Label></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "fill=\"bg\" にします",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 2,
+                  "message": "「見えない」の色が、下の色（#ffffff）と近くて読みにくいです（初めの値のとき）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "k5xreh",
+              "words": "t\n［絵：l］ 文字：見えない"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 85,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 369 characters, sha256 12fc308bf1fcca97>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D13",
+                  "column": 47,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Label x={390} y={20}>はみ出す文字</Label></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "絵は 400×200 です。中に寄せるか、size を小さくします",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 2,
+                  "message": "「はみ出す文字」が絵の外にはみ出します（初めの値のとき）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "36u0kf",
+              "words": "t\n［絵：l］ 文字：はみ出す文字"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 86,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 410 characters, sha256 39cba34ea65484e6>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D14",
+                  "column": 79,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Label x={20} y={20}>重なる</Label><Label x={24} y={22}>文字</Label></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "どちらかの x か y をずらします",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 2,
+                  "message": "「文字」と「重なる」が重なります（初めの値のとき）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "hjvhmt",
+              "words": "t\n［絵：l］ 文字：重なる、文字"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 87,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 378 characters, sha256 ceae800496912f55>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D15",
+                  "column": 47,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"l\"><Label x={20} y={20} size={7}>小さい</Label></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "Canvas の width を 400 前後にするか、size を上げます",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 2,
+                  "message": "「小さい」は、幅の狭い画面で文字が小さすぎます（6.0px）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "z0ov8w",
+              "words": "t\n［絵：l］ 文字：小さい"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 88,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けますが、警告が 1 件あります。直せるものは直して、もう一度通します。\n\n警告 D16 5:4 「実装して」と頼む文が、1 回押すだけで送れます。\n    5 |   <Send text={`案 ${n} で実装してください。`}>送る</Send>\n      |    ^^^^\n  直し方：作業を始める文なら starts を付けます（引いて送る形になります）\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:7vnf9x]\n\nカードを出せない画面には、次の文が出ます。\n\nt\nn（返事に書いてください）\n  ・a\n  ・b\n  ・その他",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D16",
+                  "column": 4,
+                  "excerpt": "  <Send text={`案 ${n} で実装してください。`}>送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "作業を始める文なら starts を付けます（引いて送る形になります）",
+                  "length": 4,
+                  "level": "warning",
+                  "line": 5,
+                  "message": "「実装して」と頼む文が、1 回押すだけで送れます。"
+                }
+              ],
+              "ok": true,
+              "ticket": "7vnf9x",
+              "words": "t\nn（返事に書いてください）\n  ・a\n  ・b\n  ・その他"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 89,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けますが、警告が 1 件あります。直せるものは直して、もう一度通します。\n\n警告 D16 6:4 「直して」と頼む文が、1 回押すだけで送れます。\n    6 |   <Send text={say}>送る</Send>\n      |    ^^^^\n  直し方：作業を始める文なら starts を付けます（引いて送る形になります）\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:tkjwau]\n\nカードを出せない画面には、次の文が出ます。\n\nt\nn（返事に書いてください）\n  ・a\n  ・b\n  ・その他",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D16",
+                  "column": 4,
+                  "excerpt": "  <Send text={say}>送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "作業を始める文なら starts を付けます（引いて送る形になります）",
+                  "length": 4,
+                  "level": "warning",
+                  "line": 6,
+                  "message": "「直して」と頼む文が、1 回押すだけで送れます。"
+                }
+              ],
+              "ok": true,
+              "ticket": "tkjwau",
+              "words": "t\nn（返事に書いてください）\n  ・a\n  ・b\n  ・その他"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 90,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D17 1:11 音は、利用者が押すまで鳴らせません。\n    1 | state p = true\n      |           ^^^^\n  直し方：state p = false から始めます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D17",
+                  "column": 11,
+                  "excerpt": "state p = true",
+                  "excerpt_from": 0,
+                  "hint": "state p = false から始めます",
+                  "length": 4,
+                  "level": "error",
+                  "line": 1,
+                  "message": "音は、利用者が押すまで鳴らせません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 91,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 470 characters, sha256 a4c75601daf73618>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D18",
+                  "column": 47,
+                  "excerpt": "  <Canvas width={400} height={200} label=\"点\"><Each of={range(0, 250)} as=\"i\"><Circle x={i} y={9} r={1} /></Each></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "並びを filter で絞るか、DataTable か Plot にまとめます",
+                  "length": 4,
+                  "level": "warning",
+                  "line": 3,
+                  "message": "くり返しが 200 を超えるので、50 件を省いて出します（初めの値のとき）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "8t4epl",
+              "words": "t\n［図：l］\n  系列 1：0=0、1=1、2=2、3=3、4=4、5=5、6=6、7=7、8=8\n［絵：点］（ほか 50 件は省いています）"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 92,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 308 characters, sha256 59f02a75ad60dc98>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D19",
+                  "column": 19,
+                  "excerpt": "  <Text>{n == \"a\" ? \"A 案\" : \"B 案\"}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "n == \"b\" も条件に書き、最後に、どれでもないときの値を書きます",
+                  "length": 1,
+                  "level": "warning",
+                  "line": 5,
+                  "message": "「n」で「その他」を選ぶと、「b」のときの値になります。"
+                }
+              ],
+              "ok": true,
+              "ticket": "6xf06e",
+              "words": "t\nn（返事に書いてください）\n  ・a\n  ・b\n  ・その他\nB 案"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 93,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けますが、警告が 1 件あります。直せるものは直して、もう一度通します。\n\n警告 D20 1:17 theme（地の色）は、絵・立体・音のあるカードだけに付きます。\n    1 | <Card title=\"t\" theme=\"ocean\"><Text>a</Text></Card>\n      |                 ^^^^^\n  直し方：theme を消します。ほかのカードは、画面の地の色のまま出ます\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:17g7rt]\n\nカードを出せない画面には、次の文が出ます。\n\nt\na",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D20",
+                  "column": 17,
+                  "excerpt": "<Card title=\"t\" theme=\"ocean\"><Text>a</Text></Card>",
+                  "excerpt_from": 0,
+                  "hint": "theme を消します。ほかのカードは、画面の地の色のまま出ます",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 1,
+                  "message": "theme（地の色）は、絵・立体・音のあるカードだけに付きます。"
+                }
+              ],
+              "ok": true,
+              "ticket": "17g7rt",
+              "words": "t\na"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 94,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D21 2:14 送る文が「!」で始まるので、シェルのコマンドとして実行されます。\n    2 |   <Send text=\"!ls\">送る</Send>\n      |              ^^^^^\n  直し方：カードからコマンドは流せません。頼むことを、言葉で書き始めます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D21",
+                  "column": 14,
+                  "excerpt": "  <Send text=\"!ls\">送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "カードからコマンドは流せません。頼むことを、言葉で書き始めます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 2,
+                  "message": "送る文が「!」で始まるので、シェルのコマンドとして実行されます。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 95,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D21 5:15 送る文が「!」で始まるので、シェルのコマンドとして実行されます。（nが !ls のとき）\n    5 |   <Send text={n}>送る</Send>\n      |               ^\n  直し方：カードからコマンドは流せません。頼むことを、言葉で書き始めます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D21",
+                  "column": 15,
+                  "excerpt": "  <Send text={n}>送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "カードからコマンドは流せません。頼むことを、言葉で書き始めます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 5,
+                  "message": "送る文が「!」で始まるので、シェルのコマンドとして実行されます。（nが !ls のとき）"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 96,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D21 2:14 送る文が「/」と名前で始まるので、エージェントのコマンドとして実行されます。\n    2 |   <Send text=\"/compact\">送る</Send>\n      |              ^^^^^^^^^^\n  直し方：/compact や /model は、カードからは送れません。してほしいことを、「/」の前に言葉を置いて書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D21",
+                  "column": 14,
+                  "excerpt": "  <Send text=\"/compact\">送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "/compact や /model は、カードからは送れません。してほしいことを、「/」の前に言葉を置いて書きます",
+                  "length": 10,
+                  "level": "error",
+                  "line": 2,
+                  "message": "送る文が「/」と名前で始まるので、エージェントのコマンドとして実行されます。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 97,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D21 2:14 送る文に「@」で始まる名前があるので、エージェントがそのファイルなどを読み込みます。（初めの値のとき）\n    2 |   <Send text=\"案 @src/main.rs\">送る</Send>\n      |              ^＾^^^^^^^^^^^^^^\n  直し方：「@」を付けずに、名前だけを書きます（@src/main.rs は src/main.rs）",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D21",
+                  "column": 14,
+                  "excerpt": "  <Send text=\"案 @src/main.rs\">送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "「@」を付けずに、名前だけを書きます（@src/main.rs は src/main.rs）",
+                  "length": 16,
+                  "level": "error",
+                  "line": 2,
+                  "message": "送る文に「@」で始まる名前があるので、エージェントがそのファイルなどを読み込みます。（初めの値のとき）"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 98,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D02 2:21 <Canvas> の height（10000）が、width（1）の 5 倍を超えています。\n    2 |   <Canvas width={1} height={10000} label=\"l\"><Circle x={1} y={1} r={1} /></Canvas>\n      |                     ^^^^^^\n  直し方：height を width の 5 倍までにします。長い一覧は、絵でなく Rows か DataTable で書きます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D02",
+                  "column": 21,
+                  "excerpt": "  <Canvas width={1} height={10000} label=\"l\"><Circle x={1} y={1} r={1} /></Canvas>",
+                  "excerpt_from": 0,
+                  "hint": "height を width の 5 倍までにします。長い一覧は、絵でなく Rows か DataTable で書きます",
+                  "length": 6,
+                  "level": "error",
+                  "line": 2,
+                  "message": "<Canvas> の height（10000）が、width（1）の 5 倍を超えています。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 99,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T10 4:29 「n」に 2 つの部品がつながっています。（初めの値のとき）\n    4 |   <Each of={[5, 9]} as=\"m\"><Slider bind={n} label=\"n\" min={0} max={m} /></Each>\n      |                             ^^^^^^\n  直し方：くり返しの外に 1 つだけ置くか、部品ごとに別の state を用意します",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T10",
+                  "column": 29,
+                  "excerpt": "  <Each of={[5, 9]} as=\"m\"><Slider bind={n} label=\"n\" min={0} max={m} /></Each>",
+                  "excerpt_from": 0,
+                  "hint": "くり返しの外に 1 つだけ置くか、部品ごとに別の state を用意します",
+                  "length": 6,
+                  "level": "error",
+                  "line": 4,
+                  "message": "「n」に 2 つの部品がつながっています。（初めの値のとき）"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 100,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T10 5:17 「n」の初めの値がありません。部品につなぐ state には、値が要ります。\n    5 |   <Slider bind={n} label=\"n\" min={0} max={9} />\n      |                 ^\n  直し方：選んでいない状態は \"\"、数は 0、並びは [] から始めます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T10",
+                  "column": 17,
+                  "excerpt": "  <Slider bind={n} label=\"n\" min={0} max={9} />",
+                  "excerpt_from": 0,
+                  "hint": "選んでいない状態は \"\"、数は 0、並びは [] から始めます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 5,
+                  "message": "「n」の初めの値がありません。部品につなぐ state には、値が要ります。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 101,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D03 1:11 「n」の初めの値「5」が、選択肢にありません。\n    1 | state n = 5\n      |           ^\n  直し方：初めの値を選択肢のどれかにします。選んでいない状態で始めるなら \"\" にします",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D03",
+                  "column": 11,
+                  "excerpt": "state n = 5",
+                  "excerpt_from": 0,
+                  "hint": "初めの値を選択肢のどれかにします。選んでいない状態で始めるなら \"\" にします",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "「n」の初めの値「5」が、選択肢にありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 102,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り T05 1:13 引数の「a」が 2 つあります。\n    1 | let f = (a, a) => a\n      |             ^\n  直し方：どちらかの名前を変えます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "T05",
+                  "column": 13,
+                  "excerpt": "let f = (a, a) => a",
+                  "excerpt_from": 0,
+                  "hint": "どちらかの名前を変えます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "引数の「a」が 2 つあります。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 103,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 883 characters, sha256 fe2129a736cec7f2>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S06",
+                  "column": 1,
+                  "excerpt": "const runs = 3",
+                  "excerpt_from": 0,
+                  "hint": "data（決まった値）・state（操作で変わる値）・let（計算した値）のどれかで書きます",
+                  "length": 5,
+                  "level": "error",
+                  "line": 1,
+                  "message": "const という宣言はありません。"
+                },
+                {
+                  "code": "T08",
+                  "column": 4,
+                  "excerpt": "  <Buton>{runs}</Buton>",
+                  "excerpt_from": 0,
+                  "hint": "<text of 322 characters, sha256 45b00d0c4581ab22>",
+                  "length": 5,
+                  "level": "error",
+                  "line": 4,
+                  "message": "<Buton> という部品はありません。"
+                },
+                {
+                  "code": "T10",
+                  "column": 17,
+                  "excerpt": "  <Choice bind={pln} label=\"案\"><Option value=\"a\" /><Option value=\"b\" /></Choice>",
+                  "excerpt_from": 0,
+                  "hint": "plan のことですか",
+                  "length": 3,
+                  "level": "error",
+                  "line": 5,
+                  "message": "「pln」という state がありません。"
+                },
+                {
+                  "code": "T09",
+                  "column": 19,
+                  "excerpt": "  <Send text=\"はい\" color=\"red\">送る</Send>",
+                  "excerpt_from": 0,
+                  "hint": "色は選べません。tone（意味の名前）を使います",
+                  "length": 5,
+                  "level": "error",
+                  "line": 6,
+                  "message": "<Send> に color という属性はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 104,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 418 characters, sha256 39e1f2a9245b43b7>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "S03",
+                  "column": 14,
+                  "excerpt": "  <Text>{1 + }</Text>",
+                  "excerpt_from": 0,
+                  "hint": "数・\"文字列\"・名前・( )・[ ]・{ } のどれかを書きます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 2,
+                  "message": "ここに式がありません（「}」）。"
+                },
+                {
+                  "code": "T01",
+                  "column": 10,
+                  "excerpt": "  <Text>{nai}</Text>",
+                  "excerpt_from": 0,
+                  "hint": "先に data・state・let で宣言します",
+                  "length": 3,
+                  "level": "error",
+                  "line": 3,
+                  "message": "「nai」という名前はありません。"
+                },
+                {
+                  "code": "T11",
+                  "column": 15,
+                  "excerpt": "  <Badge tone=\"green\">x</Badge>",
+                  "excerpt_from": 0,
+                  "hint": "neutral・accent・success・warning・danger から選びます",
+                  "length": 7,
+                  "level": "error",
+                  "line": 4,
+                  "message": "tone に「green」はありません。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9001,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "source に、G2RUSL の文の全体を文字列で渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9002,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "source に、G2RUSL の文の全体を文字列で渡します。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9003,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けません。誤りが 1 件あります。直して、もう一度通します。\n\n誤り D09 1:1 文が長すぎます（32 KB まで）。\n    1 | <Card title=\"t\">\n      | ^\n  直し方：データを減らすか、2 つの返答に分けます",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D09",
+                  "column": 1,
+                  "excerpt": "<Card title=\"t\">",
+                  "excerpt_from": 0,
+                  "hint": "データを減らすか、2 つの返答に分けます",
+                  "length": 1,
+                  "level": "error",
+                  "line": 1,
+                  "message": "文が長すぎます（32 KB まで）。"
+                }
+              ],
+              "ok": false
+            }
+          }
+        }
+      }
+    ]
+  },
+  "title": "g2_check of every wrong text of the fixtures, and of odd input"
+}

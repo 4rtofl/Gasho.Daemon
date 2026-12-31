@@ -604,7 +604,7 @@ pub fn parseRecord(arena: Allocator, rec: json.Value, meta: *TranscriptMeta) All
                     try addToSet(gpa, &meta.on_subtasks, id.?);
                 }
                 const shown: []const u8 = if (input == null or input.? == .null) "{}" else try js.stringify(arena, input.?);
-                const sent = if (is_assistant and eq(name, media.SEND_FILE_TOOL)) try sentOf(arena, input, str(rec, "cwd"), meta) else null;
+                const sent = if (is_assistant and eq(name, media.send_file_tool)) try sentOf(arena, input, str(rec, "cwd"), meta) else null;
                 try builder.blocks.append(arena, .{ .tool_use = .{
                     .id = id,
                     .name = name orelse "tool",

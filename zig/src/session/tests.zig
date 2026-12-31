@@ -51,4 +51,5 @@ comptime {
 
 comptime {
     _ = @import("daemon_test.zig");
+    _ = @import("repo_side.zig");
 }

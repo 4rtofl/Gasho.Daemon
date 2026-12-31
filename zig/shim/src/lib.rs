@@ -436,3 +436,17 @@ pub unsafe extern "C" fn gs_term_zerowidth(t: *const GsTerm, line: i32, column: 
         unsafe { out.add(i).write(*c as u32) };
     }
 }
+
+// ---- characters (std's Unicode tables, which Zig's standard library does not have) -------------------------------
+
+/// The first character of `c`'s lower case.
+#[unsafe(no_mangle)]
+pub extern "C" fn gs_char_lower(c: u32) -> u32 {
+    char::from_u32(c).map_or(c, |c| c.to_lowercase().next().unwrap_or(c) as u32)
+}
+
+/// Bit 0: alphabetic; bit 1: uppercase.
+#[unsafe(no_mangle)]
+pub extern "C" fn gs_char_flags(c: u32) -> u8 {
+    char::from_u32(c).map_or(0, |c| u8::from(c.is_alphabetic()) | (u8::from(c.is_uppercase()) << 1))
+}

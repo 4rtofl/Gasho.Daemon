@@ -197,6 +197,53 @@ pub fn claudeTmpNeeded(c: *Central, id: []const u8) bool {
     return false;
 }
 
+/// The attachment folders whose files the conversation of a session started from Gasho may show.
+pub fn attachmentDirs(c: *Central, arena: Allocator, id: []const u8) Allocator.Error![]const []const u8 {
+    _ = .{ c, arena, id };
+    return &.{};
+}
+
+/// Whether a session is being started inside `top`.
+pub fn startingInside(c: *Central, top: []const u8) bool {
+    _ = .{ c, top };
+    return false;
+}
+
+/// Whether a message is scheduled to be sent to the session.
+pub fn hasScheduled(c: *Central, info: protocol.SessionInfo) bool {
+    _ = .{ c, info };
+    return false;
+}
+
+/// The name of a session Gasho started that runs in `top` and is not among `shown`.
+pub fn startedRunningUnlisted(c: *Central, arena: Allocator, top: []const u8, shown: []const protocol.SessionInfo) ?[]const u8 {
+    _ = .{ c, arena, top, shown };
+    return null;
+}
+
+/// The sessions Gasho started inside `top`.
+pub fn startedInside(c: *Central, arena: Allocator, top: []const u8) []const []const u8 {
+    _ = .{ c, arena, top };
+    return &.{};
+}
+
+/// Ends Claude Codes started outside Gasho (session.end).
+pub fn endOutside(c: *Central, arena: Allocator, ids: []const []const u8) protocol.CommandResult {
+    _ = .{ c, arena, ids };
+    @panic("unported: session.end of sessions started outside Gasho");
+}
+
+pub fn removeStarted(c: *Central, arena: Allocator, id: []const u8) protocol.CommandResult {
+    _ = .{ c, arena, id };
+    @panic("unported: session.remove");
+}
+
+/// Asks the Gasho server to take the name of a removed worktree away (orchestration.rs's name_worktree).
+pub fn forgetWorktreeName(c: *Central, top: []const u8) void {
+    _ = c;
+    log("unported: the name of the worktree {s} was not taken away", .{top});
+}
+
 pub fn folderOfStarted(c: *Central, arena: Allocator, id: []const u8) ?[]const u8 {
     _ = c;
     _ = arena;

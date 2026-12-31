@@ -33,6 +33,7 @@ pub const State = struct {
 
 pub fn init(d: *Daemon) !void {
     d.session.central = try state_mod.Central.create(d);
+    d.repo.sessions = @import("repo_side.zig").of(d.session.central.?);
     const a = d.arena.allocator();
     const self = std.process.executablePathAlloc(d.io, a) catch "gasho-daemon";
     d.session.shells = try shells_mod.Shells.create(
