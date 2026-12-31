@@ -1,0 +1,303 @@
+busy::tests::a_chat_a_subtask_and_a_reactions_conversation_are_not_given_the_orchestration_tools_and_the_text_goes	unported	未移植: launch.rs の input / flush_input（打ち込みは「動かす」側）（orchestration の道具）
+busy::tests::a_decision_this_version_does_not_know_allows_as_typescript_does	ported	blood/src/daemon/sessions_busy_tests.blood "a decision this version does not know allows as typescript does"
+busy::tests::a_hook_has_only_its_sessions_screen_read_again_and_another_sessions_dialog_shows_at_the_next_read_of_all	unported	未移植: launch.rs の read_managed_screens（画面の定期読み取り）
+busy::tests::a_message_waiting_while_the_list_of_background_tasks_is_left_open_closes_it_first_even_while_the_session_is_busy	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::a_model_the_accounts_list_does_not_have_or_without_the_list_is_not_switched_to_and_nothing_is_saved	ported	blood/src/daemon/sessions_busy_tests.blood "a model the accounts list does not have, or without the list, is not switched to and nothing is saved"
+busy::tests::a_permission_request_held_through_the_hook_is_answered_with_claude_codes_decision_and_let_go_when_answered_elsewhere	ported	blood/src/daemon/sessions_busy_tests.blood "a permission request held through the hook is answered with claude codes decision and let go when answered elsewhere"
+busy::tests::a_plan_approved_for_auto_mode_while_fast_mode_is_on_goes_on_asking_before_each_edit_and_says_why	ported	blood/src/daemon/sessions_busy_tests.blood "a plan approved for auto mode while fast mode is on goes on asking before each edit and says why"
+busy::tests::a_question_a_session_was_hibernated_with_is_answered_as_a_message_kept_for_when_it_is_back	ported	blood/src/daemon/sessions_busy_tests.blood "a question a session was hibernated with is answered as a message kept for when it is back"（一部: managed.json の中身は save_managed 未移植）
+busy::tests::a_question_held_through_the_hook_is_shown_from_it_and_answered_with_the_answers_in_the_tools_input	ported	blood/src/daemon/sessions_busy_tests.blood "a question held through the hook is shown from it and answered with the answers in the tools input"
+busy::tests::a_question_on_the_screen_that_no_hook_brought_is_shown_as_undelivered	ported	blood/src/daemon/sessions_busy_tests.blood "a question on the screen that no hook brought is shown as undelivered"（一部: terminal の名前を付ける launched_view は未移植）
+busy::tests::a_question_whose_hook_expired_is_answered_on_its_dialog_in_the_terminal	ported	blood/src/daemon/sessions_busy_tests.blood "a question whose hook expired is answered on its dialog in the terminal"
+busy::tests::a_question_whose_hook_expired_is_answered_on_the_dialog_of_2_1_353_in_the_terminal	ported	blood/src/daemon/sessions_busy_tests.blood "a question whose hook expired is answered on the dialog of 2 1 353 in the terminal"
+busy::tests::a_question_without_a_hook_is_shown_while_the_session_waits_only_for_a_session_started_from_gasho	ported	blood/src/daemon/sessions_busy_tests.blood "a question without a hook is shown while the session waits only for a session started from gasho"
+busy::tests::a_read_of_one_sessions_state_keeps_what_another_sessions_file_said_of_clear_and_the_list_is_not_read_again	unported	未移植: launch.rs の follow_new_ids
+busy::tests::a_read_of_the_transcript_while_the_rename_is_typed_does_not_ask_for_it_once_more	unported	未移植: launch.rs の input / flush_input（打ち込みは「動かす」側）
+busy::tests::a_session_renamed_from_gasho_before_its_first_message_keeps_that_name	unported	未移植: launch.rs の rename（Gasho からの改名）
+busy::tests::a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_at_once_in_claude_code_once_idle	ported	blood/src/daemon/sessions_busy_tests.blood "a session started without a name is named after its first message in gasho at once, and the rename waits"（一部: /rename を打つ部分は flush_input 未移植）
+busy::tests::a_slash_command_begun_before_a_restart_is_found_in_the_transcript_and_not_typed_twice	ported	blood/src/daemon/sessions_busy_tests.blood "what an input kept over a restart was typed as is found in the transcript"（一部: typed_before_restart まで。managed.json の保存と打ち込みは launch.rs 未移植）
+busy::tests::a_stop_refused_for_text_in_the_prompt_box_stops_the_subagents_when_asked_for_again_at_once	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::a_stop_that_failed_in_the_list_of_background_tasks_closes_it_and_stops_them_when_asked_for_again_at_once	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::a_task_the_list_does_not_show_is_not_stopped_in_its_place	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::a_terminal_that_does_not_answer_keeps_the_dialog_it_showed_last_and_holds_up_no_other_sessions_screen	unported	未移植: launch.rs の read_managed_screens（画面の定期読み取り）
+busy::tests::a_text_sent_as_a_goal_is_typed_as_claude_codes_goal_command_and_a_command_is_no_goal	unported	未移植: launch.rs の input / flush_input（打ち込みは「動かす」側）（/goal）
+busy::tests::a_text_typed_while_claude_works_and_begun_before_a_restart_is_looked_for_once_the_work_has_ended	ported	blood/src/daemon/sessions_busy_tests.blood "what an input kept over a restart was typed as is found in the transcript"（一部: typed_before_restart まで。managed.json の保存と打ち込みは launch.rs 未移植）
+busy::tests::a_text_whose_enter_pressed_while_claude_works_came_back_unsure_is_not_taken_as_sent_by_the_session_being_busy	unported	未移植: launch.rs の input / flush_input（打ち込みは「動かす」側）
+busy::tests::a_text_with_files_whose_enter_pressed_while_claude_works_was_taken_late_is_found_in_the_transcript	ported	blood/src/daemon/sessions_busy_tests.blood "a text with files taken late while claude works is found in the transcript"（一部: prompt_taken まで。打ち直しの判断は launch.rs 未移植）
+busy::tests::after_a_restart_of_gasho_daemon_a_rename_lost_with_the_queue_is_sent_again_a_name_claude_code_recorded_ends_it	ported	blood/src/daemon/sessions_busy_tests.blood "after a restart a rename lost with the queue is sent again and a recorded name ends it"（一部: 打つ部分は flush_input 未移植）
+busy::tests::allowing_puts_the_cursor_on_yes_and_presses_enter	ported	blood/src/daemon/sessions_busy_tests.blood "allowing puts the cursor on yes and presses enter"
+busy::tests::an_effort_level_the_model_lacks_is_put_back_and_only_the_model_is_switched	ported	blood/src/daemon/sessions_busy_tests.blood "an effort level the model lacks is put back and only the model is switched"
+busy::tests::an_enter_taken_late_is_found_in_the_transcript_and_an_input_kept_over_a_restart_is_not_typed_twice	ported	blood/src/daemon/sessions_busy_tests.blood "what an input kept over a restart was typed as is found in the transcript"（一部: typed_before_restart まで）
+busy::tests::an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_then_no_second_one	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::an_input_kept_for_a_session_that_has_come_back_is_marked_in_the_file_before_its_first_key_is_typed	unported	未移植: launch.rs の save_managed と flush_input
+busy::tests::an_input_puts_claude_code_in_plan_mode_before_its_text_and_back_in_the_mode_it_was_in	ported	blood/src/daemon/sessions_busy_tests.blood "an input puts claude code in plan mode and back in the mode it was in"（一部: set_plan まで。本文の打ち込みと managed.json は launch.rs 未移植）
+busy::tests::an_input_reports_only_its_own_outcome_not_that_of_an_earlier_queued_input	unported	未移植: launch.rs の input / flush_input（打ち込みは「動かす」側）
+busy::tests::an_input_that_waits_is_saved_at_once_and_one_begun_before_a_restart_is_not_typed_twice	ported	blood/src/daemon/sessions_busy_tests.blood "what an input kept over a restart was typed as is found in the transcript"（一部: typed_before_restart まで。managed.json の保存と打ち込みは launch.rs 未移植）
+busy::tests::an_input_whose_typing_failed_is_looked_for_in_the_transcript_before_it_is_typed_again	unported	未移植: launch.rs の input / flush_input（打ち込みは「動かす」側）
+busy::tests::an_input_with_fast_switches_the_model_first_then_fast_mode_and_then_types_the_text	ported	blood/src/daemon/sessions_busy_tests.blood "the model is switched before fast mode and what is on already is not asked for again"（一部: 本文を打つ部分は launch.rs の input 未移植）
+busy::tests::another_of_claude_codes_models_is_switched_to_by_opening_more_models_and_choosing_its_name_for_this_session_only	ported	blood/src/daemon/sessions_busy_tests.blood "another of claude codes models is switched to by opening more models and choosing its name"
+busy::tests::answering_closes_the_dialog_with_esc_then_sends_the_answers_as_one_message_once_the_session_is_idle	ported	blood/src/daemon/sessions_busy_tests.blood "answering closes the dialog with esc then sends the answers as one message"（一部: 待ち行列に入る文と settle_until まで。打ち込みは flush_input 未移植）
+busy::tests::claude_code_2_1_331_stopping_one_of_two_shells_and_one_alone_from_its_own_view	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::declining_only_closes_the_dialog_a_wrong_answer_another_question_or_a_screen_without_it_presses_nothing	ported	blood/src/daemon/sessions_busy_tests.blood "declining only closes the dialog, and a wrong answer, another question or a screen without it presses nothing"
+busy::tests::denying_presses_esc_and_sends_a_message_given_as_the_next_message_other_answers_press_nothing	ported	blood/src/daemon/sessions_busy_tests.blood "denying presses esc and sends a message given as the next message, other answers press nothing"
+busy::tests::effort_alone_is_switched_on_the_model_in_use_and_a_question_quoted_in_the_conversation_changes_nothing	ported	blood/src/daemon/sessions_busy_tests.blood "effort alone is switched on the model in use and a question quoted in the conversation changes nothing"
+busy::tests::every_reason_an_answer_is_refused_for_is_two_sentences_at_most_and_does_not_call_the_terminal_a_device	ported	blood/src/daemon/sessions_busy_tests.blood "every reason an answer is refused for is two sentences at most and does not call the terminal a device"（一部: answering の定数を確かめる（Rust はソース全体を読む））
+busy::tests::fast_mode_follows_the_accounts_list_for_another_of_claude_codes_models	ported	blood/src/daemon/sessions_busy_tests.blood "fast mode follows the accounts list for another of claude codes models"
+busy::tests::fast_mode_follows_the_latest_of_the_transcript_and_the_status_line	ported	blood/src/daemon/sessions_busy_tests.blood "fast mode follows the latest of the transcript and the status line"
+busy::tests::fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_to_one_that_has	ported	blood/src/daemon/sessions_busy_tests.blood "fast mode is not turned on with a model that has none and is after a switch to one that has"
+busy::tests::fast_mode_is_turned_on_and_off_for_this_session_only_and_the_default_claude_code_saved_is_put_back	ported	blood/src/daemon/sessions_busy_tests.blood "fast mode is turned on and off for this session only and the default claude code saved is put back"（一部: 設定ファイルの戻しは Pane の呼び出しまで（本体は fast_setting の試験））
+busy::tests::fast_mode_refused_by_claude_code_is_left_with_its_reason_as_the_transcript_records_it	ported	blood/src/daemon/sessions_busy_tests.blood "fast mode refused by claude code is left with its reason as the transcript records it"（一部: 会話の記録を追う部分は Pane の偽物）
+busy::tests::hooks_have_the_states_and_the_screens_read_again_and_claude_agents_only_when_a_session_starts_or_ends	unported	未移植: launch.rs の read_managed_screens（画面の定期読み取り） と refresh の開始
+busy::tests::inputs_left_a_day_ago_are_not_typed_after_a_restart_and_the_next_input_tells_so	unported	未移植: managed.rs の read_saved と launch.rs の input（24 時間の期限切れ）
+busy::tests::nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards	ported	blood/src/daemon/sessions_busy_tests.blood "nothing is pressed while the dialog is about another call than the cards"
+busy::tests::one_task_alone_opens_in_its_own_view_x_there_stops_it_and_closes_it	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::plan_mode_that_cannot_be_left_for_the_mode_before_it_stays_and_the_text_goes	ported	blood/src/daemon/sessions_busy_tests.blood "plan mode that cannot be left for the mode before it stays"（一部: set_plan まで）
+busy::tests::plan_mode_that_claude_code_leaves_or_takes_by_itself_shows_by_its_hooks_and_its_screen	ported	blood/src/daemon/sessions_busy_tests.blood "plan mode that claude code leaves or takes by itself shows by its hooks"（一部: 画面から読む部分は read_managed_screens 未移植）
+busy::tests::session_answer_answers_a_question_that_only_the_transcript_has_as_the_next_message	ported	blood/src/daemon/sessions_busy_tests.blood "session answer answers a question that only the transcript has as the next message"
+busy::tests::session_answer_answers_neither_a_permission_nor_a_plan	ported	blood/src/daemon/sessions_busy_tests.blood "session answer answers neither a permission nor a plan"
+busy::tests::session_answer_reads_claudes_question_and_answers_each_by_an_options_name_or_in_words	ported	blood/src/daemon/sessions_busy_tests.blood "session answer reads claudes question and answers each by an options name or in words"
+busy::tests::session_list_has_a_permission_and_a_plan_apart_from_a_question_with_what_each_is_for	ported	blood/src/daemon/sessions_busy_tests.blood "session list has a permission and a plan apart from a question with what each is for"
+busy::tests::session_list_has_claudes_question_while_the_session_waits_on_it	ported	blood/src/daemon/sessions_busy_tests.blood "session list has claudes question while the session waits on it"
+busy::tests::session_list_has_nothing_asked_once_the_sessions_file_says_that_it_works_again	ported	blood/src/daemon/sessions_busy_tests.blood "session list has nothing asked once the sessions file says that it works again"（一部: files_now の代わりに FileSays を直接渡す）
+busy::tests::stopping_all_of_it_a_shell_and_a_subagent	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::stopping_claude_one_esc_and_a_second_stop_right_after_sends_none	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::stopping_claude_when_its_turn_has_ended_and_only_shells_run_no_esc_and_the_shells_are_pointed_to	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::stopping_claude_while_it_only_waits_for_its_subagents_stops_them_not_the_shells_and_presses_no_esc_on_the_box	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::stopping_one_shell_tasks_once_claudes_turn_has_ended_the_cursor_on_its_row_x_then_esc_closes_the_list	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::text_in_the_prompt_box_is_left_alone_nothing_is_stopped	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::the_model_and_effort_are_switched_in_the_picker_of_2_1_345_with_its_lowercase_key_help	ported	blood/src/daemon/sessions_busy_tests.blood "the model and effort are switched in the picker of 2 1 345 with its lowercase key help"
+busy::tests::the_name_from_the_first_message_never_empties_a_box_someone_is_typing_in_and_gives_way_to_a_name_given_in_the_terminal	ported	blood/src/daemon/sessions_busy_tests.blood "the name from the first message gives way to a name given in the terminal"（一部: 入力欄に文があるときに打たない部分は flush_input 未移植）
+busy::tests::the_open_call_is_shown_while_the_session_waits_on_a_permission_prompt_only_for_a_session_started_from_gasho	ported	blood/src/daemon/sessions_busy_tests.blood "the open call is shown while the session waits on a permission prompt only for a session started from gasho"
+busy::tests::ultracode_is_turned_on_with_the_input_for_this_session_only	ported	blood/src/daemon/sessions_busy_tests.blood "ultracode is turned on with the input for this session only"
+busy::tests::when_model_is_taken_late_nothing_is_typed_behind_it_the_next_try_closes_the_late_picker_and_switches	ported	blood/src/daemon/sessions_busy_tests.blood "when model is taken late nothing is typed behind it and the next try closes the late picker"（一部: 遅れた /model の扱いまで。次の試行で閉じて打つ部分は flush_input 未移植）
+busy::tests::while_claude_works_a_text_waits_while_a_permission_dialog_may_open_and_claudes_next_tool_call_waits_until_it_is_in	ported	blood/src/daemon/sessions_busy_tests.blood "claudes next tool call waits while a message is typed into its session"（一部: hold と PreToolUse の保留まで。打ち込みは flush_input 未移植）
+busy::tests::while_claude_works_a_text_with_or_without_files_is_typed_at_once_a_switch_or_a_command_and_the_texts_behind_it_wait	unported	未移植: launch.rs の input / flush_input（打ち込みは「動かす」側）
+busy::tests::while_claudes_turn_runs_down_and_enter_only_once_the_item_for_the_tasks_has_the_keys	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+busy::tests::while_claudes_turn_runs_with_only_subagents_down_goes_to_their_row_up_gives_the_keys_back_and_nothing_is_pressed	unported	未移植: stopping.rs（Claude と裏の作業を止める）
+chat::a_chat_of_antigravity_runs_as_its_agent_with_web_search_and_fetching_only_and_no_mcp_server	ported	blood/src/sessions/chat_tests.blood
+chat::a_chat_of_claude_code_given_set_steps_has_it_and_its_paragraph	ported	blood/src/sessions/chat_tests.blood
+chat::a_chat_of_claude_code_given_the_figures_tools_has_gashos_mcp_server_alone	ported	blood/src/sessions/chat_tests.blood
+chat::a_chat_of_claude_code_has_web_search_and_fetching_only_and_no_mcp_server	ported	blood/src/sessions/chat_tests.blood
+chat::a_chat_of_codex_is_read_only_never_asks_and_searches_the_web_keeping_the_config_it_has	ported	blood/src/sessions/chat_tests.blood
+chat::a_chats_folder_is_known_by_the_name_with_its_symbolic_links_followed_too	ported	blood/src/sessions/chat_tests.blood
+chat::a_profile_this_version_does_not_know_is_taken_for_a_chat	ported	blood/src/sessions/chat_tests.blood
+chat::a_text_for_the_shell_is_typed_into_a_chat_of_claude_code_after_a_space_and_the_rest_as_it_is	ported	blood/src/sessions/chat_tests.blood
+chat::folders_that_cannot_be_saved_are_logged_and_kept_and_are_saved_whole_at_the_next_change	ported	blood/src/sessions/chat_tests.blood
+chat::the_agent_and_the_hook_are_written_into_a_chats_folder_over_what_is_there	ported	blood/src/sessions/chat_tests.blood
+chat::the_folders_of_chats_are_kept_across_a_restart_without_those_that_are_gone	ported	blood/src/sessions/chat_tests.blood
+chat::the_folders_of_chats_started_at_once_are_all_saved	skipped	Blood 版では一覧（ChatFolders）を主スレッドだけが持ち、同時の add が起きない
+chat::the_hook_of_a_chats_folder_runs_gasho_daemon_before_every_tool_call	ported	blood/src/sessions/chat_tests.blood
+claude_tmp::a_daemon_with_another_state_folder_leaves_the_first_ones_sessions_alone	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_file_in_a_process_s_folder_names_s_and_its_name	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_file_in_a_session_s_temporary_folder_names_that_session_other_paths_name_none	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_folder_is_ready_when_claude_code_can_make_its_own_in_it_and_leaves_nothing_of_the_try_behind	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_folder_just_made_is_kept_for_a_claude_code_just_started_and_one_whose_start_is_unknown_keeps_all	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_folder_that_does_not_exist_yet_is_nothing_to_clean_up	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_link_inside_a_sessions_folder_is_removed_and_what_it_points_to_stays	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_process_s_folder_is_named_with_exactly_12_digits	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_process_s_folder_made_from_10_minutes_before_to_a_minute_after_a_claude_code_started_is_that_one_s	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_session_opened_again_while_its_folder_is_being_read_is_kept	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_symbolic_link_in_place_of_s_is_not_followed	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::a_symbolic_link_is_not_followed_at_any_level	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::only_a_sessions_id_is_looked_for_a_path_in_its_place_finds_nothing	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::only_folders_named_with_12_digits_in_s_are_removed_and_a_symbolic_link_is_not_followed	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::removing_a_session_leaves_the_processes_folders_alone	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::removing_a_session_removes_its_folder_in_every_working_folder_and_nothing_else	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::the_clean_up_asks_about_a_process_s_folder_as_s_and_its_name_and_keeps_it_however_old	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::the_clean_up_keeps_the_folder_of_a_session_in_use_however_old	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::the_clean_up_removes_a_process_s_folder_that_has_not_changed_for_72_hours_and_keeps_what_has	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::the_clean_up_removes_what_has_not_changed_for_72_hours_and_keeps_what_has	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::the_clean_up_touches_only_sessions_folders_in_claude_uid_of_the_folder_it_is_given	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::the_empty_folder_claude_code_makes_at_each_start_goes_after_72_hours_too	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::the_folder_is_in_the_one_chosen_with_an_absolute_path_or_in_gashos_in_the_cache_folder	ported	blood/src/sessions/claude_tmp_tests.blood
+claude_tmp::when_the_time_a_folder_was_made_cannot_be_read_what_changed_after_the_earliest_start_less_10_minutes_is_kept	ported	blood/src/sessions/claude_tmp_tests.blood
+daemon::awaiting::tests::a_session_that_says_what_it_waits_for_shows_it_until_its_next_turn_starts	ported	blood/src/daemon/sessions_tests.blood "a session that says what it waits for shows it until its next turn starts"
+daemon::awaiting::tests::a_wait_is_a_command_that_begins_with_gasho_daemon_session_wait	ported	blood/src/sessions/awaiting_tests.blood "a wait is a command that begins with gasho-daemon session wait"
+daemon::awaiting::tests::what_the_mocks_wait_for_is_shown_as_what_the_real_agents_wait_for	unported	mock_agents・codex_sessions::command_of・antigravity::command_line が無い
+daemon::conversation::tests::a_fifo_claude_sent_is_not_waited_for	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::a_file_attached_in_the_conversation_is_read_from_the_sessions_attachment_folders_only	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::a_file_gone_from_the_sessions_folder_is_not_found_and_a_folder_or_a_fifo_in_it_is_refused	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::a_file_in_the_sessions_folder_is_read_part_by_part	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::a_file_of_the_sessions_folder_is_read_in_the_encoding_that_file_get_asks_for	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::a_follow_that_comes_while_the_transcript_is_first_read_does_not_read_it_again	ported	blood/src/daemon/sessions_tests.blood "a follow that comes while the transcript is first read does not read it again"
+daemon::conversation::tests::a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_conversation_it_was_forked_from	ported	blood/src/daemon/sessions_tests.blood "a fork removed and opened again from the history still leaves out the conversation it was forked from"
+daemon::conversation::tests::a_hibernated_sessions_tokens_counted_once_it_slept_stay_as_they_were_and_are_not_read_again_until_it_is_back	ported	blood/src/daemon/sessions_tests.blood "a hibernated sessions tokens counted once it slept stay as they were and are not read again until it is back"
+daemon::conversation::tests::a_list_in_which_only_the_tokens_changed_waits_and_a_state_goes_at_once_with_them	ported	blood/src/daemon/sessions_tests.blood "a list in which only the tokens changed waits and a state goes at once with them"
+daemon::conversation::tests::a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_the_read	ported	blood/src/daemon/sessions_tests.blood "a page asked for while the daemon first reads the transcript waits for the read"
+daemon::conversation::tests::a_page_has_the_turns_of_the_whole_conversation_and_each_is_told_as_it_begins_and_ends	ported	blood/src/daemon/sessions_tests.blood "a page has the turns of the whole conversation and each is told as it begins and ends"
+daemon::conversation::tests::a_page_of_a_conversation_without_a_transcript_yet_has_no_turns	ported	blood/src/daemon/sessions_tests.blood "a page of a conversation without a transcript yet has no turns"
+daemon::conversation::tests::a_reply_with_a_ticket_its_session_passed_is_sent_with_the_whole_text_also_opened_again_and_in_a_fork	unported	返答のカード（g2/cards.rs）は画面の担当。transcript の付け足しとページでは unported と記録するだけ
+daemon::conversation::tests::a_session_not_known_is_told_not_found_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end	ported	blood/src/daemon/sessions_tests.blood "a session not known is told not found before the gasho server gives up on a first refresh that does not end"
+daemon::conversation::tests::a_session_without_a_transcript_has_the_usual_folder_looked_in_at_every_read_and_all_of_them_at_most_every_30_s	ported	blood/src/daemon/sessions_tests.blood "a session without a transcript has the usual folder looked in at every read and all of them at most every 30 s"
+daemon::conversation::tests::a_title_replaced_before_it_is_told_is_not_told	skipped	会話をロックして読んでいる間に題が作り直される場面。Blood は主スレッドだけが会話を触り、ロックが無いので起きない
+daemon::conversation::tests::a_title_that_haiku_makes_of_an_earlier_reply_does_not_replace_the_one_of_the_last_replys_mark	ported	blood/src/daemon/sessions_tests.blood "a title that haiku makes of an earlier reply does not replace the one of the last replys mark"
+daemon::conversation::tests::after_the_first_refresh_a_session_not_known_is_told_not_found_at_once	ported	blood/src/daemon/sessions_tests.blood "after the first refresh a session not known is told not found at once"
+daemon::conversation::tests::any_file_claude_sent_is_read_whole_and_no_other	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::nothing_out_of_the_sessions_folder_is_read	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::the_answer_written_after_the_read_for_an_earlier_hook_is_sent_200_ms_after_its_stop	ported	blood/src/daemon/sessions_tests.blood "the answer written after the read for an earlier hook is sent 200 ms after its stop"
+daemon::conversation::tests::the_files_the_mock_of_claude_code_sends_are_read_whole_and_no_other	unported	media.get / dir.get / file.get は「git・GitHub・ファイル」の担当（daemon/files.blood が unported）
+daemon::conversation::tests::the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_first_and_after_the_last	ported	blood/src/daemon/sessions_tests.blood "the hooks before a write have the transcript read 200 ms after the first and after the last"
+daemon::conversation::tests::the_older_page_the_mock_made_fail_fails_once_with_the_mocks_on_and_not_without_them	unported	mock_agents（take_older_page_error）が無い
+daemon::conversation::tests::the_other_sessions_states_are_sent_while_a_long_conversation_is_first_read_and_it_is_sent_once_read_with_its_title	ported	blood/src/daemon/sessions_tests.blood "the other sessions states are sent while a long conversation is first read and it is sent once read with its title"
+daemon::conversation::tests::the_states_read_again_without_the_list_follow_a_transcript_written_since_and_let_ended_background_work_go	ported	blood/src/daemon/sessions_tests.blood "the states read again without the list follow a transcript written since and let ended background work go"
+daemon::conversation::tests::the_transcript_a_hook_names_is_followed_at_once_in_any_folder_of_claude_codes	ported	blood/src/daemon/sessions_tests.blood "the transcript a hook names is followed at once in any folder of claude codes"
+daemon::conversation::tests::ultracode_shown_on_the_screen_stays_until_the_transcript_records_a_switch_and_a_list_that_did_not_change_is_not_sent	ported	blood/src/daemon/sessions_tests.blood "ultracode shown on the screen stays until the transcript records a switch and a list that did not change is not sent"
+daemon::conversation::tests::what_is_read_of_a_session_before_the_first_refresh_is_answered_after_it	ported	blood/src/daemon/sessions_tests.blood "what is read of a session before the first refresh is answered after it"（transcript.page の分。dir と media はファイルの担当）
+daemon::pins::tests::a_pinned_session_is_listed_as_pinned_also_after_a_restart	ported	blood/src/daemon/sessions_tests.blood "a pinned session is listed as pinned also after a restart"
+daemon::pins::tests::a_session_of_qwen_code_or_of_codex_over_codex_acp_is_pinned_and_unpinned	unported	ACP のセッションは ACP の担当（acp_has が unported）
+daemon::pins::tests::pins_are_kept_in_their_file_in_the_order_they_were_pinned	ported	blood/src/sessions/pins_tests.blood "pins are kept in their file in the order they were pinned"
+daemon::pins::tests::pins_that_cannot_be_saved_are_logged_and_kept_and_are_saved_whole_at_the_next_change	ported	blood/src/sessions/pins_tests.blood "pins that cannot be saved are logged and kept and saved whole at the next change"
+daemon::pins::tests::tabs_pinned_and_unpinned_at_once_are_saved_as_they_are_kept	skipped	4 スレッドから同時に保存する場面。Blood の固定の一覧は主スレッドだけが触る
+daemon::pins::tests::the_earliest_pinned_are_let_go_past_the_most_kept	ported	blood/src/sessions/pins_tests.blood "the earliest pinned are let go past the most kept"
+daemon::reads::tests::github_s_issues_and_pull_requests_are_read_and_said	unported	GitHub の Issue と PR は「git・GitHub・ファイル」の担当
+daemon::reads::tests::usage_get_reads_the_limits_of_the_account_it_names	unported	home 以外のアカウント・Codex・Antigravity の使用量はアカウントと各エージェントの担当
+daemon::said::tests::a_conversation_ends_cut_until_something_is_said_after_the_mark_of_it	ported	blood/src/daemon/sessions_tests.blood "a conversation ends cut until something is said after the mark of it"
+daemon::said::tests::a_session_of_claude_code_is_read_from_the_end_of_its_transcript	ported	blood/src/daemon/sessions_tests.blood "a session of claude code is read from the end of its transcript"
+daemon::said::tests::of_codexs_conversation_what_the_person_and_the_agent_said_is_kept	ported	blood/src/daemon/sessions_tests.blood "of codexs conversation what the person and the agent said is kept"
+daemon::sessions_sent::tests::a_change_of_the_tokens_only_waits_also_while_only_what_changed_goes	ported	blood/src/sessions/sessions_sent_tests.blood "a change of the tokens only waits"
+daemon::sessions_sent::tests::a_gasho_server_that_did_not_say_it_takes_sessions_changed_is_sent_the_whole_list_each_time	ported	blood/src/sessions/sessions_sent_tests.blood "a server that did not say it takes sessions.changed is sent the whole list each time"
+daemon::sessions_sent::tests::a_new_connection_starts_again_with_the_whole_list_until_the_gasho_server_says_it_takes_sessions_changed	ported	blood/src/sessions/sessions_sent_tests.blood "a new connection starts again with the whole list"
+daemon::sessions_sent::tests::after_the_whole_list_only_the_sessions_that_changed_go_with_the_ids_only_when_the_order_or_the_set_changed	ported	blood/src/sessions/sessions_sent_tests.blood "only the changed sessions go, with the ids only when the order or the set changed"
+daemon::sessions_sent::tests::gasho_daemon_says_it_takes_the_caller_of_plugin_request	ported	blood/src/daemon/sessions_tests.blood "gasho daemon says it takes the caller of plugin request"
+daemon::sessions_sent::tests::gasho_daemon_sends_what_changed_on_a_connection_whose_gasho_server_said_it_takes_it_and_the_whole_list_when_asked	ported	blood/src/daemon/sessions_tests.blood "gasho daemon sends what changed on a connection whose gasho server said it takes it and the whole list when asked"
+daemon::sessions_sent::tests::hub_call_goes_to_the_gasho_server_only_while_it_says_it_relays_it	unported	プラグインの hub.call は plugins の担当（sessions は unported と記録する）
+daemon::sessions_sent::tests::sessions_get_sends_the_whole_list_also_when_nothing_changed	ported	blood/src/sessions/sessions_sent_tests.blood "sessions.get sends the whole list also when nothing changed"
+daemon::sessions_sent::tests::sessions_of_one_id_go_in_the_whole_list	ported	blood/src/sessions/sessions_sent_tests.blood "sessions of one id go in the whole list"
+daemon::sessions_sent::tests::the_first_list_on_a_connection_goes_also_when_it_is_empty	ported	blood/src/sessions/sessions_sent_tests.blood "the first list goes also when it is empty"
+daemon::sessions_sent::tests::the_whole_list_goes_again_once_five_minutes_passed_since_the_last_whole_one	ported	blood/src/sessions/sessions_sent_tests.blood "the whole list goes again after five minutes"
+daemon::tests::a_periodic_read_of_the_repositories_is_skipped_while_the_last_one_runs	unported	リポジトリの読み（repos.rs）は「git・GitHub・ファイル」の担当で、読みを別スレッドに出すときに要る
+fast_setting::a_fast_mode_claude_code_saved_is_put_back_and_the_other_keys_are_kept	ported	blood/src/sessions/fast_setting_tests.blood
+fast_setting::a_file_claude_code_did_not_change_is_not_written	ported	blood/src/sessions/fast_setting_tests.blood
+fast_setting::a_file_that_is_not_json_is_left_alone	ported	blood/src/sessions/fast_setting_tests.blood
+fast_setting::a_key_that_was_not_there_is_taken_away_again	ported	blood/src/sessions/fast_setting_tests.blood
+fast_setting::a_linked_settings_file_is_written_through_the_link	ported	blood/src/sessions/fast_setting_tests.blood
+history::a_folder_with_a_long_path_has_its_conversations_and_not_those_of_folders_cut_to_the_same_name	ported	blood/src/sessions/history_tests.blood
+history::a_folders_directory_name_has_a_dash_for_each_utf16_unit_that_is_not_a_letter_or_a_digit	ported	blood/src/sessions/history_tests.blood
+history::past_conversations_a_folders_by_the_folder_their_records_give_the_latest_first_with_their_name_or_title	ported	blood/src/sessions/history_tests.blood
+hooks::hook_server_answers_a_pre_tool_use_only_when_on_pre_tool_use_says_claude_code_goes_on_with_the_tool_call_then	ported	blood/src/daemon/hooks_in_tests.blood "the hook server answers a pre tool use only when claude code may go on with the tool call"
+hooks::the_hook_server_holds_a_hook_until_it_is_answered_and_answers_others_at_once	ported	blood/src/daemon/hooks_in_tests.blood "the hook server holds a hook until it is answered and answers others at once"
+hooks::the_prompt_hook_is_answered_at_once_with_what_is_told_with_the_message	unported	未移植: launch.rs の told_with_prompt（/prompt の本文）
+model_catalog::tests::a_model_of_a_family_gasho_does_not_know_is_told_as_claude_code_names_it	ported	blood/src/sessions/model_catalog_tests.blood
+model_catalog::tests::a_model_value_is_an_alias_or_a_model_id_that_claude_code_s_model_flag_takes	ported	blood/src/sessions/model_catalog_tests.blood
+model_catalog::tests::a_reply_without_models_another_answer_or_a_failure_is_no_catalog	ported	blood/src/sessions/model_catalog_tests.blood
+model_catalog::tests::the_effort_level_of_a_model_that_none_is_asked_for_is_known_by_its_id	ported	blood/src/sessions/model_catalog_tests.blood
+model_catalog::tests::the_models_of_claude_code_s_initialize_reply_are_the_accounts_catalog_in_its_order_mythos_among_them	ported	blood/src/sessions/model_catalog_tests.blood
+model_catalog::tests::the_request_is_one_line_of_initialize_and_claude_code_starts_without_hooks_mcp_servers_or_a_transcript	ported	blood/src/sessions/model_catalog_tests.blood
+models::a_model_is_named_and_compared_by_the_pickers_names_once_they_are_known	ported	blood/src/sessions/models_tests.blood
+models::another_of_claude_codes_models_is_named_and_compared_by_the_name_the_accounts_list_gives_it	ported	blood/src/sessions/models_tests.blood
+models::the_pickers_models_are_named_as_claude_code_names_them_and_default_by_the_model_it_stands_for	ported	blood/src/sessions/models_tests.blood
+permissions::tests::a_plan_is_listed_with_its_title_approved_with_the_plan_as_claude_code_sent_it_and_the_mode_to_go_on_in_or_sent_back	ported	blood/src/sessions/permissions_tests.blood "a plan is listed with its title, approved with the plan as Claude Code sent it and the mode to go on in, or sent back"
+permissions::tests::a_question_asked_twice_through_two_hooks_is_one_card_and_its_answer_goes_to_both	ported	blood/src/sessions/permissions_tests.blood "a question asked twice through two hooks is one card and its answer goes to both"
+permissions::tests::a_question_or_a_plan_answered_in_the_terminal_is_let_go_of_at_its_post_tool_use_which_carries_the_answers_or_no_input	ported	blood/src/sessions/permissions_tests.blood "a question or a plan answered in the terminal is let go of at its PostToolUse, which carries the answers or no input"
+permissions::tests::a_question_shown_from_the_transcript_is_a_request_answered_as_a_message_by_the_questions_as_claude_wrote_them	ported	blood/src/sessions/permissions_tests.blood "a question shown from the transcript is a request answered as a message, by the questions as Claude wrote them"
+permissions::tests::a_question_whose_hooks_ended_stays_as_expired_and_is_answered_on_its_dialog	ported	blood/src/sessions/permissions_tests.blood "a question whose hooks ended stays as expired and is answered on its dialog"
+permissions::tests::a_request_is_held_listed_with_its_input_and_what_always_allows_and_answered_with_claude_codes_decision	ported	blood/src/sessions/permissions_tests.blood "a request is held, listed with its input and what always allows, and answered with Claude Code's decision"
+permissions::tests::a_request_whose_connection_closed_is_dropped	ported	blood/src/sessions/permissions_tests.blood "a request whose connection closed is dropped"
+permissions::tests::allow_and_deny	ported	blood/src/sessions/permissions_tests.blood "allow and deny"
+permissions::tests::always_applies_only_the_allow_rules_claude_code_suggests	ported	blood/src/sessions/permissions_tests.blood "always applies only the allow rules Claude Code suggests"
+permissions::tests::always_cannot_be_answered_without_a_suggestion	ported	blood/src/sessions/permissions_tests.blood "always cannot be answered without a suggestion"
+permissions::tests::an_answer_is_the_options_chosen_and_what_was_written_by_the_questions_and_labels_as_claude_code_sent_them	ported	blood/src/sessions/permissions_tests.blood "an answer is the options chosen and what was written, by the questions and labels as Claude Code sent them"
+permissions::tests::answered_elsewhere_the_calls_post_tool_use_the_end_of_the_turn_or_the_dialog_closing_let_go_of_it_with_no_decision	ported	blood/src/sessions/permissions_tests.blood "answered elsewhere: the call's PostToolUse, the end of the turn or the dialog closing let go of it with no decision"
+permissions::tests::claudes_questions_are_listed_as_such_and_answered_with_the_answers_in_the_tools_input	ported	blood/src/sessions/permissions_tests.blood "Claude's questions are listed as such and answered with the answers in the tool's input"
+permissions::tests::questions_that_are_not_as_claude_code_sends_them_are_a_plain_request_which_cannot_be_allowed_from_gasho	ported	blood/src/sessions/permissions_tests.blood "questions that are not as Claude Code sends them are a plain request which cannot be allowed from Gasho"
+permissions::tests::the_dialogs_text_tells_which_of_the_calls_without_a_result_it_is_about_or_nothing_is	ported	blood/src/sessions/permissions_tests.blood "the dialog's text tells which of the calls without a result it is about, or nothing is"
+plan_usage::an_api_connection_s_claude_code_takes_none_of_gasho_daemon_s_own_logins	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::asks_a_claude_code_once_for_those_that_come_together	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::claude_code_and_what_it_started_are_stopped_when_it_does_not_answer_in_time	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::limits_of_the_answer	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::stopping_the_reader_ends_a_read_at_once_and_stops_claude_code_with_sigkill_when_sigterm_does_not	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::the_reader_starts_one_claude_code_for_asks_that_come_together_and_keeps_the_answer_for_a_while	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::usage_of_keeps_a_limit_without_a_reset_time_and_the_sonnet_week_on_the_plans_usage_shows_it_for	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::usage_of_passes_over_what_is_not_its_answer_and_says_when_there_is_none	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::usage_of_tells_an_account_without_a_claude_ai_plan_from_an_answer_it_cannot_read	ported	blood/src/sessions/plan_usage_tests.blood
+plan_usage::why_not	ported	blood/src/sessions/plan_usage_tests.blood
+sessions::a_file_only_opened_or_read_is_no_state_written	ported	blood/src/sessions/sessions_tests.blood
+sessions::only_a_file_made_or_removed_or_changes_missed_may_be_a_session_that_started_or_ended	ported	blood/src/sessions/sessions_tests.blood
+sessions::reads_the_list_leniently	ported	blood/src/sessions/sessions_tests.blood
+sessions::remote_control	ported	blood/src/sessions/sessions_tests.blood
+sessions::states_as_sessions_ts	ported	blood/src/sessions/sessions_tests.blood
+skills::entries	ported	blood/src/sessions/skills_tests.blood
+skills::frontmatter_values	ported	blood/src/sessions/skills_tests.blood
+skills::skills_of_a_session	ported	blood/src/sessions/skills_tests.blood
+skills::the_plugin_has_the_skills_and_the_menu_of_a_session_started_with_it_lists_them_under_its_name	ported	blood/src/sessions/skills_tests.blood
+statusline::counts_the_tokens_of_the_latest_reply	ported	blood/src/sessions/statusline_tests.blood
+statusline::fast_mode_is_read_when_it_is_a_boolean	ported	blood/src/sessions/statusline_tests.blood
+statusline::needs_a_session_id	ported	blood/src/sessions/statusline_tests.blood
+statusline::needs_every_part_of_the_latest_reply	ported	blood/src/sessions/statusline_tests.blood
+statusline::reads_the_context_window_once_the_session_replied	ported	blood/src/sessions/statusline_tests.blood
+statusline::reads_the_limits	ported	blood/src/sessions/statusline_tests.blood
+statusline::rounds_the_share_to_a_whole_number_from_0_to_100	ported	blood/src/sessions/statusline_tests.blood
+statusline::rounds_what_the_protocol_has_as_integers	ported	blood/src/sessions/statusline_tests.blood
+statusline::status_line_of_leaves_out_what_does_not_look_right	ported	blood/src/sessions/statusline_tests.blood
+statusline::works_the_share_out_of_the_size_not_used_percentage	ported	blood/src/sessions/statusline_tests.blood
+steps::a_right_list_of_steps_is_taken	ported	blood/src/sessions/steps_tests.blood
+steps::two_steps_at_work_an_empty_title_and_an_unknown_status_are_refused_with_their_reasons	ported	blood/src/sessions/steps_tests.blood
+token_days::days_stay_after_a_restart	ported	blood/src/sessions/token_days_tests.blood
+token_days::forks_stay_until_too_old	ported	blood/src/sessions/token_days_tests.blood
+token_days::only_the_last_371_days	ported	blood/src/sessions/token_days_tests.blood
+token_days::reading_again_replaces_and_sessions_add_up	ported	blood/src/sessions/token_days_tests.blood
+token_days::reads_what_the_typescript_one_wrote	ported	blood/src/sessions/token_days_tests.blood
+token_days::the_day_is_that_of_japan	ported	blood/src/sessions/token_days_tests.blood
+tokens::a_fork_leaves_out_what_it_copied	ported	blood/src/sessions/tokens_tests.blood
+tokens::a_forks_days_and_branch	ported	blood/src/sessions/tokens_tests.blood
+tokens::a_later_record_replaces	ported	blood/src/sessions/tokens_tests.blood
+tokens::counts_at_once_read_on_from_where_the_transcript_was_and_miss_none_of_what_is_written_after	ported	blood/src/sessions/tokens_tests.blood
+tokens::days_end_at_midnight_in_japan	ported	blood/src/sessions/tokens_tests.blood
+tokens::once_per_reply_across_subagents_as_written	ported	blood/src/sessions/tokens_tests.blood
+tokens::usage_of_a_line	ported	blood/src/sessions/tokens_tests.blood
+tool_hold::tests::a_hold_needs_the_hooks_seen_and_no_tool_call_or_dialog_that_may_still_open_one	ported	blood/src/sessions/tool_hold_tests.blood
+transcript::tests::a_background_shell_is_open_from_its_result_until_claude_codes_notice_that_it_ended	ported	blood/src/sessions/transcript_tests.blood "a background shell is open from its result until claude codes notice that it ended"
+transcript::tests::a_character_of_several_bytes_where_ultracodes_on_or_off_would_be_leaves_ultracode_as_it_was	ported	blood/src/sessions/transcript_tests.blood "a character of several bytes where ultracodes on or off would be leaves ultracode as it was"
+transcript::tests::a_compaction_is_a_mark_and_a_summary_not_something_the_user_said	ported	blood/src/sessions/transcript_tests.blood "a compaction is a mark and a summary not something the user said"
+transcript::tests::a_message_queued_with_a_character_of_several_bytes_after_ultracode_is_read	ported	blood/src/sessions/transcript_tests.blood "a message queued with a character of several bytes after ultracode is read"
+transcript::tests::a_message_sent_while_claude_worked_shows_as_the_persons_but_claude_codes_notices_queued_so_do_not	ported	blood/src/sessions/transcript_tests.blood "a message sent while claude worked shows as the persons but claude codes notices queued so do not"
+transcript::tests::a_skill_called_as_a_slash_command_is_a_note_with_its_arguments_not_the_tags	ported	blood/src/sessions/transcript_tests.blood "a skill called as a slash command is a note with its arguments not the tags"
+transcript::tests::a_subagent_whose_end_claude_code_did_not_record_is_forgotten_once_claude_code_says_no_subagent_runs	ported	blood/src/sessions/transcript_tests.blood "a subagent whose end claude code did not record is forgotten once claude code says no subagent runs"
+transcript::tests::appended_entries_are_sent_in_runs_that_each_stay_within_the_limit_in_order	ported	blood/src/sessions/transcript_tests.blood "appended entries are sent in runs that each stay within the limit in order"
+transcript::tests::assistant_tool_use_and_user_tool_result_thinking_is_dropped	ported	blood/src/sessions/transcript_tests.blood "assistant tool use and user tool result thinking is dropped"
+transcript::tests::background_work_and_what_claude_code_says_of_it	ported	blood/src/sessions/transcript_tests.blood "background work and what claude code says of it"
+transcript::tests::claude_codes_notice_that_background_work_ended_is_a_note_not_something_the_user_said	ported	blood/src/sessions/transcript_tests.blood "claude codes notice that background work ended is a note not something the user said"
+transcript::tests::claude_codes_state_says_what_still_runs	ported	blood/src/sessions/transcript_tests.blood "claude codes state says what still runs"
+transcript::tests::claudes_latest_question_is_kept_whole_while_it_has_no_answer_its_result_or_a_new_message_clears_it	ported	blood/src/sessions/transcript_tests.blood "claudes latest question is kept whole while it has no answer its result or a new message clears it"
+transcript::tests::commands_and_what_they_printed	ported	blood/src/sessions/transcript_tests.blood "commands and what they printed"
+transcript::tests::commands_recorded_as_system_records_are_notes_too	ported	blood/src/sessions/transcript_tests.blood "commands recorded as system records are notes too"
+transcript::tests::every_scratchpad_the_environment_names_is_remembered_once_each_start_and_wake_adds_one	ported	blood/src/sessions/transcript_tests.blood "every scratchpad the environment names is remembered once each start and wake adds one"
+transcript::tests::fast_mode_comes_from_what_fast_printed_and_not_from_the_model_pickers_words	ported	blood/src/sessions/transcript_tests.blood "fast mode comes from what fast printed and not from the model pickers words"
+transcript::tests::files_claude_asked_to_offer_as_files_are_marked_so_a_call_of_another_shape_is_only_a_tool_call	ported	blood/src/sessions/transcript_tests.blood "files claude asked to offer as files are marked so a call of another shape is only a tool call"
+transcript::tests::files_claude_sent_and_questions	ported	blood/src/sessions/transcript_tests.blood "files claude sent and questions"
+transcript::tests::is_meta_records_and_account_records_are_skipped	ported	blood/src/sessions/transcript_tests.blood "is meta records and account records are skipped"
+transcript::tests::long_texts_are_sent_whole_only_a_runaway_text_is_cut	ported	blood/src/sessions/transcript_tests.blood "long texts are sent whole only a runaway text is cut"
+transcript::tests::names_of_models	ported	blood/src/sessions/transcript_tests.blood "names of models"
+transcript::tests::pasted_text_notices_and_compaction	ported	blood/src/sessions/transcript_tests.blood "pasted text notices and compaction"
+transcript::tests::rename_or_name_and_what_it_printed_are_not_shown_in_the_chat	ported	blood/src/sessions/transcript_tests.blood "rename or name and what it printed are not shown in the chat"
+transcript::tests::results_recorded_together_are_told_apart_by_their_text	ported	blood/src/sessions/transcript_tests.blood "results recorded together are told apart by their text"
+transcript::tests::session_only_model_switches_are_counted_so_a_new_one_can_be_told_from_earlier_ones	ported	blood/src/sessions/transcript_tests.blood "session only model switches are counted so a new one can be told from earlier ones"
+transcript::tests::slash_commands_and_their_output_become_notes_and_a_model_switch_updates_the_sessions_model	ported	blood/src/sessions/transcript_tests.blood "slash commands and their output become notes and a model switch updates the sessions model"
+transcript::tests::subagents_monitors_and_workflows_a_monitors_events_do_not_end_it_but_its_expiry_does	ported	blood/src/sessions/transcript_tests.blood "subagents monitors and workflows a monitors events do not end it but its expiry does"
+transcript::tests::tail_reads_what_is_appended_and_pages	ported	blood/src/sessions/transcript_tests.blood "tail reads what is appended and pages"
+transcript::tests::tail_returns_only_complete_lines_even_when_a_multibyte_character_is_split_across_writes	ported	blood/src/sessions/transcript_tests.blood "tail returns only complete lines even when a multibyte character is split across writes"
+transcript::tests::the_answers_of_orchestration_delegate_and_collect_are_shown_whole_also_first_on_a_page_and_others_are_cut	ported	blood/src/sessions/transcript_tests.blood "the answers of orchestration delegate and collect are shown whole also first on a page and others are cut"
+transcript::tests::the_effort_level_comes_from_replies_and_from_effort_and_model_output_ultracode_from_effort_ultracode	ported	blood/src/sessions/transcript_tests.blood "the effort level comes from replies and from effort and model output ultracode from effort ultracode"
+transcript::tests::the_model_comes_from_the_model_attachment_and_from_replies_but_not_from_subagents	ported	blood/src/sessions/transcript_tests.blood "the model comes from the model attachment and from replies but not from subagents"
+transcript::tests::the_name_given_with_rename_or_name_is_recorded_as_custom_title_and_the_last_one_counts	ported	blood/src/sessions/transcript_tests.blood "the name given with rename or name is recorded as custom title and the last one counts"
+transcript::tests::the_scratchpads_of_a_transcript_not_followed_are_read_from_the_lines_that_name_one	ported	blood/src/sessions/transcript_tests.blood "the scratchpads of a transcript not followed are read from the lines that name one"
+transcript::tests::the_summary_of_a_compaction_keeps_text_of_another_shape_and_lines_it_quotes	ported	blood/src/sessions/transcript_tests.blood "the summary of a compaction keeps text of another shape and lines it quotes"
+transcript::tests::the_transcript_keeps_the_calls_without_a_result_until_the_person_writes	ported	blood/src/sessions/transcript_tests.blood "the transcript keeps the calls without a result until the person writes"
+transcript::tests::the_transcript_keeps_the_models_full_name_past_its_replies_until_another_model_replies	ported	blood/src/sessions/transcript_tests.blood "the transcript keeps the models full name past its replies until another model replies"
+transcript::tests::to_url_session_id_maps_cse_to_session	ported	blood/src/sessions/transcript_tests.blood "to url session id maps cse to session"
+transcript::tests::ultracode_on_and_off_are_read_without_regard_to_case	ported	blood/src/sessions/transcript_tests.blood "ultracode on and off are read without regard to case"
+transcript::tests::user_text_assistant_tools_and_meta	ported	blood/src/sessions/transcript_tests.blood "user text assistant tools and meta"
+transcript::tests::what_ends_background_work_and_what_does_not	ported	blood/src/sessions/transcript_tests.blood "what ends background work and what does not"
+transcript::tests::where_a_stop_hook_kept_claude_going_is_an_entry_with_no_blocks_and_other_hooks_blocks_are_not	ported	blood/src/sessions/transcript_tests.blood "where a stop hook kept claude going is an entry with no blocks and other hooks blocks are not"
+transcript::tests::work_claude_scheduled_to_run_later_is_noticed_in_the_transcript	ported	blood/src/sessions/transcript_tests.blood "work claude scheduled to run later is noticed in the transcript"
+turn_titles::a_reply_that_begins_with_a_mark_titles_itself	ported	blood/src/sessions/turn_titles_tests.blood
+turn_titles::a_save_that_fails_or_ends_on_the_way_leaves_the_titles_before	ported	blood/src/sessions/turn_titles_tests.blood
+turn_titles::a_title_leaves_out_the_bold_around_its_label_and_around_itself	ported	blood/src/sessions/turn_titles_tests.blood
+turn_titles::haiku_titles_a_reply_without_a_mark_and_the_title_is_kept	ported	blood/src/sessions/turn_titles_tests.blood
+turn_titles::the_titles_of_two_turns_kept_at_once_are_both_kept_and_saved	ported	blood/src/sessions/turn_titles_tests.blood
+turns::tests::a_conversation_held_whole_has_its_turns_and_the_entries_added_tell_which_began	ported	blood/src/sessions/turns_tests.blood "a conversation held whole has its turns and the entries added tell which began"
+turns::tests::a_switch_that_a_reply_follows_begins_no_turn	ported	blood/src/sessions/turns_tests.blood "a switch that a reply follows begins no turn"
+turns::tests::a_turn_begins_at_each_instruction_and_holds_what_came_of_it_until_the_next	ported	blood/src/sessions/turns_tests.blood "a turn begins at each instruction and holds what came of it until the next"
+turns::tests::fast_mode_typed_before_an_instruction_begins_that_instructions_turn	ported	blood/src/sessions/turns_tests.blood "fast mode typed before an instruction begins that instructions turn"
+turns::tests::the_first_sentence_of_a_reply_is_its_first_line_that_says_something_up_to_its_end	ported	blood/src/sessions/turns_tests.blood "the first sentence of a reply is its first line that says something up to its end"
