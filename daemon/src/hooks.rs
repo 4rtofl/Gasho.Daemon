@@ -756,10 +756,9 @@ pub enum SocketError {
     Other(String),
 }
 
-/// Listens on `socket`, which only its owner can use: passes every hook to `on`, and answers it with an empty 200, or
-/// when `on` says for a hook it holds; the relay posts to /statusline with the same secret. A socket left there by a
-/// gasho-daemon that ended is replaced.
-pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnReceived) -> Result<(), SocketError> {
+/// Listens on `socket`, which only its owner can use. A socket left there by a gasho-daemon that ended is replaced. What
+/// connects waits until serve_hook_socket takes it.
+pub async fn listen_on_hook_socket(socket: &Path) -> Result<UnixListener, SocketError> {
     let other = |e: std::io::Error| SocketError::Other(e.to_string());
     let length = socket.as_os_str().len();
     if length > MAX_SOCKET_PATH {
@@ -778,6 +777,12 @@ pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnRece
         return Err(other(e));
     }
     log!("hooks: listening on {}", socket.display());
+    Ok(listener)
+}
+
+/// Passes every hook that comes on `listener` to `on`, and answers it with an empty 200, or when `on` says for a hook it
+/// holds; the relay posts to /statusline with the same secret.
+pub fn serve_hook_socket(listener: UnixListener, secret: Option<String>, on: OnReceived) {
     let server = Server::new(Via::Socket, secret, on);
     tokio::spawn(async move {
         loop {
@@ -786,7 +791,6 @@ pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnRece
             }
         }
     });
-    Ok(())
 }
 
 /// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's.
@@ -804,18 +808,15 @@ fn own_folder(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Listens on 127.0.0.1:`port` for the sessions started by a version before the socket: takes Claude's questions and
-/// the status line, as start_hook_socket does, and refuses the other hooks.
-pub async fn start_hook_port(port: u16, secret: Option<String>, on: OnReceived) -> std::io::Result<()> {
-    serve_port(
-        TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?,
-        secret,
-        on,
-    );
-    Ok(())
+/// Listens on 127.0.0.1:`port` for the sessions started by a version before the socket. What connects waits until
+/// serve_hook_port takes it.
+pub async fn listen_on_hook_port(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await
 }
 
-fn serve_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
+/// Takes Claude's questions and the status line that come on `listener`, as serve_hook_socket does, and refuses the
+/// other hooks.
+pub fn serve_hook_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
     if let Ok(a) = listener.local_addr() {
         log!("hooks: listening on {a} for the sessions an older gasho-daemon started");
     }
@@ -868,6 +869,37 @@ mod tests {
 
     fn nothing() -> OnReceived {
         Arc::new(|_| None)
+    }
+
+    async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnReceived) -> Result<(), SocketError> {
+        serve_hook_socket(listen_on_hook_socket(socket).await?, secret, on);
+        Ok(())
+    }
+
+    // 4rtofl/Gasho.Epic#2093: gasho-daemon listens before it has loaded its sessions, and takes the hooks after.
+    #[tokio::test]
+    async fn a_hook_that_comes_before_the_socket_is_served_waits_and_is_passed_on_and_no_other_can_listen_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        let listener = listen_on_hook_socket(&socket).await.unwrap();
+        let stop = json!({ "hook_event_name": "Stop", "session_id": "s1" });
+        let early = post(&socket, &stop).await;
+        let second = listen_on_hook_socket(&socket).await;
+        assert!(matches!(second, Err(SocketError::Taken)), "{second:?}");
+
+        let got = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let on: OnReceived = {
+            let got = got.clone();
+            Arc::new(move |r| {
+                if let Received::Hook(p) = r {
+                    got.lock().unwrap().push(p);
+                }
+                None
+            })
+        };
+        serve_hook_socket(listener, None, on);
+        assert!(answer_of(early).await.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert_eq!(*got.lock().unwrap(), [stop]);
     }
 
     // 4rtofl/Gasho.Epic#1425
@@ -934,7 +966,7 @@ mod tests {
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        serve_port(listener, None, on);
+        serve_hook_port(listener, None, on);
         let send = async |path: &str, body: &Value| {
             let c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             answer_of(post_on(c, path, body).await).await
