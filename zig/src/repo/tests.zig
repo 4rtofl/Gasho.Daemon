@@ -15,4 +15,6 @@ test {
     _ = @import("github_refs.zig");
     _ = @import("worktrees.zig");
     _ = @import("repos.zig");
+    _ = @import("area_test.zig");
+    _ = @import("area.zig");
 }
