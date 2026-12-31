@@ -27,6 +27,7 @@ SPDX-License-Identifier: MPL-2.0
 | `src/daemon/screen.blood`（と `src/screen/`） | | G2RUSL・図・MCP・ブラウザー・画面操作 |
 | `src/daemon/accounts.blood`（と `src/accounts/`） | | アカウント・自動処理・オーケストレーション・導入と更新 |
 | `src/daemon/shells.blood`・`src/terminal_host/` | | 端末ホスト |
+| `src/testhost/` | 端末ホストを起こす試験の共通の道具 | 端末ホスト |
 
 Blood は import を書きません。どのフォルダーのファイルでも、`namespace gasho.xxx` を書けば `gasho.xxx.f()` で呼べます。新しいファイルは、上の自分のフォルダーに足します。
 
@@ -96,9 +97,13 @@ let _ = gasho.rt.spawn(mut l, Job { post: gasho.rt.post(l), request_id: id.clone
 - 時間切れ：子プロセスは `gasho.proc.Run { timeout_ms }`、HTTP は `gasho.http.Request { timeout_ms }`、接続は `gasho.net.after_ms(ms)` を期限に渡します。タイマーは `gasho.rt.after(mut l, "files.sweep", "", ms, every_ms)` と `gasho.rt.cancel` です。
 - 取り消し：長く待つスレッドは、`std.sys.Unix.pair()` の片方を `std.sys.Poll` で一緒に待ち、主スレッドがもう片方に書いて止めます（`hub/link.blood` の `pause` と `talk` が例）。
 - 終了：SIGTERM と SIGINT はループが受け、`std.sys.Process.exit` で終わります（Rust 版と同じで、スレッドは待ちません）。終わる前にやること（保存など）は、`daemon.blood` の `link.flush` の前に足します。
-- 長く使うソケットや子プロセスの出力は、スレッドを作らず `gasho.rt.watch(mut l, gasho.rt.token(mut l), fd.borrow())` で主スレッドが監視できます（`Next.Ready(token)`）。今の `daemon.blood` は Ready を hooks と制御にだけ回すので、使うときは回す先を足します。
+- 長く使うソケットや子プロセスの出力は、スレッドを作らず `gasho.rt.watch(mut l, gasho.rt.token(mut l), fd.borrow())` で主スレッドが監視できます（`Next.Ready(token)`）。今の `daemon.blood` は Ready を hooks・制御・シェルの端末（`shells.on_fd`）に回すので、ほかで使うときは回す先を足します。
 
 待ち受け（Unix・TCP）は `gasho.listen.serve`（主スレッドで listen した fd を渡す）です。
+
+## 端末
+
+セッションの端末は `gasho.terminals`（`src/terminal_host/terminals.blood`。Rust の `terminal.rs`）を使います。`SessionTerminals.new(Terminals.new(state_dir, gasho.terminals.own_clean_env(), gasho.terminals.native_host(), true), Zellij.new(env))` が start・screen・keys・paste・kill・live を持ちます。どの呼び出しも待つので、主スレッドでは呼ばず、スレッドで使います（`Terminals` は値で、コピーを渡せます）。`screen` が返すのは、色を落として薄い字と反転だけを残した ANSI の画面そのもので、Rust の `read_screen`（plain と typed に分ける）は画面を読む側の仕事です。端末まわりの接着（PTY・画面・ソケット・プロセス）は `gasho.c.C` の `gn_*` です。
 
 ## 保留して後で答える
 
@@ -150,6 +155,8 @@ test "a folder outside the session is refused" {
 - 外に出る試験は、試験の中でローカルのサーバーを立てます（`net/net_tests.blood`・`hub/hub_tests.blood`）。
 - 移した Rust の試験は `status/tests-<作業>.tsv` に 1 件ずつ書きます。
 - `sh test.sh --asan` で漏れを検査します。
+- 端末の試験は `out/test/gasho-terminal-host`（`test.sh` が作る）を起こします。`GASHO_TEST_TERMINAL_HOST` で別のもの（Rust 版など）に替えられます。
+- `assert` が落ちると `defer` は走りません。端末ホストが残ったら、`pgrep -af out/test/gasho-terminal-host` で自分の試験のものを確かめて止めます。
 
 ## 当たった落とし穴
 
@@ -170,6 +177,7 @@ test "a folder outside the session is refused" {
 | 構造体や enum の型引数に `?Discard` を書けない | 型では `<T: std.Portable>`、関数では `<T: ?Discard + std.Portable>` |
 | `as` は無い | `.to_u64()`・`.to_i64()` |
 | 文字列の `\$` は無い | `$$` |
+| 文字列の `$$` は `$` 1 文字。シェルに `$$` を渡すつもりが `$` になる | `$$$$` と書く |
 | `"…${m["k"]}…"` の中で引用符を `\"` にしない | `${ }` の中はそのまま書く |
 | `loop` に `break` も `return` も無いと型が決まらない | 抜け道を書く |
 | キーワードと同じ欄の名前 | `r#name` |

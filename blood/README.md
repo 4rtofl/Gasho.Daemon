@@ -25,7 +25,7 @@ x86_64 では `BLOOD_CPU=x86-64-v3` で作ります。`CARGO_TARGET_DIR` を指�
 ## 試験
 
 ```sh
-sh test.sh            # 接着のライブラリを作り、TZ=Asia/Tokyo で blood test を流す
+sh test.sh            # 接着のライブラリと試験用の端末ホストを作り、TZ=Asia/Tokyo で blood test を流す
 sh test.sh 'gasho.hub.*'
 sh test.sh --asan     # メモリーの検査つき
 ```
