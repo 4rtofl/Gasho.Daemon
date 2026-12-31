@@ -1,0 +1,715 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// permissions/tests.rs (and the dialog fixtures of dialogs/tests.rs that it and the answering tests use).
+
+namespace gasho.sessions.permissions
+
+// ---- fixtures of dialogs/tests.rs ----
+
+pub fn rule() -> str {
+    std.text.repeat("─", 50u64)
+}
+
+pub fn dashes() -> str {
+    std.text.repeat("╌", 50u64)
+}
+
+pub const FIRST: str = "touch first-aaa.txt"
+pub const SECOND: str = "touch second-bbb.txt"
+
+/// The question and choices at the bottom of the screen, with the cursor on one: long choices wrap.
+pub fn bottom(question: Vec<str>, choices: Vec<Vec<str>>, cursor: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for q in question { out.push(q.clone()) }
+    for i in 0..choices.len() {
+        for j in 0..choices[i].len() {
+            let l = choices[i][j].clone()
+            if j == 0 {
+                let mark = if i == cursor { " ❯ " } else { "   " }
+                out.push("$mark$l")
+            } else {
+                out.push("   $l")
+            }
+        }
+    }
+    out.push(" Esc to cancel · Tab to amend".clone())
+    out.push("".clone())
+    out
+}
+
+pub fn command_choices() -> Vec<Vec<str>> {
+    [
+        ["1. Yes".clone()],
+        ["2. Yes, and always allow access to".clone(), "   /home/rg/repos/Gasho from this project".clone()],
+        ["3. Yes, and switch to auto mode · auto mode".clone(), "   handles these prompts for you".clone()],
+        ["4. No".clone()],
+    ]
+}
+
+pub fn file_choices() -> Vec<Vec<str>> {
+    [
+        ["1. Yes".clone()],
+        ["2. Yes, and switch to accept edits".clone(), "   (auto-approve file edits and common file".clone(), "   commands) for this session (shift+tab)".clone()],
+        ["3. No".clone()],
+    ]
+}
+
+/// Claude Code 2.1.326's dialog for a command, in a pane 50 columns wide, while Claude has made two at once.
+pub fn dialog(cursor: u64, command: str) -> str {
+    let lines: Vec<str> = [
+        " ▐▛███▛█   Claude Code v2.1.326".clone(),
+        "⏺ Bash($FIRST)",
+        "  ⎿  Waiting…".clone(),
+        "⏺ Bash($SECOND)",
+        "  ⎿  Waiting…".clone(),
+        rule(),
+        " Bash command".clone(),
+        " Tip: auto mode handles these prompts for you —".clone(),
+        " choose \"switch to auto mode\" below".clone(),
+        " Create a file".clone(),
+        dashes(),
+        " $command",
+        dashes(),
+    ]
+    for l in bottom([" Do you want to proceed?".clone()], command_choices(), cursor) { lines.push(l.clone()) }
+    std.text.join(lines, "\n")
+}
+
+// ---- helpers ----
+
+/// JSON compared without regard to the order of its keys.
+pub fn canon(v: gasho.json.Value) -> str {
+    match v {
+        .Obj(m) => {
+            let keys: Vec<str> = Vec.new()
+            for k in m.keys_view() { keys.push(k.clone()) }
+            keys.sort()
+            let parts: Vec<str> = Vec.new()
+            for k in keys {
+                parts.push("${gasho.json.write(gasho.json.Value.Str(k.clone()))}:${canon(v.get(k) ?? gasho.json.Value.Null)}")
+            }
+            "{${std.text.join(parts, ",")}}"
+        }
+        .Arr(a) => {
+            let parts: Vec<str> = Vec.new()
+            for x in a { parts.push(canon(x.clone())) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        _ => gasho.json.write(v.clone())
+    }
+}
+
+priv fn json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+priv fn same(body: str, want: str) -> bool {
+    canon(json(body)) == canon(json(want))
+}
+
+const SUGGESTION: str = "{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"npm test:*\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}"
+
+/// A PermissionRequest payload; `extra` replaces fields, a null removes one.
+priv fn request(extra: str) -> gasho.json.Value {
+    let r = json("{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"npm test\",\"description\":\"Run tests\"},\"permission_suggestions\":[$SUGGESTION]}")
+    let x = json(extra)
+    if x is .Obj(m) {
+        for k in m.keys_view() {
+            let v = x.get(k) ?? gasho.json.Value.Null
+            if v.is_null() { let _ = r.remove(k) } else { r.set(k, move v) }
+        }
+    }
+    r
+}
+
+/// The requests, and the connections their hooks came on (1 for the first, in the order added).
+struct Setup {
+    p: PermissionRequests
+    conns: u64
+}
+
+priv fn setup() -> Setup {
+    Setup { p: PermissionRequests.new(), conns: 0u64 }
+}
+
+priv fn add(mut s: Setup, payload: gasho.json.Value) -> str needs { std.sys.Random, gasho.c.C } {
+    s.conns += 1
+    s.p.add(payload, s.conns, 5i64).id
+}
+
+/// The replies given so far, in the order the hooks came: the body of each.
+priv fn given(mut s: Setup) -> Vec<str> {
+    let taken = s.p.take_answers()
+    let out: Vec<str> = Vec.new()
+    for conn in 1..(s.conns + 1) {
+        for a in taken {
+            if a.conn == conn { out.push(a.body.clone()) }
+        }
+    }
+    out
+}
+
+priv fn answer(mut s: Setup, sid: str, id: str, decision: gasho.proto.PermissionDecision) -> Result<(), str> {
+    s.p.answer(sid, id, decision, AnswerDetails {})
+}
+
+priv fn picked(picks: Vec<Vec<i64>>) -> Vec<gasho.proto.QuestionAnswer> {
+    let out: Vec<gasho.proto.QuestionAnswer> = Vec.new()
+    for p in picks { out.push(gasho.proto.QuestionAnswer { picked: p.clone() }) }
+    out
+}
+
+priv fn answers(picks: Vec<Vec<i64>>) -> AnswerDetails {
+    AnswerDetails { answers: .Some(picked(picks)) }
+}
+
+priv fn first_of(s: Setup, sid: str) -> gasho.proto.PermissionRequestInfo {
+    let l = s.p.of(sid) ?? Vec.new()
+    assert !l.is_empty()
+    l[0].clone()
+}
+
+priv fn count_of(s: Setup, sid: str) -> u64 {
+    match s.p.of(sid) { .Some(l) => l.len(), .None => 0u64 }
+}
+
+const DECIDE_ALLOW: str = "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+
+priv fn decided(decision: str) -> str {
+    "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":$decision}}"
+}
+
+test "a request is held, listed with its input and what always allows, and answered with Claude Code's decision" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let id = add(mut s, request("{}"))
+        let info = first_of(s, "s1")
+        assert info.tool_name == "Bash"
+        assert info.input == "{\n  \"command\": \"npm test\",\n  \"description\": \"Run tests\"\n}"
+        assert info.summary == .Some("npm test".clone())
+        assert info.at == 5i64
+        assert info.always == .Some("Bash(npm test:*)".clone())
+        assert info.questions.is_none()
+        assert given(mut s).is_empty()
+        assert answer(mut s, "s1", id, .Always) is .Ok(_)
+        let g = given(mut s)
+        assert g.len() == 1
+        assert same(g[0], decided("{\"behavior\":\"allow\",\"updatedPermissions\":[$SUGGESTION]}"))
+        assert count_of(s, "s1") == 0
+        // Answered already: the second answer is an error.
+        assert answer(mut s, "s1", id, .Allow) is .Err(_)
+    }
+}
+
+test "allow and deny" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let a = add(mut s, request("{}"))
+        let d = add(mut s, request("{}"))
+        assert answer(mut s, "other-session", a, .Allow) is .Err(_)
+        assert answer(mut s, "s1", a, .Allow) is .Ok(_)
+        assert answer(mut s, "s1", d, .Deny) is .Ok(_)
+        let g = given(mut s)
+        assert g.len() == 2
+        assert same(g[0], DECIDE_ALLOW)
+        let deny = json(g[1])
+        assert canon(deny.get("hookSpecificOutput") ?? gasho.json.Value.Null).contains("\"behavior\":\"deny\"")
+        assert canon(deny.get("hookSpecificOutput") ?? gasho.json.Value.Null).contains("\"interrupt\":true")
+        // A decision this version does not know allows, as permissions.ts does.
+        let u = add(mut s, request("{}"))
+        assert answer(mut s, "s1", u, .Unrecognized) is .Ok(_)
+        let g = given(mut s)
+        assert g.len() == 1 && same(g[0], DECIDE_ALLOW)
+    }
+}
+
+test "always cannot be answered without a suggestion" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let id = add(mut s, request("{\"permission_suggestions\":null}"))
+        assert first_of(s, "s1").always.is_none()
+        assert answer(mut s, "s1", id, .Always) is .Err(_)
+        assert count_of(s, "s1") == 1
+    }
+}
+
+test "answered elsewhere: the call's PostToolUse, the end of the turn or the dialog closing let go of it with no decision" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let _ = add(mut s, request("{}"))
+        let _ = add(mut s, request("{\"tool_input\":{\"command\":\"ls\"}}"))
+        // Another call of the same tool does not settle it.
+        assert !s.p.observe(json("{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"pwd\"}}"))
+        assert count_of(s, "s1") == 2
+        assert s.p.observe(json("{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}"))
+        assert count_of(s, "s1") == 1
+        assert first_of(s, "s1").summary == .Some("npm test".clone())
+        let g = given(mut s)
+        assert g.len() == 1 && g[0] == ""
+        let _ = s.p.observe(json("{\"hook_event_name\":\"Stop\",\"session_id\":\"s1\"}"))
+        assert count_of(s, "s1") == 0
+        let g = given(mut s)
+        assert g.len() == 1 && g[0] == ""
+
+        // The status settles a request only once it has been seen waiting.
+        let _ = add(mut s, request("{}"))
+        assert !s.p.status("s1", .Busy)
+        assert count_of(s, "s1") == 1
+        let _ = s.p.status("s1", .Waiting)
+        assert s.p.status("s1", .Busy)
+        assert count_of(s, "s1") == 0
+    }
+}
+
+test "a request whose connection closed is dropped" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let _ = add(mut s, request("{}"))
+        // Another connection: nothing changes.
+        assert s.p.dropped(99u64).is_none()
+        let d = match s.p.dropped(1u64) { .Some(d) => move d, .None => {
+            assert false
+            return
+        } }
+        assert d.session_id == "s1" && d.tool_name == "Bash" && !d.expired
+        assert count_of(s, "s1") == 0
+        assert s.p.dropped(1u64).is_none()
+    }
+}
+
+/// AskUserQuestion's input as Claude Code sent it (2.1.325): the questions, without answers.
+pub const QUESTIONS: str = "[{\"question\":\"Which color do you like?\",\"header\":\"Color\",\"options\":[{\"label\":\"Red\",\"description\":\"warm\"},{\"label\":\"Blue\",\"description\":\"cool\",\"preview\":\"■ blue\"}],\"multiSelect\":false},{\"question\":\"Which fruits do you eat?\",\"header\":\"Fruits\",\"options\":[{\"label\":\"Apple\",\"description\":\"Apple\"},{\"label\":\"Banana\",\"description\":\"Banana\"},{\"label\":\"Cherry\",\"description\":\"Cherry\"}],\"multiSelect\":true}]"
+
+priv fn ask() -> gasho.json.Value {
+    request("{\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":$QUESTIONS},\"permission_suggestions\":null}")
+}
+
+test "a question whose hooks ended stays as expired and is answered on its dialog" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let id = add(mut s, ask())
+        assert add(mut s, ask()) == id
+        assert s.p.dropped(1u64).is_none()
+        assert first_of(s, "s1").answer_as_message.is_none()
+        let d = match s.p.dropped(2u64) { .Some(d) => move d, .None => {
+            assert false
+            return
+        } }
+        assert d.expired
+        assert d.summary == "Which color do you like?"
+        assert s.p.dropped(2u64).is_none()
+        let info = first_of(s, "s1")
+        assert info.id == id
+        assert info.answer_as_message == .Some(true)
+        // Its hook is gone: it is not answered through it.
+        assert s.p.answer("s1", id, .Allow, answers([[0i64], [1i64]])) is .Err(_)
+        let input = match s.p.expired_question("s1", id) { .Some(v) => move v, .None => {
+            assert false
+            return
+        } }
+        assert canon(input.get("questions") ?? gasho.json.Value.Null) == canon(json(QUESTIONS))
+        assert s.p.expired_question("s2", id).is_none()
+
+        // Where Gasho cannot reach the dialog, it is the terminal's only.
+        assert !s.p.terminal_only("s1", id)
+        assert s.p.mark_terminal_only(id)
+        assert !s.p.mark_terminal_only(id)
+        assert s.p.terminal_only("s1", id)
+        assert first_of(s, "s1").answer_as_message.is_none()
+
+        // Answered in the terminal: the session goes on.
+        let _ = s.p.status("s1", .Waiting)
+        assert s.p.status("s1", .Busy)
+        assert count_of(s, "s1") == 0
+
+        // Answered from Gasho on its dialog.
+        let id = add(mut s, ask())
+        let _ = s.p.dropped(3u64)
+        assert s.p.forget(id)
+        assert count_of(s, "s1") == 0
+    }
+}
+
+priv fn suggestions(list: str) -> str {
+    "{\"permission_suggestions\":$list}"
+}
+
+test "always applies only the allow rules Claude Code suggests" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let rule = "{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"git log:*\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}"
+        let deny_rule = "{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"git log:*\"}],\"behavior\":\"deny\",\"destination\":\"localSettings\"}"
+        // As Claude Code sent them for a mkdir: a folder for the session and the edit mode. Neither is offered.
+        let folder_and_mode = "{\"type\":\"addDirectories\",\"directories\":[\"/tmp/x\"],\"destination\":\"session\"},{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}"
+        let _ = add(mut s, request(suggestions("[$folder_and_mode]")))
+        assert first_of(s, "s1").always.is_none()
+        let _ = s.p.settle_session("s1")
+        let id = add(mut s, request(suggestions("[$folder_and_mode,$rule,$deny_rule]")))
+        assert first_of(s, "s1").always == .Some("Bash(git log:*)".clone())
+        assert answer(mut s, "s1", id, .Always) is .Ok(_)
+        let g = given(mut s)
+        assert !g.is_empty()
+        assert same(g[g.len() - 1], decided("{\"behavior\":\"allow\",\"updatedPermissions\":[$rule]}"))
+        let label = always_label([json("{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Read\"},{\"toolName\":\"Bash\",\"ruleContent\":\"ls:*\"}],\"behavior\":\"allow\",\"destination\":\"session\"}")])
+        assert label == .Some("Read、Bash(ls:*)（このセッションのみ）".clone())
+        assert always_label(Vec.new()).is_none()
+    }
+}
+
+priv fn refused(mut s: Setup, id: str, d: AnswerDetails) -> str {
+    match s.p.answer("s1", id, .Allow, d) {
+        .Ok(_) => {
+            assert false
+            "".clone()
+        }
+        .Err(e) => e.clone()
+    }
+}
+
+test "Claude's questions are listed as such and answered with the answers in the tool's input" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let id = add(mut s, ask())
+        let info = first_of(s, "s1")
+        assert info.summary == .Some("Which color do you like?".clone())
+        let listed: Vec<gasho.json.Value> = Vec.new()
+        if info.questions is .Some(q) {
+            for x in q { listed.push(gasho.proto.AskedQuestion.write(x.clone())) }
+        }
+        // A description that only repeats the label is left out.
+        assert canon(gasho.json.Value.Arr(move listed)) == canon(json("[{\"question\":\"Which color do you like?\",\"header\":\"Color\",\"options\":[{\"label\":\"Red\",\"description\":\"warm\"},{\"label\":\"Blue\",\"description\":\"cool\",\"preview\":\"■ blue\"}]},{\"question\":\"Which fruits do you eat?\",\"header\":\"Fruits\",\"options\":[{\"label\":\"Apple\"},{\"label\":\"Banana\"},{\"label\":\"Cherry\"}],\"multiSelect\":true}]"))
+        // "allow" alone would leave Claude Code's dialog open: it is refused, and the request stays.
+        assert refused(mut s, id, AnswerDetails {}).contains("すべての質問に答えて")
+        assert refused(mut s, id, answers([[1i64]])).contains("すべての質問に答えて")
+        assert refused(mut s, id, answers([[0i64, 1i64], [0i64]])).contains("質問に合っていません")
+        assert refused(mut s, id, answers([[2i64], [0i64]])).contains("質問に合っていません")
+        assert answer(mut s, "s1", id, .Always) is .Err(_)
+        assert given(mut s).is_empty()
+        assert count_of(s, "s1") == 1
+
+        let given_answers: Vec<gasho.proto.QuestionAnswer> = [
+            gasho.proto.QuestionAnswer { picked: [1i64] },
+            gasho.proto.QuestionAnswer { picked: [2i64, 0i64], text: .Some(" and plums ".clone()) },
+        ]
+        assert s.p.answer("s1", id, .Allow, AnswerDetails { answers: .Some(move given_answers) }) is .Ok(_)
+        let g = given(mut s)
+        assert g.len() == 1
+        assert same(g[0], decided("{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":$QUESTIONS,\"answers\":{\"Which color do you like?\":\"Blue\",\"Which fruits do you eat?\":\"Apple, Cherry, and plums\"}}}"))
+        assert count_of(s, "s1") == 0
+    }
+}
+
+test "a question asked twice through two hooks is one card and its answer goes to both" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let a = add(mut s, ask())
+        let b = add(mut s, ask())
+        assert a == b
+        assert count_of(s, "s1") == 1
+        assert answer(mut s, "s1", a, .Deny) is .Ok(_)
+        assert given(mut s).len() == 2
+    }
+}
+
+priv fn one(picks: Vec<i64>, text: Option<str>) -> Option<Vec<gasho.proto.QuestionAnswer>> {
+    .Some([gasho.proto.QuestionAnswer { picked: picks.clone(), text: match text { .Some(t) => .Some(t.clone()), .None => .None } }])
+}
+
+test "an answer is the options chosen and what was written, by the questions and labels as Claude Code sent them" {
+    let long = std.text.repeat("x", 5000u64)
+    let input = json("{\"questions\":[{\"question\":\"$long\",\"options\":[{\"label\":\"$long\"},{\"label\":\"B\"}]}]}")
+    // Gasho shows them clipped; the answer still names them whole.
+    match question_answers(input, one([0i64], .None)) {
+        .Ok(a) => assert a.str_at(long) == .Some(long.clone())
+        .Err(e) => assert false
+    }
+    match question_answers(input, one(Vec.new(), .Some("  neither  ".clone()))) {
+        .Ok(a) => assert a.str_at(long) == .Some("neither".clone())
+        .Err(e) => assert false
+    }
+    // A question that takes one answer: one option, or what was written.
+    assert question_answers(input, one([0i64], .Some("and B".clone()))) is .Err(_)
+    assert question_answers(input, one(Vec.new(), .Some("  ".clone()))) is .Err(_)
+    assert question_answers(input, one([-1i64], .None)) is .Err(_)
+    assert question_answers(input, .Some(Vec.new())) is .Err(_)
+}
+
+test "questions that are not as Claude Code sends them are a plain request which cannot be allowed from Gasho" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let id = add(mut s, request("{\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"?\"}]},\"permission_suggestions\":null}"))
+        assert first_of(s, "s1").questions.is_none()
+        match s.p.answer("s1", id, .Allow, answers([[0i64]])) {
+            .Ok(_) => assert false
+            .Err(e) => assert e.contains("ターミナルか公式アプリ")
+        }
+        // Denying still works: Claude stops.
+        assert answer(mut s, "s1", id, .Deny) is .Ok(_)
+    }
+}
+
+test "a plan is listed with its title, approved with the plan as Claude Code sent it and the mode to go on in, or sent back" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        // As Claude Code sent it (2.1.325): the plan and its file are put into the input; no suggestions.
+        let input = "{\"plan\":\"# Plan: create hello.txt\\n\\n1. Create `hello.txt`.\\n\",\"planFilePath\":\"/home/u/.claude/plans/x.md\"}"
+        let plan = "{\"tool_name\":\"ExitPlanMode\",\"tool_input\":$input,\"permission_suggestions\":null}"
+        let a = add(mut s, request(plan))
+        assert first_of(s, "s1").summary == .Some("Plan: create hello.txt".clone())
+        assert first_of(s, "s1").plan == json(input).str_at("plan")
+        assert s.p.answer("s1", a, .Allow, AnswerDetails { mode: .Some(.Auto) }) is .Ok(_)
+        // Without a mode (an older Gasho screen, or one this version does not know), Claude Code picks the mode.
+        let b = add(mut s, request(plan))
+        assert s.p.answer("s1", b, .Allow, AnswerDetails { mode: .Some(.Unrecognized) }) is .Ok(_)
+        // Sent back with what to change: Claude is told it and plans again, instead of stopping.
+        let c = add(mut s, request(plan))
+        assert s.p.answer("s1", c, .Deny, AnswerDetails { message: .Some(" Name it farewell.txt ".clone()) }) is .Ok(_)
+        let d = add(mut s, request(plan))
+        assert s.p.answer("s1", d, .Deny, AnswerDetails { message: .Some("   ".clone()) }) is .Ok(_)
+        let g = given(mut s)
+        assert g.len() == 4
+        assert same(g[0], decided("{\"behavior\":\"allow\",\"updatedInput\":$input,\"updatedPermissions\":[{\"type\":\"setMode\",\"mode\":\"auto\",\"destination\":\"session\"}]}"))
+        assert same(g[1], decided("{\"behavior\":\"allow\",\"updatedInput\":$input}"))
+        assert same(g[2], decided("{\"behavior\":\"deny\",\"message\":\"The user declined this in Gasho and said:\\nName it farewell.txt\",\"interrupt\":false}"))
+        assert same(g[3], decided("{\"behavior\":\"deny\",\"message\":\"The user denied this in Gasho.\",\"interrupt\":true}"))
+    }
+}
+
+test "a question or a plan answered in the terminal is let go of at its PostToolUse, which carries the answers or no input" {
+    provide { gasho.c.C, std.sys.Random.Live } {
+        let s = setup()
+        let _ = add(mut s, ask())
+        let _ = add(mut s, request("{\"tool_name\":\"ExitPlanMode\",\"tool_input\":{\"plan\":\"# P\",\"planFilePath\":\"/p.md\"},\"permission_suggestions\":null}"))
+        let questions = json(QUESTIONS)
+        let first: gasho.json.Value = match questions { .Arr(a) => a[0].clone(), _ => gasho.json.Value.Null }
+        // Another question does not settle it.
+        let _ = s.p.observe(json("{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s1\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[${gasho.json.write(first)}],\"answers\":{}}}"))
+        assert count_of(s, "s1") == 2
+        let _ = s.p.observe(json("{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s1\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":$QUESTIONS,\"answers\":{\"Which color do you like?\":\"Red\"}}}"))
+        assert count_of(s, "s1") == 1
+        assert first_of(s, "s1").tool_name == "ExitPlanMode"
+        let _ = s.p.observe(json("{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s1\",\"tool_name\":\"ExitPlanMode\",\"tool_input\":{}}"))
+        assert count_of(s, "s1") == 0
+        let g = given(mut s)
+        assert g.len() == 2 && g[0] == "" && g[1] == ""
+        assert call_key(.Some("Bash".clone()), .Some(json("{\"command\":\"ls\"}"))) == "{\"command\":\"ls\"}"
+    }
+}
+
+test "a question shown from the transcript is a request answered as a message, by the questions as Claude wrote them" {
+    let input = json("{\"questions\":$QUESTIONS}")
+    let r = match open_question_request(gasho.sessions.transcript.Question { tool_use_id: "toolu_9".clone(), input: input.clone(), at: .Some(7i64) }) {
+        .Some(r) => move r
+        .None => {
+            assert false
+            return
+        }
+    }
+    assert r.id == "question:toolu_9"
+    assert r.tool_name == "AskUserQuestion"
+    assert r.answer_as_message == .Some(true)
+    assert r.at == 7i64
+    assert (match r.questions { .Some(q) => q.len(), .None => 0u64 }) == 2
+    assert open_question_request(gasho.sessions.transcript.Question { tool_use_id: "x".clone(), input: json("{\"questions\":[{\"question\":\"?\"}]}"), at: .None }).is_none()
+    let given_answers: Vec<gasho.proto.QuestionAnswer> = [
+        gasho.proto.QuestionAnswer { picked: [1i64] },
+        gasho.proto.QuestionAnswer { picked: [0i64], text: .Some("梨も".clone()) },
+    ]
+    provide { gasho.c.C, std.sys.Random.Live } {
+        match question_answers(input, .Some(move given_answers)) {
+            .Ok(a) => assert answers_message(a, false) == "さきほどの質問への答えです（Gasho から答えたため、質問の画面は閉じました）。\n- 「Which color do you like?」→ Blue\n- 「Which fruits do you eat?」→ Apple, 梨も"
+            .Err(e) => assert false
+        }
+    }
+}
+
+// ---- which call a dialog is about (permission-dialog.test.ts) ----
+
+priv fn call(id: str, name: str, input: str) -> gasho.sessions.transcript.OpenCall {
+    gasho.sessions.transcript.OpenCall { tool_use_id: id.clone(), name: name.clone(), input: json(input), at: .None, cwd: .Some("/w".clone()) }
+}
+
+priv fn bash(id: str, command: str) -> gasho.sessions.transcript.OpenCall {
+    let v = gasho.json.object_new()
+    v.set_str("command", command)
+    call(id, "Bash", gasho.json.write(v))
+}
+
+priv fn text(screen: str) -> gasho.dialogs.DialogText needs { gasho.c.C } {
+    match gasho.dialogs.permission_dialog_text(screen) {
+        .Some(t) => move t
+        .None => {
+            assert false
+            gasho.dialogs.DialogText { lines: Vec.new(), top: false }
+        }
+    }
+}
+
+priv fn shown_id(calls: Vec<gasho.sessions.transcript.OpenCall>, screen: str) -> Option<str> needs { gasho.c.C, std.mem.Arena } {
+    match shown_call(.Some(calls.clone()), text(screen)) {
+        .Some(c) => .Some(c.tool_use_id.clone())
+        .None => .None
+    }
+}
+
+priv fn some(s: str) -> Option<str> {
+    .Some(s.clone())
+}
+
+priv fn joined(l: Vec<str>) -> str {
+    std.text.join(l, "\n")
+}
+
+priv fn add_all(mut to: Vec<str>, from: Vec<str>) {
+    for l in from { to.push(l.clone()) }
+}
+
+priv fn proceed() -> Vec<str> {
+    bottom([" Do you want to proceed?".clone()], command_choices(), 0u64)
+}
+
+priv fn fetching(url: Vec<str>) -> str {
+    let l: Vec<str> = [rule(), " Fetch".clone(), " Claude wants to fetch content from example.com".clone(), dashes()]
+    add_all(mut l, url)
+    add_all(mut l, [" prompt: What is the title of this page? Answer".clone(), " with one word only.".clone()])
+    l.push(dashes())
+    add_all(mut l, bottom([" Do you want to allow Claude to fetch this".clone(), " content?".clone()], [
+        ["1. Yes".clone()],
+        ["2. Yes, and don't ask again for example.com".clone()],
+        ["3. No, and tell Claude what to do differently".clone(), "   (esc)".clone()],
+    ], 0u64))
+    joined(l)
+}
+
+priv fn fetch(url: str) -> gasho.sessions.transcript.OpenCall {
+    call("toolu_12", "WebFetch", "{\"url\":\"$url\",\"prompt\":\"What is the title of this page?\"}")
+}
+
+priv fn script(first: str) -> str {
+    let l: Vec<str> = [first.clone()]
+    for i in 1..61u64 { l.push("print($i)") }
+    l.push("EOF".clone())
+    joined(l)
+}
+
+test "the dialog's text tells which of the calls without a result it is about, or nothing is" {
+    provide { gasho.c.C, std.mem.Arena } {
+        let calls: Vec<gasho.sessions.transcript.OpenCall> = [bash("toolu_3", FIRST), bash("toolu_4", SECOND)]
+        // Claude Code asks about calls made at once in their order; the card follows the screen once it has been read.
+        assert (match dialog_call(.Some(calls.clone()), .None) { .Some(c) => c.tool_use_id.clone(), .None => "".clone() }) == "toolu_3"
+        assert (match dialog_call(.Some(calls.clone()), .Some(text(dialog(0u64, SECOND)))) { .Some(c) => c.tool_use_id.clone(), .None => "".clone() }) == "toolu_4"
+        assert shown_id(calls, dialog(0u64, FIRST)) == some("toolu_3")
+        assert shown_id(calls, dialog(0u64, "touch third.txt")).is_none()
+        // The command on the screen is the whole command: one that only starts like it is another.
+        assert shown_id([bash("toolu_5", "$FIRST && rm -rf build")], dialog(0u64, FIRST)).is_none()
+        // The same call twice is one; calls that differ and both fit are none.
+        let twice: Vec<gasho.sessions.transcript.OpenCall> = [bash("toolu_3", FIRST), bash("toolu_4", SECOND), bash("toolu_5", FIRST)]
+        assert shown_id(twice, dialog(0u64, FIRST)) == some("toolu_3")
+        // Spaces within a line are compared: only where a line wraps may one be left out.
+        assert shown_id([bash("toolu_5", "touch first- aaa.txt")], dialog(0u64, FIRST)).is_none()
+        assert shown_id([bash("toolu_5", "rm -rf build /")], dialog(0u64, "rm -rf build/")).is_none()
+
+        // A command of more than one line: each has "│" on its left, and long ones wrap between words or inside one.
+        let long = "printf 'this is a very long string that will certainly wrap across lines in a narrow terminal %s' first > long-output.txt && mkdir -p sub/dir\ncat long-output.txt"
+        let wrapped: Vec<str> = [rule(), " Bash command".clone(), dashes()]
+        add_all(mut wrapped, [
+            " │ printf 'this is a very long string that will".clone(),
+            " │ certainly wrap across lines in a narrow".clone(),
+            " │ terminal %s' first > long-output.txt && mkdir".clone(),
+            " │ -p sub/dir".clone(),
+            " │ cat long-output.txt".clone(),
+        ])
+        wrapped.push(dashes())
+        add_all(mut wrapped, proceed())
+        assert shown_id([bash("toolu_6", long)], joined(wrapped)) == some("toolu_6")
+
+        // A script taller than the screen: its start is above it, and what the screen shows must be its end. Two
+        // scripts that end alike are none.
+        let cut: Vec<str> = Vec.new()
+        let all = std.text.split(script("python3 - <<'EOF'"), "\n")
+        for i in 24..all.len() { cut.push(" │ ${all[i]}") }
+        cut.push(dashes())
+        cut.push(" This command requires approval".clone())
+        add_all(mut cut, proceed())
+        let cut = joined(cut)
+        assert !text(cut).top
+        let heredoc = bash("toolu_7", script("python3 - <<'EOF'"))
+        assert shown_id([heredoc.clone()], cut) == some("toolu_7")
+        assert shown_id([heredoc, bash("toolu_8", script("python3 -u - <<'EOF'"))], cut).is_none()
+        assert shown_id([bash("toolu_8", script("python3 - <<'EOF'").replace("print(40)", "print(41)"))], cut).is_none()
+
+        // A file's tool: the path below the heading is the file's, and the question ends with its name.
+        let edit = call("toolu_9", "Edit", "{\"file_path\":\"/w/notes.txt\",\"old_string\":\"line two\",\"new_string\":\"line 2\"}")
+        let write = call("toolu_10", "Write", "{\"file_path\":\"/w/new-file.txt\",\"content\":\"hello\"}")
+        let editing: Vec<str> = ["⏺ Update(notes.txt)".clone(), "⏺ Write(new-file.txt)".clone()]
+        add_all(mut editing, [rule(), " Edit file".clone(), " notes.txt".clone(), dashes()])
+        add_all(mut editing, [" 1  line one".clone(), " 2 -line two".clone(), " 2 +line 2".clone(), " 3  line three".clone()])
+        editing.push(dashes())
+        add_all(mut editing, bottom([" Do you want to make this edit to notes.txt?".clone()], file_choices(), 0u64))
+        let editing = joined(editing)
+        assert shown_id([edit.clone(), write.clone()], editing) == some("toolu_9")
+        let creating: Vec<str> = Vec.new()
+        for i in 0..30u64 {
+            let n = i + 41
+            creating.push("  $n $n")
+        }
+        creating.push(dashes())
+        add_all(mut creating, bottom([" Do you want to create new-file.txt?".clone()], file_choices(), 0u64))
+        // When the dialog's top is above the screen, the path is not seen: nothing fits.
+        assert shown_id([edit.clone(), write], joined(creating)).is_none()
+        // Another notes.txt has another path below the heading.
+        let other = call("toolu_11", "Edit", "{\"file_path\":\"/w/sub/notes.txt\",\"old_string\":\"a\",\"new_string\":\"b\"}")
+        assert shown_id([edit.clone(), other.clone()], editing) == some("toolu_9")
+        assert shown_id([edit.clone(), other], editing.replace(" notes.txt\n", " sub/notes.txt\n")) == some("toolu_11")
+        // The question tells the file's whole name and what the tool does to it.
+        assert shown_id([edit.clone()], editing.replace("edit to notes.txt?", "edit to mynotes.txt?")).is_none()
+        assert shown_id([call("toolu_11", "Write", "{\"file_path\":\"/w/notes.txt\",\"content\":\"a\"}")], editing).is_none()
+        // The count of dialogs waiting in a row is not part of the heading.
+        assert shown_id([edit.clone()], editing.replace(" Edit file", " Edit file      1 of 2")) == some("toolu_9")
+
+        // A fetch shows its URL; other tools their name and the texts of their input.
+        assert shown_id([fetch("https://example.com/")], fetching([" url: https://example.com/".clone()])) == some("toolu_12")
+        assert shown_id([fetch("https://example.org/")], fetching([" url: https://example.com/".clone()])).is_none()
+        // The URL on the screen is the whole URL, also when it wraps.
+        assert shown_id([fetch("https://example.com/")], fetching([" url: https://example.com/admin/delete".clone()])).is_none()
+        let long_url = "https://example.com/docs/a-rather-long-path/that-wraps/index.html"
+        assert shown_id([fetch(long_url)], fetching([" url: ${long_url[0..44]}", " ${long_url[44..long_url.len()]}"])) == some("toolu_12")
+        let reading: Vec<str> = [rule(), " Read file".clone(), dashes(), " Read(/etc/hosts)".clone(), dashes()]
+        add_all(mut reading, bottom([" Do you want to proceed?".clone()], [
+            ["1. Yes".clone()],
+            ["2. Yes, allow reading from /etc and".clone(), "   /private/etc during this session".clone()],
+            ["3. No".clone()],
+        ], 0u64))
+        let reading = joined(reading)
+        let hosts_read = call("toolu_14", "Read", "{\"file_path\":\"/etc/hosts\"}")
+        assert shown_id([call("toolu_13", "Read", "{\"file_path\":\"/etc/passwd\"}"), hosts_read.clone()], reading) == some("toolu_14")
+        // The whole "Read(path)" is compared, also when a long path wraps inside a word.
+        assert shown_id([call("toolu_14", "Read", "{\"file_path\":\"/etc/host\"}")], reading).is_none()
+        let far = "/private/tmp/claude-501/-Users-someone-Project/outside/notes.txt"
+        let reading_far = reading.replace(" Read(/etc/hosts)", " Read(${far[0..43]}\n ${far[43..far.len()]})")
+        assert shown_id([call("toolu_14", "Read", "{\"file_path\":\"$far\"}")], reading_far) == some("toolu_14")
+        // The heading tells the kind of dialog: a command's description may hold another tool's name and input.
+        let hosts: Vec<str> = [rule()]
+        add_all(mut hosts, [" Bash command".clone(), " Tip: auto mode handles these prompts for you —".clone(), " choose \"switch to auto mode\" below".clone(), " Read the hosts file".clone()])
+        add_all(mut hosts, [dashes(), " cat /etc/hosts".clone(), dashes()])
+        add_all(mut hosts, proceed())
+        let hosts = joined(hosts)
+        let cat = call("toolu_15", "Bash", "{\"command\":\"cat /etc/hosts\",\"description\":\"Read the hosts file\"}")
+        assert shown_id([hosts_read.clone()], hosts).is_none()
+        assert shown_id([cat.clone()], hosts) == some("toolu_15")
+        // A subagent's dialog (as Claude Code 2.1.327 shows it) is about a call of its own transcript: none of the
+        // session's.
+        assert shown_id([cat.clone()], hosts.replace(" Bash command", " Bash command · from the general-purpose agent")).is_none()
+        assert shown_id([cat.clone()], hosts.replace(" Bash command", " Bash command\n · from the agent-with-a-name-too-long-for-the-line\n agent")).is_none()
+        let agent_reading = reading.replace(" Read file", " Read file · from the general-purpose agent      1 of 2")
+        assert shown_id([hosts_read], agent_reading).is_none()
+    }
+}

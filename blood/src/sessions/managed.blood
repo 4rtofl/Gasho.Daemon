@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The pure parts of managed.rs that the answering of questions and the name from the first message need. The sessions
+// Gasho starts (managed.json) are for the part that launches them.
+
+namespace gasho.managed
+
+pub const MAX_SESSION_NAME: u64 = 60
+
+/// Claude Code's name for a session, checked as a name given in Gasho is. Err is why not.
+pub fn session_name(name: str) -> Result<str, str> {
+    let trimmed = gasho.js.trim(name)
+    if trimmed.is_empty() { return .Err("名前を入れてください。".clone()) }
+    if gasho.js.utf16_len(trimmed) > MAX_SESSION_NAME { return .Err("名前は${MAX_SESSION_NAME}文字までです。") }
+    for ch in trimmed.chars() {
+        let u: u32 = ch
+        if u < 32 || (u >= 127 && u < 160) { return .Err("名前に改行や制御文字は使えません。".clone()) }
+    }
+    .Ok(trimmed)
+}
+
+/// What renames a session in Claude Code.
+pub fn rename_command(name: str) -> str {
+    "/rename $name"
+}
+
+/// Whether an input is a /rename (or its alias /name).
+pub fn is_rename(text: str) -> bool {
+    let t = gasho.js.trim_start(text)
+    for c in ["/rename", "/name"] {
+        if t.starts_with(c) {
+            if t.len() == c.len() { return true }
+            let d = std.text.decode_char(t, c.len())
+            let u: u32 = d.c
+            if gasho.js.is_space(u) { return true }
+        }
+    }
+    false
+}
+
+/// A v4 UUID (`randomUUID`).
+pub fn random_uuid() -> str needs { std.sys.Random } {
+    let b: Vec<u8> = try { std.sys.Random.bytes(16u64)? } catch { _ => Vec.filled<u8>(16, 0) }
+    b[6] = (b[6] & 0x0f) | 0x40
+    b[8] = (b[8] & 0x3f) | 0x80
+    let hex = std.bytes.of_str("0123456789abcdef")
+    let out = ""
+    for i in 0..16u64 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        out.push_byte(hex[(b[i] >> 4u8).to_u64()])
+        out.push_byte(hex[(b[i] & 0x0f).to_u64()])
+    }
+    out
+}
+
+/// An input waiting to be typed into a session (managed.json keeps it).
+pub struct QueuedInput {
+    /// The request that asked for it, so its outcome goes back to that request only.
+    pub id: Option<str> = .None
+    pub text: str
+    /// The model, effort level, ultracode and fast mode to switch to first (kept as they were asked).
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub ultracode: Option<bool> = .None
+    pub fast: Option<bool> = .None
+    /// 「回答を簡略化」 from this input on.
+    pub simplify: Option<bool> = .None
+    /// Plan mode to switch to first, or to leave.
+    pub plan: Option<bool> = .None
+    /// The session, started without them, is given the orchestration tools first.
+    pub orchestration: bool = false
+    /// Typed while Claude works, too.
+    pub while_busy: bool = false
+    /// Enter was pressed while Claude worked.
+    pub entered_while_busy: bool = false
+    /// Enter was pressed for this text (at `entered_at`), but the prompt box still held it.
+    pub entered: bool = false
+    pub entered_at: Option<i64> = .None
+    /// The session was seen busy since Enter was pressed.
+    pub seen_busy: bool = false
+    /// Sent by gasho-daemon on its own.
+    pub auto: bool = false
+    /// An automation's text.
+    pub as_message: bool = false
+    /// Sent to a hibernated session, which has come back since (ms).
+    pub kept_at: Option<i64> = .None
+    /// When it was put on the queue (ms).
+    pub saved_at: Option<i64> = .None
+    /// When typing this input began (ms), saved before the first key.
+    pub typing_at: Option<i64> = .None
+    /// It may have been typed without Gasho knowing: the transcript tells.
+    pub recheck: bool = false
+}

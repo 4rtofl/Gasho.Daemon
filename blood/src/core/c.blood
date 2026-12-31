@@ -65,6 +65,13 @@ pub shareable extern service C {
     fn counter_new(value: u64) -> u64 = "gn_counter_new"
     fn counter_set(h: u64, value: u64) = "gn_counter_set"
     fn counter_get(h: u64) -> u64 = "gn_counter_get"
+    // The regex crate (../../native/src/lib.rs); see gasho.re.
+    fn re_new(pattern: [u8]) -> u64 = "gn_re_new"
+    fn re_free(h: u64) = "gn_re_free"
+    fn re_captures(h: u64, s: [u8], start: u64) -> u64 = "gn_re_captures"
+    fn re_is_match(h: u64, s: [u8]) -> u8 = "gn_re_is_match"
+    fn re_replace(h: u64, s: [u8], rep: [u8], all: u8) -> u64 = "gn_re_replace"
+    fn re_escape(s: [u8]) -> u64 = "gn_re_escape"
 }
 
 /// A variable of the environment; None when it is not set.

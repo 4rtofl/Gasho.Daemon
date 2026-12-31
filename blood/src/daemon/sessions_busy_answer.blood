@@ -1,0 +1,788 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Answering Claude Code's permission requests and Claude's questions from Gasho (daemon/answering.rs): through the
+// PermissionRequest hook the daemon holds, or, for a session started from Gasho when it holds none (it restarted while
+// the dialog was open, or the hook timed out), from the transcript, by the keys of Claude Code's dialog. Also which
+// requests each session shows, on the screens and in `gasho-daemon session list`, and the answers of `gasho-daemon
+// session answer` to a question. The keys are pressed by a thread (`Event.Driven` brings back what came of it).
+
+namespace gasho.daemon.sessions
+
+/// How long input waits for Claude Code to settle after its dialog was answered (ms; stopping.rs INTERRUPT_SETTLE).
+pub const INTERRUPT_SETTLE_MS: u64 = 1500u64
+
+pub const GONE: str = "この確認には、すでに答えられています。"
+pub const QUESTION_GONE: str = "この質問には、すでに答えられています。"
+/// Why an answer to a question that Claude Code asks in the terminal only is refused (as gasho-hub refuses it).
+pub const TERMINAL_ONLY: str = "この質問は Gasho から答えられなくなりました。ターミナルで答えてください。"
+/// How the id of a question shown from the screen only starts (see undelivered_question).
+pub const UNDELIVERED: str = "undelivered:"
+pub const NOT_STARTED_BY_GASHO: str = "Gasho が起動した Claude Code のセッションではないので、答えられません。"
+/// Why `session answer` refuses a session of Codex, Antigravity or Qwen Code.
+pub const CLAUDE_ONLY: str = "session answer は、Claude Code のセッションだけに使えます。このセッションが何を確認しているかは、gasho-daemon session list --json で見られます。"
+pub const NO_QUESTION: str = "このセッションは、いま質問を出していません。"
+pub const NOT_A_QUESTION: str = "このセッションは、質問ではなく、権限の確認か計画の承認で止まっています。session answer では答えられません。"
+pub const ANOTHER_QUESTION: str = "--id の質問は、いまの質問ではありません。答えを付けずに session answer を実行して、読み直してください。"
+/// Why an answer to a permission dialog is refused that is not on the screen, or may be another call's.
+pub const DIALOG_NOT_HERE: str = "この確認は Gasho から答えられません。ターミナルか公式アプリで答えてください。"
+/// Why an answer whose keys could not be pressed is refused.
+pub const NOT_PRESSED: str = "答えを送れませんでした。ターミナルか公式アプリで答えてください。"
+/// Why a plan approved to go on in auto mode goes on asking before each edit.
+pub const PLAN_NOT_AUTO: str = "Fast がオンのあいだは auto mode を使えないので、計画を承認し、編集の前に確かめるモードで続けます。auto mode で続けるには、Fast をオフにしてください。"
+const NO_ALWAYS: str = "この確認では、今後も許可することはできません。"
+
+/// What `--answer` says to a question: the option of that name, or else the text itself.
+pub fn answer_of(q: gasho.proto.AskedQuestion, given: str) -> gasho.proto.QuestionAnswer {
+    let given = gasho.js.trim(given)
+    for i in 0..q.options.len() {
+        if gasho.js.trim(q.options[i].label) == given { return gasho.proto.QuestionAnswer { picked: [i.to_i64()] } }
+    }
+    gasho.proto.QuestionAnswer { picked: Vec.new(), text: .Some(given.clone()) }
+}
+
+priv fn is_question(r: gasho.proto.PermissionRequestInfo) -> bool {
+    r.tool_name == "AskUserQuestion"
+}
+
+/// A request as `gasho-daemon session list --json` has it (see SESSION_USAGE).
+pub fn listed_ask(r: gasho.proto.PermissionRequestInfo) -> gasho.json.Value {
+    let kind = if is_question(r) || r.questions.is_some() {
+        "question"
+    } else if r.tool_name == "ExitPlanMode" {
+        "plan"
+    } else {
+        "permission"
+    }
+    let o = gasho.json.object_new()
+    o.set_str("kind", kind)
+    if r.summary is .Some(s) {
+        if !s.is_empty() { o.set_str("summary", s) }
+    }
+    if kind != "question" {
+        o.set_str("toolName", r.tool_name)
+    } else if r.questions is .Some(q) {
+        let list: Vec<gasho.json.Value> = Vec.new()
+        for x in q { list.push(gasho.proto.AskedQuestion.write(x.clone())) }
+        o.set("questions", gasho.json.Value.Arr(move list))
+    }
+    o
+}
+
+/// The requests that these sessions of Claude Code wait on, by session.
+pub fn requests_in(mut d: gasho.daemon.Daemon, move tracked: Vec<gasho.proto.SessionInfo>) -> Map<str, Vec<gasho.proto.PermissionRequestInfo>> {
+    let sessions = move tracked
+    launched_view(mut d, mut sessions)
+    with_permission_requests(mut d, mut sessions)
+    let out: Map<str, Vec<gasho.proto.PermissionRequestInfo>> = Map.new()
+    for i in sessions {
+        if i.permission_requests is .Some(r) { let _ = out.put(i.session_id.clone(), r.clone()) }
+    }
+    out
+}
+
+/// The requests a session waits on now, as the screens show them.
+pub fn requests_of(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<gasho.proto.PermissionRequestInfo> {
+    let t = match tracked_index(d, session_id) { .Some(t) => t, .None => { return Vec.new() } }
+    let info = d.sessions.tracked[t].clone()
+    let asked = requests_in(mut d, [move info])
+    match asked.remove(session_id.clone()) {
+        .Some(r) => r
+        .None => Vec.new()
+    }
+}
+
+/// What a session waits for the person to answer, as `gasho-daemon session list --json` has it: `requests`, and the
+/// questions of its screen tools. None while it asks nothing.
+pub fn listed_asks(mut d: gasho.daemon.Daemon, session_id: str, requests: Vec<gasho.proto.PermissionRequestInfo>) -> Option<Vec<gasho.json.Value>> {
+    let asks: Vec<gasho.json.Value> = Vec.new()
+    for r in requests { asks.push(listed_ask(r)) }
+    for r in screen_questions(mut d, session_id) { asks.push(listed_ask(r)) }
+    if asks.is_empty() { .None } else { .Some(asks) }
+}
+
+/// Claude's question that a session waits on now; None while it asks none (a permission or a plan to approve is no
+/// question).
+pub fn question_of(mut d: gasho.daemon.Daemon, session_id: str) -> Option<gasho.proto.PermissionRequestInfo> {
+    for r in requests_of(mut d, session_id) {
+        if is_question(r) { return .Some(r.clone()) }
+    }
+    .None
+}
+
+// ---- which requests each session shows ----
+
+/// The requests each session waits on, as they are sent: those held through the hook, else (for a session started from
+/// Gasho) Claude's question or the permission dialog as the transcript and the screen show them.
+pub fn with_permission_requests(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    for k in 0..sessions.len() {
+        let held = d.sessions.busy.permissions.of(sessions[k].session_id)
+        let found = match move held {
+            .Some(r) => Option.Some(move r)
+            .None => match open_question(d, sessions[k]) {
+                .Some(r) => Option.Some(move r)
+                .None => match undelivered_question(d, sessions[k]) {
+                    .Some(r) => Option.Some(move r)
+                    .None => open_permission(d, sessions[k])
+                }
+            }
+        }
+        sessions[k].permission_requests = move found
+    }
+}
+
+/// Claude's question in Claude Code's dialog on the screen of a session started from Gasho, while it waits, that
+/// gasho-daemon knows nothing more of: no hook brought it and the transcript does not have it yet. Shown for the person
+/// to answer it in the terminal.
+priv fn undelivered_question(d: gasho.daemon.Daemon, info: gasho.proto.SessionInfo) -> Option<Vec<gasho.proto.PermissionRequestInfo>> {
+    if !(info.status is .Waiting) { return .None }
+    let i = match managed_index(d, info.session_id) { .Some(i) => i, .None => { return .None } }
+    if d.sessions.managed[i].hibernated { return .None }
+    let shown: Option<(Option<str>, i64)> = .None
+    if d.sessions.busy.asked.get_view(info.session_id) is .Some(a) { shown = a.question_shown.clone() }
+    let (question, at) = match move shown { .Some(s) => move s, .None => { return .None } }
+    .Some([gasho.proto.PermissionRequestInfo {
+        id: "$UNDELIVERED${info.session_id}",
+        tool_name: "AskUserQuestion".clone(),
+        input: "".clone(),
+        summary: move question,
+        at: at,
+        unanswerable: .Some(.Undelivered),
+    }])
+}
+
+/// Claude's question that gasho-daemon holds no hook for (see PermissionRequestInfo.answer_as_message): shown from the
+/// transcript while a session started from Gasho waits on it. A question with a hook held is shown from that instead.
+priv fn open_question(d: gasho.daemon.Daemon, info: gasho.proto.SessionInfo) -> Option<Vec<gasho.proto.PermissionRequestInfo>> {
+    let question: Option<gasho.sessions.transcript.Question> = .None
+    if d.sessions.busy.asked.get_view(info.session_id) is .Some(a) { question = a.question.clone() }
+    let q = match move question { .Some(q) => move q, .None => { return .None } }
+    let i = match managed_index(d, info.session_id) { .Some(i) => i, .None => { return .None } }
+    // A hibernated session still asks the question it was left with, until that is answered (see answer_asleep).
+    let answered = if d.sessions.managed[i].hibernated {
+        d.sessions.managed[i].answered_question == .Some(q.tool_use_id.clone())
+    } else {
+        !(info.status is .Waiting)
+    }
+    if answered { return .None }
+    match gasho.sessions.permissions.open_question_request(q) {
+        .Some(r) => .Some([move r])
+        .None => .None
+    }
+}
+
+/// A permission dialog that gasho-daemon holds no hook for (see open_permission_request): shown from the transcript while
+/// a session started from Gasho waits on a permission prompt.
+priv fn open_permission(d: gasho.daemon.Daemon, info: gasho.proto.SessionInfo) -> Option<Vec<gasho.proto.PermissionRequestInfo>> {
+    if !(info.status is .Waiting) || info.waiting_for != .Some("permission prompt".clone()) || !managed_has(d, info.session_id) { return .None }
+    let shown: Option<gasho.proto.PermissionRequestInfo> = .None
+    if d.sessions.busy.asked.get_view(info.session_id) is .Some(a) { shown = a.dialog_request.clone() }
+    match move shown {
+        .Some(r) => .Some([move r])
+        .None => .None
+    }
+}
+
+// ---- answering ----
+
+/// Who is told how an answer went.
+pub enum Answerer {
+    /// permission.answer of the Gasho server: its request id.
+    Hub(str)
+    /// `session answer` on the control socket: the connection, and the question's id.
+    Control { id: u64, question: str }
+}
+
+/// What the keys are pressed for.
+pub enum DriveKind {
+    /// Claude's question shown from the transcript: its dialog is closed with Esc.
+    Question
+    /// A question whose hook expired: the same, but what cannot be reached is the terminal's only from then on.
+    Expired
+    /// A permission dialog: "allow" presses Enter on "Yes", "deny" Esc.
+    Dialog
+}
+
+/// What a thread presses keys for, and what is done once it has.
+pub struct DriveTask {
+    pub kind: DriveKind
+    pub session_id: str
+    pub permission_id: str
+    pub terminal: str
+    pub pid: i64
+    pub name: str
+    pub who: Answerer
+    /// Given to Claude as the next message once the dialog is closed.
+    pub message: Option<str> = .None
+    pub decision: gasho.proto.PermissionDecision
+    /// The calls without a result, to tell which one a dialog is about.
+    pub open_calls: Option<Vec<gasho.sessions.transcript.OpenCall>> = .None
+    pub claude_dir: str = ""
+    pub claude_bin: str = ""
+    pub state_dir: str = ""
+}
+
+/// What came of pressing the keys: `error` is what Gasho is told when they were not (None: done).
+pub struct Drove {
+    pub error: Option<str> = .None
+    pub log: Option<str> = .None
+}
+
+/// The session's terminal and Claude Code, as answering drives and reads them.
+pub service Term {
+    /// The session's status right now (not the last poll).
+    fn status() -> Option<gasho.proto.SessionStatus>
+    /// The screen's text; "" when it cannot be read.
+    fn read() -> str
+    fn press(key: str) -> Result<(), str>
+    fn wait(ms: u64)
+}
+
+priv fn refused(error: str, log: str) -> Drove {
+    Drove { error: .Some(error.clone()), log: if log.is_empty() { .None } else { .Some(log.clone()) } }
+}
+
+/// Closes Claude's question in Claude Code's dialog with Esc, as in the terminal: only while the session waits and its
+/// screen shows the question (see question_dialog).
+priv fn close_question(name: str) -> Drove needs { Term, gasho.c.C, std.mem.Arena } {
+    if Term.status() != .Some(.Waiting) {
+        return refused(QUESTION_GONE, "$name: did not answer Claude's question from Gasho: the session no longer waits for it")
+    }
+    let screen = Term.read()
+    if gasho.screen.question_dialog(screen).is_none() {
+        let bottom = gasho.util.clip(gasho.screen.squeeze(std.text.join(gasho.screen.bottom_lines(screen, 3u64), " ")), 200u64)
+        return refused(gasho.sessions.permissions.QUESTION_NOT_HERE, "$name: did not answer Claude's question from Gasho: its dialog is not at the bottom of the screen ($bottom)")
+    }
+    if Term.press("Esc") is .Err(e) {
+        return refused(NOT_PRESSED, "$name: did not answer Claude's question from Gasho: Esc could not be pressed $e")
+    }
+    Drove {}
+}
+
+struct DialogRead {
+    options: Option<Vec<gasho.dialogs.DialogOption>>
+    /// The id of the call the dialog shows.
+    call: Option<str>
+}
+
+priv fn read_dialog(calls: Option<Vec<gasho.sessions.transcript.OpenCall>>) -> DialogRead needs { Term, gasho.c.C, std.mem.Arena } {
+    let screen = Term.read()
+    let call: Option<str> = .None
+    if gasho.dialogs.permission_dialog_text(screen) is .Some(text) {
+        if gasho.sessions.permissions.shown_call(calls, text) is .Some(c) { call = .Some("${gasho.sessions.permissions.OPEN_DIALOG}${c.tool_use_id}") }
+    }
+    DialogRead { options: gasho.dialogs.permission_dialog(screen), call: move call }
+}
+
+priv fn selected_first(o: Option<Vec<gasho.dialogs.DialogOption>>) -> bool {
+    if o is .Some(v) {
+        if !v.is_empty() { return v[0].selected }
+    }
+    false
+}
+
+/// Answers Claude Code's permission dialog with its keys: "allow" puts the cursor on "Yes" and presses Enter; "deny"
+/// presses Esc, as "No" in the terminal. Nothing is pressed unless the screen shows the dialog about the call on the card
+/// (see shown_call): with two calls without a result, the dialog may be about the other.
+priv fn answer_keys(name: str, permission_id: str, deny: bool, calls: Option<Vec<gasho.sessions.transcript.OpenCall>>) -> Drove needs { Term, gasho.c.C, std.mem.Arena } {
+    if Term.status() != .Some(.Waiting) { return refused(GONE, "") }
+    let missing = "$name: did not answer Claude Code's permission dialog: it is not on the screen"
+    let other = "$name: did not answer Claude Code's permission dialog: it may be another call's"
+    let r = read_dialog(calls)
+    let first: u64 = match r.options { .Some(o) => o.len(), .None => { return refused(DIALOG_NOT_HERE, missing) } }
+    if r.call != .Some(permission_id.clone()) { return refused(DIALOG_NOT_HERE, other) }
+    if deny {
+        if Term.press("Esc") is .Err(e) { return refused(NOT_PRESSED, "$name: could not answer Claude Code's permission dialog $e") }
+        return Drove {}
+    }
+    for _ in 0..first {
+        if r.options.is_none() || selected_first(clone_options(r.options)) { break }
+        if Term.press("Up") is .Err(e) { return refused(NOT_PRESSED, "$name: could not answer Claude Code's permission dialog $e") }
+        Term.wait(150u64)
+        r = read_dialog(calls)
+    }
+    if !selected_first(clone_options(r.options)) { return refused(DIALOG_NOT_HERE, missing) }
+    // The dialog may have changed while the cursor moved (answered in the terminal, and the next one opened).
+    if r.call != .Some(permission_id.clone()) { return refused(DIALOG_NOT_HERE, other) }
+    if Term.press("Enter") is .Err(e) { return refused(NOT_PRESSED, "$name: could not answer Claude Code's permission dialog $e") }
+    Drove {}
+}
+
+priv fn clone_options(o: Option<Vec<gasho.dialogs.DialogOption>>) -> Option<Vec<gasho.dialogs.DialogOption>> {
+    match o { .Some(v) => .Some(v.clone()), .None => .None }
+}
+
+/// Presses the keys of a task in `t`.
+pub fn drive(task: DriveTask) -> Drove needs { Term, gasho.c.C, std.mem.Arena } {
+    match task.kind {
+        .Question => close_question(task.name)
+        .Expired => close_question(task.name)
+        .Dialog => answer_keys(task.name, task.permission_id, task.decision is .Deny, clone_calls(task.open_calls))
+    }
+}
+
+priv fn clone_calls(c: Option<Vec<gasho.sessions.transcript.OpenCall>>) -> Option<Vec<gasho.sessions.transcript.OpenCall>> {
+    match c { .Some(v) => .Some(v.clone()), .None => .None }
+}
+
+/// The session's own terminal and Claude Code, as a thread reads them.
+layer Term.Real(terminals: gasho.terminals.SessionTerminals, name: str, pid: i64, claude_dir: str, claude_bin: str, env: Vec<str>): Term needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    /// launch.rs current_status: from Claude Code's file while it runs, else from the list.
+    fn status() -> Option<gasho.proto.SessionStatus> {
+        current_status(claude_dir, claude_bin, env, pid)
+    }
+
+    fn read() -> str {
+        match try { terminals.screen(name)? } {
+            .Ok(s) => gasho.screen.read_screen(s).plain
+            .Err(_) => "".clone()
+        }
+    }
+
+    fn press(key: str) -> Result<(), str> {
+        match try { terminals.keys(name, [key.clone()])? } {
+            .Ok(_) => .Ok(())
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn wait(ms: u64) {
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    }
+}
+
+priv fn current_status(claude_dir: str, claude_bin: str, env: Vec<str>, pid: i64) -> Option<gasho.proto.SessionStatus> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if gasho.sessions.stubs_c.is_alive(pid) {
+        if gasho.sessions.sessions.read_registry(claude_dir, pid) is .Some(reg) {
+            let has = match reg.status { .Some(s) => !s.is_empty(), .None => false }
+            if has { return .Some(gasho.sessions.sessions.session_status(.None, .Some(reg.clone()))) }
+        }
+    }
+    provide { std.mem.Arena } {
+        let rows = match try gasho.sessions.sessions.list_agents(claude_bin, env.clone()) {
+            .Ok(r) => move r
+            .Err(_) => { return .None }
+        }
+        for row in rows {
+            if row.pid == .Some(pid) {
+                return .Some(gasho.sessions.sessions.session_status(.Some(row.clone()), gasho.sessions.sessions.read_registry(claude_dir, pid)))
+            }
+        }
+        .None
+    }
+}
+
+struct DriveJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    task: DriveTask
+}
+
+priv fn drive_work(move job: DriveJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let DriveJob { post, task } = move job
+    let outcome = Drove {}
+    provide { std.mem.Arena } {
+        let own = gasho.terminals.own_clean_env()
+        let env = own.clone()
+        let zellij_env = own.clone()
+        let built_in = gasho.terminals.Terminals.new(task.state_dir, own, gasho.terminals.native_host(), true)
+        let terminals = gasho.terminals.SessionTerminals.new(move built_in, gasho.terminals.Zellij.new(zellij_env))
+        provide { Term.Real(terminals, task.terminal.clone(), task.pid, task.claude_dir.clone(), task.claude_bin.clone(), env) } {
+            outcome = drive(task)
+        }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Driven { task: move task, outcome: move outcome }), { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn drive_lost(move job: DriveJob) {
+    let DriveJob { post, task: _ } = move job
+    gasho.rt.done(move post)
+}
+
+priv fn start_drive(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move task: DriveTask) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Threads, gasho.c.C } {
+    task.claude_dir = d.cfg.claude_dir.clone()
+    task.claude_bin = d.cfg.claude_bin.clone()
+    task.state_dir = d.cfg.state_dir.clone()
+    let job = DriveJob { post: gasho.rt.post(l), task: move task }
+    if !gasho.rt.spawn(mut l, move job, drive_work, drive_lost) { d.hub.notes.push("could not start the thread that answers Claude Code's dialog") }
+}
+
+/// Tells who asked how the answer went.
+priv fn tell(mut d: gasho.daemon.Daemon, move who: Answerer, move result: gasho.proto.CommandResult, session_id: str, decision: gasho.proto.PermissionDecision, at: i64) {
+    match move who {
+        .Hub(request_id) => {
+            if result.ok && decision is .Deny { reroutes_refused(mut d, session_id, at) }
+            d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: move request_id, result: move result }))
+        }
+        .Control { id, question } => {
+            let v = gasho.proto.CommandResult.write(result)
+            v.set_str("id", question)
+            d.answer_control(id, gasho.json.write(v))
+        }
+    }
+}
+
+/// What an answer came to at once, or the keys that are still to be pressed.
+pub enum Prepared {
+    Answered { who: Answerer, result: gasho.proto.CommandResult }
+    Press(DriveTask)
+}
+
+priv fn answered(move who: Answerer, move result: gasho.proto.CommandResult) -> Prepared {
+    .Answered { who: who, result: result }
+}
+
+/// What the Gasho server or the control socket says of one request.
+pub struct PermissionGiven {
+    pub session_id: str
+    pub permission_id: str
+    pub decision: gasho.proto.PermissionDecision
+    pub answers: Option<Vec<gasho.proto.QuestionAnswer>> = .None
+    pub mode: Option<gasho.proto.PlanMode> = .None
+    pub message: Option<str> = .None
+    /// The id an input made of the answer is given (the request's).
+    pub request_id: str = ""
+}
+
+/// Answers a permission or a question from Gasho (permission.answer), as far as no keys are needed. `l` is for what is
+/// read again later.
+pub fn answer_permission(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move who: Answerer, move given: PermissionGiven) -> Prepared needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // Any decision but "deny" (one this version does not know too) allows, as permissions.ts does.
+    if given.permission_id.starts_with(gasho.sessions.permissions.OPEN_QUESTION) { return answer_question(mut d, mut l, move who, move given) }
+    if given.permission_id.starts_with(UNDELIVERED) || d.sessions.busy.permissions.terminal_only(given.session_id, given.permission_id) {
+        d.hub.notes.push("${session_label(d, given.session_id)}: refused an answer to Claude's question from Gasho: it is asked in the terminal only")
+        return answered(move who, failed_result(TERMINAL_ONLY))
+    }
+    if d.sessions.busy.permissions.expired_question(given.session_id, given.permission_id) is .Some(input) {
+        return answer_expired(mut d, mut l, move who, move given, input)
+    }
+    if given.permission_id.starts_with(gasho.sessions.permissions.OPEN_DIALOG) { return answer_dialog(mut d, move who, move given) }
+    // While fast mode is on, Claude Code cannot go on in auto mode: the plan goes on asking before each edit, and the
+    // person is told why.
+    let fast = false
+    if tracked_index(d, given.session_id) is .Some(t) { fast = d.sessions.tracked[t].fast == .Some(true) }
+    let warning: Option<str> = .None
+    let mode = given.mode
+    if mode is .Some(m) {
+        if m is .Auto && fast && !(given.decision is .Deny) {
+            mode = .Some(.Default)
+            warning = .Some(PLAN_NOT_AUTO.clone())
+        }
+    }
+    let details = gasho.sessions.permissions.AnswerDetails { answers: clone_answers(given.answers), mode: mode, message: given.message.clone() }
+    let done = d.sessions.busy.permissions.answer(given.session_id, given.permission_id, given.decision, details)
+    send_hook_answers(mut d)
+    match move done {
+        .Ok(_) => {
+            emit_sessions(mut d)
+            answered(move who, gasho.proto.CommandResult { ok: true, warning: move warning })
+        }
+        .Err(e) => answered(move who, failed_result(e))
+    }
+}
+
+priv fn clone_answers(a: Option<Vec<gasho.proto.QuestionAnswer>>) -> Option<Vec<gasho.proto.QuestionAnswer>> {
+    match a { .Some(v) => .Some(v.clone()), .None => .None }
+}
+
+priv fn ok_queued(queued: bool) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: true, queued: if queued { .Some(true) } else { .None } }
+}
+
+priv struct Seat {
+    terminal: str
+    pid: i64
+    name: str
+    hibernated: bool
+}
+
+priv fn seat(d: gasho.daemon.Daemon, id: str) -> Option<Seat> {
+    let i = managed_index(d, id)?
+    .Some(Seat { terminal: d.sessions.managed[i].terminal.clone(), pid: d.sessions.managed[i].pid, name: d.sessions.managed[i].name.clone(), hibernated: d.sessions.managed[i].hibernated })
+}
+
+/// Answers a question shown from the transcript (see open_question). Esc closes Claude Code's dialog, as in the terminal:
+/// Claude is told the person declined it, and stops. The answers then go as the next message, typed once the session is
+/// idle like an input from Gasho. "deny" only closes the dialog. Nothing is pressed unless the session still waits and its
+/// screen shows the question.
+priv fn answer_question(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move who: Answerer, move given: PermissionGiven) -> Prepared needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let question: Option<gasho.sessions.transcript.Question> = .None
+    if d.sessions.busy.asked.get_view(given.session_id) is .Some(a) { question = a.question.clone() }
+    let q = match move question { .Some(q) => move q, .None => { return answered(move who, failed_result(QUESTION_GONE)) } }
+    let s = match seat(d, given.session_id) { .Some(s) => move s, .None => { return answered(move who, failed_result(QUESTION_GONE)) } }
+    if "${gasho.sessions.permissions.OPEN_QUESTION}${q.tool_use_id}" != given.permission_id { return answered(move who, failed_result(QUESTION_GONE)) }
+    let message: Option<str> = .None
+    if !(given.decision is .Deny) {
+        match gasho.sessions.permissions.question_answers(q.input, clone_answers(given.answers)) {
+            .Ok(a) => message = .Some(gasho.sessions.permissions.answers_message(a, s.hibernated))
+            .Err(e) => { return answered(move who, failed_result(e)) }
+        }
+    }
+    if s.hibernated { return answer_asleep(mut d, move who, given.session_id, s.name, q.tool_use_id, given.request_id, move message) }
+    .Press(DriveTask {
+        kind: .Question,
+        session_id: given.session_id.clone(),
+        permission_id: given.permission_id.clone(),
+        terminal: s.terminal.clone(),
+        pid: s.pid,
+        name: s.name.clone(),
+        who: move who,
+        message: move message,
+        decision: given.decision,
+    })
+}
+
+/// Answers a question whose hook expired (Claude Code's timeout): Claude Code asks it in its own dialog in the terminal
+/// now, which is closed and answered as for a question shown from the transcript. Where its dialog cannot be reached from
+/// Gasho, the question is the terminal's only from then on.
+priv fn answer_expired(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move who: Answerer, move given: PermissionGiven, input: gasho.json.Value) -> Prepared needs { std.sys.Clock, gasho.c.C } {
+    let message: Option<str> = .None
+    if !(given.decision is .Deny) {
+        match gasho.sessions.permissions.question_answers(input, clone_answers(given.answers)) {
+            .Ok(a) => message = .Some(gasho.sessions.permissions.answers_message(a, false))
+            .Err(e) => { return answered(move who, failed_result(e)) }
+        }
+    }
+    let found = seat(d, given.session_id)
+    let reachable = match found { .Some(s) => !s.hibernated, .None => false }
+    if !reachable {
+        terminal_only(mut d, given.session_id, given.permission_id, "the session has no terminal of Gasho's")
+        return answered(move who, failed_result(TERMINAL_ONLY))
+    }
+    let s = match move found { .Some(s) => move s, .None => { return answered(move who, failed_result(TERMINAL_ONLY)) } }
+    .Press(DriveTask {
+        kind: .Expired,
+        session_id: given.session_id.clone(),
+        permission_id: given.permission_id.clone(),
+        terminal: s.terminal.clone(),
+        pid: s.pid,
+        name: s.name.clone(),
+        who: move who,
+        message: move message,
+        decision: given.decision,
+    })
+}
+
+/// An expired question that Gasho cannot answer: shown as the terminal's only.
+priv fn terminal_only(mut d: gasho.daemon.Daemon, session_id: str, permission_id: str, why: str) needs { std.sys.Clock } {
+    if d.sessions.busy.permissions.mark_terminal_only(permission_id) {
+        d.hub.notes.push("${session_label(d, session_id)}: Claude's question can no longer be answered from Gasho ($why); it is answered in the terminal")
+        emit_sessions(mut d)
+    }
+}
+
+/// Answers the question a session was hibernated with. Its Claude Code has ended, and `claude --resume` does not bring
+/// the dialog back: the answers go as the next message, kept with the session and typed once it is back, as an input sent
+/// to it would be, and the session is brought back for them. "deny" only stops showing the question.
+priv fn answer_asleep(mut d: gasho.daemon.Daemon, move who: Answerer, session_id: str, name: str, tool_use_id: str, request_id: str, move message: Option<str>) -> Prepared needs { std.sys.Clock } {
+    if managed_index(d, session_id) is .Some(i) {
+        if d.sessions.managed[i].hibernated { d.sessions.managed[i].answered_question = .Some(tool_use_id.clone()) }
+    }
+    if message is .Some(text) {
+        enqueue(mut d, session_id, gasho.managed.QueuedInput { id: .Some(request_id.clone()), text: text.clone() })
+    }
+    save_managed(mut d)
+    let queued = message.is_some()
+    if queued { wake(mut d, session_id) }
+    emit_sessions(mut d)
+    let rest = if queued { "; the answers go once it is back" } else { "" }
+    d.hub.notes.push("$name: answered the question it was hibernated with$rest")
+    answered(move who, ok_queued(queued))
+}
+
+/// Answers a permission shown from the transcript (see open_permission) with the keys of Claude Code's dialog.
+priv fn answer_dialog(mut d: gasho.daemon.Daemon, move who: Answerer, move given: PermissionGiven) -> Prepared {
+    let shown: Option<str> = .None
+    if tracked_index(d, given.session_id) is .Some(t) {
+        let info = d.sessions.tracked[t].clone()
+        if open_permission(d, info) is .Some(r) {
+            if !r.is_empty() { shown = .Some(r[0].id.clone()) }
+        }
+    }
+    let s = seat(d, given.session_id)
+    if s.is_none() || shown != .Some(given.permission_id.clone()) { return answered(move who, failed_result(GONE)) }
+    let s = match move s { .Some(s) => move s, .None => { return answered(move who, failed_result(GONE)) } }
+    if given.decision is .Always { return answered(move who, failed_result(NO_ALWAYS)) }
+    let calls: Option<Vec<gasho.sessions.transcript.OpenCall>> = .None
+    if d.sessions.busy.asked.get_view(given.session_id) is .Some(a) { calls = a.open_calls.clone() }
+    let message: Option<str> = .None
+    if given.decision is .Deny {
+        if given.message is .Some(m) {
+            let t = gasho.js.trim(m)
+            if !t.is_empty() { message = .Some(move t) }
+        }
+    }
+    .Press(DriveTask {
+        kind: .Dialog,
+        session_id: given.session_id.clone(),
+        permission_id: given.permission_id.clone(),
+        terminal: s.terminal.clone(),
+        pid: s.pid,
+        name: s.name.clone(),
+        who: move who,
+        message: move message,
+        decision: given.decision,
+        open_calls: move calls,
+    })
+}
+
+/// After a dialog was answered by its keys: input waits until Claude Code has settled, a message given goes as the next
+/// message, and the session is read again soon.
+priv fn settle_after_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, request_id: str, message: Option<str>) needs { std.sys.Clock } {
+    let _ = d.sessions.busy.settle_until.put(session_id.clone(), std.sys.Clock.now() + INTERRUPT_SETTLE_MS * 1000000u64)
+    if message is .Some(text) {
+        enqueue(mut d, session_id, gasho.managed.QueuedInput { id: .Some(request_id.clone()), text: text.clone() })
+        save_managed(mut d)
+    }
+    schedule_refresh(mut d, mut l, 500u64)
+    emit_sessions(mut d)
+}
+
+priv fn answered_log(mut d: gasho.daemon.Daemon, name: str, with_message: bool) {
+    let rest = if with_message { "; the answers go as the next message" } else { "" }
+    d.hub.notes.push("$name: closed Claude's question$rest")
+}
+
+priv fn request_id_of(who: Answerer) -> str {
+    match who {
+        .Hub(r) => r.clone()
+        .Control { id: _, question: _ } => "control".clone()
+    }
+}
+
+/// The keys of a task were pressed, or not.
+pub fn driven(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move task: DriveTask, move outcome: Drove) needs { std.sys.Clock } {
+    let at = gasho.time.now_ms()
+    let request_id = request_id_of(task.who)
+    let DriveTask { kind, session_id, permission_id, terminal: _, pid: _, name, who, message, decision, open_calls: _, claude_dir: _, claude_bin: _, state_dir: _ } = move task
+    if outcome.log is .Some(line) { d.hub.notes.push(line.clone()) }
+    if outcome.error is .Some(e) {
+        let error = e.clone()
+        if kind is .Expired && error != QUESTION_GONE {
+            terminal_only(mut d, session_id, permission_id, "its dialog could not be closed")
+            error = TERMINAL_ONLY.clone()
+        }
+        tell(mut d, move who, failed_result(error), session_id, decision, at)
+        return
+    }
+    if kind is .Expired {
+        let _ = d.sessions.busy.permissions.forget(permission_id)
+        send_hook_answers(mut d)
+    }
+    settle_after_answer(mut d, mut l, session_id, request_id, message.clone())
+    let queued = message.is_some()
+    if kind is .Dialog {
+        let word = match gasho.proto.PermissionDecision.write(decision).as_str() { .Some(w) => w.clone(), .None => "".clone() }
+        d.hub.notes.push("$name: answered Claude Code's permission dialog ($word) by its keys")
+    } else {
+        answered_log(mut d, name, queued)
+    }
+    tell(mut d, move who, ok_queued(queued), session_id, decision, at)
+}
+
+priv fn deliver(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move p: Prepared, session_id: str, decision: gasho.proto.PermissionDecision, at: i64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Threads, gasho.c.C } {
+    match move p {
+        .Answered { who, result } => tell(mut d, move who, move result, session_id, decision, at)
+        .Press(task) => start_drive(mut d, mut l, move task)
+    }
+}
+
+/// permission.answer of the Gasho server.
+pub fn permission_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, session_id: str, permission_id: str, decision: gasho.proto.PermissionDecision, move answers: Option<Vec<gasho.proto.QuestionAnswer>>, mode: Option<gasho.proto.PlanMode>, move message: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // Not once it is told: what it says to that may come first.
+    let at = gasho.time.now_ms()
+    let given = PermissionGiven { session_id: session_id.clone(), permission_id: permission_id.clone(), decision: decision, answers: move answers, mode: mode, message: move message, request_id: request_id.clone() }
+    let p = answer_permission(mut d, mut l, .Hub(request_id.clone()), move given)
+    deliver(mut d, mut l, move p, session_id, decision, at)
+}
+
+/// `gasho-daemon session answer` (session.answer): Claude's question with its options, or, with `answers` (one for each
+/// of its questions, in their order), answers it as from a screen. `id`: only while it is this question. A permission and
+/// a plan are left to the person. None: the answer comes once the keys are pressed.
+pub fn answer_from_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, request_id: str, session_id: str, id: Option<str>, answers: Option<Vec<str>>) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match prepare_control(mut d, mut l, conn, request_id, session_id, id, answers) {
+        .Told(line) => .Some(line.clone())
+        .Press(task) => {
+            start_drive(mut d, mut l, move task)
+            .None
+        }
+    }
+}
+
+/// answer_from_control, up to the keys that are still to be pressed.
+pub enum FromControl {
+    Told(str)
+    Press(DriveTask)
+}
+
+priv fn told_failure(error: str) -> FromControl {
+    .Told(gasho.control.failure(error))
+}
+
+pub fn prepare_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, request_id: str, session_id: str, id: Option<str>, answers: Option<Vec<str>>) -> FromControl needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if codex_has(d, session_id) || acp_has(d, session_id) { return told_failure(CLAUDE_ONLY) }
+    if !managed_has(d, session_id) { return told_failure(NOT_STARTED_BY_GASHO) }
+    let requests = requests_of(mut d, session_id)
+    let at: Option<u64> = .None
+    for i in 0..requests.len() {
+        if is_question(requests[i]) {
+            at = .Some(i)
+            break
+        }
+    }
+    let k = match at { .Some(k) => k, .None => { return told_failure(if requests.is_empty() { NO_QUESTION } else { NOT_A_QUESTION }) } }
+    if id is .Some(want) {
+        if want != requests[k].id { return told_failure(ANOTHER_QUESTION) }
+    }
+    let q_id = requests[k].id.clone()
+    let questions = match requests[k].questions {
+        .Some(q) => if requests[k].unanswerable.is_none() { q.clone() } else { return told_failure(TERMINAL_ONLY) }
+        .None => { return told_failure(TERMINAL_ONLY) }
+    }
+    let given_answers = match answers {
+        .Some(a) => a.clone()
+        .None => {
+            let o = gasho.json.object_new()
+            o.set("ok", gasho.json.Value.Bool(true))
+            o.set_str("id", q_id)
+            let list: Vec<gasho.json.Value> = Vec.new()
+            for q in questions { list.push(gasho.proto.AskedQuestion.write(q.clone())) }
+            o.set("questions", gasho.json.Value.Arr(move list))
+            return .Told(gasho.json.write(o))
+        }
+    }
+    if given_answers.len() != questions.len() {
+        return told_failure("問いは ${questions.len()} つです。--answer を、問いの順に 1 つずつ付けてください。")
+    }
+    let given: Vec<gasho.proto.QuestionAnswer> = Vec.new()
+    for i in 0..questions.len() { given.push(answer_of(questions[i], given_answers[i])) }
+    let permission = PermissionGiven { session_id: session_id.clone(), permission_id: q_id.clone(), decision: .Allow, answers: .Some(move given), request_id: request_id.clone() }
+    match answer_permission(mut d, mut l, .Control { id: conn, question: q_id.clone() }, move permission) {
+        .Answered { who: _, result } => {
+            let v = gasho.proto.CommandResult.write(result)
+            v.set_str("id", q_id)
+            .Told(gasho.json.write(v))
+        }
+        .Press(task) => .Press(move task)
+    }
+}
+
+/// The control request `session.answer`.
+pub fn answer_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, request: gasho.json.Value) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let session_id = request.str_at("sessionId") ?? "".clone()
+    let request_id = "control-${gasho.managed.random_uuid()}"
+    let id = request.str_at("id")
+    let answers: Option<Vec<str>> = .None
+    if request.get("answers") is .Some(a) {
+        if a is .Arr(items) {
+            let list: Vec<str> = Vec.new()
+            for x in items {
+                if x.as_str() is .Some(s) { list.push(s.clone()) }
+            }
+            answers = .Some(move list)
+        }
+    }
+    if answers.is_some() { d.hub.notes.push("session.answer of $session_id from the control socket") }
+    answer_from_control(mut d, mut l, conn, request_id, session_id, id, answers)
+}

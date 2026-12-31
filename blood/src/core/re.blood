@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The regex crate the Rust version uses, through ../../native/src/lib.rs. A pattern is compiled at each use.
+
+namespace gasho.re
+
+priv fn compile(pattern: str) -> u64 needs { gasho.c.C } {
+    let h = gasho.c.C.re_new(std.bytes.of_str(pattern))
+    assert h != 0
+    h
+}
+
+priv fn result(len: u64) -> Vec<u8> needs { gasho.c.C } {
+    let out = Vec.filled<u8>(len, 0)
+    let _ = gasho.c.C.result_copy(mut out)
+    out
+}
+
+pub fn is_match(pattern: str, s: str) -> bool needs { gasho.c.C } {
+    let h = compile(pattern)
+    let found = gasho.c.C.re_is_match(h, std.bytes.of_str(s)) != 0
+    gasho.c.C.re_free(h)
+    found
+}
+
+/// The first match at or after byte `from`: the offsets of each group (the whole match first), .None for a group that
+/// took no part.
+pub fn find(pattern: str, s: str, from: u64) -> Option<Vec<Option<(u64, u64)>>> needs { gasho.c.C } {
+    let h = compile(pattern)
+    let groups = gasho.c.C.re_captures(h, std.bytes.of_str(s), from)
+    gasho.c.C.re_free(h)
+    if groups == 0 { return .None }
+    let raw = result(groups * 16)
+    let out: Vec<Option<(u64, u64)>> = Vec.new()
+    for g in 0..groups {
+        let start = u64_at(raw, g * 16)
+        let end = u64_at(raw, g * 16 + 8)
+        if start == std.u64.MAX { out.push(.None) } else { out.push(.Some((start, end))) }
+    }
+    .Some(out)
+}
+
+priv fn u64_at(b: Vec<u8>, at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v = v | (b[at + i].to_u64() << (i * 8)) }
+    v
+}
+
+/// The texts of the groups of the first match ("" for a group that took no part).
+pub fn captures(pattern: str, s: str) -> Option<Vec<str>> needs { gasho.c.C } {
+    match find(pattern, s, 0) {
+        .Some(groups) => {
+            let out: Vec<str> = Vec.new()
+            for i in 0..groups.len() {
+                match groups[i] {
+                    .Some(at) => {
+                        let (a, b) = at
+                        out.push(s[a..b].clone())
+                    }
+                    .None => out.push("".clone())
+                }
+            }
+            .Some(out)
+        }
+        .None => .None
+    }
+}
+
+priv fn replaced(pattern: str, s: str, rep: str, all: u8) -> str needs { gasho.c.C } {
+    let h = compile(pattern)
+    let n = gasho.c.C.re_replace(h, std.bytes.of_str(s), std.bytes.of_str(rep), all)
+    gasho.c.C.re_free(h)
+    std.text.from_utf8_lossy(result(n))
+}
+
+/// `replace_all`.
+pub fn replace_all(pattern: str, s: str, rep: str) -> str needs { gasho.c.C } {
+    replaced(pattern, s, rep, 1u8)
+}
+
+/// `replace`: the first match only.
+pub fn replace(pattern: str, s: str, rep: str) -> str needs { gasho.c.C } {
+    replaced(pattern, s, rep, 0u8)
+}
+
+/// `regex::escape`.
+pub fn escape(s: str) -> str needs { gasho.c.C } {
+    let n = gasho.c.C.re_escape(std.bytes.of_str(s))
+    std.text.from_utf8_lossy(result(n))
+}

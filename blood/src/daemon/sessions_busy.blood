@@ -1,0 +1,577 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the sessions Gasho starts need beyond typing text while they are idle (daemon/busy.rs): the hooks the daemon
+// holds (a PermissionRequest until it is answered, a PreToolUse while a message is typed as Claude works), what the
+// transcripts and screens say a session asks, the user's messages the transcript recorded (to tell whether an Enter
+// taken late went through, and whether an input kept over a restart was typed), and the name a session takes from its
+// first message. The switches typed with an input are in sessions_busy_switch.blood; stopping Claude and its background
+// work is another part's; the answers to permissions and questions are in sessions_busy_answer.blood.
+
+namespace gasho.daemon.sessions
+
+/// How long a message typed while Claude works holds its next tool call at most (ms), under the 5 s Claude Code waits
+/// for a hook.
+pub const TOOL_HOLD_MS: u64 = 3000u64
+/// How many of a session's user messages are kept (see note_prompts).
+const PROMPTS_KEPT: u64 = 20u64
+
+/// What a session's transcript and screen say it asks: Claude's question, the tool calls without a result, and the
+/// permission dialog on the screen (sessions started from Gasho). Kept as the transcript and the screen are read, for the
+/// list of sessions (see with_permission_requests).
+pub struct Asked {
+    pub question: Option<gasho.sessions.transcript.Question> = .None
+    pub open_calls: Option<Vec<gasho.sessions.transcript.OpenCall>> = .None
+    pub dialog: Option<gasho.dialogs.DialogText> = .None
+    /// Claude's question in Claude Code's dialog on the screen (sessions started from Gasho), as last read: its question
+    /// line, and since when it is shown (ms).
+    pub question_shown: Option<(Option<str>, i64)> = .None
+    /// The permission dialog shown from the transcript (dialog_call of `open_calls` and `dialog`), worked out as they
+    /// are read: the sessions are then told without reading anything.
+    pub dialog_request: Option<gasho.proto.PermissionRequestInfo> = .None
+}
+
+priv fn work_out_dialog(mut a: Asked) needs { gasho.c.C } {
+    let calls = a.open_calls.clone()
+    let dialog = a.dialog.clone()
+    provide { std.mem.Arena } {
+        a.dialog_request = match gasho.sessions.permissions.dialog_call(calls, dialog) {
+            .Some(c) => Option.Some(gasho.sessions.permissions.open_permission_request(c))
+            .None => Option.None
+        }
+    }
+}
+
+/// A user message Claude Code recorded: when it was seen (ms), and its text.
+pub struct Prompt {
+    pub at: i64
+    pub text: str
+}
+
+/// What the daemon keeps for this part.
+pub struct Busy {
+    /// Keeps a session's next tool call waiting while a message is typed into it as Claude works.
+    pub tool_hold: gasho.sessions.tool_hold.ToolHold
+    /// Permission requests held until they are answered (in Gasho, or elsewhere).
+    pub permissions: gasho.sessions.permissions.PermissionRequests
+    /// The user's messages Claude Code recorded lately, per session.
+    pub prompts: Map<str, Vec<Prompt>>
+    /// Sessions whose /rename to the name from the first message was sent (or is being typed), until Claude Code records
+    /// it.
+    pub title_sent: Set<str>
+    pub asked: Map<str, Asked>
+    /// When Claude was last seen working in a session (busy, or a tool call), ns.
+    pub worked_at: Map<str, u64>
+    /// Until when input waits for Claude Code to settle after its dialog was answered, ns.
+    pub settle_until: Map<str, u64>
+    /// The clock of the tool hold, when a test has stopped it (ns).
+    pub clock: Option<u64>
+}
+
+pub fn new_busy() -> Busy {
+    Busy {
+        tool_hold: gasho.sessions.tool_hold.ToolHold.new(),
+        permissions: gasho.sessions.permissions.PermissionRequests.new(),
+        prompts: Map.new(),
+        title_sent: std.Set.new(),
+        asked: Map.new(),
+        worked_at: Map.new(),
+        settle_until: Map.new(),
+        clock: .None,
+    }
+}
+
+/// The clock of the tool hold (moved by the tests).
+pub fn busy_now(d: gasho.daemon.Daemon) -> u64 needs { std.sys.Clock } {
+    match d.sessions.busy.clock {
+        .Some(t) => t
+        .None => std.sys.Clock.now()
+    }
+}
+
+/// The place of the session in `State.managed`.
+pub fn managed_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
+    for i in 0..d.sessions.managed.len() {
+        if d.sessions.managed[i].session_id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Sends the answers that the permission requests have for held hooks.
+pub fn send_hook_answers(mut d: gasho.daemon.Daemon) {
+    for a in d.sessions.busy.permissions.take_answers() {
+        d.answer_hook(a.conn, a.body)
+    }
+}
+
+// ---- the hooks held ----
+
+/// A hook the daemon holds: a PermissionRequest until it is answered here or elsewhere, a PreToolUse while a message is
+/// typed into its session. False for the others, and for a plugin's own Claude Code, which is no session of Gasho's
+/// (Gasho does not answer for it). True: its answer goes later, with `d.answer_hook(id, body)`.
+pub fn hold_hook(mut d: gasho.daemon.Daemon, id: u64, payload: gasho.json.Value) -> bool needs { std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let event = match payload.str_at("hook_event_name") { .Some(e) => move e, .None => { return false } }
+    if !(event == "PermissionRequest" || event == "PreToolUse") || is_from_plugin(d, payload) { return false }
+    if event == "PreToolUse" {
+        let now = busy_now(d)
+        return !d.sessions.busy.tool_hold.pre_tool_use(payload, id, now)
+    }
+    let added = d.sessions.busy.permissions.add(payload, id, gasho.time.now_ms())
+    if added.changed {
+        let tool = payload.str_at("tool_name") ?? "".clone()
+        let sid = payload.str_at("session_id") ?? "".clone()
+        let what = if tool == "AskUserQuestion" { "Claude's question" } else { "a permission request" }
+        d.hub.notes.push("${session_label(d, sid)}: holds the hook of $what ($tool) until it is answered")
+        emit_sessions(mut d)
+    }
+    added.held
+}
+
+/// The connection of a held hook closed before it was answered.
+pub fn hook_dropped(mut d: gasho.daemon.Daemon, id: u64) needs { std.sys.Clock } {
+    let gone = match d.sessions.busy.permissions.dropped(id) { .Some(g) => move g, .None => { return } }
+    let name = session_label(d, gone.session_id)
+    if gone.expired {
+        // Answered from Gasho on its dialog (see answer_expired): only in a terminal of Gasho's.
+        let reachable = managed_has(d, gone.session_id)
+        if !reachable { let _ = d.sessions.busy.permissions.mark_terminal_only(gone.id) }
+        let rest = if reachable { ", where Gasho answers it" } else { "; it is answered there only" }
+        d.hub.notes.push("$name: the hook of Claude's question «${gasho.util.clip(gone.summary, 80)}» ended before an answer (Claude Code's timeout); Claude Code asks it in the terminal now$rest")
+    } else {
+        d.hub.notes.push("$name: the hook of ${gone.tool_name} ended before an answer; let go of the request")
+    }
+    emit_sessions(mut d)
+}
+
+/// A session's name for the log, with its id; its id alone when it has none.
+pub fn session_label(d: gasho.daemon.Daemon, session_id: str) -> str {
+    let name: Option<str> = .None
+    if managed_index(d, session_id) is .Some(i) {
+        if !d.sessions.managed[i].name.is_empty() { name = .Some(d.sessions.managed[i].name.clone()) }
+    }
+    if name.is_none() {
+        if tracked_index(d, session_id) is .Some(t) { name = d.sessions.tracked[t].name.clone() }
+    }
+    match name {
+        .Some(n) => "$n ($session_id)"
+        .None => session_id.clone()
+    }
+}
+
+/// launch.rs saw_work: Claude was seen working in the session.
+pub fn saw_work(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Clock } {
+    let _ = d.sessions.busy.worked_at.put(session_id.clone(), std.sys.Clock.now())
+}
+
+/// Another hook of a session (not a plugin's): what it says of the tool calls that may open a dialog, and of the requests
+/// answered elsewhere. A message that waited for a tool call to end can go in now, before Claude's next step.
+pub fn hook_seen(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) needs { std.sys.Clock } {
+    let now = busy_now(d)
+    d.sessions.busy.tool_hold.observe(payload, now)
+    let session = gasho.util.non_empty(payload, "session_id")
+    let event = payload.str_at("hook_event_name") ?? "".clone()
+    // A tool call: Claude works, and a dialog that opens now is no command's panel (see flush_in).
+    if session is .Some(id) {
+        if event == "PreToolUse" || event == "PostToolUse" || event == "PostToolUseFailure" || event == "PermissionRequest" { saw_work(mut d, id) }
+    }
+    if d.sessions.busy.permissions.observe(payload) { emit_sessions(mut d) }
+    send_hook_answers(mut d)
+    if session.is_some() && (event == "PostToolUse" || event == "PostToolUseFailure") { flush_waiting_inputs(mut d) }
+}
+
+/// A session's state as just read: a request whose dialog has closed is let go of. Returns whether the requests changed.
+pub fn saw_status(mut d: gasho.daemon.Daemon, session_id: str, status: gasho.proto.SessionStatus) -> bool needs { std.sys.Clock } {
+    if status is .Busy { saw_work(mut d, session_id) }
+    let changed = d.sessions.busy.permissions.status(session_id, status)
+    send_hook_answers(mut d)
+    changed
+}
+
+/// Sessions no longer running: their requests are let go of, and what they asked is forgotten.
+pub fn busy_sessions_gone(mut d: gasho.daemon.Daemon, ids: Vec<str>) {
+    for id in ids {
+        let _ = d.sessions.busy.permissions.settle_session(id)
+        let _ = d.sessions.busy.worked_at.remove(id.clone())
+        let _ = d.sessions.busy.asked.remove(id.clone())
+        let _ = d.sessions.busy.prompts.remove(id.clone())
+    }
+    send_hook_answers(mut d)
+}
+
+/// Holds the session's next tool calls while a message is typed into it as Claude works, if no permission dialog can open
+/// meanwhile (see ToolHold). The hold ends by itself in TOOL_HOLD_MS. The hold's number, to end it with.
+pub fn hold_tools(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str) -> Option<u64> needs { std.sys.Clock } {
+    let now = busy_now(d)
+    let held = match d.sessions.busy.tool_hold.hold(session_id, TOOL_HOLD_MS, now) { .Some(h) => move h, .None => { return .None } }
+    gasho.rt.after(mut l, "sessions.tool_release", "${held.nth} $session_id", TOOL_HOLD_MS, 0u64)
+    .Some(held.nth)
+}
+
+/// Ends a hold of the session's tool calls (their hooks are answered with no decision); returns how many waited.
+pub fn release_tools(mut d: gasho.daemon.Daemon, session_id: str, held: u64) -> u64 needs { std.sys.Clock } {
+    let now = busy_now(d)
+    let waited = d.sessions.busy.tool_hold.release(session_id, held, now)
+    let n = waited.len()
+    for conn in waited { d.answer_hook(conn, "") }
+    n
+}
+
+/// The timer of a hold ran out: `arg` is its number and the session.
+pub fn release_timer(mut d: gasho.daemon.Daemon, arg: str) needs { std.sys.Clock } {
+    let parts = std.text.split(arg, " ")
+    if parts.len() == 2 {
+        if gasho.hooks.digits(parts[0].clone()) is .Some(n) { let _ = release_tools(mut d, parts[1].clone(), n) }
+    }
+}
+
+// ---- what the transcripts say ----
+
+priv fn take_asked(mut d: gasho.daemon.Daemon, session_id: str) -> Asked {
+    match d.sessions.busy.asked.remove(session_id.clone()) {
+        .Some(a) => a
+        .None => Asked {}
+    }
+}
+
+/// Keeps what a session's transcript says it asks (its question and its calls without a result).
+pub fn note_asked(mut d: gasho.daemon.Daemon, session_id: str) needs { gasho.c.C } {
+    let i = match conv_index(d, session_id) { .Some(i) => i, .None => { return } }
+    let question = d.sessions.convs[i].meta.question.clone()
+    let open_calls = d.sessions.convs[i].meta.open_calls.clone()
+    note_asked_of(mut d, session_id, move question, move open_calls)
+}
+
+/// note_asked with what the transcript says given.
+pub fn note_asked_of(mut d: gasho.daemon.Daemon, session_id: str, move question: Option<gasho.sessions.transcript.Question>, move open_calls: Option<Vec<gasho.sessions.transcript.OpenCall>>) needs { gasho.c.C } {
+    let a = take_asked(mut d, session_id)
+    a.question = move question
+    a.open_calls = move open_calls
+    work_out_dialog(mut a)
+    let _ = d.sessions.busy.asked.put(session_id.clone(), move a)
+}
+
+/// Keeps the permission dialog and Claude's question on the screen of a session started from Gasho, as last read.
+pub fn note_dialog(mut d: gasho.daemon.Daemon, session_id: str, move dialog: Option<gasho.dialogs.DialogText>, move question: Option<gasho.screen.QuestionDialog>) needs { std.sys.Clock, gasho.c.C } {
+    let a = take_asked(mut d, session_id)
+    a.dialog = move dialog
+    work_out_dialog(mut a)
+    let newly = question.is_some() && a.question_shown.is_none() && a.question.is_none()
+    let since: i64 = gasho.time.now_ms()
+    if a.question_shown is .Some(before) {
+        let (_, at) = before
+        since = at
+    }
+    a.question_shown = match move question {
+        .Some(q) => .Some((q.question.clone(), since))
+        .None => .None
+    }
+    let _ = d.sessions.busy.asked.put(session_id.clone(), move a)
+    if newly && d.sessions.busy.permissions.of(session_id).is_none() {
+        d.hub.notes.push("${session_label(d, session_id)}: Claude's question is on the screen, but no hook brought it; it is answered in the terminal")
+    }
+}
+
+// ---- the user's messages ----
+
+/// The text of a user's message (its text blocks), or None for another entry.
+pub fn user_text(e: gasho.proto.TranscriptEntry) -> Option<str> {
+    if !(e.role is .User) || e.is_sidechain == .Some(true) { return .None }
+    let texts: Vec<str> = Vec.new()
+    for b in e.blocks {
+        if b is .Text(t) { texts.push(t.text.clone()) }
+    }
+    let text = std.text.join(texts, "\n")
+    if text.is_empty() { .None } else { .Some(move text) }
+}
+
+/// A slash command the user ran, as the transcript shows it (`/name args`, a system entry), or None for another entry.
+pub fn command_text(e: gasho.proto.TranscriptEntry) -> Option<str> {
+    if !(e.role is .System) || e.is_sidechain == .Some(true) || e.compaction.is_some() { return .None }
+    if e.blocks.len() != 1 { return .None }
+    match e.blocks[0].clone() {
+        .Text(t) => if t.text.starts_with("/") { .Some(t.text.clone()) } else { .None }
+        _ => .None
+    }
+}
+
+/// A user's message of a transcript, and when it was recorded (None when it does not say).
+pub struct Said0 {
+    pub at: Option<i64>
+    pub text: str
+}
+
+/// The user's messages in a transcript, slash commands too. Blocks on the file, a piece at a time.
+pub fn user_prompts(file: str) -> Vec<Said0> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<Said0> = Vec.new()
+    let meta = gasho.sessions.transcript.TranscriptMeta.new()
+    let tail = gasho.sessions.transcript.TranscriptTail.new(file)
+    tail.read(mut meta, { mut m, move entries =>
+        for e in entries {
+            let text = user_text(e)
+            if text.is_none() { text = command_text(e) }
+            if text is .Some(t) {
+                let at: Option<i64> = .None
+                if e.ts is .Some(ts) { at = gasho.js.date_parse(ts) }
+                out.push(Said0 { at: at, text: t.clone() })
+            }
+        }
+    })
+    out
+}
+
+/// `text` without blanks (JavaScript's `\s`).
+pub fn no_blanks(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        let c: u32 = ch
+        if !gasho.js.is_space(c) { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+/// Keeps the last user messages of a session.
+pub fn note_prompts(mut d: gasho.daemon.Daemon, session_id: str, entries: Vec<gasho.proto.TranscriptEntry>) needs { std.sys.Clock } {
+    let list: Vec<Prompt> = match d.sessions.busy.prompts.remove(session_id.clone()) {
+        .Some(l) => move l
+        .None => Vec.new()
+    }
+    for e in entries {
+        if user_text(e) is .Some(text) { list.push(Prompt { at: gasho.time.now_ms(), text: text.clone() }) }
+    }
+    if list.len() > PROMPTS_KEPT {
+        let from = list.len() - PROMPTS_KEPT
+        let kept: Vec<Prompt> = Vec.new()
+        for i in from..list.len() { kept.push(Prompt { at: list[i].at, text: list[i].text.clone() }) }
+        list = move kept
+    }
+    let _ = d.sessions.busy.prompts.put(session_id.clone(), move list)
+}
+
+/// Whether Claude Code recorded `text` as a user message since `since` (ms).
+pub fn prompt_taken(d: gasho.daemon.Daemon, session_id: str, text: str, since: i64) -> bool {
+    // Claude Code records a command for the shell without its "!". After a space (a chat's), the "!" is part of the
+    // message.
+    let body = if text.starts_with("!") { text[1..text.len()].clone() } else { gasho.js.trim_start(text) }
+    // The first 24 UTF-16 units, as JavaScript slices.
+    let head = ""
+    let units: u64 = 0
+    for ch in no_blanks(body).chars() {
+        let c: u32 = ch
+        let w: u64 = if c >= 0x10000 { 2u64 } else { 1u64 }
+        if units + w > 24u64 { break }
+        units += w
+        head.push(std.text.from_scalar(c))
+    }
+    if d.sessions.busy.prompts.get_view(session_id) is .Some(l) {
+        for p in l {
+            if p.at >= since && no_blanks(p.text).contains(head) { return true }
+        }
+    }
+    false
+}
+
+/// Whether the session's transcript is followed (it has one).
+pub fn follows_transcript(d: gasho.daemon.Daemon, session_id: str) -> bool {
+    match conv_index(d, session_id) {
+        .Some(i) => d.sessions.convs[i].tail.is_some()
+        .None => false
+    }
+}
+
+/// How many times the session's transcript says the model was switched for this session only.
+pub fn session_switches(d: gasho.daemon.Daemon, session_id: str) -> i64 {
+    match conv_index(d, session_id) {
+        .Some(i) => d.sessions.convs[i].meta.session_switches ?? 0i64
+        .None => 0i64
+    }
+}
+
+/// Reads what was appended to the transcripts now (as the poll every second does).
+pub fn read_tails_now(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let _ = poll_tails_of(mut d, mut l, .None)
+}
+
+/// What the transcript says of /fast: how many of its outputs were read, the state the latest one says, and Claude
+/// Code's reason when the latest did not switch it.
+pub fn fast_record(d: gasho.daemon.Daemon, session_id: str) -> (i64, Option<bool>, Option<str>) {
+    match conv_index(d, session_id) {
+        .Some(i) => (d.sessions.convs[i].meta.fast_records, d.sessions.convs[i].meta.fast, d.sessions.convs[i].meta.fast_refused.clone())
+        .None => (0i64, .None, .None)
+    }
+}
+
+/// Whether the transcript has a kept input that typing had begun on, as the whole message, since typing began: the same
+/// words said earlier are another message. `said` is user_prompts of the transcript (read on a thread by the caller).
+pub fn typed_before_restart(said: Vec<Said0>, item: gasho.managed.QueuedInput) -> bool needs { gasho.c.C } {
+    let since: i64 = match item.typing_at { .Some(t) => t, .None => item.kept_at ?? 0i64 }
+    let wanted = same_words(item.text)
+    for s in said {
+        // A message whose time is not recorded counts (NaN < since is false).
+        let late_enough = match s.at { .Some(a) => a >= since, .None => true }
+        if late_enough && same_words(s.text) == wanted { return true }
+    }
+    false
+}
+
+priv fn same_words(text: str) -> str needs { gasho.c.C } {
+    let t = gasho.re.replace_all("<bash-input>|</bash-input>", text, "")
+    let t = gasho.js.trim_start(t)
+    no_blanks(if t.starts_with("!") { t[1..t.len()].clone() } else { t })
+}
+
+// ---- the name from the first message ----
+
+/// After a read of a transcript (`custom_title` changed or not): a session started from Gasho takes the name Claude Code
+/// has just recorded for it, and one started without a name is named after its first message. Returns whether the session
+/// changed.
+pub fn after_tail(mut d: gasho.daemon.Daemon, session_id: str, named: bool, custom_title: Option<str>, title: Option<str>) -> bool needs { std.sys.Clock } {
+    let changed = false
+    if named && follow_name(mut d, session_id, custom_title.clone()) { changed = true }
+    if name_after_title(mut d, session_id, custom_title.is_some(), title.clone()) { changed = true }
+    changed
+}
+
+priv fn waiting_rename(d: gasho.daemon.Daemon, i: u64) -> bool {
+    for q in d.sessions.managed[i].queue {
+        if gasho.managed.is_rename(q.text) && !q.auto { return true }
+    }
+    false
+}
+
+/// Takes waiting inputs off the queue that are a /rename of gasho-daemon's own, except one whose Enter was pressed
+/// already (Claude Code may have taken it). Returns how many were taken off.
+priv fn drop_auto_renames(mut d: gasho.daemon.Daemon, i: u64) -> u64 {
+    let left: Vec<gasho.managed.QueuedInput> = Vec.new()
+    let dropped: u64 = 0
+    for q in d.sessions.managed[i].queue {
+        if q.entered || !(q.auto && gasho.managed.is_rename(q.text)) { left.push(q.clone()) } else { dropped += 1 }
+    }
+    d.sessions.managed[i].queue = move left
+    dropped
+}
+
+/// managed.rs named: the session is named now, so it no longer takes a name from its first message. Whether it was still
+/// to.
+priv fn mark_named(mut d: gasho.daemon.Daemon, i: u64) -> bool {
+    if !d.sessions.managed[i].auto_name { return false }
+    d.sessions.managed[i].auto_name = false
+    true
+}
+
+priv fn set_name(mut d: gasho.daemon.Daemon, i: u64, name: str) -> bool {
+    if d.sessions.managed[i].name == name { return false }
+    d.sessions.managed[i].name = name.clone()
+    true
+}
+
+/// managed.rs enqueue: an input waits to be typed.
+pub fn enqueue(mut d: gasho.daemon.Daemon, session_id: str, move input: gasho.managed.QueuedInput) needs { std.sys.Clock } {
+    let i = match managed_index(d, session_id) { .Some(i) => i, .None => { return } }
+    if !input.auto && input.saved_at.is_none() { input.saved_at = .Some(gasho.time.now_ms()) }
+    d.sessions.managed[i].queue.push(move input)
+}
+
+/// A session started from Gasho takes the name Claude Code has just recorded for it (`custom-title`): the one asked for
+/// with /rename, or another when a live session on this machine holds that name already, or one given in the session's
+/// own terminal. Not while a /rename asked for from Gasho still waits: the newer name would be undone until it is sent.
+/// A name from the first message still waiting gives way instead: it is not sent. Only names recorded while the
+/// transcript is followed count, never older ones (a fork's copy may hold its source's).
+priv fn follow_name(mut d: gasho.daemon.Daemon, session_id: str, recorded: Option<str>) -> bool needs { std.sys.Clock } {
+    let recorded = match recorded { .Some(r) => r.clone(), .None => { return false } }
+    if recorded.is_empty() { return false }
+    let name = match gasho.managed.session_name(recorded) { .Ok(n) => move n, .Err(_) => { return false } }
+    let i = match managed_index(d, session_id) { .Some(i) => i, .None => { return false } }
+    if waiting_rename(d, i) { return false }
+    let dropped = drop_auto_renames(mut d, i)
+    let named = mark_named(mut d, i)
+    let renamed = set_name(mut d, i, name)
+    if dropped == 0 && !named && !renamed { return false }
+    if renamed { d.hub.notes.push("$session_id is now named \"$name\" (recorded by Claude Code)") }
+    save_managed(mut d)
+    true
+}
+
+/// A session started from Gasho without a name is named after its first message, with the title Claude Code gives the
+/// conversation from it (`ai-title`, recorded once, soon after the first message): in Gasho at once, and in Claude Code
+/// with /rename (also its Remote Control name, so the name in the official apps), sent like an input once the session is
+/// idle, but never over text in the prompt box. Done once Claude Code records a name (follow_name), so only once, and not
+/// when it was named otherwise first; a /rename lost with a restart of gasho-daemon is sent again.
+priv fn name_after_title(mut d: gasho.daemon.Daemon, session_id: str, has_custom_title: bool, title: Option<str>) -> bool needs { std.sys.Clock } {
+    let title = match title { .Some(t) => t.clone(), .None => { return false } }
+    if title.is_empty() { return false }
+    let i = match managed_index(d, session_id) { .Some(i) => i, .None => { return false } }
+    if !d.sessions.managed[i].auto_name || d.sessions.managed[i].hibernated { return false }
+    if has_custom_title {
+        // Named in Claude Code already (seen when the transcript is read anew, as after a restart of gasho-daemon).
+        if mark_named(mut d, i) { save_managed(mut d) }
+        return false
+    }
+    // Sent, or waiting to be.
+    if d.sessions.busy.title_sent.contains(session_id) { return false }
+    for q in d.sessions.managed[i].queue {
+        if q.auto { return false }
+    }
+    let name = match gasho.dialogs.title_name(title) { .Some(n) => move n, .None => { return false } }
+    let renamed = set_name(mut d, i, name)
+    enqueue(mut d, session_id, gasho.managed.QueuedInput { text: gasho.managed.rename_command(name), auto: true })
+    if renamed {
+        d.hub.notes.push("$session_id is named \"$name\" after its first message")
+        save_managed(mut d)
+    }
+    // Usually still busy with the first message: then a refresh once it is done sends the /rename.
+    flush_input(mut d, session_id)
+    renamed
+}
+
+// ---- switching with an input ----
+
+/// The switches an input needs, compared with the session's state.
+pub struct Needed {
+    pub model: Option<str> = .None
+    pub effort: Option<gasho.proto.EffortLevel> = .None
+    pub ultracode: Option<bool> = .None
+    pub fast: Option<bool> = .None
+}
+
+/// The switches asked for with an input, as the session needs them: compared with its state first, so what an earlier try
+/// switched is not switched again. `catalog`: the models Claude Code offers the session's account (accounts).
+pub fn switches_needed(d: gasho.daemon.Daemon, session_id: str, item: gasho.managed.QueuedInput, catalog: Option<Vec<gasho.proto.CatalogModel>>) -> Needed {
+    let current: Option<str> = .None
+    let current_effort: Option<gasho.proto.EffortLevel> = .None
+    let current_ultracode: Option<bool> = .None
+    let current_fast: Option<bool> = .None
+    if tracked_index(d, session_id) is .Some(t) {
+        current = d.sessions.tracked[t].model.clone()
+        current_effort = d.sessions.tracked[t].effort
+        current_ultracode = d.sessions.tracked[t].ultracode
+        current_fast = d.sessions.tracked[t].fast
+    }
+    let out = Needed {}
+    if item.model is .Some(m) {
+        if gasho.sessions.model_catalog.is_value(m) && !gasho.sessions.models.same_model(d.sessions.models.clone(), catalog.clone(), current.clone(), m) {
+            out.model = .Some(m.clone())
+        }
+    }
+    if item.effort is .Some(word) {
+        if gasho.dialogs.effort_of_word(word) is .Some(e) {
+            let same = match current_effort {
+                .Some(c) => gasho.json.write(gasho.proto.EffortLevel.write(c)) == gasho.json.write(gasho.proto.EffortLevel.write(e))
+                .None => false
+            }
+            if !same { out.effort = .Some(e) }
+        }
+    }
+    if item.ultracode is .Some(u) {
+        if current_ultracode != .Some(u) { out.ultracode = .Some(u) }
+    }
+    if item.fast is .Some(f) {
+        if current_fast != .Some(f) { out.fast = .Some(f) }
+    }
+    out
+}
+
+/// A CommandResult that went through, with a warning.
+pub fn warned(warning: str) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: true, warning: .Some(warning.clone()) }
+}

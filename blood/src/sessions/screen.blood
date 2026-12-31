@@ -1,0 +1,511 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Reading Claude Code's screen in a session's terminal (screen.rs): the parts that answering questions and permissions
+// and switching models need. What only starting sessions and typing need (typed_in_box, trust_question and the like) is
+// for the part that launches sessions.
+
+namespace gasho.screen
+
+/// A screen of a session's terminal, read from its dump. `plain` has every character. `typed` leaves out what is drawn
+/// dim (SGR 2). `reversed` keeps only what is drawn in reverse video (the rest is spaces), with the same lines; empty for
+/// a screen read from plain text.
+pub struct Screen {
+    pub plain: str
+    pub typed: str
+    pub reversed: str
+}
+
+struct Reading {
+    plain: str
+    typed: str
+    reversed: str
+    dim: bool
+    inverse: bool
+    /// A reversed character held back until it is known whether dim text follows it (then it is Claude Code's cursor).
+    cursor: str
+}
+
+priv fn take_text(mut r: Reading, s: str) {
+    if s.is_empty() { return }
+    r.plain.push(s)
+    if r.inverse {
+        r.reversed.push(s)
+    } else {
+        for c in s.chars() {
+            let u: u32 = c
+            if u == 10 { r.reversed.push("\n") } else { r.reversed.push(" ") }
+        }
+    }
+    if r.dim {
+        for c in s.chars() {
+            let u: u32 = c
+            if u == 10 { r.typed.push("\n") }
+        }
+        r.cursor.clear()
+    } else if r.inverse && one_char(s) && s != "\n" {
+        r.typed.push(r.cursor)
+        r.cursor = s.clone()
+    } else {
+        r.typed.push(r.cursor)
+        r.typed.push(s)
+        r.cursor.clear()
+    }
+}
+
+priv fn one_char(s: str) -> bool {
+    !s.is_empty() && std.text.decode_char(s, 0).len == s.len()
+}
+
+/// Reads the dump of a terminal's screen (the terminal host's `screen`, or zellij's `dump-screen --ansi`, which mark
+/// dim and reverse video the same way).
+pub fn read_screen(ansi: str) -> Screen needs { gasho.c.C } {
+    // CSI (with SGR as the "m" case), OSC, character set selection, and the other two-character escapes.
+    let escape = "\\x1b(?:\\[([0-?]*)[ -/]*([@-~])|\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|[()*+][ -~]|[ -~])"
+    let r = Reading { plain: "".clone(), typed: "".clone(), reversed: "".clone(), dim: false, inverse: false, cursor: "".clone() }
+    let at: u64 = 0
+    while at <= ansi.len() {
+        let groups = match gasho.re.find(escape, ansi, at) { .Some(g) => move g, .None => { break } }
+        let whole = match groups[0] { .Some(w) => w, .None => { break } }
+        let (start, end) = whole
+        take_text(mut r, ansi[at..start].clone())
+        at = end
+        let is_sgr = match groups[2] {
+            .Some(g) => {
+                let (a, b) = g
+                ansi[a..b].clone() == "m"
+            }
+            .None => false
+        }
+        if !is_sgr { continue }
+        let params_text = match groups[1] {
+            .Some(g) => {
+                let (a, b) = g
+                ansi[a..b].clone()
+            }
+            .None => "".clone()
+        }
+        sgr(mut r, if params_text.is_empty() { "0".clone() } else { params_text })
+    }
+    take_text(mut r, ansi[at..ansi.len()].clone())
+    r.typed.push(r.cursor)
+    let Reading { plain, typed, reversed, dim: _, inverse: _, cursor: _ } = move r
+    Screen { plain: plain, typed: typed, reversed: reversed }
+}
+
+priv fn sgr(mut r: Reading, params_text: str) {
+    let params = std.text.split(params_text, ";")
+    let i: u64 = 0
+    while i < params.len() {
+        let parts = std.text.split(params[i].clone(), ":")
+        let code = parts[0].clone()
+        let has_sub = parts.len() > 1
+        // Number("") is 0; anything that is no number is NaN, which is none of the codes below.
+        let n: Option<u64> = if code.is_empty() { .Some(0u64) } else { gasho.hooks.digits(code) }
+        if n is .Some(n) {
+            if n == 38 || n == 48 || n == 58 {
+                // These set a colour; the numbers after them are its value, not attributes ("38;5;n", "38;2;r;g;b").
+                if !has_sub {
+                    i += if i + 1 < params.len() && params[i + 1].clone() == "5" { 2 } else { 4 }
+                }
+            } else if n == 0 {
+                r.dim = false
+                r.inverse = false
+            } else if n == 22 {
+                r.dim = false
+            } else if n == 2 {
+                r.dim = true
+            } else if n == 7 {
+                r.inverse = true
+            } else if n == 27 {
+                r.inverse = false
+            }
+        }
+        i += 1
+    }
+}
+
+/// A screen read from plain text, where nothing is dim (for screens that need no more).
+pub fn plain_screen(plain: str) -> Screen {
+    Screen { plain: plain.clone(), typed: plain.clone(), reversed: "".clone() }
+}
+
+pub fn screen_lines(screen: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for l in screen.split("\n") { out.push(gasho.js.trim_end(l.clone())) }
+    out
+}
+
+/// `s.replace(/\s+/g, " ")`.
+pub fn squeeze(s: str) -> str needs { gasho.c.C } {
+    gasho.re.replace_all("\\s+", s, " ")
+}
+
+priv fn non_empty_lines(screen: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for l in screen_lines(screen) {
+        if !l.is_empty() { out.push(l.clone()) }
+    }
+    out
+}
+
+/// The last `n` non-empty lines of the screen.
+pub fn bottom_lines(screen: str, n: u64) -> Vec<str> {
+    let lines = non_empty_lines(screen)
+    let from = if lines.len() > n { lines.len() - n } else { 0u64 }
+    lines.slice(from, lines.len())
+}
+
+/// Whether `pattern` matches the last `n` non-empty lines of the screen, read as one text (a narrow pane wraps lines).
+pub fn at_bottom(screen: str, pattern: str, n: u64) -> bool needs { gasho.c.C } {
+    gasho.re.is_match(pattern, squeeze(std.text.join(bottom_lines(screen, n), " ")))
+}
+
+/// The last line of `lines` that `pattern` matches.
+priv fn last_match(lines: Vec<str>, pattern: str) -> Option<u64> needs { gasho.c.C } {
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if gasho.re.is_match(pattern, lines[i].clone()) { return .Some(i) }
+    }
+    .None
+}
+
+/// Claude's question (AskUserQuestion) in Claude Code's own dialog at the bottom of the screen.
+pub struct QuestionDialog {
+    pub question: Option<str>
+}
+
+const QUESTION_LINES: u64 = 30
+/// How many lines a row of the questions' tabs (2.1.353) is looked for its end ("Submit") in, after its first line.
+const TAB_ROW_LINES: u64 = 3
+
+pub fn question_dialog(screen: str) -> Option<QuestionDialog> needs { gasho.c.C } {
+    let lines = bottom_lines(screen, QUESTION_LINES)
+    let chat = at_bottom(screen, "Chat about this", 12)
+    let keys = at_bottom(screen, "(?i)Enter to select\\b.*\\bEsc to cancel", 3)
+    let heading = last_match(lines, "^\\s*(?:[☐☒✔]\\s|Ask(?: · |\\s{2,}\\S))")
+    if !(chat || (keys && heading.is_some())) { return .None }
+    // Where the question starts: after the heading, and after the rest of a row of tabs wrapped onto more lines.
+    let body: u64 = 0
+    if heading is .Some(at) {
+        let wrapped = gasho.re.is_match("^\\s*Ask\\s{2,}", lines[at].clone()) && !gasho.re.is_match("\\bSubmit$$", lines[at].clone())
+        let end = at
+        if wrapped {
+            for i in (at + 1)..lines.len() {
+                if i > at + TAB_ROW_LINES { break }
+                if gasho.re.is_match("\\bSubmit$$", lines[i].clone()) {
+                    end = i
+                    break
+                }
+            }
+        }
+        body = end + 1
+    }
+    let rest = lines.slice(body, lines.len())
+    // 2.1.325 draws the question after a bar, 2.1.353 a long one on more such lines; 2.1.339 under the heading.
+    let bar = "^\\s*│\\s+(\\S.*)$$"
+    let barred: Option<str> = .None
+    if last_match(rest, bar) is .Some(last) {
+        let first: u64 = 0
+        let i = last
+        while i > 0 {
+            i -= 1
+            if !gasho.re.is_match(bar, rest[i].clone()) {
+                first = i + 1
+                break
+            }
+        }
+        if gasho.re.captures(bar, rest[first].clone()) is .Some(c) { barred = .Some(c[1].clone()) }
+    }
+    let under: Option<str> = .None
+    if heading.is_some() {
+        for l in rest {
+            let t = gasho.js.trim(l.clone())
+            if t.is_empty() { continue }
+            if !gasho.re.is_match("^(?:❯\\s*)?\\d+\\.\\s", t) { under = .Some(t.clone()) }
+            break
+        }
+    }
+    if barred.is_some() { return .Some(QuestionDialog { question: move barred }) }
+    .Some(QuestionDialog { question: move under })
+}
+
+/// Claude Code's question before a switch that makes it read the whole conversation again.
+pub struct SwitchQuestion {
+    pub on_yes: bool
+    pub about_cache: bool
+}
+
+pub fn switch_question(screen: str) -> Option<SwitchQuestion> needs { gasho.c.C } {
+    let all = non_empty_lines(screen)
+    let yes = match last_match(all, "^\\s*(?:❯\\s*)?1\\.\\s+Yes, switch to\\b") { .Some(y) => y, .None => { return .None } }
+    let no = match last_match(all, "^\\s*(?:❯\\s*)?2\\.\\s+No, go back\\b") { .Some(n) => n, .None => { return .None } }
+    // The choices, then at most a line or two of key help.
+    if no <= yes || no - yes > 2 || all.len() - no > 3 { return .None }
+    // The question's own lines: from its title down to the choices.
+    let from = if yes > 10 { yes - 10 } else { 0u64 }
+    let title: Option<u64> = last_match(all.slice(from, yes), "^\\s*(?:Switch model|Change effort level)\\?\\s*$$")
+    let start = match title {
+        .Some(t) => from + t
+        .None => if yes > 6 { yes - 6 } else { 0u64 }
+    }
+    let text = squeeze(std.text.join(all.slice(start, yes), " "))
+    .Some(SwitchQuestion {
+        on_yes: gasho.re.is_match("^\\s*❯", all[yes].clone()),
+        about_cache: gasho.re.is_match("(?i)conversation is cached", text) && gasho.re.is_match("(?i)history gets re-read", text) && !gasho.re.is_match("(?i)PreModelSwitch|hook asked you to confirm", text),
+    })
+}
+
+pub fn resume_question_open(screen: str) -> bool needs { gasho.c.C } {
+    if prompt_box_at_bottom(screen_lines(screen)) { return false }
+    at_bottom(screen, "This session is .+? old and .+? tokens\\..*Resume full ?session|This conversation has been inactive for .+? tokens long\\..*(?i:Esc to resume)", 20)
+}
+
+/// Claude Code's question "Resume this conversation?" of a running session: whether the cursor is on "Resume".
+pub struct IdleResumeQuestion {
+    pub on_resume: bool
+}
+
+pub fn idle_resume_question(screen: str) -> Option<IdleResumeQuestion> needs { gasho.c.C } {
+    if prompt_box_at_bottom(screen_lines(screen)) || !at_bottom(screen, "This conversation has been inactive for .+? tokens long\\..*(?i:Esc to dismiss)", 20) { return .None }
+    let all = non_empty_lines(screen)
+    let resume = match last_match(all, "^\\s*(?:❯\\s*)?(?:\\d+\\.\\s+)?Resume\\s*$$") { .Some(r) => r, .None => { return .None } }
+    let new = match last_match(all, "^\\s*(?:❯\\s*)?(?:\\d+\\.\\s+)?Start a new conversation\\b") { .Some(n) => n, .None => { return .None } }
+    // The choices, then the description of the second, folded into a few lines in a narrow pane, and the key help.
+    if new != resume + 1 || all.len() - new > 8 { return .None }
+    .Some(IdleResumeQuestion { on_resume: gasho.re.is_match("^\\s*❯", all[resume].clone()) })
+}
+
+/// Whether Claude Code's question about resuming an old, long conversation has the keys, in any form.
+pub fn resume_question_shown(screen: str) -> bool needs { gasho.c.C } {
+    resume_question_open(screen) || idle_resume_question(screen).is_some() || (!prompt_box_at_bottom(screen_lines(screen)) && at_bottom(screen, "Resume this conversation\\?", 20))
+}
+
+/// Claude Code's question about the MCP servers in a folder's .mcp.json that it has not been told about yet.
+pub fn mcp_question_open(screen: str) -> bool needs { gasho.c.C } {
+    if prompt_box_at_bottom(screen_lines(screen)) { return false }
+    at_bottom(screen, "(?i)\\bnew MCP servers? found in this project\\b", 20)
+}
+
+/// Claude Code's explanation the first time it starts with `--chrome`.
+pub fn chrome_onboarding_open(screen: str) -> bool needs { gasho.c.C } {
+    if prompt_box_at_bottom(screen_lines(screen)) { return false }
+    at_bottom(screen, "\\bClaude can use Chrome through its extension\\b", 20)
+}
+
+/// Claude Code's question whether to trust a folder, as words (TRUST_PROMPT_RE).
+pub const TRUST_PROMPT_RE: str = "(?i)trust this (?:folder|repository)|Quick safety check"
+/// A permission dialog's question (PERMISSION_PROMPT_RE).
+pub const PERMISSION_PROMPT_RE: str = "Do you want to proceed\\?"
+
+/// The prompt box: the last horizontal rule on the screen (the one under the box); above it, the box's first line, which
+/// starts with "❯" (or "!" in shell mode), with only the indented lines a long text folds into in between; and the rule
+/// right above that line. (top, bottom).
+pub fn prompt_box(lines: Vec<str>) -> Option<(u64, u64)> needs { gasho.c.C } {
+    let bottom = match last_match(lines, "^─{8,}") { .Some(b) => b, .None => { return .None } }
+    if bottom == 0 { return .None }
+    let first = bottom - 1
+    while first > 0 && gasho.re.is_match("^(?:\\s|$$)", lines[first].clone()) { first -= 1 }
+    if collapsed_rule(lines[first].clone()).is_some() { return .Some((first, bottom)) }
+    if first == 0 { return .None }
+    let top = first - 1
+    // Fast mode's `↯` may be drawn before the "❯" (see prompt_fast).
+    if !gasho.re.is_match("^(?:↯\\s*)?[❯!]", lines[first].clone()) || !gasho.re.is_match("^─|─$$", lines[top].clone()) { return .None }
+    .Some((top, bottom))
+}
+
+/// How many lines the rule above a collapsed prompt box says are hidden. None for any other line.
+priv fn collapsed_rule(line: str) -> Option<u64> needs { gasho.c.C } {
+    match gasho.re.captures("^─+\\s*↑\\s*(\\d+)\\s+more\\b", line) {
+        .Some(c) => gasho.hooks.digits(c[1].clone())
+        .None => .None
+    }
+}
+
+/// At most this many lines (mode, hints, a status line) follow the prompt box when nothing else is open.
+const FOOTER_LINES: u64 = 4
+
+/// Whether the prompt box is at the bottom of the screen, with only Claude Code's footer below it.
+pub fn prompt_box_at_bottom(lines: Vec<str>) -> bool needs { gasho.c.C } {
+    match prompt_box(lines) {
+        .Some(at) => {
+            let (_, bottom) = at
+            let below: u64 = 0
+            for i in (bottom + 1)..lines.len() {
+                if !lines[i].is_empty() { below += 1 }
+            }
+            below <= FOOTER_LINES
+        }
+        .None => false
+    }
+}
+
+/// Whether the prompt box says ultracode is on. None when the screen shows no prompt box.
+pub fn prompt_rule_ultracode(screen: str) -> Option<bool> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    match prompt_box(lines) {
+        .Some(at) => {
+            let (top, _) = at
+            .Some(gasho.re.is_match("(?i)\\bultracode\\b", lines[top].clone()))
+        }
+        .None => .None
+    }
+}
+
+/// The mark Claude Code draws beside its prompt while fast mode is on.
+pub const FAST_MARK: str = "↯"
+
+/// Whether the screen shows fast mode's `↯` by the prompt box. False when the screen shows no prompt box.
+pub fn prompt_fast(screen: str) -> bool needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, bottom) = match prompt_box(lines) { .Some(at) => at, .None => { return false } }
+    let from = if top > 0 { top - 1 } else { 0u64 }
+    let to = if bottom + 1 + FOOTER_LINES < lines.len() { bottom + 1 + FOOTER_LINES } else { lines.len() }
+    for i in from..to {
+        if i != top && i != bottom && lines[i].contains(FAST_MARK) { return true }
+    }
+    false
+}
+
+/// Plan mode, by the name `--permission-mode` and the hooks give it.
+pub const PLAN: str = "plan"
+
+/// The permission mode Claude Code shows under the prompt box, by the name `--permission-mode` takes, but not "bypass
+/// permissions".
+pub fn permission_mode_shown(screen: str) -> Option<str> needs { gasho.c.C } {
+    match mode_shown(screen) {
+        .Some(m) => if m == "bypassPermissions" { .None } else { .Some(move m) }
+        .None => .None
+    }
+}
+
+/// permission_mode_shown, with "bypassPermissions" too.
+pub fn mode_shown(screen: str) -> Option<str> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (_, bottom) = match prompt_box(lines) { .Some(at) => at, .None => { return .None } }
+    for i in (bottom + 1)..lines.len() {
+        let pattern = "^\\s*\\S+\\s+(manual mode|accept edits|plan mode|auto mode|don't ask|bypass permissions) on\\b"
+        if gasho.re.captures(pattern, lines[i].clone()) is .Some(c) {
+            let word = c[1].clone()
+            return .Some(match word {
+                "manual mode" => "manual".clone()
+                "accept edits" => "acceptEdits".clone()
+                "plan mode" => PLAN.clone()
+                "auto mode" => "auto".clone()
+                "bypass permissions" => "bypassPermissions".clone()
+                _ => "dontAsk".clone()
+            })
+        }
+    }
+    .None
+}
+
+/// The lines of Claude Code's prompt box. None when the screen does not show the prompt box.
+pub fn prompt_box_lines(screen: str) -> Option<Vec<str>> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, bottom) = match prompt_box(lines) { .Some(at) => at, .None => { return .None } }
+    .Some(lines.slice(top + 1, bottom))
+}
+
+/// The lines of the /model picker between its title ("Select model") and its key help. None when the picker is not open.
+pub fn picker_lines(screen: str) -> Option<Vec<str>> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let start = match last_match(lines, "^\\s*Select model\\s*$$") { .Some(s) => s, .None => { return .None } }
+    let end: Option<u64> = .None
+    for i in (start + 1)..lines.len() {
+        if gasho.re.is_match("(?i)Enter to set as default|Esc to cancel", lines[i].clone()) {
+            end = .Some(i)
+            break
+        }
+    }
+    let end = match end { .Some(e) => e, .None => { return .None } }
+    let below: u64 = 0
+    for i in (end + 1)..lines.len() {
+        if !lines[i].is_empty() { below += 1 }
+    }
+    if below > 3 { return .None }
+    .Some(lines.slice(start + 1, end))
+}
+
+/// One line of Claude Code's /model picker.
+pub struct PickerOption {
+    pub label: str
+    /// The start of the description column ("Sonnet 5.5 ·" for "Default (recommended)").
+    pub detail: Option<str> = .None
+    /// The picker's cursor (❯) is on this line.
+    pub cursor: bool = false
+    /// The model the session uses now (✔).
+    pub current: bool = false
+}
+
+const OPTION_LINE: str = "^\\s*(❯\\s*)?\\d+\\.\\s+(\\S.*?)(?:\\s{2,}(\\S.*))?$$"
+
+/// The options of Claude Code's /model picker. Empty when the picker is not open.
+pub fn model_picker_options(screen: str) -> Vec<PickerOption> needs { gasho.c.C } {
+    let options: Vec<PickerOption> = Vec.new()
+    let lines = picker_lines(screen) ?? Vec.new()
+    for line in lines {
+        let groups = match gasho.re.find(OPTION_LINE, line, 0) { .Some(g) => move g, .None => { continue } }
+        let label = group_text(line, groups, 2) ?? "".clone()
+        // A label too long for its column wraps, and its ✔ is then drawn at the start of the description column.
+        let detail = group_text(line, groups, 3)
+        let checked_detail = if detail is .Some(d) { d.starts_with("✔") } else { false }
+        let shown_detail: Option<str> = .None
+        if detail is .Some(d) {
+            let t = d.clone()
+            while t.starts_with("✔") { t = t["✔".len()..t.len()].clone() }
+            let t = gasho.js.trim(t)
+            if !t.is_empty() { shown_detail = .Some(move t) }
+        }
+        options.push(PickerOption {
+            label: gasho.js.trim(gasho.re.replace("\\s*✔\\s*$$", label, "")),
+            detail: move shown_detail,
+            cursor: group_text(line, groups, 1).is_some(),
+            current: label.contains("✔") || checked_detail,
+        })
+    }
+    options
+}
+
+priv fn group_text(s: str, groups: Vec<Option<(u64, u64)>>, i: u64) -> Option<str> {
+    match groups[i] {
+        .Some(at) => {
+            let (a, b) = at
+            .Some(s[a..b].clone())
+        }
+        .None => .None
+    }
+}
+
+/// The line of the /model picker that opens Claude Code's other models below it, and that the cursor stops on too.
+pub struct MoreModels {
+    /// How many of the picker's options are above it.
+    pub after: u64
+    /// The picker's cursor (❯) is on it.
+    pub cursor: bool
+    /// It is open: the other models are the options below it.
+    pub open: bool
+}
+
+pub fn more_models(screen: str) -> Option<MoreModels> needs { gasho.c.C } {
+    let lines = match picker_lines(screen) { .Some(l) => move l, .None => { return .None } }
+    let after: u64 = 0
+    for line in lines {
+        if gasho.re.is_match(OPTION_LINE, line) {
+            after += 1
+            continue
+        }
+        if gasho.re.captures("^\\s*(❯\\s*)?([▸▾])\\s+More models\\s*$$", line) is .Some(c) {
+            return .Some(MoreModels { after: after, cursor: !c[1].is_empty(), open: c[2] == "▾" })
+        }
+    }
+    .None
+}
+
+/// Whether something at the bottom of the screen has the keys instead of the prompt box.
+pub fn dialog_open(screen: str) -> bool needs { gasho.c.C } {
+    if prompt_box_at_bottom(screen_lines(screen)) { return false }
+    !model_picker_options(screen).is_empty() || switch_question(screen).is_some() || at_bottom(screen, PERMISSION_PROMPT_RE, 15) || gasho.dialogs.permission_dialog(screen).is_some() || at_bottom(screen, TRUST_PROMPT_RE, 15) || mcp_question_open(screen) || resume_question_shown(screen) || chrome_onboarding_open(screen)
+}

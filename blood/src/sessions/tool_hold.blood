@@ -1,0 +1,161 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Holds a session's next tool call while gasho-daemon types a message into it as Claude works (tool_hold.rs): a
+// permission dialog that opens as Enter is pressed takes the Enter as a yes. Claude Code checks a tool call's permission
+// only once its PreToolUse hooks have answered, so no dialog opens while gasho-daemon holds the answer to its
+// PreToolUse. The times (std.sys.Clock.now, ns) are given by the caller, so that the tests can move the clock. A waiting
+// PreToolUse is known by its connection; the caller answers it with an empty body.
+
+namespace gasho.sessions.tool_hold
+
+/// How long a tool call may still open a permission dialog after its PreToolUse was answered.
+pub const DIALOG_MAY_OPEN: u64 = 15000000000u64
+/// How long after a PermissionRequest its dialog may not be drawn yet.
+pub const DIALOG_DRAWN: u64 = 2000000000u64
+
+/// A tool call waiting for a hold to end: its id (None without one), and the connection of its PreToolUse.
+pub struct Waiting {
+    pub call: Option<str>
+    pub conn: u64
+}
+
+struct Hold {
+    /// Tells this hold from a later one of the same session (see release).
+    nth: u64
+    waiting: Vec<Waiting>
+}
+
+/// A hold of a session's tool calls.
+pub struct HeldTools {
+    pub nth: u64
+    /// When the hold ends by itself, still under the 5 s Claude Code waits for a hook.
+    pub until: u64
+}
+
+struct Calls {
+    /// The tool calls answered (by their tool_use_id), and until when each may open a dialog.
+    ids: Map<str, u64>
+}
+
+pub struct ToolHold {
+    /// Sessions whose hooks reach gasho-daemon, every one since a turn of theirs began: a UserPromptSubmit came.
+    seen: Set<str>
+    calls: Map<str, Calls>
+    /// By session: until when a dialog that has just opened may not be drawn yet.
+    drawing: Map<str, u64>
+    holds: Map<str, Hold>
+    unnamed: u64
+    holds_made: u64
+}
+
+pub fn ToolHold.new() -> ToolHold {
+    ToolHold { seen: std.Set.new(), calls: Map.new(), drawing: Map.new(), holds: Map.new(), unnamed: 0u64, holds_made: 0u64 }
+}
+
+priv fn calls_of(t: ToolHold, session_id: str) -> Calls {
+    match t.calls.lookup(session_id) {
+        .Some(c) => c
+        .None => Calls { ids: Map.new() }
+    }
+}
+
+/// A hook other than PreToolUse.
+pub fn ToolHold.observe(mut t: ToolHold, p: gasho.json.Value, now: u64) {
+    let id = match p.str_at("session_id") {
+        .Some(s) => if s.is_empty() { return } else { move s }
+        .None => { return }
+    }
+    let event = p.str_at("hook_event_name") ?? "".clone()
+    match event {
+        "UserPromptSubmit" => { let _ = t.seen.insert(id.clone()) }
+        "PostToolUse" | "PostToolUseFailure" => {
+            if p.str_at("tool_use_id") is .Some(call) {
+                if t.calls.contains(id) {
+                    let c = calls_of(t, id)
+                    let _ = c.ids.remove(call)
+                    let _ = t.calls.put(id.clone(), move c)
+                }
+            }
+        }
+        "PermissionRequest" => { let _ = t.drawing.put(id.clone(), now + DIALOG_DRAWN) }
+        "SessionEnd" => {
+            let _ = t.seen.remove(id)
+            let _ = t.calls.remove(id)
+            let _ = t.drawing.remove(id)
+        }
+        _ => {}
+    }
+}
+
+/// A PreToolUse of connection `conn`: true when it is answered at once (with no decision), false when it waits for the
+/// hold on its session to end.
+pub fn ToolHold.pre_tool_use(mut t: ToolHold, p: gasho.json.Value, conn: u64, now: u64) -> bool {
+    let id: Option<str> = match p.str_at("session_id") {
+        .Some(s) => if s.is_empty() { .None } else { .Some(move s) }
+        .None => .None
+    }
+    let call = p.str_at("tool_use_id")
+    let id = match move id { .Some(i) => move i, .None => { return true } }
+    if t.holds.contains(id) {
+        let h = match t.holds.remove(id) { .Some(h) => move h, .None => { return true } }
+        h.waiting.push(Waiting { call: move call, conn: conn })
+        let _ = t.holds.put(id.clone(), move h)
+        return false
+    }
+    answered(mut t, id, move call, now)
+    true
+}
+
+/// A tool call of the session has been answered: it may open a dialog for a while. Without an id, its end cannot be
+/// told: it is taken as able to open a dialog for as long as any call.
+priv fn answered(mut t: ToolHold, session_id: str, move call: Option<str>, now: u64) {
+    let key = match move call {
+        .Some(c) => move c
+        .None => {
+            t.unnamed += 1
+            "unnamed-${t.unnamed}"
+        }
+    }
+    let c = calls_of(t, session_id)
+    let _ = c.ids.put(move key, now + DIALOG_MAY_OPEN)
+    let _ = t.calls.put(session_id.clone(), move c)
+}
+
+/// Holds the session's next tool calls for `ms` at most, if no dialog can open meanwhile: its hooks reach gasho-daemon,
+/// and none of its tool calls may still open one. None when it cannot hold. The caller ends the hold (release).
+pub fn ToolHold.hold(mut t: ToolHold, session_id: str, ms: u64, now: u64) -> Option<HeldTools> {
+    if t.holds.contains(session_id) || !quiet(mut t, session_id, now) { return .None }
+    t.holds_made += 1
+    let nth = t.holds_made
+    let _ = t.holds.put(session_id.clone(), Hold { nth: nth, waiting: Vec.new() })
+    .Some(HeldTools { nth: nth, until: now + ms * 1000000u64 })
+}
+
+/// Ends a hold: the connections of the tool calls that waited go on (none when the hold had ended already).
+pub fn ToolHold.release(mut t: ToolHold, session_id: str, held: u64, now: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let current = match t.holds.lookup(session_id) { .Some(h) => h.nth, .None => { return out } }
+    if current != held { return out }
+    let h = match t.holds.remove(session_id) { .Some(h) => move h, .None => { return out } }
+    for w in h.waiting {
+        out.push(w.conn)
+        answered(mut t, session_id, w.call.clone(), now)
+    }
+    out
+}
+
+priv fn quiet(mut t: ToolHold, session_id: str, now: u64) -> bool {
+    if !t.seen.contains(session_id) { return false }
+    if t.drawing.lookup(session_id) is .Some(until) {
+        if until > now { return false }
+    }
+    if !t.calls.contains(session_id) { return true }
+    let c = calls_of(t, session_id)
+    for until in c.ids.values_view() {
+        if until > now { return false }
+    }
+    let _ = t.calls.remove(session_id)
+    true
+}

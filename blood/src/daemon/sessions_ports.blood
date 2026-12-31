@@ -7,52 +7,9 @@
 
 namespace gasho.daemon.sessions
 
-// ---- daemon/busy.rs and answering.rs (the next task of the sessions) --------------------------------------------
-
-/// busy.rs hold_hook: whether the hook's answer is held. unported: no hook is held, so Claude Code is answered at once.
-pub fn hold_hook(mut d: gasho.daemon.Daemon, id: u64, payload: gasho.json.Value) -> bool {
-    note_unported(mut d, "hold_hook (daemon/busy.rs): questions and permission requests are not held")
-    false
-}
-
-pub fn hook_dropped(mut d: gasho.daemon.Daemon, id: u64) {
-    note_unported(mut d, "on_hook_dropped (daemon/busy.rs)")
-}
-
-/// busy.rs hook_seen: what a hook says of the session's turn, compaction and questions.
-pub fn hook_seen(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) {
-    note_unported(mut d, "hook_seen (daemon/busy.rs)")
-}
-
-/// busy.rs saw_status.
-pub fn saw_status(mut d: gasho.daemon.Daemon, session_id: str, status: gasho.proto.SessionStatus) {
-    note_unported(mut d, "saw_status (daemon/busy.rs)")
-}
-
-/// busy.rs note_asked.
-pub fn note_asked(mut d: gasho.daemon.Daemon, session_id: str) {
-    note_unported(mut d, "note_asked (daemon/busy.rs)")
-}
-
-/// busy.rs note_prompts: the entries appended to the session's transcript.
-pub fn note_prompts(mut d: gasho.daemon.Daemon, session_id: str, entries: Vec<gasho.proto.TranscriptEntry>) {
-    note_unported(mut d, "note_prompts (daemon/busy.rs)")
-}
-
-/// busy.rs after_tail: what the transcript read says of the session's name. Whether the session changed.
-pub fn after_tail(mut d: gasho.daemon.Daemon, session_id: str, named: bool, custom_title: Option<str>, title: Option<str>) -> bool {
-    note_unported(mut d, "after_tail (daemon/busy.rs)")
-    false
-}
-
 /// launch.rs flush_waiting_inputs: the inputs waiting for a session to be idle are typed.
 pub fn flush_waiting_inputs(mut d: gasho.daemon.Daemon) {
     note_unported(mut d, "flush_waiting_inputs (launch.rs, daemon/busy.rs)")
-}
-
-/// answering.rs with_permission_requests.
-pub fn with_permission_requests(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    note_unported(mut d, "with_permission_requests (daemon/answering.rs)")
 }
 
 // ---- launch.rs, managed.rs, asleep.rs (the sessions Gasho starts) -----------------------------------------------
@@ -71,15 +28,27 @@ pub fn told_with_prompt(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) -
     "".clone()
 }
 
-/// daemon.rs note_plan: whether the session is in plan mode. The mode to go back to is kept in managed.json (unported).
-pub fn note_plan(mut d: gasho.daemon.Daemon, id: str, mode: str, before: Option<str>) {
-    if !managed_has(d, id) { return }
-    note_unported(mut d, "before_plan of managed.json (note_plan)")
-    let shown: Option<bool> = if mode == "plan" { .Some(true) } else { .None }
+/// daemon.rs note_plan: a session started from Gasho is in the permission mode `mode`, as a hook of its or its screen
+/// says, and was in `before` as far as its hooks said: whether that is plan mode shows (SessionInfo.plan), and the mode
+/// to go back to is kept while it is.
+pub fn note_plan(mut d: gasho.daemon.Daemon, id: str, mode: str, before: Option<str>) needs { std.sys.Clock } {
+    let k = match managed_index(d, id) { .Some(k) => k, .None => { return } }
+    let on = mode == "plan"
+    let was = d.sessions.managed[k].before_plan.clone()
+    if !on {
+        d.sessions.managed[k].before_plan = .None
+    } else if was.is_none() {
+        // "default" is the hooks' name for manual mode.
+        if before is .Some(b) {
+            if b != "plan" { d.sessions.managed[k].before_plan = .Some(if b == "default" { "manual".clone() } else { b.clone() }) }
+        }
+    }
+    if d.sessions.managed[k].before_plan != was { save_managed(mut d) }
+    let shown: Option<bool> = if on { .Some(true) } else { .None }
     if tracked_index(d, id) is .Some(t) {
         if d.sessions.tracked[t].plan != shown {
             d.sessions.tracked[t].plan = shown
-            // The hook that said so has the states read again, which sends the sessions.
+            emit_sessions(mut d)
         }
     }
 }
@@ -103,6 +72,32 @@ pub fn remember(mut d: gasho.daemon.Daemon, session_id: str, effort: Option<gash
 pub fn hibernated_row(mut d: gasho.daemon.Daemon, row: gasho.sessions.sessions.AgentRow) -> bool {
     note_unported(mut d, "hibernated_row (asleep.rs)")
     false
+}
+
+/// managed.rs save_managed: managed.json is written.
+pub fn save_managed(mut d: gasho.daemon.Daemon) {
+    note_unported(mut d, "save_managed (launch.rs): managed.json")
+}
+
+/// launch.rs wake: a hibernated session is brought back.
+pub fn wake(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "wake (launch.rs)")
+}
+
+/// launch.rs flush_input: the input waiting for the session is typed, if it can take it now.
+pub fn flush_input(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "flush_input (launch.rs)")
+}
+
+/// daemon/screen.rs screen_questions: the questions of the session's screen tools. unported: the screen tools.
+pub fn screen_questions(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<gasho.proto.PermissionRequestInfo> {
+    note_unported(mut d, "screen_questions (daemon/screen.rs)")
+    Vec.new()
+}
+
+/// orchestration reroutes.refused: a permission was denied. unported: orchestration.
+pub fn reroutes_refused(mut d: gasho.daemon.Daemon, session_id: str, at: i64) {
+    note_unported(mut d, "reroutes.refused (daemon/orchestration)")
 }
 
 /// launch.rs hibernated_ids.

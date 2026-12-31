@@ -1,0 +1,701 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The switches typed with an input (daemon/busy.rs): the model and the effort level through Claude Code's /model picker,
+// ultracode with /effort ultracode, fast mode with /fast, plan mode with /plan and Shift+Tab. They drive a session's
+// terminal through the service `Pane`; the part that launches and types (launch.rs) provides it on a thread and calls
+// these before it types the message. Nothing here reads the daemon's state.
+
+namespace gasho.daemon.sessions
+
+/// The most presses of Shift+Tab that go round Claude Code's permission modes, whichever it has (see set_plan).
+const MODES_ROUND: u64 = 6u64
+/// How long /fast is given to say what it did (ms).
+const FAST_WAIT_MS: u64 = 5000u64
+const POLL_MS: u64 = 200u64
+
+/// What Gasho says when turning fast mode on took the session out of auto mode.
+pub const AUTO_LEFT: str = "Fast をオンにしたので、auto mode から外れました（Fast がオンのあいだは auto mode を使えません）。"
+
+/// launch.rs InputOutcome, as far as the switches fill it.
+pub struct InputOutcome {
+    pub warnings: Vec<str>
+    pub unapplied: Vec<gasho.proto.SwitchField>
+}
+
+pub fn InputOutcome.new() -> InputOutcome {
+    InputOutcome { warnings: Vec.new(), unapplied: Vec.new() }
+}
+
+/// Why a switch typed before an input stopped it.
+pub enum SwitchError {
+    /// Claude Code did not show that it took the Enter of a command ("/model", "/effort ultracode …", "/fast"). It may
+    /// still take it, so nothing else is typed now; the input is tried again later.
+    EnterNotTaken(str)
+    /// The terminal could not be used, or a /model picker could not be closed.
+    Failed(str)
+}
+
+/// What the switches need to know of the session before they start.
+pub struct SwitchContext {
+    /// The model the session uses now, as tracked.
+    pub current: Option<str> = .None
+    pub models: Option<gasho.sessions.models.Models> = .None
+    /// The models Claude Code offers the account of the session, once read.
+    pub catalog: Option<Vec<gasho.proto.CatalogModel>> = .None
+    /// The session runs with an API connection.
+    pub on_api: bool = false
+}
+
+/// The session's terminal, and what the daemon knows of its transcript, as the switches drive and read them.
+pub service Pane {
+    /// The screen's text; None when it cannot be read.
+    fn screen() -> Option<str>
+    fn keys(keys: Vec<str>) -> Result<(), str>
+    fn pause(ms: u64)
+    /// launch.rs type_input: types `text` and presses Enter.
+    fn type_input(text: str) -> Result<gasho.sessions.models.TypeResult, str>
+    fn follows_transcript() -> bool
+    /// Reads what was appended to the transcript now.
+    fn read_tails_now()
+    /// How many times the transcript says the model was switched for this session only.
+    fn session_switches() -> i64
+    /// What the transcript says of /fast: how many of its outputs were read, the state the latest one says, and Claude
+    /// Code's reason when the latest did not switch it.
+    fn fast_record() -> (i64, Option<bool>, Option<str>)
+    /// Takes the model names on a screen of the /model picker.
+    fn remember_models(screen: str)
+    /// daemon.rs note_plan: the session is in `mode`.
+    fn note_plan(mode: str)
+    /// The permission mode to go back to after plan mode, kept with the session.
+    fn before_plan() -> Option<str>
+    fn set_before_plan(mode: str)
+    /// `fastMode` of the account's settings as it is now (fast_setting.rs remember).
+    fn remember_fast_setting()
+    /// Puts it back as remembered, now and again a little later.
+    fn put_back_fast_setting()
+    /// Fast mode is now `on`: the tracked session says so and the sessions are sent.
+    fn set_tracked_fast(on: bool)
+    fn log(line: str)
+}
+
+priv fn effort_name(e: gasho.proto.EffortLevel) -> str {
+    match e {
+        .Low => "Low".clone()
+        .Medium => "Medium".clone()
+        .High => "High".clone()
+        .Xhigh => "xHigh".clone()
+        .Max => "Max".clone()
+        _ => "?".clone()
+    }
+}
+
+/// Whether a model has no fast mode (Claude Code's fast mode is for Fable 5.2, Opus 5.5 and Opus 5; with another model,
+/// `/fast on` switches the session to Opus).
+pub fn without_fast(name: str) -> bool needs { Pane, gasho.c.C } {
+    gasho.re.is_match("(?i)\\b(sonnet|haiku)\\b", name)
+}
+
+/// The row of the /model picker an option is on, counting the "More models" line, which the cursor stops on too.
+pub fn row_of(option: u64, more: Option<gasho.screen.MoreModels>) -> u64 {
+    let extra: u64 = match more {
+        .Some(m) => if option >= m.after { 1u64 } else { 0u64 }
+        .None => 0u64
+    }
+    option + extra
+}
+
+/// Waits until the screen satisfies `done` (polling every 200 ms, up to `ms`), as waitForScreen does. `seen` counts the
+/// screens in a row that must satisfy it (1: the first one).
+priv fn wait_screen(done: str -> bool, ms: u64, step: u64) -> Option<str> needs { Pane, gasho.c.C } {
+    let waited: u64 = 0
+    while waited < ms {
+        Pane.pause(step)
+        waited += step
+        if Pane.screen() is .Some(s) {
+            if done(s) { return .Some(s.clone()) }
+        }
+    }
+    .None
+}
+
+/// launch.rs close_picker.
+priv fn close_picker() -> Result<(), SwitchError> needs { Pane, gasho.c.C } {
+    for _ in 0..3u64 {
+        if Pane.keys(["Esc".clone()]) is .Err(e) { return .Err(.Failed(e.clone())) }
+        let closed = wait_screen(|s: str| gasho.screen.prompt_box_lines(s).is_some() && !gasho.screen.dialog_open(s), 3000u64, POLL_MS)
+        if closed.is_some() { return .Ok(()) }
+    }
+    .Err(.Failed("the /model picker did not close".clone()))
+}
+
+priv fn press(key: str) -> Result<(), SwitchError> needs { Pane } {
+    match Pane.keys([key.clone()]) {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err(.Failed(e.clone()))
+    }
+}
+
+priv fn typed(text: str) -> Result<gasho.sessions.models.TypeResult, SwitchError> needs { Pane } {
+    match Pane.type_input(text) {
+        .Ok(t) => .Ok(t)
+        .Err(e) => .Err(.Failed(e.clone()))
+    }
+}
+
+/// Moves the /model picker's cursor by `steps` rows (down when more than 0).
+priv fn move_cursor(steps: i64) -> Result<(), SwitchError> needs { Pane } {
+    if steps == 0i64 { return .Ok(()) }
+    let key = if steps > 0i64 { "Down" } else { "Up" }
+    let n: u64 = if steps > 0i64 { steps.to_u64() } else { (0i64 - steps).to_u64() }
+    let keys: Vec<str> = Vec.new()
+    for _ in 0..n { keys.push(key.clone()) }
+    match Pane.keys(keys) {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err(.Failed(e.clone()))
+    }
+}
+
+struct Kept {
+    /// "いまのモデルと Effort" and the like.
+    what: str
+    model: bool
+    effort: bool
+}
+
+/// Nothing is switched: the session keeps its model and effort level.
+priv fn kept(k: Kept, mut out: InputOutcome, why: str) {
+    out.warnings.push("$why${k.what}のまま送ります。")
+    if k.model { out.unapplied.push(.Model) }
+    if k.effort { out.unapplied.push(.Effort) }
+}
+
+/// Closes the picker and leaves the session as it is.
+priv fn give_up(k: Kept, mut out: InputOutcome, why: str) -> Result<(), SwitchError> needs { Pane, gasho.c.C } {
+    close_picker()?
+    kept(k, mut out, why)
+    .Ok(())
+}
+
+priv fn options_of(screen: str) -> Vec<gasho.screen.PickerOption> needs { Pane, gasho.c.C } {
+    gasho.screen.model_picker_options(screen)
+}
+
+priv fn cursor_on(screen: str, to: u64) -> bool needs { Pane, gasho.c.C } {
+    let o = options_of(screen)
+    to < o.len() && o[to].cursor
+}
+
+priv fn effort_is(screen: str, level: Option<gasho.proto.EffortLevel>) -> bool needs { Pane, gasho.c.C } {
+    match gasho.dialogs.picker_effort(screen) {
+        .Some(e) => match level {
+            .Some(l) => effort_index(e) == effort_index(l)
+            .None => false
+        }
+        .None => level.is_none()
+    }
+}
+
+priv fn effort_index(e: gasho.proto.EffortLevel) -> i64 {
+    match e {
+        .Low => 0i64
+        .Medium => 1i64
+        .High => 2i64
+        .Xhigh => 3i64
+        .Max => 4i64
+        _ => 0i64
+    }
+}
+
+priv fn same_effort(a: gasho.proto.EffortLevel, b: gasho.proto.EffortLevel) -> bool {
+    effort_index(a) == effort_index(b)
+}
+
+/// What stepping the /model picker's effort level came to (see step_effort).
+@derive(Copy, Eq)
+pub enum Stepped {
+    Set
+    /// The model does not have the level: put back as it was.
+    Unsupported
+    /// The picker shows no effort level: nothing pressed.
+    Unread
+    /// The level could not be put back.
+    Lost
+}
+
+priv fn walk(start: gasho.proto.EffortLevel, goal: gasho.proto.EffortLevel) -> Result<gasho.proto.EffortLevel, SwitchError> needs { Pane, gasho.c.C } {
+    let now = start
+    for _ in 0..5u64 {
+        if same_effort(now, goal) { break }
+        let key = if effort_index(goal) > effort_index(now) { "Right" } else { "Left" }
+        press(key)?
+        let current = now
+        let moved = wait_screen(|s: str| match gasho.dialogs.picker_effort(s) {
+            .Some(e) => !same_effort(e, current)
+            .None => false
+        }, 1500u64, POLL_MS)
+        // It did not move: the last level in that direction.
+        let next = match move moved {
+            .Some(s) => match gasho.dialogs.picker_effort(s) { .Some(e) => e, .None => { break } }
+            .None => { break }
+        }
+        let passed = (effort_index(next) - effort_index(goal)) * (effort_index(now) - effort_index(goal)) < 0i64
+        now = next
+        if passed { break }
+    }
+    .Ok(now)
+}
+
+struct Step {
+    came: Stepped
+    shown: Option<gasho.proto.EffortLevel>
+}
+
+/// Steps the /model picker's effort level to `to` with ←/→, one press at a time, reading the picker after each: a model
+/// may lack some levels, and the picker then skips them. When `to` cannot be reached, the level is put back.
+priv fn step_effort(to: gasho.proto.EffortLevel) -> Result<Step, SwitchError> needs { Pane, gasho.c.C } {
+    let first = wait_screen(|s: str| true, 3000u64, POLL_MS)
+    let before = match move first {
+        .Some(s) => match gasho.dialogs.picker_effort(s) {
+            .Some(e) => e
+            .None => { return .Ok(Step { came: .Unread, shown: .None }) }
+        }
+        .None => { return .Ok(Step { came: .Unread, shown: .None }) }
+    }
+    let reached = walk(before, to)?
+    if same_effort(reached, to) { return .Ok(Step { came: .Set, shown: .Some(to) }) }
+    if same_effort(reached, before) { return .Ok(Step { came: .Unsupported, shown: .Some(before) }) }
+    let back = walk(reached, before)?
+    .Ok(if same_effort(back, before) { Step { came: .Unsupported, shown: .Some(before) } } else { Step { came: .Lost, shown: .None } })
+}
+
+/// Switches the model and/or the effort level for this session only, through Claude Code's /model picker: the cursor is
+/// moved to the model (it starts on the current one), ←/→ step the effort level, and "s" applies both to this session
+/// only. Enter would save them as the default for every new session, so Enter is never pressed on a model: only on "More
+/// models", to open the other models of the account's list (4rtofl/Gasho.Epic#1159), which are found by the list's
+/// names. What could not be switched goes into `out`.
+pub fn switch_model(cx: SwitchContext, model: Option<str>, effort: Option<gasho.proto.EffortLevel>, mut out: InputOutcome) -> Result<(), SwitchError> needs { Pane, gasho.c.C } {
+    let what = if model.is_some() {
+        if effort.is_some() { "いまのモデルと Effort" } else { "いまのモデル" }
+    } else {
+        "いまの Effort"
+    }
+    let k = Kept { what: what.clone(), model: model.is_some(), effort: effort.is_some() }
+    let switches_before = Pane.session_switches()
+    let sent = typed("/model")?
+    if sent is .Unsure { return .Err(.EnterNotTaken("/model".clone())) }
+    if sent is .NotTyped {
+        kept(k, mut out, "モデルの選択画面を開けませんでした。")
+        return .Ok(())
+    }
+    let opened = match wait_screen(|s: str| !options_of(s).is_empty(), 3000u64, POLL_MS) {
+        .Some(s) => move s
+        .None => { return give_up(k, mut out, "モデルの選択画面を開けませんでした。") }
+    }
+    // An API connection's picker names its own model for every one of Claude's.
+    if !cx.on_api { Pane.remember_models(opened) }
+    let options = options_of(opened)
+    let more = gasho.screen.more_models(opened)
+    let cursor_at: Option<u64> = .None
+    for i in 0..options.len() {
+        if options[i].cursor {
+            cursor_at = .Some(i)
+            break
+        }
+    }
+    let target = cursor_at
+    if model is .Some(m) {
+        let name = gasho.sessions.models.model_name(cx.models.clone(), cx.catalog.clone(), m)
+        // The row the cursor is on.
+        let on_more = match more { .Some(x) => x.cursor, .None => false }
+        let from: u64 = if on_more {
+            match more { .Some(x) => x.after, .None => 0u64 }
+        } else {
+            row_of(cursor_at ?? 0u64, copy_more(more))
+        }
+        let found = gasho.dialogs.picker_option(options.clone(), m, cx.catalog.clone())
+        // Another of the account's models, not shown: among those "More models" opens.
+        let listed = false
+        if gasho.sessions.model_catalog.alias(m).is_none() {
+            if cx.catalog is .Some(c) {
+                for x in c {
+                    if x.value == m { listed = true }
+                }
+            }
+        }
+        let closed_after: Option<u64> = .None
+        if more is .Some(x) {
+            if !x.open { closed_after = .Some(x.after) }
+        }
+        if found.is_none() && listed && closed_after.is_some() {
+            let after = closed_after ?? 0u64
+            move_cursor(after.to_i64() - from.to_i64())?
+            let on_it = wait_screen(|s: str| match gasho.screen.more_models(s) { .Some(x) => x.cursor && !x.open, .None => false }, 3000u64, POLL_MS)
+            if on_it.is_none() { return give_up(k, mut out, "モデルを選べませんでした。") }
+            // On "More models", Enter only opens it.
+            press("Enter")?
+            let open = wait_screen(|s: str| {
+                let is_open = match gasho.screen.more_models(s) { .Some(x) => x.open, .None => false }
+                is_open && options_of(s).len() > after
+            }, 3000u64, POLL_MS)
+            let open = match move open {
+                .Some(s) => move s
+                .None => { return give_up(k, mut out, "ほかのモデルの一覧を開けませんでした。") }
+            }
+            options = options_of(open)
+            more = gasho.screen.more_models(open)
+            from = after
+            found = gasho.dialogs.picker_option(options.clone(), m, cx.catalog.clone())
+        }
+        let to = match found {
+            .Some(to) => to
+            .None => { return give_up(k, mut out, "$name はこのセッションでは選べません。") }
+        }
+        target = .Some(to)
+        move_cursor(row_of(to, copy_more(more)).to_i64() - from.to_i64())?
+        let chosen = wait_screen(|s: str| cursor_on(s, to), 3000u64, POLL_MS)
+        if chosen.is_none() { return give_up(k, mut out, "モデルを選べませんでした。") }
+    } else {
+        let current = match cursor_at { .Some(c) => options[c].current, .None => false }
+        if !current {
+            // Effort only: "s" applies the model under the cursor too, so it must be the one the session uses (✔).
+            return give_up(k, mut out, "選択画面で、いまのモデルが見つかりませんでした。")
+        }
+    }
+    // The effort level the picker must show when "s" is pressed (None: the picker shows none).
+    let level: Option<gasho.proto.EffortLevel> = .None
+    if effort is .Some(e) {
+        let step = step_effort(e)?
+        level = step.shown
+        if step.came != .Set {
+            let unsupported = if step.came == .Unsupported { "（このモデルでは選べません）" } else { "" }
+            let why = "Effort を ${effort_name(e)} にできませんでした$unsupported。"
+            if step.came == .Lost || model.is_none() { return give_up(k, mut out, why) }
+            // The level is as it was; the model is still switched.
+            out.warnings.push("${why}モデルだけ切り替えます。")
+            out.unapplied.push(.Effort)
+        }
+    }
+    // Right before "s": the cursor must still be on the row to apply, and the picker must show the level to apply (an
+    // arrow key taken late would have changed it).
+    let row = target
+    let ready = wait_screen(|s: str| {
+        let on = match row { .Some(to) => cursor_on(s, to), .None => false }
+        on && (level.is_none() || effort_is(s, level))
+    }, 3000u64, POLL_MS)
+    if ready.is_none() { return give_up(k, mut out, "モデルを選べませんでした。") }
+    press("s")?
+    // In a conversation Claude Code has cached, switching asks first, because the whole history is read again. The switch
+    // was asked for in Gasho, so the answer is "Yes" (still for this session only). Any other question with the same
+    // choices is for the person, and the switch is cancelled. Done when the transcript records a new "… for this session
+    // only"; a session whose transcript is not followed yet falls back to the output of the latest /model on the screen.
+    let note: Option<str> = .None
+    let answered = false
+    let done = false
+    for _ in 0..40u64 {
+        if done { break }
+        Pane.pause(POLL_MS)
+        let s = match Pane.screen() { .Some(s) => move s, .None => { continue } }
+        if gasho.screen.switch_question(s) is .Some(q) {
+            if answered { continue }
+            if !q.about_cache || !q.on_yes {
+                return give_up(k, mut out, "Claude Code が切り替えの確認を求めたので、切り替えませんでした。")
+            }
+            press("Enter")?
+            answered = true
+            let switched = if model.is_some() { "モデル" } else { "Effort " }
+            note = .Some("${switched}を切り替えたので、次の返答では会話の履歴を読み直します（時間とトークンが多くかかります）。")
+            continue
+        }
+        if gasho.screen.dialog_open(s) || gasho.screen.prompt_box_lines(s).is_none() { continue }
+        if Pane.follows_transcript() {
+            Pane.read_tails_now()
+            done = Pane.session_switches() > switches_before
+        } else {
+            done = gasho.dialogs.switched_for_session(s)
+        }
+    }
+    if !done {
+        close_picker()?
+        out.warnings.push("モデルと Effort を切り替えられたか確かめられませんでした。".clone())
+        return .Ok(())
+    }
+    if note is .Some(n) { out.warnings.push(n.clone()) }
+    .Ok(())
+}
+
+priv fn copy_more(m: Option<gasho.screen.MoreModels>) -> Option<gasho.screen.MoreModels> {
+    match m {
+        .Some(x) => .Some(gasho.screen.MoreModels { after: x.after, cursor: x.cursor, open: x.open })
+        .None => .None
+    }
+}
+
+/// Turns ultracode on or off for this session only (`/effort ultracode on|off`; the effort level stays).
+pub fn set_ultracode(on: bool, mut out: InputOutcome) -> Result<(), SwitchError> needs { Pane, gasho.c.C } {
+    let why = "Ultracode を${if on { "オン" } else { "オフ" }}にできませんでした。"
+    let command = if on { "/effort ultracode on" } else { "/effort ultracode off" }
+    let sent = typed(command)?
+    if sent is .Unsure { return .Err(.EnterNotTaken("/effort ultracode".clone())) }
+    if sent is .NotTyped {
+        out.warnings.push(why.clone())
+        out.unapplied.push(.Ultracode)
+        return .Ok(())
+    }
+    // The mark in the rule above the prompt box must show the new state twice in a row: a frame being redrawn can lack
+    // the rule's label for a moment.
+    let seen: u64 = 0
+    let waited: u64 = 0
+    while waited < 3000u64 && seen < 2u64 {
+        Pane.pause(POLL_MS)
+        waited += POLL_MS
+        if Pane.screen() is .Some(s) {
+            let now = gasho.screen.prompt_rule_ultracode(s)
+            seen = if now == .Some(on) { seen + 1u64 } else { 0u64 }
+        }
+    }
+    if seen < 2u64 {
+        out.warnings.push(why.clone())
+        out.unapplied.push(.Ultracode)
+    }
+    .Ok(())
+}
+
+struct NoFast {
+    name: str
+    /// The account's list says so (else it is by the name).
+    listed: bool
+}
+
+/// The name of the model the session uses once `switched` (the model just switched to, if any) is applied, when that
+/// model has no fast mode; None otherwise, and when it is not known. The account's list of Claude Code's models says
+/// which have it (supportsFastMode; 4rtofl/Gasho.Epic#1159); without it, Sonnet and Haiku have none.
+priv fn model_without_fast(cx: SwitchContext, switched: Option<str>) -> Option<NoFast> needs { Pane, gasho.c.C } {
+    let name: Option<str> = .None
+    match switched {
+        .Some(m) => {
+            if m == "default" {
+                if cx.models is .Some(models) {
+                    for o in models.options {
+                        if o.id == "default" {
+                            name = .Some(o.name.clone())
+                            break
+                        }
+                    }
+                }
+            } else {
+                name = .Some(gasho.sessions.models.model_name(cx.models.clone(), cx.catalog.clone(), m))
+            }
+        }
+        .None => { name = cx.current.clone() }
+    }
+    let name = match move name { .Some(n) => move n, .None => { return .None } }
+    if cx.catalog is .Some(c) {
+        let not_alias: Option<str> = .None
+        if switched is .Some(m) {
+            if gasho.sessions.model_catalog.alias(m).is_none() { not_alias = .Some(m.clone()) }
+        }
+        let base = gasho.config.lower(gasho.js.trim(gasho.sessions.transcript.base_model(name)))
+        for x in c {
+            let matches = match not_alias {
+                .Some(m) => x.value == m
+                .None => gasho.config.lower(x.display_name.clone()) == base
+            }
+            if matches {
+                return if x.fast != .Some(true) { .Some(NoFast { name: move name, listed: true }) } else { .None }
+            }
+        }
+    }
+    if without_fast(name) { .Some(NoFast { name: move name, listed: false }) } else { .None }
+}
+
+/// Turns fast mode on or off for this session only (`/fast on|off`). Not typed when the model has no fast mode
+/// (`switched`: the model the input switched to). Done when the transcript records what /fast printed ("Fast mode ON";
+/// Claude Code's reason when it refused, which the warning quotes), or, for a session whose transcript is not followed
+/// yet, when the screen shows the `↯` (or no longer does) twice in a row. `fastMode` in the account's settings is put
+/// back as it was before (see fast_setting.rs). Turning it on leaves auto mode, which the warning tells.
+pub fn set_fast(cx: SwitchContext, on: bool, switched: Option<str>, mut out: InputOutcome) -> Result<(), SwitchError> needs { Pane, gasho.c.C } {
+    let what = if on { "オン" } else { "オフ" }
+    let failed = "Fast を${what}にできませんでした。"
+    if on {
+        if model_without_fast(cx, switched.clone()) is .Some(n) {
+            out.warnings.push(if n.listed {
+                "${n.name} には Fast が無いので、Fast をオンにしませんでした。"
+            } else {
+                "${n.name} には Fast が無いので、Fast をオンにしませんでした（Fast は Fable 5.2・Opus 5.5・Opus 5 で使えます）。"
+            })
+            out.unapplied.push(.Fast)
+            return .Ok(())
+        }
+    }
+    Pane.remember_fast_setting()
+    let mode_before: Option<str> = .None
+    if Pane.screen() is .Some(s) { mode_before = gasho.screen.permission_mode_shown(s) }
+    let followed = Pane.follows_transcript()
+    let (records_before, _, _) = Pane.fast_record()
+    let command = if on { "/fast on" } else { "/fast off" }
+    let sent = Pane.type_input(command.clone())
+    // Whatever came of it, the default Claude Code saved is put back.
+    Pane.put_back_fast_setting()
+    let sent = match move sent {
+        .Ok(t) => move t
+        .Err(e) => { return .Err(.Failed(move e)) }
+    }
+    if sent is .Unsure { return .Err(.EnterNotTaken("/fast".clone())) }
+    if sent is .NotTyped {
+        out.warnings.push(failed.clone())
+        out.unapplied.push(.Fast)
+        return .Ok(())
+    }
+    let answered = false
+    let seen: u64 = 0
+    // What came of it: whether it is now on, or Claude Code's reason.
+    let now_on: Option<bool> = .None
+    let reason: Option<str> = .None
+    for _ in 0..(FAST_WAIT_MS / POLL_MS) {
+        Pane.pause(POLL_MS)
+        let s = match Pane.screen() { .Some(s) => move s, .None => { continue } }
+        // Like a model switch, a change of fast mode reads the whole history again: Claude Code may ask first.
+        if gasho.screen.switch_question(s) is .Some(q) {
+            if answered { continue }
+            if !q.about_cache || !q.on_yes {
+                press("Esc")?
+                out.warnings.push("Claude Code が切り替えの確認を求めたので、Fast を切り替えませんでした。".clone())
+                out.unapplied.push(.Fast)
+                return .Ok(())
+            }
+            press("Enter")?
+            answered = true
+            continue
+        }
+        if gasho.screen.dialog_open(s) || gasho.screen.prompt_box_lines(s).is_none() { continue }
+        if followed {
+            Pane.read_tails_now()
+            let (records, state, refused) = Pane.fast_record()
+            if records > records_before {
+                match move refused {
+                    .Some(why) => { reason = .Some(move why) }
+                    .None => { now_on = state }
+                }
+                break
+            }
+        } else {
+            seen = if gasho.screen.prompt_fast(s) == on { seen + 1u64 } else { 0u64 }
+            if seen >= 2u64 {
+                now_on = .Some(on)
+                break
+            }
+        }
+    }
+    if reason is .Some(why) {
+        out.warnings.push("${failed}Claude Code：$why")
+        out.unapplied.push(.Fast)
+        return .Ok(())
+    }
+    if now_on != .Some(on) {
+        out.warnings.push(failed.clone())
+        out.unapplied.push(.Fast)
+        return .Ok(())
+    }
+    Pane.set_tracked_fast(on)
+    if answered {
+        out.warnings.push("Fast を切り替えたので、次の返答では会話の履歴を読み直します（時間とトークンが多くかかります）。".clone())
+    }
+    if on && mode_before == .Some("auto".clone()) {
+        let left = wait_screen(|s: str| gasho.screen.prompt_box_lines(s).is_some() && gasho.screen.permission_mode_shown(s) != .Some("auto".clone()), 1000u64, POLL_MS)
+        if left.is_some() { out.warnings.push(AUTO_LEFT.clone()) }
+    }
+    .Ok(())
+}
+
+/// The permission mode that the screen shows under the prompt box twice in a row, once it is one that `wanted` takes: a
+/// frame being redrawn can lack it, or still show the one before.
+priv fn mode_on_screen(wanted: str -> bool) -> Option<str> needs { Pane, gasho.c.C } {
+    let seen: Option<str> = .None
+    let waited: u64 = 0
+    while waited < 3000u64 {
+        Pane.pause(POLL_MS)
+        waited += POLL_MS
+        if Pane.screen() is .Some(s) {
+            let now: Option<str> = .None
+            if gasho.screen.mode_shown(s) is .Some(m) {
+                if wanted(m) { now = .Some(m.clone()) }
+            }
+            let same = match now {
+                .Some(n) => seen == .Some(n.clone())
+                .None => false
+            }
+            if same { return move now }
+            seen = move now
+        }
+    }
+    .None
+}
+
+/// Puts the session in plan mode (`/plan`), or back in the mode it was in before (Shift+Tab, which goes round the modes:
+/// no command names one). It is left in no other: one that asks the person about less than the mode before would be a
+/// permission they did not give.
+pub fn set_plan(on: bool, mut out: InputOutcome) -> Result<(), SwitchError> needs { Pane, gasho.c.C } {
+    let prefix = "Plan を${if on { "オン" } else { "オフ" }}にできませんでした。"
+    let mode = match mode_on_screen(|m: str| true) {
+        .Some(m) => move m
+        .None => {
+            out.warnings.push("${prefix}Claude Code の画面から、許可のモードを読めませんでした。")
+            out.unapplied.push(.Plan)
+            return .Ok(())
+        }
+    }
+    if on == (mode == gasho.screen.PLAN) {
+        Pane.note_plan(mode)
+        return .Ok(())
+    }
+    if on {
+        // Kept first: the /plan may be taken after Gasho stopped waiting for it.
+        Pane.set_before_plan(mode.clone())
+        if type_plan()? {
+            Pane.note_plan(gasho.screen.PLAN.clone())
+        } else {
+            Pane.note_plan(mode.clone())
+            out.warnings.push("${prefix}/plan を打っても、許可のモードが変わりませんでした。")
+            out.unapplied.push(.Plan)
+        }
+        return .Ok(())
+    }
+    // Not known of one that was in plan mode already when Gasho first heard of its mode: the one that asks.
+    let back = Pane.before_plan() ?? "manual".clone()
+    let at: Option<str> = .Some(mode.clone())
+    let why = "前のモードに戻れなかったため、Plan のままにしています。".clone()
+    for _ in 0..MODES_ROUND {
+        if Pane.keys(["Shift Tab".clone()]) is .Err(e) {
+            Pane.log("could not press Shift+Tab $e")
+            why = "この端末は、更新する前の gasho-daemon が用意したもので、Shift+Tab を送れません。セッションが休止して再開したあとは、切り替えられます。".clone()
+            break
+        }
+        let before = at.clone()
+        at = mode_on_screen(|m: str| before != .Some(m.clone()))
+        if at == .Some(back.clone()) {
+            Pane.note_plan(back.clone())
+            return .Ok(())
+        }
+        let stop = match at { .Some(m) => m == gasho.screen.PLAN, .None => true }
+        if stop { break }
+    }
+    if at == .Some(gasho.screen.PLAN.clone()) || type_plan()? {
+        Pane.note_plan(gasho.screen.PLAN.clone())
+    } else {
+        why = "前のモードに戻れませんでした。ターミナルで、許可のモードを確かめてください。".clone()
+    }
+    out.warnings.push("$prefix$why")
+    out.unapplied.push(.Plan)
+    .Ok(())
+}
+
+/// Types /plan, which leaves a session in plan mode as it is. Whether it is in plan mode then.
+priv fn type_plan() -> Result<bool, SwitchError> needs { Pane, gasho.c.C } {
+    match typed("/plan")? {
+        .Unsure => .Err(.EnterNotTaken("/plan".clone()))
+        .NotTyped => .Ok(false)
+        .Sent => .Ok(mode_on_screen(|m: str| m == gasho.screen.PLAN).is_some())
+    }
+}

@@ -112,6 +112,10 @@ let _ = gasho.rt.spawn(mut l, Job { post: gasho.rt.post(l), request_id: id.clone
 - 制御ソケット：`on_control` で `.None` を返し、後で `d.answer_control(id, line)` します。
 - Hub への command.result を自分で受け取る（自分で頼んだ起動など）：`d.hub.ask(request_id)` のあと、`d.hub.answered` に入ります。今は取り出す所が無いので、使う作業が足します。
 
+## 試験で差し替える副作用
+
+端末にキーを打つ・画面を読むような副作用は、`service` にまとめ、本物は `layer`、試験は偽の `layer` を `provide` します（`trait` は `needs` を持てないので使えません）。例は `daemon/sessions_busy_answer.blood` の `Term` と `sessions_busy_switch.blood` の `Pane` です。偽物の状態は `std.sync.Mutex` に入れ、層には `view` で渡し、試験の最後に `Mutex.into_inner` で使い切ります。
+
 ## 外のもの
 
 | したいこと | 使うもの |
@@ -123,7 +127,8 @@ let _ = gasho.rt.spawn(mut l, Job { post: gasho.rt.post(l), request_id: id.clone
 | WebSocket | `gasho.ws.open(url, deadline)` |
 | JSON | `gasho.json.parse`・`write`・`Value.str_at`。型は `gasho.proto.Xxx.read(move v)` と `Xxx.write(x)` |
 | JavaScript と同じ振る舞い | `gasho.js`（trim・UTF-16 の長さ・数の書き方・Date.parse） |
-| 正規表現・文字コード・NFC | `native/` の `gn_re_*`・`gn_decode*`・`gn_nfc`（`gasho.native.Native`） |
+| 正規表現 | `gasho.re.is_match`・`captures`・`replace_all`（`src/core/re.blood`。パターンの `$` は、Blood の文字列では `$$`） |
+| 文字コード・NFC | `native/` の `gn_decode*`・`gn_nfc`（`gasho.native.Native`） |
 | C の関数 | `src/core/c.blood` に宣言し、`package.blood` の `ffi.symbols` にも名前を足す |
 
 `native/` に足してよいのは、Rust 版が crate や libc に頼っている部分の接着だけです。Gasho の決まりは Blood で書きます。wasmtime（`wasm-shim/`）を使うときは、staticlib を 2 つリンクすると Rust の標準ライブラリがぶつかるので、`native/Cargo.toml` の依存に足して 1 つにまとめます。
@@ -178,6 +183,8 @@ test "a folder outside the session is refused" {
 | 構造体や enum の型引数に `?Discard` を書けない | 型では `<T: std.Portable>`、関数では `<T: ?Discard + std.Portable>` |
 | `as` は無い | `.to_u64()`・`.to_i64()` |
 | 文字列の `\$` は無い | `$$` |
+| `priv` の関数や定数は、同じ namespace のほかのファイル（試験を含む）と名前がぶつかる | ファイルごとに違う名前にする |
+| `match` の腕と `assert` の中の文は `;` で並べられない | 改行して書く。`assert x, "文"` は使えない |
 | 文字列の `$$` は `$` 1 文字。シェルに `$$` を渡すつもりが `$` になる | `$$$$` と書く |
 | `"…${m["k"]}…"` の中で引用符を `\"` にしない | `${ }` の中はそのまま書く |
 | `loop` に `break` も `return` も無いと型が決まらない | 抜け道を書く |

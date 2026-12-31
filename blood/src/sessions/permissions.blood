@@ -1,0 +1,858 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Permission requests that Claude Code asks through the PermissionRequest hook (permissions.rs). The hook's HTTP
+// response is held (by its connection) until the request is answered in Gasho; Claude Code shows its own dialog
+// meanwhile, so the request can also be answered in the terminal, and then Gasho lets go of it (answering the hook with
+// no decision). The answers to give are kept in `answers` until the caller takes them.
+//
+// Two tools ask the person for more than a yes: AskUserQuestion and ExitPlanMode; the answers, or the plan, go back in
+// the tool's input (updatedInput). A question or a permission dialog that gasho-daemon holds no hook for is shown from
+// the transcript instead, and which call a dialog on the screen is about is told from what it shows.
+
+namespace gasho.sessions.permissions
+
+/// The tool input shown in Gasho: pretty JSON, clipped.
+const MAX_INPUT: u64 = 4000
+/// Why an answer to a question is refused that Gasho cannot give Claude Code.
+pub const QUESTION_NOT_HERE: str = "この質問は Gasho から答えられません。ターミナルか公式アプリで答えてください。"
+/// A plan shown in Gasho, clipped. The plan Claude Code gets back is the one it sent, whole.
+const MAX_PLAN: u64 = 40000
+/// What one answer to a question may say, written in Gasho.
+const MAX_ANSWER: u64 = 4000
+/// What Gasho answers when the person denies: Claude stops, as with "No" in the terminal, and waits for them.
+const DENY_MESSAGE: str = "The user denied this in Gasho."
+/// …and when they deny with a message: Claude is told it and goes on.
+const DENY_WITH_MESSAGE: str = "The user declined this in Gasho and said:"
+
+struct Held {
+    info: gasho.proto.PermissionRequestInfo
+    session_id: str
+    tool_name: str
+    /// The tool input as Claude Code sent it: AskUserQuestion's and ExitPlanMode's go back with the answer.
+    input: gasho.json.Value
+    /// What finds the call when its PostToolUse comes (answered elsewhere); see call_key.
+    call_key: str
+    /// The allow rules "allow from now on" applies.
+    suggestions: Vec<gasho.json.Value>
+    /// Claude Code's status showed the session waiting since the request came.
+    saw_waiting: bool
+    /// The connections of its hooks. A question comes twice where the person's own hooks reach Gasho as well as the one
+    /// its sessions bring: one card, and its answer goes to both.
+    replies: Vec<u64>
+    /// Its hooks ended before an answer (Claude Code's timeout): Claude Code asks the question in its own dialog now.
+    expired: bool
+    /// An answer from Gasho cannot reach the dialog.
+    terminal_only: bool
+}
+
+/// What a held hook is answered with: the body of the response ("" for none).
+pub struct Answer {
+    pub conn: u64
+    pub body: str
+}
+
+/// A request whose hook connection closed before an answer (see `dropped`).
+pub struct Dropped {
+    pub id: str
+    pub session_id: str
+    pub tool_name: str
+    pub summary: str
+    /// A question kept as expired; else the request is gone.
+    pub expired: bool
+}
+
+/// What an answer from Gasho may carry besides the decision (see `answer`).
+pub struct AnswerDetails {
+    pub answers: Option<Vec<gasho.proto.QuestionAnswer>> = .None
+    pub mode: Option<gasho.proto.PlanMode> = .None
+    pub message: Option<str> = .None
+}
+
+/// The requests held until they are answered (in Gasho, or elsewhere), oldest first. The methods that change them say
+/// so, for the sessions to be sent again.
+pub struct PermissionRequests {
+    held: Vec<Held>
+    pub answers: Vec<Answer>
+}
+
+pub fn PermissionRequests.new() -> PermissionRequests {
+    PermissionRequests { held: Vec.new(), answers: Vec.new() }
+}
+
+/// Takes the answers to give to held hooks.
+pub fn PermissionRequests.take_answers(mut p: PermissionRequests) -> Vec<Answer> {
+    std.mem.replace(mut p.answers, Vec.new())
+}
+
+/// The suggestions "allow from now on" applies: rules that allow the tool.
+pub fn always_suggestions(suggestions: Vec<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for s in suggestions {
+        if s.str_at("type") == .Some("addRules".clone()) && s.str_at("behavior") == .Some("allow".clone()) { out.push(s.clone()) }
+    }
+    out
+}
+
+priv fn array_at(o: gasho.json.Value, key: str) -> Option<Vec<gasho.json.Value>> {
+    match o.get(key) {
+        .Some(x) => match move x {
+            .Arr(a) => .Some(move a)
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+/// What those rules allow, in Claude Code's notation ("Bash(npm test:*)"), and "（このセッションのみ）" when they are kept
+/// only for the session.
+pub fn always_label(rules: Vec<gasho.json.Value>) -> Option<str> {
+    let parts: Vec<str> = Vec.new()
+    for s in rules {
+        let list = array_at(s, "rules") ?? Vec.new()
+        for r in list {
+            let tool = match gasho.util.non_empty(r, "toolName") { .Some(t) => move t, .None => { continue } }
+            match gasho.util.non_empty(r, "ruleContent") {
+                .Some(content) => parts.push("$tool($content)")
+                .None => parts.push(move tool)
+            }
+        }
+    }
+    if parts.is_empty() { return .None }
+    let session_only = true
+    for s in rules {
+        if s.str_at("destination") != .Some("session".clone()) { session_only = false }
+    }
+    let suffix = if session_only { "（このセッションのみ）" } else { "" }
+    .Some("${std.text.join(parts, "、")}$suffix")
+}
+
+/// What finds a call's PostToolUse from its PermissionRequest: the tool input. AskUserQuestion's PostToolUse carries the
+/// answers besides the questions, and ExitPlanMode's carries no input at all, so those two go by their questions, and by
+/// the tool alone.
+pub fn call_key(tool_name: Option<str>, input: Option<gasho.json.Value>) -> str {
+    let name = tool_name ?? "".clone()
+    if name == "ExitPlanMode" { return "".clone() }
+    if name == "AskUserQuestion" {
+        let questions = match input {
+            .Some(i) => i.get("questions") ?? gasho.json.Value.Null
+            .None => gasho.json.Value.Null
+        }
+        return gasho.js.stringify(questions)
+    }
+    match input {
+        .Some(i) => if i.is_null() { "{}".clone() } else { gasho.js.stringify(i) }
+        .None => "{}".clone()
+    }
+}
+
+/// AskUserQuestion's questions as Gasho shows them (clipped); None when they are not as Claude Code sends them.
+pub fn asked_questions(input: gasho.json.Value) -> Option<Vec<gasho.proto.AskedQuestion>> {
+    let questions = match array_at(input, "questions") { .Some(q) => move q, .None => { return .None } }
+    if questions.is_empty() { return .None }
+    let out: Vec<gasho.proto.AskedQuestion> = Vec.new()
+    for q in questions {
+        let question = match gasho.util.non_empty(q, "question") { .Some(s) => move s, .None => { return .None } }
+        let raw = match array_at(q, "options") { .Some(o) => move o, .None => { return .None } }
+        let options: Vec<gasho.proto.AskedOption> = Vec.new()
+        for o in raw {
+            let label = match o.str_at("label") { .Some(l) => move l, .None => { return .None } }
+            let description = gasho.util.non_empty(o, "description")
+            let preview = gasho.util.non_empty(o, "preview")
+            // Claude sometimes repeats the label as the description.
+            let shown: Option<str> = .None
+            if description is .Some(d) {
+                if d != label { shown = .Some(gasho.util.clip(d, 2000)) }
+            }
+            let cut: Option<str> = .None
+            if preview is .Some(p) { cut = .Some(gasho.util.clip(p, 8000)) }
+            options.push(gasho.proto.AskedOption { label: gasho.util.clip(label, 300), description: move shown, preview: move cut })
+        }
+        let header: Option<str> = .None
+        if gasho.util.non_empty(q, "header") is .Some(h) { header = .Some(gasho.util.clip(h, 60)) }
+        let multi: Option<bool> = if q.bool_at("multiSelect") == .Some(true) { .Some(true) } else { .None }
+        out.push(gasho.proto.AskedQuestion { question: gasho.util.clip(question, 4000), header: move header, options: move options, multi_select: multi })
+    }
+    .Some(out)
+}
+
+/// The answers AskUserQuestion takes: each question's text → the labels of the options chosen and what was written,
+/// joined with ", ". `input` is the tool input as Claude Code sent it. Err is an error message.
+pub fn question_answers(input: gasho.json.Value, given: Option<Vec<gasho.proto.QuestionAnswer>>) -> Result<gasho.json.Value, str> {
+    let questions = array_at(input, "questions") ?? Vec.new()
+    let unanswered = "すべての質問に答えてください。"
+    let given = match given { .Some(g) => g.clone(), .None => { return .Err(unanswered.clone()) } }
+    if given.len() != questions.len() { return .Err(unanswered.clone()) }
+    let answers = gasho.json.object_new()
+    for i in 0..questions.len() {
+        let q = questions[i].clone()
+        let options = array_at(q, "options") ?? Vec.new()
+        let picked = given[i].picked.clone()
+        let text = match given[i].text {
+            .Some(t) => gasho.js.trim(t)
+            .None => "".clone()
+        }
+        let unique = picked.clone()
+        unique.sort()
+        let deduped: Vec<i64> = Vec.new()
+        for k in unique {
+            if deduped.is_empty() || deduped[deduped.len() - 1] != k { deduped.push(k) }
+        }
+        let fits = deduped.len() == picked.len()
+        for k in picked {
+            if k < 0 || k.to_u64() >= options.len() { fits = false }
+        }
+        let count = picked.len() + (if text.is_empty() { 0u64 } else { 1u64 })
+        if !(q.bool_at("multiSelect") == .Some(true) || count <= 1) { fits = false }
+        if !fits { return .Err("答えが質問に合っていません。画面を読み込み直してから、もう一度答えてください。".clone()) }
+        let parts: Vec<str> = Vec.new()
+        for k in deduped {
+            parts.push(options[k.to_u64()].str_at("label") ?? "".clone())
+        }
+        if !text.is_empty() { parts.push(gasho.util.clip(text, MAX_ANSWER)) }
+        if parts.is_empty() { return .Err(unanswered.clone()) }
+        answers.set_str(q.str_at("question") ?? "".clone(), std.text.join(parts, ", "))
+    }
+    .Ok(answers)
+}
+
+/// How the id of a question shown from the transcript starts (see open_question_request).
+pub const OPEN_QUESTION: str = "question:"
+
+/// Claude's question as the transcript has it, as a request that Gasho can answer although gasho-daemon holds no hook for
+/// it; None when its questions are not as Claude Code sends them.
+pub fn open_question_request(q: gasho.sessions.transcript.Question) -> Option<gasho.proto.PermissionRequestInfo> {
+    let questions = match asked_questions(q.input) { .Some(x) => move x, .None => { return .None } }
+    let first = if questions.is_empty() { "".clone() } else { questions[0].question.clone() }
+    .Some(gasho.proto.PermissionRequestInfo {
+        id: "$OPEN_QUESTION${q.tool_use_id}",
+        tool_name: "AskUserQuestion".clone(),
+        input: gasho.util.clip(gasho.js.stringify_pretty(q.input), MAX_INPUT),
+        summary: .Some(gasho.util.clip(first, 200)),
+        at: q.at ?? 0i64,
+        questions: .Some(move questions),
+        answer_as_message: .Some(true),
+    })
+}
+
+/// How the id of a permission shown from the transcript starts (see open_permission_request).
+pub const OPEN_DIALOG: str = "dialog:"
+
+/// Tools whose dialog is not a permission to use them, or that do not ask for one.
+priv fn not_asking(name: str) -> bool {
+    name == "AskUserQuestion" || name == "ExitPlanMode" || name == "Agent" || name == "Task"
+}
+
+/// Tools whose dialog asks about a file, and the verbs before its name that end the question.
+priv fn file_verbs(name: str) -> Option<Vec<str>> {
+    match name {
+        "Edit" | "MultiEdit" => .Some(["make this edit to".clone()])
+        "Write" => .Some(["create".clone(), "overwrite".clone(), "write to".clone()])
+        "NotebookEdit" => .Some(["make this edit to".clone(), "insert this cell into".clone(), "delete this cell from".clone()])
+        _ => .None
+    }
+}
+
+/// Claude Code's kinds of permission dialog: a command's, a file's, a fetch's, and any other tool's.
+@derive(Copy, Eq)
+enum DialogKind {
+    Command
+    File
+    Fetch
+    Other
+}
+
+priv fn call_kind(name: str) -> DialogKind {
+    if name == "Bash" {
+        .Command
+    } else if file_verbs(name).is_some() {
+        .File
+    } else if name == "WebFetch" {
+        .Fetch
+    } else {
+        .Other
+    }
+}
+
+/// The kind that a dialog's heading tells: "Bash command", "Edit file", "Fetch"… While dialogs wait in a row, the heading
+/// ends with their count ("Edit file      1 of 2").
+priv fn heading_kind(heading: str) -> DialogKind needs { gasho.c.C } {
+    let h = gasho.js.trim(gasho.re.replace("\\s+\\d+ of \\d+$$", heading, ""))
+    if gasho.re.is_match("^(Bash|Run) command\\b", h) {
+        .Command
+    } else if gasho.re.is_match("^((Edit|Create|Overwrite|Write) file|Edit notebook)$$", h) {
+        .File
+    } else if h == "Fetch" {
+        .Fetch
+    } else {
+        .Other
+    }
+}
+
+/// What Claude Code puts after the heading of a dialog about a call that is not the session's own.
+priv fn elsewhere(line: str) -> bool needs { gasho.c.C } {
+    gasho.re.is_match("(^|\\s)· from ", line)
+}
+
+/// The dashes that Claude Code draws above and below the command in its dialog.
+priv fn is_dashes(line: str) -> bool needs { gasho.c.C } {
+    gasho.re.is_match("^╌{8,}$$", line)
+}
+
+/// What is compared with the screen: without the "│" left of a command's lines, spaces and line breaks (lines wrap).
+priv fn flat(s: str) -> str needs { gasho.c.C } {
+    let s = gasho.re.replace_all("(?m)^\\s*│ ?", s, "")
+    let out = ""
+    for ch in s.chars() {
+        let c: u32 = ch
+        if !gasho.js.is_space(c) { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+/// The words of a line, split at blanks (JavaScript's).
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let word = ""
+    for ch in line.chars() {
+        let c: u32 = ch
+        if gasho.js.is_space(c) {
+            if !word.is_empty() { out.push(word.clone()) }
+            word.clear()
+        } else {
+            word.push(std.text.from_scalar(c))
+        }
+    }
+    if !word.is_empty() { out.push(move word) }
+    out
+}
+
+/// Whether lines of the screen show `text`. Where a line wraps, a space or a line break of the text is left out, or a word
+/// is split; within a line, spaces must be where the text has them. `tail`: the lines may show only its end.
+priv fn shows_text(lines: Vec<str>, text: str, tail: bool) -> bool needs { gasho.c.C } {
+    let shown: Vec<str> = Vec.new()
+    for l in lines {
+        let p = gasho.js.trim(gasho.re.replace("^\\s*│ ?", l, ""))
+        if p.is_empty() { continue }
+        let escaped: Vec<str> = Vec.new()
+        for w in words(p) { escaped.push(gasho.re.escape(w)) }
+        shown.push(std.text.join(escaped, "[ \\t]+"))
+    }
+    if shown.is_empty() { return false }
+    let start = if tail { "" } else { "^\\s*" }
+    let pattern = "$start${std.text.join(shown, "\\s*")}\\s*$$"
+    gasho.re.is_match(pattern, text)
+}
+
+priv fn file_name(path: str) -> str {
+    let parts = gasho.util.components(path)
+    if parts.is_empty() { "".clone() } else { parts[parts.len() - 1].clone() }
+}
+
+/// How Claude Code may show a file's path: from the folder Claude is in, whole, or from the home folder ("~/…").
+priv fn shown_paths(file: str, cwd: Option<str>) -> Vec<str> needs { gasho.c.C, std.mem.Arena } {
+    let out: Vec<str> = Vec.new()
+    out.push(file.clone())
+    if cwd is .Some(c) {
+        if !c.is_empty() {
+            let rel = gasho.util.relative(c, file)
+            if !rel.is_empty() && !rel.starts_with("..") && !rel.starts_with("/") { out.push(move rel) }
+        }
+    }
+    let home = gasho.util.home_dir()
+    let prefix = "$home/"
+    if file.starts_with(prefix) { out.push("~/${file[prefix.len()..file.len()]}") }
+    out
+}
+
+/// Whether Claude Code's permission dialog shows this call.
+priv fn dialog_shows(c: gasho.sessions.transcript.OpenCall, d: gasho.dialogs.DialogText) -> bool needs { gasho.c.C, std.mem.Arena } {
+    let kind = call_kind(c.name)
+    let dashes: Vec<u64> = Vec.new()
+    for i in 0..d.lines.len() {
+        if is_dashes(d.lines[i].clone()) { dashes.push(i) }
+    }
+    if !d.top {
+        if kind != .Command { return false }
+    } else {
+        let head = if dashes.is_empty() { d.lines.len() } else { dashes[0] }
+        for i in 0..head {
+            if elsewhere(d.lines[i].clone()) { return false }
+        }
+        let first = if d.lines.is_empty() { "".clone() } else { d.lines[0].clone() }
+        if heading_kind(first) != kind { return false }
+    }
+    // What is drawn between the last two dashes: a command, or another tool's call.
+    let has_end = !dashes.is_empty()
+    let end = if has_end { dashes[dashes.len() - 1] } else { 0u64 }
+    let has_start = dashes.len() >= 2
+    let start = if has_start { dashes[dashes.len() - 2] } else { 0u64 }
+    let block: Vec<str> = if has_end { d.lines.slice(if has_start { start + 1 } else { 0u64 }, end) } else { Vec.new() }
+    match kind {
+        .Command => {
+            let command = match gasho.util.non_empty(c.input, "command") { .Some(s) => move s, .None => { return false } }
+            if !has_end || (!has_start && d.top) { return false }
+            shows_text(block, command, !has_start)
+        }
+        .File => {
+            let file: Option<str> = match c.input.str_at("file_path") {
+                .Some(f) => .Some(move f)
+                .None => c.input.str_at("notebook_path")
+            }
+            let question: Option<u64> = .None
+            let i = d.lines.len()
+            while i > 0 {
+                i -= 1
+                if gasho.re.is_match("^\\s*Do you want to ", d.lines[i].clone()) {
+                    question = .Some(i)
+                    break
+                }
+            }
+            let file = match move file { .Some(f) => if f.is_empty() { return false } else { move f }, .None => { return false } }
+            if dashes.is_empty() { return false }
+            let first = dashes[0]
+            let question = match question { .Some(q) => q, .None => { return false } }
+            let below = d.lines.slice(if first < 1 { first } else { 1u64 }, first)
+            let base = file_name(file)
+            let path_seen = false
+            for p in shown_paths(file, c.cwd) {
+                if shows_text(below, p, false) { path_seen = true }
+            }
+            if !path_seen { return false }
+            let rest = d.lines.slice(question, d.lines.len())
+            for verb in (file_verbs(c.name) ?? Vec.new()) {
+                if shows_text(rest, "Do you want to $verb $base?", false) { return true }
+            }
+            false
+        }
+        .Fetch => {
+            // A long URL wraps: it goes on until the line of the prompt.
+            let url = match gasho.util.non_empty(c.input, "url") { .Some(u) => move u, .None => { return false } }
+            let at: Option<u64> = .None
+            for i in 0..d.lines.len() {
+                if gasho.re.is_match("^\\s*url: ", d.lines[i].clone()) {
+                    at = .Some(i)
+                    break
+                }
+            }
+            let at = match at { .Some(a) => a, .None => { return false } }
+            let until: Option<u64> = .None
+            for i in (at + 1)..d.lines.len() {
+                if gasho.re.is_match("^\\s*prompt: ", d.lines[i].clone()) {
+                    until = .Some(i)
+                    break
+                }
+            }
+            let until = match until { .Some(u) => u, .None => { return false } }
+            flat(std.text.join(d.lines.slice(at, until), "\n")) == flat("url: $url")
+        }
+        .Other => {
+            let texts: Vec<str> = Vec.new()
+            if c.input is .Obj(m) {
+                for v in m.values_view() {
+                    if v.as_str() is .Some(s) {
+                        if !gasho.js.trim(s).is_empty() { texts.push(s.clone()) }
+                    }
+                }
+            }
+            if texts.len() != 1 || !has_start { return false }
+            let shown: Vec<str> = if c.name == "Read" { shown_paths(texts[0].clone(), c.cwd) } else { texts.clone() }
+            for v in shown {
+                if shows_text(block, "${c.name}($v)", false) { return true }
+            }
+            false
+        }
+    }
+}
+
+/// The calls without a result that may have a permission dialog (a subagent's call is in its own transcript).
+priv fn asking(calls: Option<Vec<gasho.sessions.transcript.OpenCall>>) -> Vec<gasho.sessions.transcript.OpenCall> {
+    let out: Vec<gasho.sessions.transcript.OpenCall> = Vec.new()
+    if calls is .Some(c) {
+        for x in c {
+            if !not_asking(x.name) { out.push(x.clone()) }
+        }
+    }
+    out
+}
+
+/// The call without a result that Claude Code's permission dialog shows; None when none does, or when calls that differ
+/// do (the same call made twice counts as one).
+pub fn shown_call(calls: Option<Vec<gasho.sessions.transcript.OpenCall>>, d: gasho.dialogs.DialogText) -> Option<gasho.sessions.transcript.OpenCall> needs { gasho.c.C, std.mem.Arena } {
+    let first: Option<gasho.sessions.transcript.OpenCall> = .None
+    for c in asking(calls) {
+        if !dialog_shows(c, d) { continue }
+        match first {
+            .None => first = .Some(c.clone())
+            .Some(f) => if !(c.name == f.name && gasho.js.stringify(c.input) == gasho.js.stringify(f.input)) { return .None }
+        }
+    }
+    first
+}
+
+/// The call that Claude Code's permission dialog is about when gasho-daemon holds no hook for it: the one the dialog on
+/// the screen shows, else the earliest of the calls without a result.
+pub fn dialog_call(calls: Option<Vec<gasho.sessions.transcript.OpenCall>>, d: Option<gasho.dialogs.DialogText>) -> Option<gasho.sessions.transcript.OpenCall> needs { gasho.c.C, std.mem.Arena } {
+    if d is .Some(text) {
+        if shown_call(calls.clone(), text) is .Some(c) { return .Some(c.clone()) }
+    }
+    let all = asking(calls)
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+/// That call as a request that Gasho can answer by pressing the keys of Claude Code's dialog.
+pub fn open_permission_request(c: gasho.sessions.transcript.OpenCall) -> gasho.proto.PermissionRequestInfo {
+    gasho.proto.PermissionRequestInfo {
+        id: "$OPEN_DIALOG${c.tool_use_id}",
+        tool_name: c.name.clone(),
+        input: gasho.util.clip(gasho.js.stringify_pretty(c.input), MAX_INPUT),
+        summary: .Some(gasho.util.input_summary(c.input, 200)),
+        at: c.at ?? 0i64,
+    }
+}
+
+/// The message that answers Claude's questions once their dialog has been closed: each question (on one line) and its
+/// answer.
+pub fn answers_message(answers: gasho.json.Value, asleep: bool) -> str needs { gasho.c.C } {
+    let why = if asleep {
+        "さきほどの質問への答えです（質問を出したままセッションが休止したため、再開してから送っています）。"
+    } else {
+        "さきほどの質問への答えです（Gasho から答えたため、質問の画面は閉じました）。"
+    }
+    let lines: Vec<str> = Vec.new()
+    lines.push(why.clone())
+    if answers is .Obj(m) {
+        for q in m.keys_view() {
+            let one = gasho.screen.squeeze(q.clone())
+            let a = answers.str_at(q.clone()) ?? "".clone()
+            lines.push("- 「${gasho.util.clip(gasho.js.trim(one), 300)}」→ $a")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// A plan's title: its first line with text, without Markdown's heading marks.
+priv fn plan_title(plan: str) -> str needs { gasho.c.C } {
+    for l in plan.split("\n") {
+        let t = gasho.js.trim(gasho.re.replace("^\\s*#+\\s*", l.clone(), ""))
+        if !t.is_empty() { return gasho.util.clip(t, 200) }
+    }
+    "".clone()
+}
+
+priv fn info_of(h: Held) -> gasho.proto.PermissionRequestInfo {
+    let info = h.info.clone()
+    if h.expired {
+        if h.terminal_only {
+            info.unanswerable = .Some(.Expired)
+        } else {
+            info.answer_as_message = .Some(true)
+        }
+    }
+    info
+}
+
+priv fn index_of(p: PermissionRequests, id: str) -> Option<u64> {
+    for i in 0..p.held.len() {
+        if p.held[i].info.id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// What came of a PermissionRequest hook: `held` false when it is answered at once (with no decision), `changed` when the
+/// requests changed.
+pub struct Added {
+    pub held: bool
+    pub id: str
+    pub changed: bool
+}
+
+/// A PermissionRequest hook of connection `conn`: its reply is held until the request is answered here or elsewhere.
+pub fn PermissionRequests.add(mut p: PermissionRequests, payload: gasho.json.Value, conn: u64, now: i64) -> Added needs { std.sys.Random, gasho.c.C } {
+    let session_id = payload.str_at("session_id") ?? "".clone()
+    let tool_name = payload.str_at("tool_name") ?? "".clone()
+    if session_id.is_empty() || tool_name.is_empty() { return Added { held: false, id: "".clone(), changed: false } }
+    let raw: gasho.json.Value = match payload.get("tool_input") {
+        .Some(v) => if v.is_null() { gasho.json.object_new() } else { move v }
+        .None => gasho.json.object_new()
+    }
+    let input = if gasho.json.is_object(raw) { raw.clone() } else { gasho.json.object_new() }
+    let key = call_key(.Some(tool_name.clone()), .Some(raw.clone()))
+    // A question comes twice where the person's own hooks reach Gasho as well as the one its sessions bring: one card,
+    // and its answer goes to both.
+    if tool_name == "AskUserQuestion" {
+        for i in 0..p.held.len() {
+            if p.held[i].session_id == session_id && p.held[i].tool_name == tool_name && p.held[i].call_key == key {
+                p.held[i].replies.push(conn)
+                return Added { held: true, id: p.held[i].info.id.clone(), changed: false }
+            }
+        }
+    }
+    let suggestions = always_suggestions(array_at(payload, "permission_suggestions") ?? Vec.new())
+    let id = gasho.managed.random_uuid()
+    let questions: Option<Vec<gasho.proto.AskedQuestion>> = if tool_name == "AskUserQuestion" { asked_questions(input) } else { .None }
+    let plan: Option<str> = if tool_name == "ExitPlanMode" { input.str_at("plan") } else { .None }
+    let summary = match questions {
+        .Some(q) => gasho.util.clip(if q.is_empty() { "".clone() } else { q[0].question.clone() }, 200)
+        .None => match plan {
+            .Some(text) => plan_title(text)
+            .None => gasho.util.input_summary(raw, 200)
+        }
+    }
+    let shown_plan: Option<str> = .None
+    if plan is .Some(text) { shown_plan = .Some(gasho.util.clip(text, MAX_PLAN)) }
+    let info = gasho.proto.PermissionRequestInfo {
+        id: id.clone(),
+        tool_name: tool_name.clone(),
+        input: gasho.util.clip(gasho.js.stringify_pretty(raw), MAX_INPUT),
+        summary: .Some(move summary),
+        at: now,
+        always: always_label(suggestions),
+        questions: move questions,
+        plan: move shown_plan,
+    }
+    p.held.push(Held {
+        info: move info,
+        session_id: move session_id,
+        tool_name: move tool_name,
+        input: move input,
+        call_key: move key,
+        suggestions: move suggestions,
+        saw_waiting: false,
+        replies: [conn],
+        expired: false,
+        terminal_only: false,
+    })
+    Added { held: true, id: id, changed: true }
+}
+
+/// The requests waiting in a session, oldest first.
+pub fn PermissionRequests.of(p: PermissionRequests, session_id: str) -> Option<Vec<gasho.proto.PermissionRequestInfo>> {
+    let out: Vec<gasho.proto.PermissionRequestInfo> = Vec.new()
+    for h in p.held {
+        if h.session_id == session_id { out.push(info_of(h)) }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// Whether the request `id` of the session is a question whose hook expired, and Gasho can no longer answer it.
+pub fn PermissionRequests.terminal_only(p: PermissionRequests, session_id: str, id: str) -> bool {
+    match index_of(p, id) {
+        .Some(i) => p.held[i].session_id == session_id && p.held[i].expired && p.held[i].terminal_only
+        .None => false
+    }
+}
+
+/// A question of the session whose hook expired: its tool input. None for any other request.
+pub fn PermissionRequests.expired_question(p: PermissionRequests, session_id: str, id: str) -> Option<gasho.json.Value> {
+    match index_of(p, id) {
+        .Some(i) => if p.held[i].session_id == session_id && p.held[i].expired { .Some(p.held[i].input.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+/// An expired question that Gasho cannot answer. Returns whether that changed.
+pub fn PermissionRequests.mark_terminal_only(mut p: PermissionRequests, id: str) -> bool {
+    match index_of(p, id) {
+        .Some(i) => {
+            if p.held[i].expired && !p.held[i].terminal_only {
+                p.held[i].terminal_only = true
+                return true
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+/// Lets go of a request answered here by other means. Returns whether the requests changed.
+pub fn PermissionRequests.forget(mut p: PermissionRequests, id: str) -> bool {
+    settle(mut p, id, "")
+}
+
+priv fn settle(mut p: PermissionRequests, id: str, body: str) -> bool {
+    let i = match index_of(p, id) { .Some(i) => i, .None => { return false } }
+    let h = match try p.held.remove(i) { .Ok(h) => move h, .Err(_) => { return false } }
+    for conn in h.replies {
+        p.answers.push(Answer { conn: conn, body: body.clone() })
+    }
+    true
+}
+
+priv fn decision_body(move decision: gasho.json.Value) -> str {
+    let inner = gasho.json.object_new()
+    inner.set_str("hookEventName", "PermissionRequest")
+    inner.set("decision", move decision)
+    let outer = gasho.json.object_new()
+    outer.set("hookSpecificOutput", move inner)
+    gasho.json.write(outer)
+}
+
+priv fn allow() -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("behavior", "allow")
+    v
+}
+
+/// Answers a request from Gasho. `answers`: a question's, which "allow" needs; `mode`: the permission mode a plan approved
+/// goes on in; `message`: with "deny", what Claude is told, so that it goes on instead of stopping. Err is an error
+/// message when the request is no longer waiting or the answer does not fit it; the request then stays as it was.
+pub fn PermissionRequests.answer(mut p: PermissionRequests, session_id: str, id: str, decision: gasho.proto.PermissionDecision, details: AnswerDetails) -> Result<(), str> {
+    let at: Option<u64> = .None
+    if index_of(p, id) is .Some(i) {
+        if p.held[i].session_id == session_id && !p.held[i].expired { at = .Some(i) }
+    }
+    let i = match at { .Some(i) => i, .None => { return .Err("この確認には、すでに答えられています。".clone()) } }
+    let always = if decision is .Always { true } else { false }
+    let deny = if decision is .Deny { true } else { false }
+    if always && p.held[i].suggestions.is_empty() { return .Err("この確認では、今後も許可することはできません。".clone()) }
+    let message: Option<str> = .None
+    if details.message is .Some(m) {
+        let t = gasho.js.trim(m)
+        if !t.is_empty() { message = .Some(move t) }
+    }
+    let body: gasho.json.Value = if deny {
+        let v = gasho.json.object_new()
+        v.set_str("behavior", "deny")
+        match message {
+            .Some(m) => {
+                v.set_str("message", "$DENY_WITH_MESSAGE\n$m")
+                v.set("interrupt", gasho.json.Value.Bool(false))
+            }
+            .None => {
+                v.set_str("message", DENY_MESSAGE)
+                v.set("interrupt", gasho.json.Value.Bool(true))
+            }
+        }
+        v
+    } else if p.held[i].tool_name == "AskUserQuestion" {
+        if p.held[i].info.questions.is_none() { return .Err(QUESTION_NOT_HERE.clone()) }
+        let answers = match question_answers(p.held[i].input, details.answers) {
+            .Ok(a) => move a
+            .Err(e) => { return .Err(move e) }
+        }
+        let input = p.held[i].input.clone()
+        input.set("answers", move answers)
+        let v = allow()
+        v.set("updatedInput", move input)
+        v
+    } else if p.held[i].tool_name == "ExitPlanMode" {
+        let v = allow()
+        v.set("updatedInput", p.held[i].input.clone())
+        if details.mode is .Some(mode) {
+            let word = match mode { .Auto => "auto", .Default => "default", _ => "" }
+            if word != "" {
+                let update = gasho.json.object_new()
+                update.set_str("type", "setMode")
+                update.set_str("mode", word)
+                update.set_str("destination", "session")
+                v.set("updatedPermissions", gasho.json.Value.Arr([move update]))
+            }
+        }
+        v
+    } else if always {
+        let v = allow()
+        v.set("updatedPermissions", gasho.json.Value.Arr(p.held[i].suggestions.clone()))
+        v
+    } else {
+        allow()
+    }
+    let text = decision_body(move body)
+    let _ = settle(mut p, id, text)
+    .Ok(())
+}
+
+/// Another hook of a session: a request answered elsewhere. Returns whether the requests changed.
+pub fn PermissionRequests.observe(mut p: PermissionRequests, payload: gasho.json.Value) -> bool {
+    let session_id = match gasho.util.non_empty(payload, "session_id") { .Some(s) => move s, .None => { return false } }
+    let event = payload.str_at("hook_event_name") ?? "".clone()
+    match event {
+        "PostToolUse" | "PostToolUseFailure" => {
+            let tool_name = payload.str_at("tool_name")
+            let key = call_key(tool_name.clone(), payload.get("tool_input"))
+            let found: Option<str> = .None
+            for h in p.held {
+                let same_tool = if tool_name is .Some(t) { h.tool_name == t } else { false }
+                if h.session_id == session_id && same_tool && h.call_key == key {
+                    found = .Some(h.info.id.clone())
+                    break
+                }
+            }
+            match move found {
+                .Some(id) => settle(mut p, id, "")
+                .None => false
+            }
+        }
+        "UserPromptSubmit" | "Stop" | "StopFailure" | "SessionEnd" => p.settle_session(session_id)
+        _ => false
+    }
+}
+
+/// The session's status from Claude Code. A dialog keeps it "waiting"; once it has been seen waiting and is no longer,
+/// the dialog was answered. Returns whether the requests changed.
+pub fn PermissionRequests.status(mut p: PermissionRequests, session_id: str, status: gasho.proto.SessionStatus) -> bool {
+    let waiting = if status is .Waiting { true } else { false }
+    let settled: Vec<str> = Vec.new()
+    for i in 0..p.held.len() {
+        if p.held[i].session_id != session_id { continue }
+        if waiting {
+            p.held[i].saw_waiting = true
+        } else if p.held[i].saw_waiting {
+            settled.push(p.held[i].info.id.clone())
+        }
+    }
+    let changed = false
+    for id in settled {
+        if settle(mut p, id, "") { changed = true }
+    }
+    changed
+}
+
+/// Lets go of every request of a session (it ended). Returns whether the requests changed.
+pub fn PermissionRequests.settle_session(mut p: PermissionRequests, session_id: str) -> bool {
+    let ids: Vec<str> = Vec.new()
+    for h in p.held {
+        if h.session_id == session_id { ids.push(h.info.id.clone()) }
+    }
+    let changed = false
+    for id in ids {
+        if settle(mut p, id, "") { changed = true }
+    }
+    changed
+}
+
+/// The hook of connection `conn` closed before an answer: Claude Code gave up on it. While another hook of the same
+/// request still waits, nothing changes. A question is kept, as expired; any other request is let go of. Returns what
+/// became of it; None when nothing changed.
+pub fn PermissionRequests.dropped(mut p: PermissionRequests, conn: u64) -> Option<Dropped> {
+    let at: Option<u64> = .None
+    for i in 0..p.held.len() {
+        if p.held[i].replies.contains(conn) {
+            at = .Some(i)
+            break
+        }
+    }
+    let i = match at { .Some(i) => i, .None => { return .None } }
+    if p.held[i].expired { return .None }
+    let left: Vec<u64> = Vec.new()
+    for c in p.held[i].replies {
+        if c != conn { left.push(c) }
+    }
+    p.held[i].replies = move left
+    if !p.held[i].replies.is_empty() { return .None }
+    let expired = p.held[i].tool_name == "AskUserQuestion" && p.held[i].info.questions.is_some()
+    let out = Dropped {
+        id: p.held[i].info.id.clone(),
+        session_id: p.held[i].session_id.clone(),
+        tool_name: p.held[i].tool_name.clone(),
+        summary: p.held[i].info.summary.clone() ?? "".clone(),
+        expired: expired,
+    }
+    if expired {
+        p.held[i].expired = true
+    } else {
+        let _ = try p.held.remove(i)
+    }
+    .Some(move out)
+}

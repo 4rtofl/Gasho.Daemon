@@ -1,0 +1,211 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// More of Claude Code's screen (dialogs.rs): the permission dialog's choices and text, the effort level in the /model
+// picker and its output, and the name taken from the conversation's title. The list of background tasks is for the part
+// that stops them.
+
+namespace gasho.dialogs
+
+/// One choice of a dialog: "❯ 1. Yes" (the cursor is on it), "  2. No".
+pub struct DialogOption {
+    pub n: u64
+    pub label: str
+    pub selected: bool
+}
+
+/// Claude Code's permission dialog for a tool: its numbered choices at the bottom of the screen. None when the bottom of
+/// the screen shows no such choices, or the prompt box is there.
+pub fn permission_dialog(screen: str) -> Option<Vec<DialogOption>> needs { gasho.c.C } {
+    match dialog_choices(screen) {
+        .Some(found) => {
+            let Choices { options, first: _ } = move found
+            .Some(move options)
+        }
+        .None => .None
+    }
+}
+
+struct Choices {
+    options: Vec<DialogOption>
+    /// Where the first is among the screen's non-empty lines.
+    first: u64
+}
+
+priv fn dialog_choices(screen: str) -> Option<Choices> needs { gasho.c.C } {
+    let lines = gasho.screen.screen_lines(screen)
+    if gasho.screen.prompt_box_at_bottom(lines) { return .None }
+    let all: Vec<str> = Vec.new()
+    for l in lines {
+        if !l.is_empty() { all.push(l.clone()) }
+    }
+    let options: Vec<DialogOption> = Vec.new()
+    let first: u64 = 0
+    let from = if all.len() > 15 { all.len() - 15 } else { 0u64 }
+    for i in from..all.len() {
+        let c = match gasho.re.captures("^\\s*(❯)?\\s*(\\d+)\\.\\s+(\\S.*)$$", all[i].clone()) { .Some(c) => move c, .None => { continue } }
+        let n = match gasho.hooks.digits(c[2].clone()) { .Some(n) => n, .None => { continue } }
+        let option = DialogOption { n: n, label: gasho.js.trim(c[3].clone()), selected: !c[1].is_empty() }
+        // A choice that wraps goes on without a number; numbers that start again from 1 are another list.
+        if n == 1 {
+            options = [move option]
+            first = i
+        } else if n == options.len() + 1 {
+            options.push(move option)
+        }
+    }
+    if options.is_empty() || options[0].label != "Yes" { return .None }
+    let no = false
+    let selected: u64 = 0
+    for i in 0..options.len() {
+        if i > 0 && gasho.re.is_match("^No\\b", options[i].label.clone()) { no = true }
+        if options[i].selected { selected += 1 }
+    }
+    if !no || selected != 1 { return .None }
+    .Some(Choices { options: move options, first: first })
+}
+
+/// What a permission dialog shows above its choices.
+pub struct DialogText {
+    /// Its non-empty lines, from below the rule drawn above it down to the question.
+    pub lines: Vec<str>
+    /// Whether that rule is on the screen: a dialog taller than the screen has its top cut off.
+    pub top: bool
+}
+
+/// What Claude Code's permission dialog shows above its choices, to tell which call it is about.
+pub fn permission_dialog_text(screen: str) -> Option<DialogText> needs { gasho.c.C } {
+    let first = match dialog_choices(screen) { .Some(c) => c.first, .None => { return .None } }
+    let above: Vec<str> = Vec.new()
+    for l in gasho.screen.screen_lines(screen) {
+        if above.len() >= first { break }
+        if !l.is_empty() { above.push(l.clone()) }
+    }
+    // The rule between the conversation and the dialog.
+    let rule: Option<u64> = .None
+    let i = above.len()
+    while i > 0 {
+        i -= 1
+        if gasho.re.is_match("^─{8,}$$", above[i].clone()) {
+            rule = .Some(i)
+            break
+        }
+    }
+    let from = match rule { .Some(r) => r + 1, .None => 0u64 }
+    .Some(DialogText { lines: above.slice(from, above.len()), top: rule.is_some() })
+}
+
+/// The effort levels, lowest first, as the /model picker steps through them.
+pub fn effort_levels() -> Vec<gasho.proto.EffortLevel> {
+    [.Low, .Medium, .High, .Xhigh, .Max]
+}
+
+/// The effort level of a word ("high"); None for one this version does not know.
+pub fn effort_of_word(word: str) -> Option<gasho.proto.EffortLevel> {
+    match word {
+        "low" => .Some(.Low)
+        "medium" => .Some(.Medium)
+        "high" => .Some(.High)
+        "xhigh" => .Some(.Xhigh)
+        "max" => .Some(.Max)
+        _ => .None
+    }
+}
+
+/// The effort level the /model picker shows ("◐ Medium effort (default) ←/→ to adjust").
+pub fn picker_effort(screen: str) -> Option<gasho.proto.EffortLevel> needs { gasho.c.C } {
+    let lines = gasho.screen.picker_lines(screen) ?? Vec.new()
+    for line in lines {
+        if gasho.re.captures("(?i)\\b(low|medium|high|xhigh|max) effort\\b", line) is .Some(c) {
+            return effort_of_word(gasho.config.lower(c[1].clone()))
+        }
+    }
+    .None
+}
+
+/// Which picker line stands for one of the picker's five models by its alias.
+pub fn picker_matches(label: str, model: str) -> bool {
+    let word = match gasho.sessions.model_catalog.alias(model) { .Some(w) => w, .None => { return false } }
+    let lower = std.text.lower(label)
+    if !lower.starts_with(word) { return false }
+    if lower.len() == word.len() { return true }
+    let d = std.text.decode_char(lower, word.len())
+    let c: u32 = d.c
+    !gasho.js.is_word(c)
+}
+
+/// The option of the /model picker that stands for a model: one of the five by its alias, another of Claude Code's by the
+/// name the account's list gives its value. A label with more after the name is taken only when no label is the name
+/// alone. None when it is not shown, or the list does not have it.
+pub fn picker_option(options: Vec<gasho.screen.PickerOption>, model: str, catalog: Option<Vec<gasho.proto.CatalogModel>>) -> Option<u64> {
+    if gasho.sessions.model_catalog.alias(model).is_some() {
+        for i in 0..options.len() {
+            if picker_matches(options[i].label.clone(), model) { return .Some(i) }
+        }
+        return .None
+    }
+    let name: Option<str> = .None
+    if catalog is .Some(c) {
+        for i in 0..c.len() {
+            if c[i].value == model {
+                name = .Some(std.text.lower(c[i].display_name.clone()))
+                break
+            }
+        }
+    }
+    let name = match move name { .Some(n) => move n, .None => { return .None } }
+    for i in 0..options.len() {
+        if std.text.lower(gasho.js.trim(options[i].label.clone())) == name { return .Some(i) }
+    }
+    for i in 0..options.len() {
+        if gasho.sessions.transcript.base_model(std.text.lower(gasho.js.trim(options[i].label.clone()))) == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether the output of the latest /model on the screen says the model was switched for this session only.
+pub fn switched_for_session(screen: str) -> bool needs { gasho.c.C } {
+    let flat = gasho.screen.squeeze(screen)
+    let at: Option<u64> = .None
+    let from: u64 = 0
+    loop {
+        match try flat.find_from("❯ /model", from) {
+            .Ok(i) => {
+                at = .Some(i)
+                from = i + 1
+            }
+            .Err(_) => { break }
+        }
+    }
+    match at {
+        .Some(i) => flat[i..flat.len()].contains("for this session only")
+        .None => false
+    }
+}
+
+/// The name a session takes from Claude Code's title of its conversation: one line, clipped to the length a name may
+/// have, without cutting a character in half. None when nothing is left.
+pub fn title_name(title: str) -> Option<str> {
+    let out = ""
+    let blank = false
+    for ch in title.chars() {
+        let u: u32 = ch
+        if u < 32 || (u >= 127 && u < 160) || gasho.js.is_space(u) {
+            if !blank { out.push(" ") }
+            blank = true
+        } else {
+            out.push(std.text.from_scalar(u))
+            blank = false
+        }
+    }
+    let name = ""
+    for ch in gasho.js.trim(out).chars() {
+        let u: u32 = ch
+        let w: u64 = if u >= 0x10000 { 2u64 } else { 1u64 }
+        if gasho.js.utf16_len(name) + w > gasho.managed.MAX_SESSION_NAME { break }
+        name.push(std.text.from_scalar(u))
+    }
+    let name = gasho.js.trim_end(name)
+    if name.is_empty() { .None } else { .Some(move name) }
+}

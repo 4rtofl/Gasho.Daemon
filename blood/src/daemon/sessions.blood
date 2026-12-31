@@ -78,6 +78,8 @@ pub struct State {
     /// The sessions Gasho started (managed.json), as far as this part reads them. Filled by the task that launches them
     /// (unported: load_managed).
     pub managed: Vec<Managed>
+    // ---- questions, permissions and switching (daemon/busy.rs; sessions_busy*.blood) ----
+    pub busy: Busy
     pub unported: Set<str>
 }
 
@@ -92,6 +94,14 @@ pub struct Managed {
     pub forked_at: Option<i64> = .None
     pub account: Option<str> = .None
     pub previous_ids: Vec<str> = []
+    /// Still to take a name from its first message.
+    pub auto_name: bool = false
+    /// The question it was hibernated with that was answered (its tool call's id).
+    pub answered_question: Option<str> = .None
+    /// The permission mode to go back to after plan mode.
+    pub before_plan: Option<str> = .None
+    /// The inputs waiting to be typed, the next first.
+    pub queue: Vec<gasho.managed.QueuedInput> = []
 }
 
 pub struct CachedGitHub {
@@ -204,6 +214,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         pins: gasho.sessions.pins.load(gasho.util.join(cfg.state_dir, "pinned-sessions.json")),
         awaiting: Map.new(),
         managed: Vec.new(),
+        busy: new_busy(),
         unported: std.Set.new(),
     }
 }
@@ -226,6 +237,11 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         .SessionPin(q) => {
             let result = pin(mut d, q.session_id, q.pinned)
             d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: q.request_id.clone(), result: move result }))
+            .None
+        }
+        .PermissionAnswer(q) => {
+            let gasho.proto.HubToDaemonPermissionAnswer { answers, decision, message, mode, permission_id, request_id, session_id } = move q
+            permission_answer(mut d, mut l, request_id, session_id, permission_id, decision, move answers, mode, move message)
             .None
         }
         .SessionsGet => {
@@ -256,7 +272,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
     match m {
-        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionHistory(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .PermissionAnswer(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) => true
+        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionHistory(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) => true
         _ => false
     }
 }
@@ -273,6 +289,8 @@ pub enum Event {
     Titled { session_id: str, turn: gasho.proto.TranscriptTurn, run: u64, title: Option<gasho.proto.TurnTitle>, log: Option<str> }
     /// Claude Code and its login were looked at.
     Claude { read: u64, info: ClaudeInfo }
+    /// The keys that answer Claude Code's dialog were pressed, or not (see sessions_busy_answer.blood).
+    Driven { task: DriveTask, outcome: Drove }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
@@ -282,6 +300,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Usage { account, run, asked, error } => usage_done(mut d, account, run, move asked, error)
         .Titled { session_id, turn, run, title, log } => title_done(mut d, session_id, move turn, run, move title, move log)
         .Claude { read, info } => claude_seen(mut d, read, move info)
+        .Driven { task, outcome } => driven(mut d, mut l, move task, move outcome)
     }
     flush_notes(mut d)
 }
@@ -332,6 +351,7 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         "sessions.registered" => refresh_repos(mut d, false)
         "sessions.claude" => refresh_claude(mut d, mut l)
         "sessions.memory" => emit_memory(mut d)
+        "sessions.tool_release" => release_timer(mut d, arg)
         _ => {}
     }
     flush_notes(mut d)
@@ -356,6 +376,7 @@ pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     // Held first, then passed on, as hooks.ts does.
     let answer_now = !hold_hook(mut d, id, p)
     if !is_from_plugin(d, p) { hook(mut d, mut l, p) }
+    send_hook_answers(mut d)
     flush_notes(mut d)
     answer_now
 }
@@ -392,7 +413,7 @@ pub fn hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>
 }
 
 /// A held hook's connection was closed before it was answered (Claude Code gave up on it).
-pub fn on_hook_dropped(mut d: gasho.daemon.Daemon, id: u64) {
+pub fn on_hook_dropped(mut d: gasho.daemon.Daemon, id: u64) needs { std.sys.Clock } {
     hook_dropped(mut d, id)
 }
 
@@ -462,12 +483,13 @@ pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
                 .Err(e) => gasho.control.failure(e)
             })
         }
+        "session.answer" => answer_control(mut d, mut l, id, request)
         "session.list" => {
             let fresh = match request.get("fresh") { .Some(v) => v.as_bool() == .Some(true), .None => false }
             listed_now(mut d, mut l, id, fresh)
         }
         _ => {
-            // unported: control session.launch, fork, input, rename, answer, remove, schedule.*, worktree.* (launch.rs)
+            // unported: control session.launch, fork, input, rename, remove, schedule.*, worktree.* (launch.rs)
             note_unported(mut d, "control $op")
             .Some(gasho.control.failure("unported: $op"))
         }

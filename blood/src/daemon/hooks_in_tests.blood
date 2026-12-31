@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The hooks the daemon holds, over its hook socket (hooks.rs's tests of start_hook_socket).
+
+namespace gasho.daemon
+
+priv fn held_daemon(dir: str) -> Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let cfg = gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: 0u16,
+        hook_secret: .None,
+        claude_dir: "$dir/claude",
+        claude_bin: "/nonexistent/gasho-test-claude".clone(),
+        codex_bin: "$dir/no-codex",
+        agy_bin: "/nonexistent/gasho-test-agy".clone(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".clone(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+        agy_hooks_file: "$dir/agy-hooks.json",
+        agy_home: "$dir/agy-home",
+        codex_home: .None,
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/reactions",
+        poll_interval_ms: 60000u64,
+        state_dir: dir.clone(),
+        plugin_data_dir: "$dir/plugin-data",
+        plugin_cache_dir: "$dir/plugin-cache",
+        run_plugins: false,
+        gh_bin: "gh".clone(),
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+    new(move cfg)
+}
+
+/// The main loop for `ms`: the hook socket is served and the answers are sent.
+priv fn serve_for(mut h: HookListeners, mut none: Vec<gasho.listen.Listener>, mut d: Daemon, mut l: gasho.rt.Loop<Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    flush_replies(mut h, mut none, mut l, mut d)
+    gasho.rt.after(mut l, "test.until", "", ms, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Sessions(x) => gasho.daemon.sessions.on_event(mut d, mut l, move x)
+                other => { let _ = other }
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                on_timer(mut d, mut l, name, arg)
+            }
+            .Ready(token) => {
+                on_hook_socket(mut h, mut l, mut d, token)
+                flush_replies(mut h, mut none, mut l, mut d)
+            }
+            .Signal(_) => {}
+        }
+    }
+}
+
+priv fn post(path: str, route: str, body: str) -> Option<std.os.Fd> needs { std.sys.Unix, std.sys.Net } {
+    let fd = match try std.sys.Unix.connect(path) {
+        .Ok(fd) => move fd
+        .Err(_) => { return .None }
+    }
+    let request = "POST $route HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+    try {
+        std.sys.Net.send(fd, std.bytes.of_str(request))?
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch { _ => {} }
+    .Some(move fd)
+}
+
+/// What has arrived of the answer: "" while there is none.
+priv fn answer_of(fd: std.os.Fd) -> str needs { std.sys.Net, gasho.c.C } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(fd, mut got, 4096u64) {
+            .Ok(n) => { if n == 0 { break } }
+            .Err(_) => { break }
+        }
+    }
+    got.to_str() catch { _ => "".clone() }
+}
+
+priv fn body_of(answer: str) -> str {
+    let parts = std.text.split(answer, "\r\n\r\n")
+    if parts.len() > 1 { parts[1].clone() } else { "".clone() }
+}
+
+priv fn hook_body(name: str) -> str {
+    "{\"hook_event_name\":\"$name\",\"session_id\":\"s1\",\"tool_use_id\":\"t1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}"
+}
+
+test "the hook server holds a hook until it is answered and answers others at once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
+        defer dir.close() catch { _ => {} }
+        let d = held_daemon(dir.path())
+        let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
+        match hook_listeners(mut l, d.cfg) {
+            .Ok(h) => {
+                let none: Vec<gasho.listen.Listener> = Vec.new()
+                let path = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+                if post(path, "/hooks", hook_body("Stop")) is .Some(stop) {
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    let answer = answer_of(stop)
+                    assert answer.starts_with("HTTP/1.1 200 OK\r\n")
+                    assert body_of(answer) == ""
+                    std.sys.Net.close_quiet(move stop)
+                } else {
+                    assert false
+                }
+
+                if post(path, "/hooks", hook_body("PermissionRequest")) is .Some(held) {
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    assert answer_of(held) == ""
+                    let requests = d.sessions.busy.permissions.of("s1") ?? Vec.new()
+                    assert requests.len() == 1
+                    assert d.sessions.busy.permissions.answer("s1", requests[0].id, .Allow, gasho.sessions.permissions.AnswerDetails {}) is .Ok(_)
+                    gasho.daemon.sessions.send_hook_answers(mut d)
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    assert gasho.sessions.permissions.canon(value_of(body_of(answer_of(held)))) == gasho.sessions.permissions.canon(value_of("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"))
+                    std.sys.Net.close_quiet(move held)
+                } else {
+                    assert false
+                }
+
+                // Claude Code gives up (closes the connection): the request is dropped.
+                if post(path, "/hooks", hook_body("PermissionRequest")) is .Some(gone) {
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    assert d.sessions.busy.permissions.of("s1").is_some()
+                    std.sys.Net.close_quiet(move gone)
+                } else {
+                    assert false
+                }
+                serve_for(mut h, mut none, mut d, mut l, 300u64)
+                assert d.sessions.busy.permissions.of("s1").is_none()
+                close_listeners(mut l, move h, move none)
+            }
+            .Err(_) => assert false
+        }
+        gasho.rt.close(move l, { move e => let _ = e })
+    }
+}
+
+priv fn value_of(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+test "the hook server answers a pre tool use only when claude code may go on with the tool call" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
+        defer dir.close() catch { _ => {} }
+        let d = held_daemon(dir.path())
+        let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
+        match hook_listeners(mut l, d.cfg) {
+            .Ok(h) => {
+                let none: Vec<gasho.listen.Listener> = Vec.new()
+                let path = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+                gasho.daemon.sessions.hook_seen(mut d, value_of(hook_body("UserPromptSubmit")))
+                let held = gasho.daemon.sessions.hold_tools(mut d, mut l, "s1")
+                assert held.is_some()
+                if post(path, "/hooks", hook_body("PreToolUse")) is .Some(c) {
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    assert answer_of(c) == ""
+                    assert gasho.daemon.sessions.release_tools(mut d, "s1", held ?? 0u64) == 1
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    let answer = answer_of(c)
+                    assert answer.starts_with("HTTP/1.1 200 OK\r\n")
+                    assert body_of(answer) == ""
+                    std.sys.Net.close_quiet(move c)
+                } else {
+                    assert false
+                }
+                close_listeners(mut l, move h, move none)
+            }
+            .Err(_) => assert false
+        }
+        gasho.rt.close(move l, { move e => let _ = e })
+    }
+}

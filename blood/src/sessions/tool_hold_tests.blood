@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.tool_hold
+
+priv fn hook(name: str, call: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("hook_event_name", name)
+    v.set_str("session_id", "s1")
+    if !call.is_empty() { v.set_str("tool_use_id", call) }
+    v
+}
+
+// Rust: tool_hold::tests::a_hold_needs_the_hooks_seen_and_no_tool_call_or_dialog_that_may_still_open_one
+test "a hold needs the hooks seen and no tool call or dialog that may still open one" {
+    let t = ToolHold.new()
+    let now: u64 = 1000000000000u64
+    // No hook seen since a turn began: they may not reach gasho-daemon.
+    assert t.hold("s1", 3000u64, now).is_none()
+    t.observe(hook("UserPromptSubmit", ""), now)
+    // A tool call has gone on to its permission check.
+    assert t.pre_tool_use(hook("PreToolUse", "t1"), 1u64, now)
+    assert t.hold("s1", 3000u64, now).is_none()
+    t.observe(hook("PostToolUse", "t1"), now)
+    let held = match t.hold("s1", 3000u64, now) { .Some(h) => move h, .None => { assert false; return } }
+    assert held.until == now + 3000000000u64
+    // One hold at a time; a tool call waits for it to end.
+    assert t.hold("s1", 3000u64, now).is_none()
+    assert !t.pre_tool_use(hook("PreToolUse", "t2"), 2u64, now)
+    let released = t.release("s1", held.nth, now)
+    assert released.len() == 1 && released[0] == 2u64
+    assert t.release("s1", held.nth, now).len() == 0
+    // That call can open a dialog for a while, even without its end.
+    now += DIALOG_MAY_OPEN - 1000000u64
+    assert t.hold("s1", 3000u64, now).is_none()
+    now += 1000000u64
+    let held = match t.hold("s1", 3000u64, now) { .Some(h) => move h, .None => { assert false; return } }
+    let _ = t.release("s1", held.nth, now)
+    // A dialog that has just opened may not be drawn yet.
+    t.observe(hook("PermissionRequest", ""), now)
+    assert t.hold("s1", 3000u64, now).is_none()
+    now += DIALOG_DRAWN
+    assert t.hold("s1", 3000u64, now).is_some()
+    // Another session's tool calls never wait.
+    let other = gasho.json.object_new()
+    other.set_str("hook_event_name", "PreToolUse")
+    other.set_str("session_id", "s2")
+    assert t.pre_tool_use(other, 3u64, now)
+}

@@ -174,7 +174,7 @@ pub fn read_statuses(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
                 if tracked_index(d, ids[k]) is .Some(t) {
                     d.sessions.tracked[t].status = gasho.sessions.sessions.session_status(.None, .Some(reg.clone()))
                     d.sessions.tracked[t].waiting_for = gasho.sessions.sessions.waiting_for_of(.None, .Some(reg.clone()))
-                    saw_status(mut d, ids[k], d.sessions.tracked[t].status)
+                    let _ = saw_status(mut d, ids[k], d.sessions.tracked[t].status)
                     followed.push(ids[k].clone())
                     states.push(claude.clone())
                 }
@@ -300,6 +300,7 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         if !(seen.contains(n) || asleep.contains(n) || kept.contains(n)) { named.push(n.clone()) }
     }
     for n in named { let _ = d.sessions.named_in_file.remove(n) }
+    busy_sessions_gone(mut d, gone)
     sessions_gone(mut d, gone)
     end_following_new_ids(mut d)
     after_refresh(mut d, rows, seen)
@@ -364,7 +365,7 @@ priv fn update_session(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
     d.sessions.tracked[t].started_at = row.started_at
     d.sessions.tracked[t].status = gasho.sessions.sessions.session_status(.Some(row.clone()), clone_reg(reg))
     d.sessions.tracked[t].waiting_for = gasho.sessions.sessions.waiting_for_of(.Some(row.clone()), clone_reg(reg))
-    saw_status(mut d, id, d.sessions.tracked[t].status)
+    let _ = saw_status(mut d, id, d.sessions.tracked[t].status)
     d.sessions.tracked[t].rc_mode = gasho.sessions.sessions.rc_mode_of(clone_reg(reg))
     d.sessions.tracked[t].bridge_session_id = match reg { .Some(r) => r.bridge_session_id.clone(), .None => .None }
     d.sessions.tracked[t].github = move github

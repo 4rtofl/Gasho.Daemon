@@ -226,7 +226,7 @@ pub fn note_transcript_path(mut d: gasho.daemon.Daemon, payload: gasho.json.Valu
 }
 
 /// A hook names the session's permission mode. One that fires in a subagent (`agent_id`) names that of the subagent.
-pub fn note_permission_mode(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) {
+pub fn note_permission_mode(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) needs { std.sys.Clock } {
     if gasho.util.non_empty(payload, "agent_id").is_some() { return }
     let id = match gasho.util.non_empty(payload, "session_id") { .Some(x) => x, .None => { return } }
     let mode = match gasho.util.non_empty(payload, "permission_mode") { .Some(x) => x, .None => { return } }
