@@ -310,6 +310,8 @@ pub struct Daemon {
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
     github_refs: crate::github_refs::GitHubRefs,
+    /// Resolves bare `#number` references from conversation context using Haiku (github_ref_resolve.rs).
+    github_ref_resolver: crate::github_ref_resolve::GitHubRefResolver,
     /// What the sessions wait for before they go on by themselves (awaiting.rs).
     awaiting: awaiting::Awaiting,
     /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
@@ -432,6 +434,7 @@ fn failed(error: &str) -> CommandResult {
         cloneable: None,
         github_error: None,
         github_refs: None,
+        resolved_git_hub_refs: None,
         conflict: None,
         ended: None,
         error: Some(error.to_string()),
@@ -543,6 +546,10 @@ impl Daemon {
         // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
         trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
+        let github_ref_resolver = crate::github_ref_resolve::GitHubRefResolver::new(
+            cfg.state_dir.join("github-ref-resolutions"),
+            cfg.plugin_data_dir.join("_ref_resolve"),
+        );
         let d = Arc::new(Daemon {
             codex,
             antigravity,
@@ -576,6 +583,7 @@ impl Daemon {
             browsers,
             accounts,
             github_refs: crate::github_refs::GitHubRefs::default(),
+            github_ref_resolver,
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
@@ -832,6 +840,7 @@ impl Daemon {
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
+        self.github_ref_resolver.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
         // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
         // Together: launchd kills what has not ended 20 s after it was asked to.
@@ -1843,6 +1852,7 @@ impl Daemon {
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
             can_read_git_hub_refs: Some(true),
+            can_resolve_git_hub_refs: Some(true),
             can_read_file_encodings: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
@@ -2005,6 +2015,7 @@ impl Daemon {
             | H::UsageGet { .. }
             | H::SessionSkills { .. }
             | H::GithubRefs { .. }
+            | H::GithubRefsResolve { .. }
             | H::FileWrite { .. } => return,
             // Answered by on_asleep_message.
             H::FolderCreate { .. }

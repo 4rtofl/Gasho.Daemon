@@ -242,6 +242,7 @@ pub fn result(ok: bool) -> CommandResult {
         cloneable: None,
         github_error: None,
         github_refs: None,
+        resolved_git_hub_refs: None,
         conflict: None,
         ended: None,
         error: None,

@@ -182,6 +182,43 @@ impl Daemon {
                 };
                 d.hub.send(DaemonToHub::CommandResult { request_id, result });
             }),
+            H::GithubRefsResolve {
+                request_id,
+                session_id,
+                message_key,
+                text,
+                numbers,
+                context,
+                default_repo,
+                repos,
+            } => spawn(self, move |d| async move {
+                let env = match d.claude_account_of(&session_id) {
+                    Some(account) => d.accounts.prepare(Agent::Claude, &account),
+                    None => d.accounts.default_env(Agent::Claude),
+                };
+                let context = context.unwrap_or_default();
+                let repos = repos.unwrap_or_default();
+                let req = crate::github_ref_resolve::ResolveRequest {
+                    session_id: &session_id,
+                    message_key: &message_key,
+                    text: &text,
+                    numbers: &numbers,
+                    context: &context,
+                    default_repo: default_repo.as_ref(),
+                    repos: &repos,
+                };
+                let result = match d.github_ref_resolver.resolve(&d.cfg.claude_bin, &req, &env).await {
+                    Ok(resolved) => CommandResult {
+                        resolved_git_hub_refs: Some(resolved),
+                        ..ok()
+                    },
+                    Err(e) => {
+                        log!("could not resolve GitHub refs from context: {e}");
+                        failed(&e)
+                    }
+                };
+                d.hub.send(DaemonToHub::CommandResult { request_id, result });
+            }),
             H::FileWrite {
                 request_id,
                 session_id,
