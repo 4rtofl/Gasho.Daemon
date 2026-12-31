@@ -367,7 +367,21 @@ pub unsafe extern "C" fn gn_fd_read(fd: i32, out: *mut u8, cap: usize) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gn_fd_write(fd: i32, p: *const u8, n: usize) -> i64 {
     loop {
-        let r = unsafe { libc::write(fd, p.cast(), n) };
+        // A socket whose other end has gone gives EPIPE, not SIGPIPE, which would end the daemon (Rust's std ignores it).
+        #[cfg(target_os = "linux")]
+        let r = unsafe {
+            let sent = libc::send(fd, p.cast(), n, libc::MSG_NOSIGNAL);
+            if sent < 0 && *libc::__errno_location() == libc::ENOTSOCK {
+                libc::write(fd, p.cast(), n)
+            } else {
+                sent
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let r = unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            libc::write(fd, p.cast(), n)
+        };
         if r >= 0 {
             return r as i64;
         }

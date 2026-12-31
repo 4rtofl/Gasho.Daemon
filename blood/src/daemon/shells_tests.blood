@@ -1,0 +1,799 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Real shells in real hosts, as a browser's terminals open them through the Gasho server: what the daemon sends is
+// recorded (shells/tests.rs). The test is the main loop: it takes the events, descriptors and timers of this part.
+
+namespace gasho.daemon.shells
+
+/// A systemd-run that runs its command (after "--") as `--scope` does, and refuses a second scope of one name. The
+/// names it gave are in `units`, beside it.
+const FAKE_UNIT_RUN: str = "#!/bin/sh\nunits=\"$$(dirname \"$$0\")/units\"\nfor a; do\n  case \"$$a\" in\n    --) break;;\n    --unit=*)\n      if grep -qx \"$${a#--unit=}\" \"$$units\" 2>/dev/null; then\n        echo \"Failed to start transient scope unit: Unit $${a#--unit=}.scope already exists.\" >&2\n        exit 1\n      fi\n      echo \"$${a#--unit=}\" >> \"$$units\";;\n  esac\ndone\nwhile [ \"$$1\" != \"--\" ]; do shift; done\nshift\nexec \"$$@\"\n"
+
+struct Fixture {
+    s: State
+    sent: Vec<gasho.proto.DaemonToHub>
+    dir: str
+    /// The bytes that wait to be written to the Gasho server.
+    pending: u64
+    /// The events of threads that were handled.
+    events: u64
+}
+
+/// What the shells run with: a plain sh, and no profile to read (HOME is an empty folder).
+priv fn shell_env(home: str) -> Vec<str> {
+    ["TERM=xterm-256color".clone(), "LANG=C.UTF-8".clone(), "PATH=/usr/bin:/bin".clone(), "SHELL=/bin/sh".clone(), "HOME=$home", "PS1=$$ ".clone()]
+}
+
+priv fn fixture(host: str, dir: str, env: Vec<str>, scopes: bool) -> Fixture needs { gasho.c.C } {
+    let s = new()
+    s.settings = .Some(settings(dir, env, host, scopes))
+    Fixture { s: move s, sent: Vec.new(), dir: dir.clone(), pending: 0u64, events: 0u64 }
+}
+
+/// A part of the main loop: handles what comes for `ms`.
+priv fn pump(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, gasho.c.C } {
+    gasho.rt.after(mut l, "test.until", "", ms, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Shells(x) => {
+                    f.events += 1
+                    on_ensured(mut f.s, mut l, mut f.sent, move x)
+                }
+                other => { let _ = other }
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                timer(mut f.s, mut l, mut f.sent, name, arg, f.pending)
+            }
+            .Ready(token) => { let _ = on_readable(mut f.s, mut l, mut f.sent, token, f.pending) }
+            .Signal(_) => {}
+        }
+    }
+}
+
+priv fn screen_of(f: Fixture, terminal: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for m in f.sent {
+        match m {
+            .TerminalOutput(o) => if o.terminal == terminal {
+                if o.reset == .Some(true) { out.clear() }
+                out.push_str(o.data)
+            },
+            _ => {}
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn resets_of(f: Fixture, terminal: str) -> u64 {
+    let n: u64 = 0
+    for m in f.sent {
+        match m {
+            .TerminalOutput(o) => if o.terminal == terminal && o.reset == .Some(true) { n += 1 },
+            _ => {}
+        }
+    }
+    n
+}
+
+/// What terminal.opened said of `terminal`: "none" (not answered), "ok", or why it was refused.
+priv fn opened_of(f: Fixture, terminal: str) -> str {
+    for m in f.sent {
+        match m {
+            .TerminalOpened(o) => if o.terminal == terminal { return match o.error { .Some(e) => e.clone(), .None => "ok".clone() } },
+            _ => {}
+        }
+    }
+    "none".clone()
+}
+
+/// What terminal.exit said of `terminal`: "none", or "<code or ->|<error or ->".
+priv fn exit_said(f: Fixture, terminal: str) -> str {
+    for m in f.sent {
+        match m {
+            .TerminalExit(x) => if x.terminal == terminal {
+                let code = match x.code { .Some(c) => "$c", .None => "-".clone() }
+                let error = match x.error { .Some(e) => e.clone(), .None => "-".clone() }
+                return "$code|$error"
+            },
+            _ => {}
+        }
+    }
+    "none".clone()
+}
+
+/// Waits, 10 s at most, until the screen of `terminal` holds `text`.
+priv fn until_screen(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, text: str) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, gasho.c.C } {
+    for _ in 0..400u64 {
+        if screen_of(f, terminal).contains(text) { return true }
+        pump(mut f, mut l, 25u64)
+    }
+    false
+}
+
+priv fn until_resets(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, n: u64) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, gasho.c.C } {
+    for _ in 0..400u64 {
+        if resets_of(f, terminal) == n { return true }
+        pump(mut f, mut l, 25u64)
+    }
+    false
+}
+
+priv fn until_exit(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, gasho.c.C } {
+    for _ in 0..400u64 {
+        if exit_said(f, terminal) != "none" { return true }
+        pump(mut f, mut l, 25u64)
+    }
+    false
+}
+
+/// terminal.open, without waiting for its answer.
+priv fn ask_open(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, cwd: Option<str>, cols: i64, rows: i64) needs { std.sys.Poll, std.sys.Clock, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } {
+    open(mut f.s, mut l, mut f.sent, terminal, cwd, cols, rows)
+}
+
+priv fn answered_for(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, gasho.c.C } {
+    for _ in 0..1000u64 {
+        if opened_of(f, terminal) != "none" { break }
+        pump(mut f, mut l, 25u64)
+    }
+    opened_of(f, terminal)
+}
+
+/// terminal.open of the shell of `work`, and its answer.
+priv fn open_in(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, work: str) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } {
+    ask_open(mut f, mut l, terminal, .Some(work.clone()), 80i64, 24i64)
+    answered_for(mut f, mut l, terminal)
+}
+
+priv fn hello_pid(f: Fixture, work: str) -> i64 needs { gasho.c.C, std.sys.Clock } {
+    match f.s.settings {
+        .Some(set) => match try set.terminals.hello(shell_name(work)) { .Ok(h) => h.pid, .Err(_) => -1i64 }
+        .None => -1i64
+    }
+}
+
+/// Opens `terminal` on the shell of `work`, and tells the shell's PID.
+priv fn open_shell(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, work: str) -> i64 needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } {
+    if open_in(mut f, mut l, terminal, work) != "ok" { return -1i64 }
+    if !until_resets(mut f, mut l, terminal, 1u64) { return -1i64 }
+    hello_pid(f, work)
+}
+
+priv fn type_in(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, data: str) needs { gasho.c.C, std.sys.Clock } {
+    input(mut f.s, mut l, terminal, data)
+}
+
+priv fn sockets(f: Fixture) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    match try { std.sys.Fs.list(f.dir)? } {
+        .Ok(entries) => {
+            for e in entries {
+                if e.name.ends_with(".sock") { n += 1 }
+            }
+        }
+        .Err(_) => {}
+    }
+    n
+}
+
+priv fn close_loop(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
+    gasho.rt.close(move l, { move e => let _ = e })
+}
+
+priv fn signal_to(pid: i64, name: str) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let _ = try gasho.proc.run("kill", ["-$name", "$pid"], gasho.proc.Run { timeout_ms: 5000u64 })
+}
+
+priv fn until_dead(pid: i64) -> bool needs { gasho.c.C, std.sys.Clock } {
+    let end = gasho.testhost.now_ms() + 5000u64
+    while gasho.testhost.now_ms() < end {
+        if !gasho.testhost.alive(pid) { return true }
+        gasho.testhost.sleep_ms(50u64)
+    }
+    false
+}
+
+test "a terminal opens a login shell in the folder with only the terminals environment and takes keys" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        assert open_in(mut f, mut l, "t1", work.path()) == "ok"
+        // The first output is the screen as it is.
+        assert until_resets(mut f, mut l, "t1", 1u64)
+
+        type_in(mut f, mut l, "t1", "pwd; env | sort; echo done-$$((40+2))\r")
+        assert until_screen(mut f, mut l, "t1", "done-42")
+        let screen = screen_of(f, "t1")
+        assert screen.contains(work.path())
+        // Nothing of gasho-daemon's own environment: this test's process has GASHO_TEST_LEAK (test.sh sets it), as the
+        // daemon's has its settings; the shell gets only what it is given, and what its profile adds.
+        assert gasho.c.env("GASHO_TEST_LEAK").is_some()
+        assert !screen.contains("GASHO_")
+        assert !screen.contains("CARGO_")
+        assert screen.contains("SHELL=/bin/sh")
+
+        // Ctrl+C stops what runs.
+        // (Within the wait of 10 s, not after the 30 s of sleep. Only the command: what a shell runs after one that
+        // Ctrl+C stopped, in a list, differs between shells.)
+        type_in(mut f, mut l, "t1", "sleep 30\r")
+        pump(mut f, mut l, 300u64)
+        type_in(mut f, mut l, "t1", "\x03")
+        pump(mut f, mut l, 300u64)
+        type_in(mut f, mut l, "t1", "echo after-$$((1+1))\r")
+        assert until_screen(mut f, mut l, "t1", "after-2")
+
+        // `exit` ends it, with its code.
+        type_in(mut f, mut l, "t1", "exit 3\r")
+        assert until_exit(mut f, mut l, "t1")
+        assert exit_said(f, "t1") == "3|-"
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+priv fn two_loops() -> (gasho.rt.Loop<gasho.daemon.Event>, gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let first: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+    errdefer close_loop(move first)
+    let second: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+    (first, second)
+}
+
+test "two terminals of one folder share its shell and end ends both and a daemon started again finds it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let (l, k) = two_loops()?
+        // One size, and a short prompt: a login shell's profile may set a long one (macOS's has the machine's name),
+        // and the shell draws it again when the size changes, over the lines the test looks for.
+        ask_open(mut f, mut l, "a", .Some(work.path().clone()), 80i64, 24i64)
+        ask_open(mut f, mut l, "b", .Some(work.path().clone()), 80i64, 24i64)
+        assert answered_for(mut f, mut l, "a") == "ok"
+        assert answered_for(mut f, mut l, "b") == "ok"
+        assert sockets(f) == 1
+        type_in(mut f, mut l, "a", "PS1='$$ '\r")
+        pump(mut f, mut l, 300u64)
+        type_in(mut f, mut l, "a", "echo from-$$((2*21))\r")
+        assert until_screen(mut f, mut l, "a", "from-42")
+        assert until_screen(mut f, mut l, "b", "from-42")
+
+        // Closing one leaves the shell to the other.
+        close(mut f.s, mut l, "b")
+        pump(mut f, mut l, 200u64)
+        assert exit_said(f, "b") == "none"
+
+        // Another daemon (started again) on the same folder finds the same shell, with what it showed.
+        let g = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        assert open_in(mut g, mut k, "c", work.path()) == "ok"
+        assert until_screen(mut g, mut k, "c", "from-42")
+        assert sockets(g) == 1
+
+        // Ending it ends every terminal on it, without a code.
+        end(mut f.s, mut l, "a")
+        assert until_exit(mut f, mut l, "a")
+        assert until_exit(mut g, mut k, "c")
+        assert exit_said(f, "a") == "-|-"
+        assert exit_said(g, "c") == "-|-"
+        for _ in 0..200u64 {
+            if sockets(f) == 0 { break }
+            pump(mut f, mut l, 25u64)
+        }
+        assert sockets(f) == 0
+        close_all(mut f.s, mut l)
+        close_all(mut g.s, mut k)
+        close_loop(move k)
+        close_loop(move l)
+    }
+}
+
+test "a redraw sends the screen again and output waits while the gasho server has too much to write" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        assert open_in(mut f, mut l, "t", work.path()) == "ok"
+        assert until_resets(mut f, mut l, "t", 1u64)
+        type_in(mut f, mut l, "t", "echo one-$$((0+1))\r")
+        assert until_screen(mut f, mut l, "t", "one-1")
+
+        redraw(mut f.s, mut l, "t")
+        assert until_resets(mut f, mut l, "t", 2u64)
+        assert screen_of(f, "t").contains("one-1")
+
+        // Too much waits: nothing is sent, until it has gone; then the screen comes again.
+        f.pending = PENDING_LIMIT + 1
+        type_in(mut f, mut l, "t", "echo two-$$((1+1))\r")
+        pump(mut f, mut l, 300u64)
+        assert !screen_of(f, "t").contains("two-2")
+        f.pending = 0u64
+        assert until_resets(mut f, mut l, "t", 3u64)
+        assert screen_of(f, "t").contains("two-2")
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+test "a terminal of no session and one shell too many are refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let home = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer home.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(home.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        ask_open(mut f, mut l, "none", .None, 80i64, 24i64)
+        assert opened_of(f, "none") == NO_SESSION
+
+        for i in 0..=MAX_SHELLS {
+            std.sys.Fs.create_dir("${home.path()}/$i") catch { _ => {} }
+        }
+        for i in 0..MAX_SHELLS {
+            assert open_in(mut f, mut l, "t$i", "${home.path()}/$i") == "ok"
+        }
+        assert open_in(mut f, mut l, "over", "${home.path()}/$MAX_SHELLS") == too_many()
+        // One that is open already is not one more.
+        assert open_in(mut f, mut l, "again", "${home.path()}/0") == "ok"
+        assert sockets(f) == MAX_SHELLS
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+/// How long the Gasho server waits for the answer to terminal.open.
+const SERVER_WAIT_MS: u64 = 15000
+
+// 4rtofl/Gasho.Epic#1366: the host of a shell that runs is stopped, so that connections to it are taken (the system
+// does) and not answered, as those to one that is too busy.
+priv fn slow_one_is_kept(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, work: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } {
+    let shell = open_shell(mut f, mut l, "before", work)
+    assert shell > 0
+    type_in(mut f, mut l, "before", "echo kept-$$((40+2))\r")
+    assert until_screen(mut f, mut l, "before", "kept-42")
+    close(mut f.s, mut l, "before")
+
+    let host = gasho.testhost.parent_of(shell)
+    assert host > 1
+    signal_to(host, "STOP")
+    gasho.testhost.sleep_ms(100u64)
+    let asked = gasho.testhost.now_ms()
+    // The panels of three browsers at once: none waits for the others.
+    for t in ["slow1", "slow2", "slow3"] {
+        ask_open(mut f, mut l, t, .Some(work.clone()), 80i64, 24i64)
+    }
+    for t in ["slow1", "slow2", "slow3"] {
+        let _ = answered_for(mut f, mut l, t)
+    }
+    let took = gasho.testhost.now_ms() - asked
+    // Before anything that may fail: a stopped host could not be ended.
+    signal_to(host, "CONT")
+    for t in ["slow1", "slow2", "slow3"] {
+        assert opened_of(f, t) == NO_ANSWER
+    }
+    assert took < SERVER_WAIT_MS
+    assert sockets(f) == 1
+
+    // It answers again: the same shell, with what it showed.
+    assert open_shell(mut f, mut l, "after", work) == shell
+    assert until_screen(mut f, mut l, "after", "kept-42")
+}
+
+test "a shell slow to answer is not started again and is found as it was once it answers" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        slow_one_is_kept(mut f, mut l, work.path())
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+test "a shell in a scope of its own that is slow to answer is kept too" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let bin = "${state.path()}/bin"
+        std.sys.Fs.create_dir(bin)?
+        gasho.testhost.write_program("$bin/systemd-run", FAKE_UNIT_RUN)
+        let env: Vec<str> = []
+        for e in shell_env(work.path()) {
+            env.push(if e.starts_with("PATH=") { "PATH=$bin:/usr/bin:/bin" } else { e.clone() })
+        }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, env, true)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        slow_one_is_kept(mut f, mut l, work.path())
+        // It did run in a scope.
+        let units = gasho.fsx.read_text("$bin/units") ?? "".clone()
+        assert units == "${shell_name(work.path())}\n"
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+test "a shell whose host died and left its socket is started again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let first = open_shell(mut f, mut l, "t1", work.path())
+        assert first > 0
+        let host_pid = gasho.testhost.parent_of(first)
+        assert host_pid > 1
+        signal_to(host_pid, "KILL")
+        assert until_dead(host_pid)
+        assert sockets(f) == 1
+        let second = open_shell(mut f, mut l, "t2", work.path())
+        assert second > 0 && second != first
+        assert sockets(f) == 1
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+test "a shell that exited is started again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let first = open_shell(mut f, mut l, "t1", work.path())
+        assert first > 0
+        type_in(mut f, mut l, "t1", "exit\r")
+        assert until_exit(mut f, mut l, "t1")
+        let second = open_shell(mut f, mut l, "t2", work.path())
+        assert second > 0 && second != first
+        assert sockets(f) == 1
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+/// The two ways the Gasho server's side closes the terminal "closing" (terminal.close, and a new connection).
+priv fn closing(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, way: u64) needs { gasho.c.C, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    if way == 0 { close(mut f.s, mut l, "closing") } else { close_all(mut f.s, mut l) }
+}
+
+// 4rtofl/Gasho.Daemon#445: the page is read again, or the connection lost, before the terminal has opened.
+test "a terminal closed while it opens gets nothing and its shell runs on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(work.path()), false)
+        defer gasho.testhost.kill_hosts_in(dir)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let shell = open_shell(mut f, mut l, "before", work.path())
+        assert shell > 0
+        let host = gasho.testhost.parent_of(shell)
+        assert host > 1
+        for way in 0..2u64 {
+            // The shell's host is slow to answer: the terminal is still being opened when it is closed.
+            signal_to(host, "STOP")
+            let events = f.events
+            ask_open(mut f, mut l, "closing", .Some(work.path().clone()), 100i64, 30i64)
+            pump(mut f, mut l, 300u64)
+            closing(mut f, mut l, way)
+            signal_to(host, "CONT")
+            for _ in 0..400u64 {
+                if f.events > events { break }
+                pump(mut f, mut l, 25u64)
+            }
+            assert f.events == events + 1
+            assert index_of(f.s, "closing").is_none()
+
+            // The same shell runs on, and what it says goes to the terminal that is open only.
+            let after = "after$way"
+            assert open_shell(mut f, mut l, after, work.path()) == shell
+            type_in(mut f, mut l, after, "echo said-$$((40+$way))\r")
+            assert until_screen(mut f, mut l, after, "said-4$way")
+            assert opened_of(f, "closing") == "none"
+            assert screen_of(f, "closing") == ""
+        }
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+priv struct Stand {
+    listener: i32
+    /// The test says "a" to answer the oldest attach that waits, "q" to end.
+    told: i32
+    /// Says "a" for each attach asked, "g" for each terminal it took that has gone.
+    says: i32
+}
+
+priv struct Taken {
+    fd: i32
+    answered: bool
+    open: bool
+}
+
+/// A stand-in for the host of a shell that runs: it says so, and takes a terminal (`attach`) once it is told to.
+priv fn stand_in(move stand: Stand) needs { gasho.c.C } {
+    let taken: Vec<Taken> = []
+    let done = false
+    while !done {
+        let fds: Vec<i32> = [stand.listener, stand.told]
+        let events: Vec<i32> = [gasho.tn.READ, gasho.tn.READ]
+        for t in taken {
+            fds.push(if t.answered && t.open { t.fd } else { -1i32 })
+            events.push(gasho.tn.READ)
+        }
+        if gasho.c.C.poll(fds, mut events, 20000i64) <= 0 { break }
+        let buf = Vec.filled<u8>(1024, 0)
+        if events[1] != 0 {
+            let n = gasho.c.C.fd_read(stand.told, mut buf)
+            if n <= 0 { break }
+            for i in 0..n.to_u64() {
+                if buf[i] == 'q' {
+                    done = true
+                } else {
+                    let at = taken.find_index(|t| !t.answered)
+                    if at is .Some(k) {
+                        let _ = gasho.tn.write_all(taken[k].fd, std.bytes.of_str("{\"ok\":true}\n{\"out\":\"the screen\"}\n"))
+                        taken[k].answered = true
+                    }
+                }
+            }
+        }
+        for i in 0..taken.len() {
+            if i + 2 >= events.len() || events[i + 2] == 0 { continue }
+            if gasho.c.C.fd_read(taken[i].fd, mut buf) <= 0 {
+                taken[i].open = false
+                let _ = gasho.tn.write_all(stand.says, std.bytes.of_str("g"))
+            }
+        }
+        if events[0] != 0 {
+            let c = gasho.c.C.unix_accept(stand.listener)
+            if c >= 0 {
+                let fd = c.to_i32()
+                let n = gasho.c.C.fd_read(fd, mut buf)
+                let line = if n > 0 { std.text.from_utf8_lossy(buf[0..n.to_u64()]) } else { "".clone() }
+                if line.contains("\"hello\"") {
+                    let _ = gasho.tn.write_all(fd, std.bytes.of_str("{\"ok\":true,\"name\":\"shell\",\"pid\":1,\"cwd\":\"/\",\"startedAt\":0}\n"))
+                    gasho.c.C.fd_close(fd)
+                } else if line.contains("\"attach\"") {
+                    taken.push(Taken { fd: fd, answered: false, open: true })
+                    let _ = gasho.tn.write_all(stand.says, std.bytes.of_str("a"))
+                } else {
+                    gasho.c.C.fd_close(fd)
+                }
+            }
+        }
+    }
+    for t in taken {
+        gasho.c.C.fd_close(t.fd)
+    }
+    gasho.c.C.fd_close(stand.listener)
+}
+
+struct Heard {
+    asked: u64
+    gone: u64
+}
+
+/// Runs the loop until the stand-in has said `asked` attaches and `gone` terminals gone.
+priv fn until_heard(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut heard: Heard, says: i32, asked: u64, gone: u64) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, gasho.c.C } {
+    for _ in 0..400u64 {
+        if heard.asked >= asked && heard.gone >= gone { return true }
+        pump(mut f, mut l, 25u64)
+        let fds: Vec<i32> = [says]
+        let events: Vec<i32> = [gasho.tn.READ]
+        if gasho.c.C.poll(fds, mut events, 0i64) > 0 {
+            let buf = Vec.filled<u8>(64, 0)
+            let n = gasho.c.C.fd_read(says, mut buf)
+            if n > 0 {
+                for i in 0..n.to_u64() {
+                    if buf[i] == 'a' { heard.asked += 1 } else { heard.gone += 1 }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn tell(fd: i32, what: str) needs { gasho.c.C } {
+    let _ = gasho.tn.write_all(fd, std.bytes.of_str(what))
+}
+
+priv fn taken_and_let_go(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, work: str, told: i32, says: i32) needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } {
+    let heard = Heard { asked: 0u64, gone: 0u64 }
+    for way in 0..2u64 {
+        ask_open(mut f, mut l, "closing", .Some(work.clone()), 80i64, 24i64)
+        assert until_heard(mut f, mut l, mut heard, says, way + 1, way)
+        closing(mut f, mut l, way)
+        tell(told, "a")
+        assert f.s.conns.len() == 0
+        assert until_heard(mut f, mut l, mut heard, says, way + 1, way + 1)
+        assert f.sent.len() == 0
+    }
+
+    // The same id again: only the terminal opened last is answered, and gets the screen.
+    ask_open(mut f, mut l, "again", .Some(work.clone()), 80i64, 24i64)
+    assert until_heard(mut f, mut l, mut heard, says, 3u64, 2u64)
+    ask_open(mut f, mut l, "again", .Some(work.clone()), 80i64, 24i64)
+    assert until_heard(mut f, mut l, mut heard, says, 4u64, 2u64)
+    tell(told, "a")
+    assert until_heard(mut f, mut l, mut heard, says, 4u64, 3u64)
+    assert f.sent.len() == 0
+    tell(told, "a")
+    assert until_screen(mut f, mut l, "again", "the screen")
+    assert opened_of(f, "again") == "ok"
+    assert f.sent.len() == 2
+    assert f.s.conns.len() == 1
+}
+
+test "a terminal closed or opened again while its shell takes it is let go of" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        std.sys.Fs.create_dir(dir)?
+        // Nothing for the test to end: this host is of this test.
+        let listener = gasho.testhost.listen("$dir/${shell_name(work.path())}.sock")
+        let told = gasho.c.C.pipe()
+        let says = gasho.c.C.pipe()
+        let stand = Stand { listener: listener, told: (told & 0xffffffff).to_i32(), says: (says >> 32).to_i32() }
+        let tell_fd = (told >> 32).to_i32()
+        let hear_fd = (says & 0xffffffff).to_i32()
+        let f = fixture("/nonexistent", dir, shell_env(work.path()), false)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        assert gasho.rt.spawn(mut l, move stand, stand_in, { move x => let _ = x })
+        taken_and_let_go(mut f, mut l, work.path(), tell_fd, hear_fd)
+        close_all(mut f.s, mut l)
+        tell(tell_fd, "q")
+        close_loop(move l)
+    }
+}
+
+test "hosts that do not answer count among the shells that run" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let work = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer work.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        std.sys.Fs.create_dir(dir)?
+        // They take connections (the system does), and answer none.
+        let slow: Vec<i32> = []
+        for i in 0..MAX_SHELLS {
+            slow.push(gasho.testhost.listen("$dir/gasho-shell-$i.sock"))
+        }
+        // No host to start one more with: it is refused before.
+        let f = fixture("/nonexistent", dir, shell_env(work.path()), false)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let asked = gasho.testhost.now_ms()
+        assert open_in(mut f, mut l, "over", work.path()) == too_many()
+        assert gasho.testhost.now_ms() - asked < SERVER_WAIT_MS
+        assert sockets(f) == MAX_SHELLS
+        close_loop(move l)
+        for fd in slow {
+            gasho.c.C.fd_close(fd)
+        }
+    }
+}
+
+/// What a test that fails part-way does: it starts shells, and fails before it ends them.
+priv fn fails_with_shells(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, one: str, two: str, mut seen: Vec<i64>) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } fails { gasho.terminals.Failed } {
+    defer gasho.testhost.kill_hosts_in(f.dir)
+    let _ = open_in(mut f, mut l, "a", one)
+    let _ = open_in(mut f, mut l, "b", two)
+    for work in [one.clone(), two.clone()] {
+        let pid = hello_pid(f, work)
+        seen.push(pid)
+        seen.push(gasho.testhost.parent_of(pid))
+    }
+    fail gasho.terminals.Failed { message: "a test that fails before it ends its shells".clone() }
+}
+
+test "a test that fails part way leaves neither the hosts nor their shells running" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let state = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer state.close() catch { _ => {} }
+        let one = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer one.close() catch { _ => {} }
+        let two = std.test.TempDir.new_in("/tmp", "gsh")?
+        defer two.close() catch { _ => {} }
+        let dir = "${state.path()}/shells"
+        let f = fixture(gasho.testhost.host(), dir, shell_env(one.path()), false)
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let seen: Vec<i64> = []
+        let failed = match try fails_with_shells(mut f, mut l, one.path(), two.path(), mut seen) { .Ok(_) => false, .Err(_) => true }
+        assert failed
+        assert seen.len() == 4
+        for pid in seen {
+            assert pid > 1
+            assert until_dead(pid)
+        }
+        close_all(mut f.s, mut l)
+        close_loop(move l)
+    }
+}
+
+test "output goes in parts of at most 64 kb cut between characters the first marked reset" {
+    let whole = ""
+    for _ in 0..(OUTPUT_CHUNK / 3 + 10) {
+        whole.push("あ")
+    }
+    let s = new()
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(whole)
+    s.conns.push(Conn { terminal: "t".clone(), shell: "".clone(), cwd: "".clone(), fd: -1i32, token: 0u64, attached: true, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), buf: move buf, reset: true, waiting_reset: false, dropped: false, gathering: false, opening: 0u64 })
+    let out: Vec<gasho.proto.DaemonToHub> = []
+    flush_output(mut s, mut out, 0u64)
+    flush_output(mut s, mut out, 0u64)
+    assert out.len() == 2
+    let joined = ""
+    for i in 0..out.len() {
+        match out[i] {
+            .TerminalOutput(o) => {
+                assert o.data.len() <= OUTPUT_CHUNK
+                assert o.reset == if i == 0 { .Some(true) } else { .None }
+                joined.push(o.data)
+            }
+            _ => assert false
+        }
+    }
+    assert joined == whole
+}
+
+priv fn code_of(text: str) -> str {
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => gasho.json.object_new() }
+    match exit_code_of(v) {
+        .Some(c) => "$c"
+        .None => "none".clone()
+    }
+}
+
+test "the end tells the code or the signal as a shell does and none when it was ended" {
+    assert code_of("{\"code\":3}") == "3"
+    assert code_of("{\"code\":0,\"signal\":9}") == "137"
+    assert code_of("{\"code\":-1}") == "none"
+    assert shell_name("/a/b").len() == "gasho-shell-".len() + 16
+    assert shell_name("/a/b") != shell_name("/a/c")
+    assert clamp_size(1i64, 0i64) == (2u64, 1u64)
+    assert clamp_size(900i64, 900i64) == (500u64, 200u64)
+}

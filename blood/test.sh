@@ -16,5 +16,7 @@ cp "$target/release/libgasho_blood_native.a" vendor/lib/
 mkdir -p out/test
 [ "$(uname -m)" = x86_64 ] && export BLOOD_CPU=${BLOOD_CPU:-x86-64-v3}
 "$BLOOD" build gasho.terminalhost.main --release --offline -o out/test/gasho-terminal-host
+# The shells must not get what the tests' own environment has.
+export GASHO_TEST_LEAK=1
 # One test reads the time zone.
 TZ=Asia/Tokyo exec "$BLOOD" test "$@"
