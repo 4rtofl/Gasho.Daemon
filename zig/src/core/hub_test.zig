@@ -200,9 +200,12 @@ const Socket = struct {
     fn read(s: *Socket) !struct { opcode: u4, data: []u8 } {
         const r = &s.in.interface;
         const head = (try r.takeArray(2)).*;
-        var len: u64 = head[1] & 0x7f;
-        if (len == 126) len = try r.takeInt(u16, .big);
-        if (len == 127) len = try r.takeInt(u64, .big);
+        const short = head[1] & 0x7f;
+        const len: u64 = switch (short) {
+            126 => try r.takeInt(u16, .big),
+            127 => try r.takeInt(u64, .big),
+            else => short,
+        };
         if (len > hub_limit) return error.TooLarge;
         const mask = (try r.takeArray(4)).*;
         const data = try gpa.alloc(u8, @intCast(len));

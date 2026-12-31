@@ -257,9 +257,13 @@ pub const Connection = struct {
             const opcode: Opcode = @fromBackingInt(@intCast(@as(u4, @truncate(head[0]))));
             const masked = head[1] & 0x80 != 0;
             if (head[0] & 0x70 != 0 or masked) return error.Protocol;
-            var len: u64 = head[1] & 0x7f;
-            if (len == 126) len = r.takeInt(u16, .big) catch return c.readError();
-            if (len == 127) len = r.takeInt(u64, .big) catch return c.readError();
+            // Of the 7 bits only: a 16-bit length of 127 is a length, not the mark of a 64-bit one.
+            const short = head[1] & 0x7f;
+            const len: u64 = switch (short) {
+                126 => r.takeInt(u16, .big) catch return c.readError(),
+                127 => r.takeInt(u64, .big) catch return c.readError(),
+                else => short,
+            };
             if (len > max_frame or assembled.items.len + len > max_message) return error.Protocol;
             const control = @backingInt(opcode) >= 8;
             if (control and (len > 125 or !fin)) return error.Protocol;
@@ -351,4 +355,43 @@ test "a message goes out masked and comes back, a ping is answered, the close co
     const close = (try c.read(a)).?.close.?;
     try std.testing.expectEqual(@as(u16, 4001), close.code);
     try std.testing.expectEqualStrings("no", close.reason);
+}
+
+const LengthServer = struct {
+    const lengths = [_]usize{ 125, 126, 127, 128 };
+
+    fn serve(io: Io, server: *Io.net.Server) !void {
+        var stream = try server.accept(io);
+        defer stream.close(io);
+        var rb: [8192]u8 = undefined;
+        var wb: [8192]u8 = undefined;
+        var r = stream.reader(io, &rb);
+        var w = stream.writer(io, &wb);
+        var http = std.http.Server.init(&r.interface, &w.interface);
+        var request = try http.receiveHead();
+        var socket = try request.respondWebSocket(.{ .key = request.upgradeRequested().websocket.? });
+        const text: [128]u8 = @splat('a');
+        for (lengths) |n| try socket.writeMessage(text[0..n], .text);
+        try socket.flush();
+    }
+};
+
+test "a 16-bit length of 127 is not read as the mark of a 64-bit length" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var served = try io.concurrent(LengthServer.serve, .{ io, &server });
+    defer served.cancel(io) catch {};
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "ws://127.0.0.1:{d}/daemon", .{server.socket.address.getPort()});
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    defer bundle.deinit(gpa);
+    const c = try Connection.open(gpa, io, url, &bundle);
+    defer c.close();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for (LengthServer.lengths) |n|
+        try std.testing.expectEqual(n, (try c.read(arena.allocator())).?.text.len);
 }
