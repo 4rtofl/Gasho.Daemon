@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.machine
+
+priv fn used_of(m: Option<gasho.proto.MachineMemory>) -> i64 {
+    match m {
+        .Some(m) => m.used
+        .None => -1
+    }
+}
+
+test "meminfo" {
+    let m = memory_of_meminfo("MemTotal:       16000 kB\nMemFree: 1 kB\nMemAvailable:    6000 kB\n")
+    assert used_of(m) == 10240000
+    if m is .Some(m) { assert m.total == 16384000 }
+    assert memory_of_meminfo("MemTotal: 16000 kB\n").is_none()
+}
+
+// Rust: a_meminfo_without_mem_available_or_mem_total_tells_nothing
+test "a meminfo without MemAvailable or MemTotal tells nothing" {
+    assert memory_of_meminfo("MemTotal:       16000000 kB\nMemFree:          400000 kB\n").is_none()
+    assert memory_of_meminfo("MemAvailable:    6000000 kB\n").is_none()
+    assert memory_of_meminfo("").is_none()
+}
+
+test "vm_stat" {
+    let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10.\nAnonymous pages:                        100.\nPages purgeable:                         10.\nPages wired down:                        20.\nPages occupied by compressor:             5.\n"
+    assert used_of(memory_of_vm_stat(text, 10000000000)) == 115 * 16384
+    assert memory_of_vm_stat("page size of 16384 bytes\n", 1).is_none()
+    assert memory_of_vm_stat("vm_stat: failed", 1024).is_none()
+    assert memory_of_vm_stat(text, 0).is_none()
+    // Used never passes the total.
+    assert used_of(memory_of_vm_stat(text, 1024)) == 1024
+}
+
+test "versions" {
+    assert (claude_version_of("2.1.327 (Claude Code)\n") ?? "") == "2.1.327"
+    assert (claude_version_of("2.1.327-beta.1  (Claude Code) \n") ?? "") == "2.1.327-beta.1"
+    assert claude_version_of("Claude Code 2.1").is_none()
+    assert (codex_version_of("codex-cli 0.170.0\n") ?? "") == "0.170.0"
+    assert (codex_version_of("WARNING: something\ncodex-cli 0.171.0-alpha.2\n") ?? "") == "0.171.0-alpha.2"
+    assert codex_version_of("codex-cli0.170.0").is_none()
+    assert codex_version_of("something else 1.2.3\n").is_none()
+    assert codex_version_of("").is_none()
+}
+
+priv fn said(a: Auth) -> str {
+    let status = match a.status {
+        .Available => "available"
+        .LoginRequired => "login"
+        _ => "unknown"
+    }
+    "$status ${a.subscription_type ?? "-"}"
+}
+
+test "what claude auth status says" {
+    assert said(claude_auth_of(.Some("{\"loggedIn\":true,\"subscriptionType\":\"max\"}"))) == "available max"
+    assert said(claude_auth_of(.Some("{\"loggedIn\":true,\"subscriptionType\":null}"))) == "available -"
+    assert said(claude_auth_of(.Some("{\"loggedIn\":true}"))) == "available -"
+    assert said(claude_auth_of(.Some("{\"loggedIn\":false,\"subscriptionType\":\"pro\"}"))) == "login -"
+    assert said(claude_auth_of(.Some("{}"))) == "unknown -"
+    assert said(claude_auth_of(.Some("not json"))) == "unknown -"
+    assert said(claude_auth_of(.None)) == "unknown -"
+}
+
+priv fn login(s: Option<str>) -> bool {
+    codex_login_status_of(s) is .LoginRequired
+}
+
+test "only Not logged in asks for a login" {
+    assert login(.Some("Not logged in\n"))
+    assert login(.Some("WARNING: no aliases\nNot logged in\n"))
+    assert !login(.Some("Error loading configuration: CODEX_HOME points to /x\n"))
+    assert !login(.Some(""))
+    assert !login(.None)
+}

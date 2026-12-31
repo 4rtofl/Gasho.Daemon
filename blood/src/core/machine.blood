@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// This machine (machine.rs): its memory, what the agents' commands print, whether a program and a pseudo-terminal are
+// there.
+// unported: detect_claude, detect_codex, detect_antigravity, detect_qwen, detect_codex_acp, read_models (they belong to
+// the parts of those agents and accounts).
+
+namespace gasho.machine
+
+/// The lines of a text, without their ends.
+priv fn lines(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for l in std.text.split(text, "\n") {
+        let line = l.clone()
+        if line.ends_with("\r") { line = line[0..(line.len() - 1)].clone() }
+        out.push(line)
+    }
+    out
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() || s.len() > 15 { return false }
+    for b in std.bytes.of_str(s) {
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn number(s: str) -> Option<i64> {
+    match gasho.hooks.digits(s) {
+        .Some(n) => .Some(n.to_i64())
+        .None => .None
+    }
+}
+
+/// The digits after "name:" and blanks, on the first line that has them; `suffix` follows them.
+priv fn value_of(text: str, name: str, suffix: str) -> Option<i64> {
+    let head = "$name:"
+    for l in lines(text) {
+        if !l.starts_with(head) || !l.ends_with(suffix) || l.len() < head.len() + suffix.len() { continue }
+        let v = l[head.len()..(l.len() - suffix.len())].clone()
+        let digits = gasho.js.trim_start(v)
+        if v.len() > digits.len() && all_digits(digits) { return number(digits) }
+    }
+    .None
+}
+
+/// /proc/meminfo: used is MemTotal - MemAvailable. None without them.
+pub fn memory_of_meminfo(text: str) -> Option<gasho.proto.MachineMemory> {
+    let total = match value_of(text, "MemTotal", " kB") { .Some(t) => t * 1024, .None => { return .None } }
+    if total == 0 { return .None }
+    let available = match value_of(text, "MemAvailable", " kB") { .Some(t) => t * 1024, .None => { return .None } }
+    .Some(gasho.proto.MachineMemory { total: total, used: if total > available { total - available } else { 0i64 } })
+}
+
+priv fn pages(text: str, name: str) -> Option<i64> {
+    let dotted = value_of(text, name, ".")
+    if dotted is .Some(n) { return .Some(n) }
+    value_of(text, name, "")
+}
+
+/// The output of macOS's vm_stat: used is what Activity Monitor calls Memory Used.
+pub fn memory_of_vm_stat(text: str, total: i64) -> Option<gasho.proto.MachineMemory> {
+    let parts = std.text.split(text, "page size of ")
+    if parts.len() < 2 { return .None }
+    let after = std.text.split(parts[1].clone(), " bytes")
+    if after.len() == 0 { return .None }
+    let page_size = match number(after[0].clone()) { .Some(n) => n, .None => { return .None } }
+    let anonymous = match pages(text, "Anonymous pages") { .Some(n) => n, .None => { return .None } }
+    let purgeable = match pages(text, "Pages purgeable") { .Some(n) => n, .None => { return .None } }
+    let wired = match pages(text, "Pages wired down") { .Some(n) => n, .None => { return .None } }
+    let compressor = match pages(text, "Pages occupied by compressor") { .Some(n) => n, .None => { return .None } }
+    if total <= 0 { return .None }
+    let used = (anonymous - purgeable + wired + compressor) * page_size
+    let used = if used < 0 { 0i64 } else if used > total { total } else { used }
+    .Some(gasho.proto.MachineMemory { total: total, used: used })
+}
+
+/// This machine's memory now; none when it cannot be told.
+pub fn read_memory() -> Option<gasho.proto.MachineMemory> needs { std.sys.Fs } {
+    // unported: macOS (vm_stat and hw.memsize)
+    let text: Option<str> = try std.sys.Fs.read_text("/proc/meminfo")
+    match text {
+        .Some(t) => memory_of_meminfo(t)
+        .None => .None
+    }
+}
+
+/// `\d+\.\d+\.\d+\S*`, whole.
+priv fn is_version(s: str) -> bool {
+    let parts = std.text.split(s, ".")
+    if parts.len() < 3 { return false }
+    if !all_digits(parts[0].clone()) || !all_digits(parts[1].clone()) { return false }
+    let third = parts[2].clone()
+    if third.is_empty() { return false }
+    let first = std.bytes.of_str(third)[0]
+    if first < '0' || first > '9' { return false }
+    !s.contains(" ") && !s.contains("\t")
+}
+
+/// The version on a line such as "2.1.327 (Claude Code)".
+pub fn claude_version_of(output: str) -> Option<str> {
+    for l in lines(output) {
+        let line = gasho.js.trim_end(l)
+        if !line.ends_with("(Claude Code)") { continue }
+        let v = line[0..(line.len() - 13)].clone()
+        let version = gasho.js.trim_end(v)
+        if version.len() < v.len() && is_version(version) { return .Some(version) }
+    }
+    .None
+}
+
+/// What `claude auth status --json` says.
+pub struct Auth {
+    pub status: gasho.proto.AgentStatus
+    pub subscription_type: Option<str> = .None
+}
+
+pub fn claude_auth_of(stdout: Option<str>) -> Auth {
+    let unknown = Auth { status: .Unknown }
+    let text = match stdout { .Some(t) => t, .None => { return unknown } }
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return unknown } }
+    let logged_in: Option<bool> = match v.get("loggedIn") {
+        .Some(x) => x.as_bool()
+        .None => Option.None
+    }
+    match logged_in {
+        .Some(yes) => if yes {
+            Auth { status: .Available, subscription_type: v.str_at("subscriptionType") }
+        } else {
+            Auth { status: .LoginRequired }
+        }
+        .None => unknown
+    }
+}
+
+/// The version on a line such as "codex-cli 0.170.0".
+pub fn codex_version_of(output: str) -> Option<str> {
+    for l in lines(output) {
+        if !l.starts_with("codex-cli") { continue }
+        let v = l[9..l.len()].clone()
+        let version = gasho.js.trim(v)
+        if v.len() > gasho.js.trim_start(v).len() && is_version(version) { return .Some(version) }
+    }
+    .None
+}
+
+/// What a failed `codex login status` says, from its stderr.
+pub fn codex_login_status_of(stderr: Option<str>) -> gasho.proto.AgentStatus {
+    if stderr is .Some(s) {
+        for l in lines(s) {
+            if l.starts_with("Not logged in") && gasho.js.trim(l[13..l.len()].clone()).is_empty() { return .LoginRequired }
+        }
+    }
+    .Unknown
+}
+
+/// Whether a program is there to be run: `bin` as a path, or found on PATH.
+pub fn found(bin: str) -> bool needs { std.sys.Fs, gasho.c.C } {
+    if bin.contains("/") { return executable(bin) }
+    let path = gasho.c.env("PATH") ?? "".clone()
+    for dir in std.text.split(path, ":") {
+        let d = dir.clone()
+        if d.is_empty() { continue }
+        if executable("$d/$bin") { return true }
+    }
+    false
+}
+
+priv fn executable(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) {
+        .Ok(s) => s.kind == .File && (s.mode & 0o111u16) != 0u16
+        .Err(_) => false
+    }
+}
+
+/// Whether this machine can open a pseudo-terminal, which the sessions Gasho starts run in.
+pub fn terminal_works() -> bool needs { gasho.c.C } {
+    // O_RDWR | O_NOCTTY (the same numbers on Linux but for O_NOCTTY, 0x20000 on macOS).
+    let flags: i32 = if std.os.target() is .MacOs { 0x20002i32 } else { 0x102i32 }
+    let fd = gasho.c.C.posix_openpt(flags)
+    if fd < 0 { return false }
+    let _ = gasho.c.C.close(fd)
+    true
+}
