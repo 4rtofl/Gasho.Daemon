@@ -1,0 +1,358 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The conversations Claude Code keeps for a folder, which Gasho can open again (history.rs). Everything here that reads
+/// files waits, so call it from a thread.
+namespace gasho.sessions.history
+
+/// How much of a transcript is read for its folder and first message, and for its latest name and title.
+pub const HEAD_BYTES: u64 = 65536u64
+pub const TAIL_BYTES: u64 = 262144u64
+/// How many transcripts one listing reads at most: those of other folders under the same directory name count too.
+pub const MAX_READ: u64 = 200u64
+/// How many conversations one listing gives at most.
+pub const HISTORY_LIMIT: u64 = 30u64
+/// Why a conversation of session.history cannot be opened again: neither Claude Code nor Codex has it.
+pub const NO_RECORD: str = "この会話の記録が見つかりません。"
+
+/// Claude Code cuts a longer directory name to this many characters, and adds "-" and a hash.
+pub const DIR_NAME_MAX: u64 = 200u64
+
+/// Claude Code's directory for a folder's transcripts (~/.claude/projects/<this>), before it is cut (DIR_NAME_MAX): what
+/// is not a letter or a digit becomes "-" (one per UTF-16 unit, as JavaScript's replace counts them).
+pub fn project_dir_name(folder: str) -> str {
+    let out = ""
+    for ch in folder.chars() {
+        let c: u32 = ch
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+            out.push(std.text.from_scalar(c))
+        } else {
+            out.push_byte('-')
+            if c >= 0x10000 { out.push_byte('-') }
+        }
+    }
+    out
+}
+
+/// Whether `name` is `start` followed by "-".
+priv fn follows(name: str, start: str) -> bool {
+    name.len() > start.len() && name.starts_with(start) && name.byte(start.len()) == '-'
+}
+
+/// Whether the directory `name` may hold transcripts of the folder whose directory name is `dir_name` (with
+/// `subfolders`, also of the folders inside it). The hash of a name that was cut is not looked at: how it is made
+/// differs between versions of Claude Code.
+pub fn may_hold(name: str, dir_name: str, subfolders: bool) -> bool {
+    name == dir_name || (subfolders && follows(name, dir_name))
+        || (dir_name.len() > DIR_NAME_MAX && follows(name, dir_name[0..DIR_NAME_MAX].clone()))
+}
+
+/// `length` bytes of a file from `start` (fewer at its end).
+pub fn read_range(file: str, start: u64, length: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    let out = std.bytes.Bytes.new()
+    let done: u64 = 0
+    while done < length {
+        let part = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, start + done, length - done, mut part)?
+        if n == 0 { break }
+        out.push_bytes(part.view_of())
+        done += n
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The records in what was read: a line cut at the edge of what was read, or not JSON, is passed over.
+pub fn records(bytes: [u8]) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    let text = std.text.from_utf8_lossy(bytes.to_vec())
+    let lines = text.split("\n")
+    for l in lines {
+        match try { gasho.json.parse(l)? } {
+            .Ok(v) => { if gasho.json.is_object(v) { out.push(move v) } }
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+/// White_Space of Unicode, what `\s` of the Rust regex and `str::trim` take.
+pub fn is_white_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// `<[^>]+>` replaced with " ".
+priv fn without_tags(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '<' && i + 1 < b.len() && b[i + 1] != '>' {
+            let j = i + 2
+            while j < b.len() && b[j] != '>' { j += 1 }
+            if j < b.len() {
+                out.push_byte(' ')
+                i = j + 1
+                continue
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+/// `\s+` replaced with " ".
+priv fn squeezed(text: str) -> str {
+    let out = ""
+    let blank = false
+    for ch in text.chars() {
+        let c: u32 = ch
+        if is_white_space(c) {
+            if !blank { out.push_byte(' ') }
+            blank = true
+        } else {
+            out.push(std.text.from_scalar(c))
+            blank = false
+        }
+    }
+    out
+}
+
+/// A message as one line, without tags; None if nothing is left.
+priv fn plain(text: str) -> Option<str> {
+    let t = gasho.js.trim(squeezed(without_tags(text)))
+    if t.is_empty() { .None } else { .Some(move t) }
+}
+
+/// The text of a message the person typed: not a tool's result, nor what Claude Code adds on its own.
+pub fn typed_text(rec: gasho.json.Value) -> Option<str> {
+    if (rec.str_at("type") ?? "".clone()) != "user" || (rec.bool_at("isMeta") ?? false) || (rec.bool_at("isSidechain") ?? false) {
+        return .None
+    }
+    let text = ""
+    if rec.get("message") is .Some(message) {
+        if message.get("content") is .Some(content) {
+            match content {
+                .Str(s) => { text = s.clone() }
+                .Arr(blocks) => {
+                    let parts: Vec<str> = []
+                    for b in blocks {
+                        let part = ""
+                        if (b.str_at("type") ?? "".clone()) == "text" {
+                            if b.get("text") is .Some(t) {
+                                if !t.is_null() { part = gasho.js.string_of(t) }
+                            }
+                        }
+                        parts.push(move part)
+                    }
+                    text = std.text.join(parts, "\n")
+                }
+                _ => {}
+            }
+        }
+    }
+    plain(text)
+}
+
+/// The first `max` characters (code points) of a text, with "…" when it was longer.
+pub fn clip_chars(text: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for ch in text.chars() {
+        if n == max { return "$out…" }
+        let c: u32 = ch
+        out.push(std.text.from_scalar(c))
+        n += 1
+    }
+    out
+}
+
+/// A title as a past conversation of Codex has it: as one line, without tags, its first 80 characters; None if nothing
+/// is left.
+pub fn one_line(text: str) -> Option<str> {
+    match plain(text) {
+        .Some(p) => .Some(clip_chars(p, 80))
+        .None => .None
+    }
+}
+
+/// What a conversation is: its folder and its title.
+pub struct ConversationFacts {
+    pub cwd: str
+    pub title: Option<str>
+}
+
+/// A field of a record, trimmed; None when it is not a text or is blank.
+priv fn title_field(r: gasho.json.Value, k: str) -> Option<str> {
+    match r.str_at(k) {
+        .Some(t) => {
+            let t = gasho.js.trim(t)
+            if t.is_empty() { .None } else { .Some(move t) }
+        }
+        .None => .None
+    }
+}
+
+/// The size of a file through links; fails when it is not there.
+priv fn size_of(file: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))?.len
+}
+
+/// A transcript's folder (the `cwd` its records give) and its title: the name given with /rename, else the title
+/// Claude Code gave it, else the start of its first message. None for a transcript with no message in what is read.
+pub fn conversation_facts(file: str) -> Option<ConversationFacts> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = size_of(file)?
+    let head = read_range(file, 0, if size < HEAD_BYTES { size } else { HEAD_BYTES })?
+    let all = records(head.view_of())
+    let from = if size > TAIL_BYTES { size - TAIL_BYTES } else { 0u64 }
+    let tail_start = if from > HEAD_BYTES { from } else { HEAD_BYTES }
+    if size > tail_start {
+        let tail = read_range(file, tail_start, size - tail_start)?
+        for r in records(tail.view_of()) {
+            all.push(r.clone())
+        }
+    }
+    let cwd = ""
+    for r in all {
+        if r.str_at("cwd") is .Some(c) {
+            if c.starts_with("/") {
+                cwd = c.clone()
+                break
+            }
+        }
+    }
+    if cwd.is_empty() { return .None }
+    let spoken = false
+    for r in all {
+        let kind = r.str_at("type") ?? "".clone()
+        if kind == "user" || kind == "assistant" { spoken = true }
+    }
+    if !spoken { return .None }
+    let custom: Option<str> = .None
+    let ai: Option<str> = .None
+    for r in all {
+        let kind = r.str_at("type") ?? "".clone()
+        if kind == "custom-title" {
+            if title_field(r, "customTitle") is .Some(t) { custom = .Some(t.clone()) }
+        } else if kind == "ai-title" {
+            if title_field(r, "aiTitle") is .Some(t) { ai = .Some(t.clone()) }
+        }
+    }
+    let title: Option<str> = .None
+    if custom is .Some(t) {
+        title = .Some(t.clone())
+    } else if ai is .Some(t) {
+        title = .Some(t.clone())
+    } else {
+        for r in all {
+            if typed_text(r) is .Some(f) {
+                title = .Some(clip_chars(f, 80))
+                break
+            }
+        }
+    }
+    .Some(ConversationFacts { cwd: cwd, title: title })
+}
+
+struct Found {
+    session_id: str
+    file: str
+    mtime: f64
+}
+
+priv fn mtime_ms(t: i64) -> f64 {
+    if t < 0 { return 0.0 }
+    ((t / 1000000000).to_f64() + (t % 1000000000).to_f64() / 1000000000.0) * 1000.0
+}
+
+priv fn entries_of(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(e) => e
+        .Err(_) => []
+    }
+}
+
+/// The conversations Claude Code keeps for `folder` (with `subfolders`, also for the folders inside it), except the
+/// `open` ones, the latest first, at most `limit`. A transcript's folder is the one its records give: the directory's
+/// name only narrows the search, as "/a/b-c" and "/a/b/c" have the same one.
+pub fn past_conversations(claude_dir: str, folder: str, subfolders: bool, open: Set<str>, limit: u64) -> Vec<gasho.proto.PastConversation> needs { std.sys.Fs } {
+    let projects = gasho.util.join(claude_dir, "projects")
+    let dir_name = project_dir_name(folder)
+    let files: Vec<Found> = []
+    for d in entries_of(projects) {
+        if d.kind != .Dir || !may_hold(d.name, dir_name, subfolders) { continue }
+        let dir = gasho.util.join(projects, d.name)
+        for f in entries_of(dir) {
+            if !f.name.ends_with(".jsonl") { continue }
+            let session_id = f.name[0..(f.name.len() - 6)].clone()
+            if open.contains(session_id) { continue }
+            let file = gasho.util.join(dir, f.name)
+            match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } {
+                .Ok(st) => {
+                    if st.kind == .File {
+                        files.push(Found { session_id: session_id, file: file, mtime: mtime_ms(st.modified.ns) })
+                    }
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+    files.sort_by({ a, b => if a.mtime > b.mtime { std.Ordering.Less } else if a.mtime < b.mtime { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let out: Vec<gasho.proto.PastConversation> = []
+    let read: u64 = 0
+    for f in files {
+        if read == MAX_READ || out.len() >= limit { break }
+        read += 1
+        let facts: Option<ConversationFacts> = match try { conversation_facts(f.file)? } {
+            .Ok(v) => move v
+            .Err(_) => .None
+        }
+        if facts is .Some(x) {
+            if !in_folder(x.cwd, folder, subfolders) { continue }
+            out.push(gasho.proto.PastConversation {
+                cwd: x.cwd.clone(),
+                last_activity_at: f.mtime.round().to_i64(),
+                session_id: f.session_id.clone(),
+                title: x.title.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// Whether a conversation that ran in `cwd` is one of `folder`'s (with `subfolders`, also of the folders inside it).
+pub fn in_folder(cwd: str, folder: str, subfolders: bool) -> bool {
+    if cwd == folder { return true }
+    let prefix = if folder.ends_with("/") { folder.clone() } else { "$folder/" }
+    subfolders && cwd.starts_with(prefix)
+}
+
+/// A thread of Codex (one of thread/list's) as a past conversation: its name, else its first message.
+pub fn codex_conversation(thread: gasho.json.Value) -> Option<gasho.proto.PastConversation> {
+    let title: Option<str> = .None
+    let named = title_field(thread, "name")
+    if named is .Some(n) {
+        title = .Some(n.clone())
+    } else if thread.str_at("preview") is .Some(p) {
+        title = one_line(p)
+    }
+    let cwd = match thread.str_at("cwd") { .Some(c) => c, .None => { return .None } }
+    let id = match thread.str_at("id") { .Some(c) => c, .None => { return .None } }
+    let updated = thread.i64_at("updatedAt") ?? 0
+    .Some(gasho.proto.PastConversation { agent: .Some(gasho.proto.AgentKind.Codex), cwd: cwd, last_activity_at: updated * 1000, session_id: id, title: title })
+}
+
+/// Claude Code's and Codex's conversations together, the latest first, at most `limit`.
+pub fn merged(move claude: Vec<gasho.proto.PastConversation>, codex: Vec<gasho.proto.PastConversation>, limit: u64) -> Vec<gasho.proto.PastConversation> {
+    let all = claude
+    for c in codex {
+        all.push(c.clone())
+    }
+    all.sort_by({ a, b => if a.last_activity_at > b.last_activity_at { std.Ordering.Less } else if a.last_activity_at < b.last_activity_at { std.Ordering.Greater } else { std.Ordering.Equal } })
+    if all.len() > limit { all.truncate(limit) }
+    all
+}

@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.awaiting
+
+priv fn pair(command: str) -> str {
+    match wait_of_command(command) {
+        .Some(w) => "${w.waits_for}|${w.then}"
+        .None => "-".clone()
+    }
+}
+
+// Rust: a_wait_is_a_command_that_begins_with_gasho_daemon_session_wait
+test "a wait is a command that begins with gasho-daemon session wait" {
+    provide { std.mem.Arena } {
+        assert pair("gasho-daemon session wait --for 'CI の結果' --then 'PR を直す'") == "CI の結果|PR を直す"
+        assert pair("/home/u/.local/bin/gasho-daemon session wait --then \"直す\" --for \"CI\"") == "CI|直す"
+        assert pair("gasho-daemon session wait --for CI") == "-"
+        assert pair("gasho-daemon session wait --for --then x") == "-"
+        assert pair("echo gasho-daemon session wait --for a --then b") == "-"
+        assert pair("cd /w && gasho-daemon session wait --for a --then b") == "-"
+        assert pair("gasho-daemon session wait --for a --then b && rm -rf x") == "-"
+        assert pair("gasho-daemon session list") == "-"
+        assert pair("my-gasho-daemon session wait --for a --then b") == "-"
+        assert pair("gasho-daemon session wait --for 'a --then b") == "-"
+    }
+}

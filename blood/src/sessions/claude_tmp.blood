@@ -1,0 +1,387 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The temporary folders of the Claude Codes that Gasho starts (claude_tmp.rs). Claude Code keeps a session's scratchpad
+/// and the output of its background work in `<CLAUDE_CODE_TMPDIR>/claude-<uid>/<folder>/<session id>/`, and leaves them
+/// there when the session ends. By default that is in /tmp, which is RAM on a machine where /tmp is a tmpfs.
+/// Claude Code 2.1.34x and later keep them in `claude-<uid>/s/<12 digits>/` instead, a folder of each process: made when
+/// it starts (0.2 to 5.7 s before the start `claude agents` tells), new each time it is started again or woken.
+/// The functions that touch the disk wait: call them from a thread.
+namespace gasho.sessions.claude_tmp
+
+/// A folder nothing has changed in for this long, of a session that does not run, is removed.
+pub const CLAUDE_TMP_MAX_AGE_MS: i64 = 259200000i64
+/// How often the folders left behind are looked for.
+pub const CLAUDE_TMP_SWEEP_MS: u64 = 3600000u64
+
+/// The folder in `claude-<uid>` that the processes' folders are in.
+pub const PROCESS_TMP_DIR: str = "s"
+/// How long before a Claude Code started, and how long after, its folder in `s` may have been made.
+pub const MADE_BEFORE_START_MS: i64 = 600000i64
+pub const MADE_AFTER_START_MS: i64 = 60000i64
+
+/// Whether a name is a session's id (a UUID in lowercase), as Claude Code names a session's folder.
+pub fn is_session_id(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.len() != 36 { return false }
+    for i in 0..36u64 {
+        let c = b[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a name is that of a process's folder in `s`: exactly 12 ASCII digits.
+pub fn is_process_tmp_name(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.len() != 12 { return false }
+    for c in b {
+        if !(c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+/// This process's user id.
+pub fn uid() -> u32 needs { gasho.c.C } {
+    gasho.c.C.getuid()
+}
+
+/// What Claude Code is given as CLAUDE_CODE_TMPDIR: a folder of this daemon's own, in GASHO_CLAUDE_TMPDIR when that is
+/// an absolute path, or else in gasho's cache folder. A daemon knows only its own sessions, and would take the folders
+/// of another daemon's on the same machine for ones left behind. The daemons are told apart by their state folders.
+pub fn claude_tmp_root(state_dir: str, chosen: Option<str>, cache_home: Option<str>) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let base = ""
+    let picked = false
+    if chosen is .Some(c) {
+        if c.starts_with("/") {
+            base = gasho.util.resolve_in("/", c)
+            picked = true
+        }
+    }
+    if !picked {
+        let cache = ""
+        if cache_home is .Some(c) { cache = c.clone() }
+        if cache.is_empty() { cache = gasho.util.join(gasho.util.home_dir(), ".cache") }
+        base = gasho.util.join(gasho.util.join(cache, "gasho"), "claude-tmp")
+    }
+    let hex = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(gasho.util.resolve(state_dir))))
+    gasho.util.join(base, hex[0..12].clone())
+}
+
+priv fn own_dir(root: str, uid: u32) -> str {
+    gasho.util.join(root, "claude-$uid")
+}
+
+/// Why a folder of Claude Code cannot be used or removed.
+pub struct Failed {
+    pub message: str
+}
+
+/// Makes the folder Claude Code puts its own in, and tries making one there, as it will. It ends right after it starts
+/// when it cannot, and a folder that is already there can be read-only. Fails when the folder cannot be used.
+pub fn prepare_claude_tmp(root: str, uid: u32) needs { std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let own = own_dir(root, uid)
+    match try { gasho.fsx.make_dirs(own, 0o700u32)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed { message: "$own: $e" } }
+    }
+    let suffix = match try { std.sys.Random.bytes(4u64)? } {
+        .Ok(r) => std.enc.hex_str(r)
+        .Err(e) => { fail Failed { message: "$e" } }
+    }
+    let try_dir = gasho.util.join(own, ".gasho-try-$suffix")
+    match try { std.sys.Fs.create_dir(try_dir)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed { message: "$try_dir: $e" } }
+    }
+    match try { std.sys.Fs.remove(try_dir)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed { message: "$try_dir: $e" } }
+    }
+}
+
+/// A real folder: not a symbolic link, and not a file.
+priv fn is_real_dir(dir: str) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.lstat(dir)? } {
+        .Ok(st) => st.kind == .Dir
+        .Err(_) => false
+    }
+}
+
+priv fn entries_of(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(e) => e
+        .Err(_) => []
+    }
+}
+
+/// The real folders directly in `dir`, by name.
+priv fn real_dirs_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in entries_of(dir) {
+        if e.kind == .Dir { names.push(e.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+/// The `<folder>` level of Claude Code's layout, as it is on disk, but `s`. Nothing when `claude-<uid>` is not a real
+/// folder.
+priv fn project_dirs(root: str, uid: u32) -> Vec<str> needs { std.sys.Fs } {
+    let own = own_dir(root, uid)
+    let out: Vec<str> = []
+    if !is_real_dir(own) { return out }
+    for n in real_dirs_in(own) {
+        if n != PROCESS_TMP_DIR { out.push(gasho.util.join(own, n)) }
+    }
+    out
+}
+
+/// The processes' folders in `claude-<uid>/s`, by name, as they are on disk. Nothing when `claude-<uid>` or `s` is not
+/// a real folder.
+priv fn process_dirs(root: str, uid: u32) -> Vec<str> needs { std.sys.Fs } {
+    let own = own_dir(root, uid)
+    let s = gasho.util.join(own, PROCESS_TMP_DIR)
+    let out: Vec<str> = []
+    if !is_real_dir(own) || !is_real_dir(s) { return out }
+    for n in real_dirs_in(s) {
+        if is_process_tmp_name(n) { out.push(n.clone()) }
+    }
+    out
+}
+
+priv fn base_name(p: str) -> str {
+    let parts = gasho.util.components(p)
+    if parts.is_empty() { "".clone() } else { parts[parts.len() - 1].clone() }
+}
+
+priv fn real_path(p: str) -> Option<str> needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))? } {
+        .Ok(_) => {}
+        .Err(_) => { return .None }
+    }
+    match try { std.sys.Fs.resolve(p)? } {
+        .Ok(r) => .Some(move r)
+        .Err(_) => .None
+    }
+}
+
+/// Whether `dir` is a folder named as `named` allows that may be removed: a real folder whose real path is inside
+/// `root`.
+priv fn removable_as(root: str, dir: str, process: bool) -> bool needs { std.sys.Fs } {
+    let name = base_name(dir)
+    let ok = if process { is_process_tmp_name(name) } else { is_session_id(name) }
+    if !ok || !is_real_dir(dir) { return false }
+    let real_root = match real_path(root) { .Some(r) => r, .None => { return false } }
+    let real_dir = match real_path(dir) { .Some(r) => r, .None => { return false } }
+    real_dir != real_root && gasho.util.is_inside(real_dir, real_root)
+}
+
+/// The session whose temporary folder a file is in, by Claude Code's layout (`claude-<uid>/<folder>/<session id>/…`), or
+/// the process's folder, as `s/<12 digits>`, in the later one (`claude-<uid>/s/<12 digits>/…`): the names
+/// sweep_claude_tmp asks to keep. A fork's conversation still names the files of the one it was forked from.
+pub fn session_of_tmp_file(file: str, uid: u32) -> Option<str> {
+    let parts = file.split("/")
+    let own = "claude-$uid"
+    let at: u64 = 0
+    while at < parts.len() && parts[at] != own { at += 1 }
+    if at == parts.len() { return .None }
+    if at + 2 < parts.len() && parts[at + 1] == PROCESS_TMP_DIR && is_process_tmp_name(parts[at + 2]) {
+        if parts.len() <= at + 3 { return .None }
+        return .Some("$PROCESS_TMP_DIR/${parts[at + 2]}")
+    }
+    if at + 2 >= parts.len() { return .None }
+    if parts.len() > at + 3 && is_session_id(parts[at + 2]) { .Some(parts[at + 2].clone()) } else { .None }
+}
+
+/// The folders Claude Code made for a session under `root`: looked up on disk, never put together from the session's
+/// folder.
+pub fn session_tmp_dirs(root: str, session_id: str, uid: u32) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if !is_session_id(session_id) { return out }
+    for p in project_dirs(root, uid) {
+        let d = gasho.util.join(p, session_id)
+        if removable_as(root, d, false) { out.push(move d) }
+    }
+    out
+}
+
+/// `fs.rm(dir, { recursive: true, force: true })`: what is gone already is no failure.
+priv fn remove_tree(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try { std.sys.Fs.remove_tree(dir)? } {
+        .Ok(_) => {}
+        .Err(e) => { if e.kind != .NotFound { fail e } }
+    }
+}
+
+/// Removes a session's folders under `root`, and returns them. A symbolic link inside is removed, not followed.
+pub fn remove_session_tmp(root: str, session_id: str, uid: u32) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dirs = session_tmp_dirs(root, session_id, uid)
+    for dir in dirs {
+        remove_tree(dir)?
+        // Only when it is empty now.
+        std.sys.Fs.remove(gasho.util.parent(dir)) catch { _ => {} }
+    }
+    dirs
+}
+
+priv fn ms_of(ns: i64) -> i64 {
+    if ns < 0 { 0 } else { ns / 1000000 }
+}
+
+priv enum Look {
+    Changed
+    Not
+}
+
+/// One folder of `changed_since`: whether it or a file in it changed at `since` or later; its folders go to `todo`.
+priv fn look(folder: str, since: i64, mut todo: Vec<str>) -> Look needs { std.sys.Fs } fails { std.sys.IoError } {
+    if ms_of(std.sys.Fs.lstat(folder)?.modified.ns) >= since { return .Changed }
+    for e in std.sys.Fs.list(folder)? {
+        let file = gasho.util.join(folder, e.name)
+        if e.kind == .Dir {
+            todo.push(move file)
+        } else if ms_of(std.sys.Fs.lstat(file)?.modified.ns) >= since {
+            return .Changed
+        }
+    }
+    .Not
+}
+
+/// Whether anything in `dir` changed at `since` or later. What cannot be read counts as changed: it is then not
+/// removed.
+pub fn changed_since(dir: str, since: i64) -> bool needs { std.sys.Fs } {
+    let folders: Vec<str> = [dir.clone()]
+    while !folders.is_empty() {
+        let folder = match try folders.pop() { .Ok(f) => f, .Err(_) => { break } }
+        match try { look(folder, since, mut folders)? } {
+            .Ok(seen) => {
+                if seen is .Changed { return true }
+            }
+            .Err(e) => { if e.kind != .NotFound { return true } }
+        }
+    }
+    false
+}
+
+/// What made_near_a_start says of a folder: kept or not, or (where when it was made cannot be read) kept when anything
+/// in it changed at the time given or later.
+pub enum Near {
+    Kept(bool)
+    ChangedSince(i64)
+}
+
+/// made_for_running, for a folder made at `made`.
+pub fn made_near_a_start(made: Option<i64>, started: [i64]) -> Near {
+    if started.len() == 0 { return .Kept(false) }
+    match made {
+        .Some(m) => {
+            for s in started {
+                if m >= s - MADE_BEFORE_START_MS && m <= s + MADE_AFTER_START_MS { return .Kept(true) }
+            }
+            .Kept(false)
+        }
+        .None => {
+            let earliest = started[0]
+            for s in started {
+                if s < earliest { earliest = s }
+            }
+            .ChangedSince(earliest - MADE_BEFORE_START_MS)
+        }
+    }
+}
+
+/// Whether a process's folder in `s` may be that of a running Claude Code, by when they started (`startedAt` of
+/// `claude agents`; None when a row does not tell): one made from MADE_BEFORE_START before to MADE_AFTER_START after
+/// one of them started, however old. A Claude Code whose start is not known may have any of them. Where when the folder
+/// was made cannot be read (the file system does not record it), a folder that anything in changed after the earliest
+/// start less MADE_BEFORE_START is kept.
+pub fn made_for_running(dir: str, started: [Option<i64>]) -> bool needs { std.sys.Fs, gasho.c.C } {
+    let known: Vec<i64> = []
+    for s in started {
+        match s {
+            .Some(v) => known.push(v)
+            .None => { return true }
+        }
+    }
+    let birth = gasho.c.C.birth_ms(std.bytes.of_str(dir))
+    let made: Option<i64> = if birth < 0 { .None } else { .Some(birth) }
+    match made_near_a_start(made, known.view_of()) {
+        .Kept(k) => k
+        .ChangedSince(since) => changed_since(dir, since)
+    }
+}
+
+/// How many bytes the files in `dir` take, as their sizes say. A symbolic link counts as itself.
+priv fn tree_bytes(dir: str) -> u64 needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    let folders: Vec<str> = [dir.clone()]
+    while !folders.is_empty() {
+        let folder = match try folders.pop() { .Ok(f) => f, .Err(_) => { break } }
+        for e in entries_of(folder) {
+            let file = gasho.util.join(folder, e.name)
+            if e.kind == .Dir {
+                folders.push(move file)
+            } else {
+                match try { std.sys.Fs.lstat(file)? } {
+                    .Ok(st) => { bytes += st.len }
+                    .Err(_) => {}
+                }
+            }
+        }
+    }
+    bytes
+}
+
+pub struct SweepFailure {
+    pub dir: str
+    pub message: str
+}
+
+pub struct SweepResult {
+    pub removed: Vec<str>
+    /// What the files in the folders removed took (tree_bytes).
+    pub removed_bytes: u64
+    pub failed: Vec<SweepFailure>
+}
+
+/// The one folder `dir` of a sweep, asked about as `name`.
+priv fn sweep_one(mut result: SweepResult, root: str, name: str, dir: str, process: bool, keep: str -> bool, since: i64) needs { std.sys.Fs } {
+    if keep(name) || !removable_as(root, dir, process) || changed_since(dir, since) { return }
+    // Reading a large folder takes a while: the session may have been opened again meanwhile.
+    if keep(name) { return }
+    let bytes = tree_bytes(dir)
+    match try { remove_tree(dir)? } {
+        .Ok(_) => {
+            result.removed.push(dir.clone())
+            result.removed_bytes += bytes
+        }
+        .Err(e) => { result.failed.push(SweepFailure { dir: dir.clone(), message: "$e" }) }
+    }
+}
+
+/// Removes the sessions' folders under `root` that nothing has changed in for `max_age_ms`, except those `keep` names.
+/// Only folders named as a session's id, at the level Claude Code puts them, and the processes' folders in `s`, named
+/// with 12 digits, are looked at. `keep` is asked about a process's folder as `s/<12 digits>`.
+pub fn sweep_claude_tmp(root: str, keep: str -> bool, now: i64, max_age_ms: i64, uid: u32) -> SweepResult needs { std.sys.Fs } {
+    let result = SweepResult { removed: [], removed_bytes: 0, failed: [] }
+    let since = now - max_age_ms
+    for project in project_dirs(root, uid) {
+        for name in real_dirs_in(project) {
+            sweep_one(mut result, root, name, gasho.util.join(project, name), false, keep, since)
+        }
+        // Only when it is empty now.
+        std.sys.Fs.remove(project) catch { _ => {} }
+    }
+    // `s` itself stays: the Claude Codes that start next make their folders in it.
+    let s = gasho.util.join(own_dir(root, uid), PROCESS_TMP_DIR)
+    for name in process_dirs(root, uid) {
+        sweep_one(mut result, root, "$PROCESS_TMP_DIR/$name", gasho.util.join(s, name), true, keep, since)
+    }
+    result
+}

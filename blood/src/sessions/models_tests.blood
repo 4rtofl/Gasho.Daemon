@@ -1,0 +1,161 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.models
+
+priv fn option(label: str, detail: Option<str>) -> gasho.screen.PickerOption {
+    gasho.screen.PickerOption { label: label.clone(), detail: detail.clone() }
+}
+
+priv fn catalog(options: Vec<gasho.proto.ModelOption>) -> str {
+    let out: Vec<str> = []
+    for o in options {
+        out.push("${o.id}=${o.name}")
+    }
+    std.text.join(out, " | ")
+}
+
+priv fn mo(id: str, name: str) -> gasho.proto.ModelOption {
+    gasho.proto.ModelOption { id: id.clone(), name: name.clone() }
+}
+
+// Rust: models::the_pickers_models_are_named_as_claude_code_names_them_and_default_by_the_model_it_stands_for
+test "the pickers models are named as claude code names them and default by the model it stands for" {
+    let options: Vec<gasho.screen.PickerOption> = [option("Default (recommended)", .Some("Sonnet 5.5 · Best for everyday tasks".clone())), option("Opus 5.5", .Some("Most capable".clone())), option("Haiku 5.5", Option.None), option("Opus 4.6 (1M context)", Option.None)]
+    assert catalog(picker_catalog(options)) == "default=Sonnet 5.5 | opus=Opus 5.5 | haiku=Haiku 5.5"
+    // Without a description, "default" keeps the picker's label.
+    assert catalog(picker_catalog([option("Default", Option.None)])) == "default=Default"
+    assert picker_catalog(Vec.new()).is_empty()
+    // The other models of an open "More models" are not among the five (the options of Claude Code 2.1.353's picker, as
+    // the screen reads them).
+    let labels: Vec<str> = ["Default (recommended)", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Mythos 5.2", "Mythos 5.1"]
+    let open: Vec<gasho.screen.PickerOption> = Vec.new()
+    for l in labels {
+        open.push(option(l, Option.None))
+    }
+    let ids: Vec<str> = []
+    for o in picker_catalog(open) {
+        ids.push(o.id.clone())
+    }
+    assert std.text.join(ids, " ") == "default opus fable sonnet haiku"
+}
+
+priv fn known() -> Option<Models> {
+    .Some(Models { at: 1, options: [mo("default", "Sonnet 5.5"), mo("opus", "Opus 5.5")] })
+}
+
+priv fn no_models() -> Option<Models> {
+    Option.None
+}
+
+priv fn list() -> Option<Vec<gasho.proto.CatalogModel>> {
+    Option.None
+}
+
+priv fn some(s: str) -> Option<str> {
+    .Some(s.clone())
+}
+
+// Rust: models::a_model_is_named_and_compared_by_the_pickers_names_once_they_are_known
+test "a model is named and compared by the pickers names once they are known" {
+    assert model_name(known(), list(), "opus") == "Opus 5.5"
+    assert model_name(known(), list(), "haiku") == "Haiku"
+    assert model_name(no_models(), list(), "opus") == "Opus"
+    assert model_name(known(), list(), "default") == "既定のモデル"
+    assert same_model(known(), list(), some("Opus 5.5"), "opus")
+    assert same_model(known(), list(), some("opus 5.5 (default)"), "opus")
+    assert !same_model(known(), list(), some("Opus 4.6"), "opus")
+    assert !same_model(known(), list(), some("Sonnet 5.5"), "default")
+    assert !same_model(no_models(), list(), some("Opus 5.5"), "opus")
+    assert !same_model(known(), list(), Option.None, "opus")
+}
+
+priv fn full() -> Option<Vec<gasho.proto.CatalogModel>> {
+    .Some(gasho.sessions.model_catalog.catalog_2_1_353())
+}
+
+// Rust: models::another_of_claude_codes_models_is_named_and_compared_by_the_name_the_accounts_list_gives_it
+test "another of claude codes models is named and compared by the name the accounts list gives it" {
+    let mythos = "claude-mythos-5-2"
+    assert model_name(no_models(), full(), mythos) == "Mythos 5.2"
+    assert model_name(no_models(), full(), "claude-opus-4-8") == "Opus 4.8"
+    // Without the list (it could not be read), or one it does not have: its value.
+    assert model_name(no_models(), list(), mythos) == "claude-mythos-5-2"
+    assert model_name(no_models(), full(), "claude-zephyr-9") == "claude-zephyr-9"
+    assert same_model(no_models(), full(), some("Mythos 5.2"), mythos)
+    assert same_model(no_models(), full(), some("mythos 5.2 (default)"), mythos)
+    assert !same_model(no_models(), full(), some("Mythos 5.1"), mythos)
+    assert !same_model(no_models(), list(), some("Mythos 5.2"), mythos)
+    // The five by the picker's names, else by the list's ("default" stays the default).
+    assert model_name(no_models(), full(), "opus") == "Opus 5.5"
+    assert same_model(no_models(), full(), some("Opus 5.5"), "opus")
+    assert model_name(no_models(), full(), "default") == "既定のモデル"
+}
+
+test "models json is read as it was written and a smaller recent list is not taken" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-models-")?
+        defer dir.close() catch { _ => {} }
+        assert read_models(dir.path()).is_none()
+        write_models(dir.path(), Models { at: 5, options: [mo("opus", "Opus 5.5")] })
+        assert gasho.fsx.read_text(gasho.util.join(dir.path(), "models.json")) == .Some("{\"at\":5,\"options\":[{\"id\":\"opus\",\"name\":\"Opus 5.5\"}]}\n".clone())
+        if read_models(dir.path()) is .Some(m) {
+            assert m.at == 5
+            assert catalog(m.options.clone()) == "opus=Opus 5.5"
+        } else {
+            assert false
+        }
+        let two: Vec<gasho.proto.ModelOption> = [mo("opus", "a"), mo("haiku", "b")]
+        assert !taken(.Some(Models { at: 100, options: two.clone() }), [mo("opus", "a")], 200)
+        assert taken(.Some(Models { at: 100, options: two.clone() }), [mo("opus", "a")], 100 + 86400000)
+        assert taken(Option.None, two.clone(), 0)
+        assert !taken(Option.None, Vec.new(), 0)
+    }
+}
+
+/// A terminal whose picker does not open until "/model" is typed; `how` says what typing gives.
+layer Picker.Fake(how: u64, closed: u64): Picker needs { gasho.c.C } {
+    fn is_idle() -> bool { true }
+    fn typed() -> Option<str> fails { gasho.terminals.Failed } { .Some("".clone()) }
+    fn type_model() -> TypeResult fails { gasho.terminals.Failed } {
+        if how == 0 { .Sent } else if how == 1 { .NotTyped } else { .Unsure }
+    }
+    fn wait_picker(ms: u64, interval_ms: u64, or_question: bool) -> Option<str> { .Some("screen".clone()) }
+    fn remember(screen: str) -> bool { screen == "screen" }
+    fn close_picker() fails { gasho.terminals.Failed } {
+        gasho.c.C.counter_set(closed, gasho.c.C.counter_get(closed) + 1)
+    }
+}
+
+priv fn looked(how: u64, closed: u64) -> str needs { gasho.c.C } {
+    provide { Picker.Fake(how, closed) } {
+        match probe_models_in() {
+            .Ok(p) => match p {
+                .Read => "read".clone()
+                .NotRead => "not read".clone()
+                .Unsure => "unsure".clone()
+            }
+            .Err(e) => e.clone()
+        }
+    }
+}
+
+test "a look at the model names opens and closes the picker" {
+    provide { gasho.c.C } {
+        let closed = gasho.c.C.counter_new(0u64)
+        assert looked(0u64, closed) == "read"
+        assert gasho.c.C.counter_get(closed) == 1
+        assert looked(1u64, closed) == "not read"
+        assert gasho.c.C.counter_get(closed) == 1
+        assert looked(2u64, closed) == "unsure"
+        assert gasho.c.C.counter_get(closed) == 2
+        let p = Probing.new()
+        p.begin(1000)
+        assert probe_target(Option.None, p, 1000, Vec.new()).is_none()
+        assert p.finish("id", "name", .Ok(.Unsure), 1000) == .Some("could not read the model names in name; trying again in a day".clone())
+        assert !p.late_picker_to_close("id", false, 2000)
+        assert p.late_picker_to_close("id", true, 2000)
+        assert !p.late_picker_to_close("id", true, 2000)
+    }
+}

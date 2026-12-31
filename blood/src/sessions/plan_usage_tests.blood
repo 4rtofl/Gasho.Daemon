@@ -1,0 +1,421 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.plan_usage
+
+/// A program at `path` with `text`, for its user to run.
+pub fn write_program(path: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.slice.to_vec(std.bytes.of_str(text)))?
+    let c = std.ffi.CStr.from_str(path) catch { _ => { return } }
+    let _ = gasho.c.C.chmod(c, 0o755u32)
+}
+
+priv fn answer(response: str) -> str {
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"usage\",\"response\":$response}}"
+}
+
+priv fn usage(s: str, now: i64) -> Option<gasho.proto.PlanUsage> needs { std.sys.Clock } {
+    match usage_of(s, now) {
+        .Ok(u) => .Some(u.clone())
+        .Err(_) => .None
+    }
+}
+
+priv fn why(s: str) -> str needs { std.sys.Clock } {
+    match usage_of(s, 0) {
+        .Ok(_) => "ok".clone()
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn window(w: Option<gasho.proto.PlanUsageWindow>) -> str {
+    match w {
+        .Some(x) => {
+            let at = match x.resets_at {
+                .Some(t) => "$t"
+                .None => "-".clone()
+            }
+            "${gasho.js.number_to_string(x.percent)}@$at"
+        }
+        .None => "none".clone()
+    }
+}
+
+// Rust: plan_usage::limits_of_the_answer
+test "limits of the answer" {
+    provide { std.sys.Clock.Live } {
+        let line = answer(r#"{"subscription_type":"max","rate_limits":{"five_hour":{"utilization":12.5,"resets_at":"2026-12-01T10:00:00.123456+00:00"},"seven_day":{"utilization":40},"seven_day_sonnet":{"utilization":3,"resets_at":"nope"},"model_scoped":[{"display_name":" Fable ","utilization":7},{"display_name":"","utilization":1},{"utilization":2}]}}"#)
+        let u = usage("{\"type\":\"system\"}\n$line\n", 5)
+        if u is .Some(u) {
+            assert u.at == 5
+            assert u.available
+            assert window(u.five_hour) == "12.5@1796119200123"
+            assert window(u.seven_day) == "40@-"
+            assert window(u.seven_day_sonnet) == "3@-"
+            assert u.models.len() == 1
+            assert u.models[0].name == "Fable"
+        } else {
+            assert false
+        }
+        // The Sonnet week on the plans /usage shows it for.
+        let pro = answer(r#"{"subscription_type":"pro","rate_limits":{"seven_day":{"utilization":1},"seven_day_sonnet":{"utilization":2}}}"#)
+        if usage(pro, 0) is .Some(p) {
+            assert p.seven_day_sonnet.is_none()
+        } else {
+            assert false
+        }
+        let none = answer(r#"{"rate_limits_available":false}"#)
+        if usage(none, 0) is .Some(n) {
+            assert !n.available
+        } else {
+            assert false
+        }
+    }
+}
+
+// Rust: plan_usage::why_not
+test "why not" {
+    provide { std.sys.Clock.Live } {
+        let err = r#"{"type":"control_response","response":{"subtype":"error","request_id":"usage","error":"boom"}}"#
+        assert why(err) == "使用量の上限を読めませんでした（boom）。"
+        assert why(answer(r#"{"rate_limits":null}"#)) == "使用量の上限を読めませんでした（Claude.ai から使用量を読めませんでした）。"
+        assert why(answer(r#"{"rate_limits":{}}"#)) == "使用量の上限を読めませんでした（答えに上限がありませんでした）。"
+        assert why("") == "使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。"
+        assert failure(Asked { spawn_error: .Some("ENOENT".clone()) }) == "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
+        assert failure(Asked { code: .Some(1i64), stderr: "\n  bad login\nmore".clone() }) == "使用量の上限を読めませんでした（bad login）。"
+        // plan-usage.test.ts:209.
+        assert failure(Asked { spawn_error: .Some("EACCES".clone()) }) == "Claude Code を起動できませんでした（gasho-daemon の GASHO_CLAUDE_BIN、EACCES）。"
+        assert failure(Asked { killed: true }) == "使用量の上限を、時間内に読めませんでした。"
+        assert failure(Asked { code: .Some(0i64) }) == "使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。"
+    }
+}
+
+// Rust: plan_usage::an_api_connection_s_claude_code_takes_none_of_gasho_daemon_s_own_logins
+test "an api connection s claude code takes none of gasho daemon s own logins" {
+    let base: Vec<str> = ["ANTHROPIC_API_KEY=own".clone(), "CLAUDE_CODE_OAUTH_TOKEN=own".clone(), "CLAUDE_CONFIG_DIR=/own".clone(), "HOME=/h".clone()]
+    let api: Vec<str> = ["CLAUDE_CONFIG_DIR=/s/accounts/claude/a".clone(), "ANTHROPIC_BASE_URL=https://api.example.com".clone(), "ANTHROPIC_AUTH_TOKEN=sk-gasho-test".clone()]
+    let got = std.text.join(claude_env(base, api), "\n")
+    assert !got.contains("ANTHROPIC_API_KEY")
+    assert !got.contains("CLAUDE_CODE_OAUTH_TOKEN")
+    assert got.contains("CLAUDE_CONFIG_DIR=/s/accounts/claude/a")
+    assert got.contains("ANTHROPIC_AUTH_TOKEN=sk-gasho-test")
+    // Another account's goes on as before.
+    let other = claude_env(base, ["CLAUDE_CONFIG_DIR=/s/accounts/claude/b".clone()])
+    assert other.contains("ANTHROPIC_API_KEY=own") && other.contains("CLAUDE_CODE_OAUTH_TOKEN=own")
+    let none = claude_env(base, Vec.new())
+    assert !std.text.join(none, "\n").contains("CLAUDE_CONFIG_DIR")
+}
+
+/// A Claude Code that never answers: it starts a child and writes its own pid and the child's to files of `dir`, and
+/// with `stays` it does not end on SIGTERM.
+priv fn silent_claude(dir: str, stays: bool) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let script = gasho.util.join(dir, "claude")
+    let trap = if stays { "trap '' TERM\n" } else { "" }
+    write_program(script, "#!/bin/sh\n${trap}echo $$$$ > '$dir/pid'\nsleep 600 &\necho $$! > '$dir/child'\nwait\n")?
+    script
+}
+
+priv fn pid_in(file: str) -> i32 needs { std.sys.Fs, gasho.c.C } {
+    for _ in 0..100u64 {
+        if gasho.fsx.read_text(file) is .Some(s) {
+            let n = std.num.parse_u64(s.trim()) catch { _ => { 0u64 } }
+            if n > 0 { return n.to_i32() }
+        }
+        gasho.testhost.sleep_ms(20u64)
+    }
+    assert false
+    0i32
+}
+
+/// Whether a process is there and is not only waiting to be reaped.
+priv fn alive(pid: i32) -> bool needs { std.sys.Fs, gasho.c.C } {
+    if gasho.c.C.kill(pid, 0) != 0 { return false }
+    match gasho.fsx.read_text("/proc/$pid/stat") {
+        .Some(s) => !s.contains(") Z ")
+        .None => false
+    }
+}
+
+priv fn until_gone(pids: Vec<i32>, within_ms: i64) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let end = gasho.time.now_ms() + within_ms
+    loop {
+        let any = false
+        for p in pids {
+            if alive(p) { any = true }
+        }
+        if !any { break }
+        assert gasho.time.now_ms() < end
+        gasho.testhost.sleep_ms(50u64)
+    }
+}
+
+// Rust: plan_usage::claude_code_and_what_it_started_are_stopped_when_it_does_not_answer_in_time
+// plan-usage.test.ts:137.
+test "claude code and what it started are stopped when it does not answer in time" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-usage-")?
+        defer dir.close() catch { _ => {} }
+        let claude = silent_claude(dir.path(), false)?
+        let stop = gasho.c.C.counter_new(0u64)
+        let cell = gasho.c.C.counter_new(1u64)
+        let (asked, reaper) = run_claude(claude, dir.path(), Vec.new(), usage_args(), "x\n", is_usage_answer, 1500u64, stop, cell)
+        assert asked.killed
+        assert asked.answer.is_none()
+        let child = pid_in(gasho.util.join(dir.path(), "child"))
+        reap(move reaper)
+        until_gone([child], 3000)
+        assert gasho.c.C.counter_get(cell) == 0
+    }
+}
+
+struct ReadJob {
+    claude: str
+    dir: str
+    stopped: u64
+    cell: u64
+    /// Set to 1 once the read gave its answer, when it was killed.
+    done: u64
+}
+
+priv fn read_on_thread(move job: ReadJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let ReadJob { claude, dir, stopped, cell, done } = move job
+    let (asked, reaper) = fetch(claude, dir, Vec.new(), 60000u64, stopped, cell)
+    let killed = match asked {
+        .Ok(a) => a.killed
+        .Err(_) => false
+    }
+    gasho.c.C.counter_set(done, if killed { 1u64 } else { 2u64 })
+    reap(move reaper)
+}
+
+// Rust: plan_usage::stopping_the_reader_ends_a_read_at_once_and_stops_claude_code_with_sigkill_when_sigterm_does_not
+// plan-usage.test.ts:150 and the end of 209.
+test "stopping the reader ends a read at once and stops claude code with sigkill when sigterm does not" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-usage-")?
+        defer dir.close() catch { _ => {} }
+        let claude = silent_claude(dir.path(), true)?
+        let r = Reader.new(claude, gasho.util.join(dir.path(), "_usage"))
+        r.run_ms = 60000u64
+        let cell: u64 = 0
+        if r.start("home", "req", gasho.time.now_ms()) is .Run { cell: c, .. } { cell = c }
+        assert cell != 0
+        let done = gasho.c.C.counter_new(0u64)
+        let job = ReadJob { claude: claude.clone(), dir: r.dir.clone(), stopped: r.stopped, cell: cell, done: done }
+        match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, read_on_thread) {
+            .Ok(th) => {
+                let child = pid_in(gasho.util.join(dir.path(), "child"))
+                let pid = pid_in(gasho.util.join(dir.path(), "pid"))
+                let stopped = gasho.time.now_ms()
+                r.stop()
+                while gasho.c.C.counter_get(done) == 0 && gasho.time.now_ms() < stopped + 5000 { gasho.testhost.sleep_ms(10u64) }
+                assert gasho.c.C.counter_get(done) == 1
+                assert gasho.time.now_ms() - stopped < 1000
+                gasho.testhost.sleep_ms(1000u64)
+                // SIGTERM is ignored.
+                assert alive(pid)
+                let _ = std.sys.Thread.join(move th)
+                until_gone([pid, child], 2000)
+            }
+            .Err(_) => assert false
+        }
+        // A read after the stop starts no Claude Code that would stay.
+        std.sys.Fs.remove(gasho.util.join(dir.path(), "pid")) catch { _ => {} }
+        let (asked, reaper) = fetch(r.claude, r.dir, Vec.new(), 60000u64, r.stopped, cell)
+        if asked is .Ok(a) {
+            assert a.killed
+        } else {
+            assert false
+        }
+        reap(move reaper)
+    }
+}
+
+/// What `start`, `fetch` and `finish` give for one request.
+priv fn read(mut r: Reader, account: str, env: Vec<str>, now: i64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match r.start(account, "req", now) {
+        .Cached(u) => shown(u)
+        .Joined => "joined".clone()
+        .Run { run, cell } => {
+            let (asked, reaper) = fetch(r.claude, r.dir, env, r.run_ms, r.stopped, cell)
+            let f = r.finish(account, run, asked, now)
+            reap(move reaper)
+            said(f)
+        }
+    }
+}
+
+priv fn said(f: Finished) -> str {
+    match f.result {
+        .Ok(u) => shown(u)
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn shown(u: gasho.proto.PlanUsage) -> str {
+    let seven = window(u.seven_day)
+    let account = match u.account {
+        .Some(a) => a.clone()
+        .None => "-".clone()
+    }
+    "$account at=${u.at} week=$seven"
+}
+
+priv fn runs(file: str) -> u64 needs { std.sys.Fs } {
+    match gasho.fsx.read_text(file) {
+        .Some(s) => std.text.split(s.trim(), "\n").len()
+        .None => 0u64
+    }
+}
+
+// Rust: plan_usage::asks_a_claude_code_once_for_those_that_come_together
+test "asks a claude code once for those that come together" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-usage-")?
+        defer dir.close() catch { _ => {} }
+        let count = gasho.util.join(dir.path(), "count")
+        let script = gasho.util.join(dir.path(), "claude")
+        let line = answer(r#"{"rate_limits":{"seven_day":{"utilization":9}}}"#)
+        write_program(script, "#!/bin/sh\necho x >> '$count'\nread a\nread b\nsleep 0.2\necho '$line'\n")?
+        let r = Reader.new(script, gasho.util.join(dir.path(), "_usage"))
+        let run: u64 = 0
+        let cell: u64 = 0
+        if r.start("home", "a", 1000) is .Run { run: n, cell: c } {
+            run = n
+            cell = c
+        }
+        assert r.start("home", "b", 1001) is .Joined
+        let (asked, reaper) = fetch(r.claude, r.dir, Vec.new(), r.run_ms, r.stopped, cell)
+        let f = r.finish("home", run, asked, 1002)
+        reap(move reaper)
+        assert said(f) == "home at=1002 week=9@-"
+        assert std.text.join(f.waiting, ",") == "a,b"
+        // Kept for a while.
+        assert read(mut r, "home", Vec.new(), 1003) == "home at=1002 week=9@-"
+        assert gasho.fsx.read_text(count) == .Some("x\n".clone())
+        let missing = Reader.new("/nonexistent/claude", gasho.util.join(dir.path(), "_usage"))
+        assert read(mut missing, "home", Vec.new(), 0) == "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
+    }
+}
+
+/// What Claude Code 2.1.325 answered to get_usage on a Claude.ai plan without a 5-hour limit (fields cut down).
+priv fn usage_answer() -> str {
+    r#"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"session":{"total_cost_usd":0,"model_usage":{}},"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":null,"seven_day":{"utilization":36,"resets_at":"2026-11-18T08:00:00.027769+00:00","limit_dollars":null},"seven_day_opus":null,"seven_day_sonnet":null,"tangelo":null,"limits":[{"kind":"weekly_all","group":"weekly","percent":36,"resets_at":"2026-11-18T08:00:00.027769+00:00"}],"model_scoped":[{"display_name":"Fable","utilization":0,"resets_at":"2026-11-18T08:00:00+00:00"}]},"behaviors":null}}}"#.clone()
+}
+
+/// The answer with `from` replaced by `to`.
+priv fn with(a: str, from: str, to: str) -> str {
+    assert a.contains(from)
+    a.replace(from, to)
+}
+
+priv fn sonnet_of(a: str) -> str needs { std.sys.Clock } {
+    match usage("$a\n", 1) {
+        .Some(u) => window(u.seven_day_sonnet)
+        .None => "error".clone()
+    }
+}
+
+// Rust: plan_usage::usage_of_keeps_a_limit_without_a_reset_time_and_the_sonnet_week_on_the_plans_usage_shows_it_for
+// plan-usage.test.ts:53
+test "usage of keeps a limit without a reset time and the sonnet week on the plans usage shows it for" {
+    provide { std.sys.Clock.Live } {
+        let a = with(with(usage_answer(), "\"five_hour\":null", "\"five_hour\":{\"utilization\":0,\"resets_at\":null}"), "\"seven_day_sonnet\":null", "\"seven_day_sonnet\":{\"utilization\":4,\"resets_at\":\"2026-11-18T08:00:00Z\"}")
+        let reset = gasho.js.date_parse("2026-11-18T08:00:00Z") ?? 0
+        if usage("$a\n", 1) is .Some(read) {
+            assert window(read.five_hour) == "0@-"
+            assert window(read.seven_day_sonnet) == "4@$reset"
+        } else {
+            assert false
+        }
+        for plan in ["\"team\"".clone(), "null".clone()] {
+            assert sonnet_of(with(a, "\"subscription_type\":\"max\"", "\"subscription_type\":$plan")) == "4@$reset"
+        }
+        assert sonnet_of(with(a, "\"subscription_type\":\"max\"", "\"subscription_type\":\"pro\"")) == "none"
+    }
+}
+
+// Rust: plan_usage::usage_of_tells_an_account_without_a_claude_ai_plan_from_an_answer_it_cannot_read
+// plan-usage.test.ts:67
+test "usage of tells an account without a claude ai plan from an answer it cannot read" {
+    provide { std.sys.Clock.Live } {
+        let limits = r#"{"five_hour":null,"seven_day":{"utilization":36,"resets_at":"2026-11-18T08:00:00.027769+00:00","limit_dollars":null},"seven_day_opus":null,"seven_day_sonnet":null,"tangelo":null,"limits":[{"kind":"weekly_all","group":"weekly","percent":36,"resets_at":"2026-11-18T08:00:00.027769+00:00"}],"model_scoped":[{"display_name":"Fable","utilization":0,"resets_at":"2026-11-18T08:00:00+00:00"}]}"#
+        let api_key = with(with(usage_answer(), "\"rate_limits_available\":true", "\"rate_limits_available\":false"), "\"rate_limits\":$limits", "\"rate_limits\":null")
+        if usage("$api_key\n", 5) is .Some(u) {
+            assert gasho.json.write(gasho.proto.PlanUsage.write(u.clone())) == r#"{"at":5,"available":false,"models":[]}"#
+        } else {
+            assert false
+        }
+        let unread = with(api_key, "\"rate_limits_available\":false", "\"rate_limits_available\":true")
+        assert why("$unread\n") == "使用量の上限を読めませんでした（Claude.ai から使用量を読めませんでした）。"
+        let empty = with(usage_answer(), "\"rate_limits\":$limits", "\"rate_limits\":{\"five_hour\":null,\"seven_day\":null,\"model_scoped\":[{\"display_name\":\"Fable\",\"utilization\":null,\"resets_at\":null}]}")
+        assert why("$empty\n") == "使用量の上限を読めませんでした（答えに上限がありませんでした）。"
+    }
+}
+
+// Rust: plan_usage::usage_of_passes_over_what_is_not_its_answer_and_says_when_there_is_none
+// plan-usage.test.ts:82
+test "usage of passes over what is not its answer and says when there is none" {
+    provide { std.sys.Clock.Live } {
+        let init = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"commands":[{"name":"usage"}]}}}"#
+        let noise = "not json \"usage\"\n{\"type\":\"system\",\"subtype\":\"init\",\"usage\":1}\n"
+        if usage("$noise${usage_answer()}\n", 1) is .Some(read) {
+            assert window(read.seven_day).starts_with("36@")
+        } else {
+            assert false
+        }
+        assert why("$init\n") == "使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。"
+        let failed = r#"{"type":"control_response","response":{"subtype":"error","request_id":"usage","error":"get_usage is not supported in this context"}}"#
+        assert why("$failed\n") == "使用量の上限を読めませんでした（get_usage is not supported in this context）。"
+    }
+}
+
+// Rust: plan_usage::the_reader_starts_one_claude_code_for_asks_that_come_together_and_keeps_the_answer_for_a_while
+// plan-usage.test.ts:175
+test "the reader starts one claude code for asks that come together and keeps the answer for a while" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gasho-usage-")?
+        defer tmp.close() catch { _ => {} }
+        let root = std.sys.Fs.resolve(tmp.path())?
+        // A stand-in for Claude Code that notes each run and the folder it runs in.
+        let script = gasho.util.join(root, "claude")
+        let noted = gasho.util.join(root, "runs")
+        write_program(script, "#!/bin/sh\necho \"$$(pwd) $${CLAUDE_CONFIG_DIR:-home}\" >> '$noted'\nread a\nread b\nsleep 0.1\necho '${usage_answer()}'\n")?
+        let dir = gasho.util.join(root, "_usage")
+        let reader = Reader.new(script, dir)
+        let clock: i64 = 1000000
+        let run: u64 = 0
+        let cell: u64 = 0
+        if reader.start("home", "a", clock) is .Run { run: n, cell: c } {
+            run = n
+            cell = c
+        }
+        assert reader.start("home", "b", clock) is .Joined
+        let (asked, reaper) = fetch(reader.claude, reader.dir, Vec.new(), reader.run_ms, reader.stopped, cell)
+        let f = reader.finish("home", run, asked, clock)
+        reap(move reaper)
+        let a = said(f)
+        assert a.starts_with("home at=1000000 ")
+        assert f.waiting.len() == 2
+        assert gasho.fsx.read_text(noted) == .Some("$dir home\n")
+
+        clock += KEEP_MS - 1
+        assert read(mut reader, "home", Vec.new(), clock) == a
+        assert runs(noted) == 1
+
+        // Another account is read with its own CLAUDE_CONFIG_DIR, and kept apart: the one of home stays.
+        let env: Vec<str> = ["CLAUDE_CONFIG_DIR=/accounts/b".clone()]
+        let b = read(mut reader, "b", env, clock)
+        assert b.starts_with("b at=")
+        assert gasho.fsx.read_text(noted) == .Some("$dir home\n$dir /accounts/b\n")
+        assert read(mut reader, "home", Vec.new(), clock) == a
+        assert read(mut reader, "b", env, clock) == b
+        assert runs(noted) == 2
+
+        clock += 2
+        let again = read(mut reader, "home", Vec.new(), clock)
+        assert runs(noted) == 3
+        assert again.starts_with("home at=${1000000 + KEEP_MS + 1} ")
+    }
+}

@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.statusline
+
+const NOW: i64 = 1764547200000
+
+priv fn parsed(s: str) -> gasho.json.Value {
+    try { gasho.json.parse(s)? } catch { _ => gasho.json.Value.Null }
+}
+
+priv fn of(s: str) -> Option<StatusLineReport> {
+    status_line_of(parsed(s), NOW)
+}
+
+priv fn context_of_text(s: str) -> Option<gasho.proto.ContextWindow> {
+    match of(s) {
+        .Some(r) => r.context.clone()
+        .None => Option.None
+    }
+}
+
+priv fn percent_of(s: str) -> Option<f64> {
+    match context_of_text(s) {
+        .Some(c) => .Some(c.percent)
+        .None => .None
+    }
+}
+
+priv fn window_json(c: Option<gasho.proto.ContextWindow>) -> str {
+    match c {
+        .Some(x) => "${x.used}/${x.size}/${gasho.js.number_to_string(x.percent)}@${x.at}"
+        .None => "none".clone()
+    }
+}
+
+// Rust: statusline::reads_the_context_window_once_the_session_replied
+test "reads the context window once the session replied" {
+    let body = r#"{"session_id":"s","context_window":{"total_input_tokens":1000,"context_window_size":200000,"used_percentage":0.5,"current_usage":{"input_tokens":10,"output_tokens":20,"cache_creation_input_tokens":300,"cache_read_input_tokens":690}}}"#
+    assert window_json(context_of_text(body)) == "1000/200000/1@1764547200000"
+    let before = r#"{"session_id":"s","context_window":{"total_input_tokens":0,"context_window_size":200000,"used_percentage":0}}"#
+    assert of(before).is_some()
+    assert context_of_text(before).is_none()
+    let null = r#"{"session_id":"s","context_window":{"total_input_tokens":0,"context_window_size":200000,"used_percentage":0,"current_usage":null}}"#
+    assert context_of_text(null).is_none()
+}
+
+// Rust: statusline::counts_the_tokens_of_the_latest_reply
+test "counts the tokens of the latest reply" {
+    let body = r#"{"session_id":"s","context_window":{"total_input_tokens":121117,"total_output_tokens":4210,"context_window_size":1000000,"current_usage":{"input_tokens":3,"output_tokens":812,"cache_creation_input_tokens":1520,"cache_read_input_tokens":298764},"used_percentage":30,"remaining_percentage":70}}"#
+    assert window_json(context_of_text(body)) == "300287/1000000/30@1764547200000"
+}
+
+priv fn window_with(used_percentage: str) -> str {
+    "{\"session_id\":\"s\",\"context_window\":{\"total_input_tokens\":183862,\"context_window_size\":1000000,\"current_usage\":{\"input_tokens\":6,\"output_tokens\":377,\"cache_creation_input_tokens\":2104,\"cache_read_input_tokens\":181752}$used_percentage,\"remaining_percentage\":54}}"
+}
+
+// Rust: statusline::works_the_share_out_of_the_size_not_used_percentage
+test "works the share out of the size not used percentage" {
+    assert window_json(context_of_text(window_with(",\"used_percentage\":46"))) == "183862/1000000/18@1764547200000"
+    // It needs no used_percentage, and leaves out one that does not look right.
+    for v in [",\"used_percentage\":null".clone(), ",\"used_percentage\":140".clone(), ",\"used_percentage\":\"46\"".clone(), "".clone()] {
+        assert percent_of(window_with(v)) == .Some(18.0)
+    }
+}
+
+priv fn share(used: str, size: str) -> Option<f64> {
+    percent_of("{\"session_id\":\"s\",\"context_window\":{\"context_window_size\":$size,\"current_usage\":{\"input_tokens\":$used,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}}")
+}
+
+// Rust: statusline::rounds_the_share_to_a_whole_number_from_0_to_100
+test "rounds the share to a whole number from 0 to 100" {
+    assert share("0", "200000") == .Some(0.0)
+    assert share("999", "200000") == .Some(0.0)
+    assert share("1000", "200000") == .Some(1.0)
+    assert share("184999", "1000000") == .Some(18.0)
+    assert share("185000", "1000000") == .Some(19.0)
+    assert share("200000", "200000") == .Some(100.0)
+    assert share("250000", "200000") == .Some(100.0)
+    assert share("1000", "0").is_none()
+    assert share("1000", "0.4").is_none()
+}
+
+// Rust: statusline::needs_every_part_of_the_latest_reply
+test "needs every part of the latest reply" {
+    let keys: Vec<str> = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+    let values: Vec<str> = ["", "\"10\"", "-1", "2e9"]
+    for key in keys {
+        for v in values {
+            let parts: Vec<str> = []
+            for k in keys {
+                if k == key {
+                    if !v.is_empty() { parts.push("\"$k\":$v") }
+                } else {
+                    let n = if k == "input_tokens" { 10i64 } else if k == "cache_creation_input_tokens" { 300i64 } else { 690i64 }
+                    parts.push("\"$k\":$n")
+                }
+            }
+            let joined = std.text.join(parts, ",")
+            let body = "{\"session_id\":\"s\",\"context_window\":{\"total_input_tokens\":1000,\"context_window_size\":200000,\"used_percentage\":0.5,\"current_usage\":{$joined}}}"
+            assert of(body).is_some()
+            assert context_of_text(body).is_none()
+        }
+    }
+    let over = r#"{"session_id":"s","context_window":{"context_window_size":200000,"used_percentage":0.5,"current_usage":{"input_tokens":6e8,"cache_creation_input_tokens":6e8,"cache_read_input_tokens":0}}}"#
+    assert context_of_text(over).is_none()
+}
+
+// Rust: statusline::rounds_what_the_protocol_has_as_integers
+test "rounds what the protocol has as integers" {
+    let body = r#"{"session_id":"s","context_window":{"context_window_size":2e5,"used_percentage":1,"current_usage":{"input_tokens":0.3,"cache_creation_input_tokens":0.3,"cache_read_input_tokens":1000}}}"#
+    assert window_json(context_of_text(body)).starts_with("1001/200000/")
+    let text = r#"{"session_id":"s","context_window":{"context_window_size":2e5,"used_percentage":1,"current_usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":"1000"}}}"#
+    assert context_of_text(text).is_none()
+}
+
+priv fn limits_json(s: str) -> str {
+    match of(s) {
+        .Some(r) => match r.limits {
+            .Some(l) => gasho.json.write(gasho.proto.PlanLimits.write(l.clone()))
+            .None => "none".clone()
+        }
+        .None => "no report".clone()
+    }
+}
+
+// Rust: statusline::reads_the_limits
+test "reads the limits" {
+    let body = r#"{"session_id":"s","rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":1764550000.4},"seven_day":{"used_percentage":-1,"resets_at":1}}}"#
+    let got = gasho.json.parse(limits_json(body))?
+    assert got.get("sevenDay").is_none()
+    assert got.i64_at("at") == .Some(NOW)
+    if got.get("fiveHour") is .Some(w) {
+        assert w.i64_at("resetsAt") == .Some(1764550000400)
+        assert gasho.json.write(w).contains("12.5")
+    } else {
+        assert false
+    }
+    let far = r#"{"session_id":"s","rate_limits":{"five_hour":{"used_percentage":1,"resets_at":9e12}}}"#
+    assert limits_json(far) == "none"
+}
+
+// Rust: statusline::needs_a_session_id
+test "needs a session id" {
+    assert of(r#"{"session_id":""}"#).is_none()
+    let long = ""
+    for _ in 0..201u64 {
+        long.push("x")
+    }
+    assert of("{\"session_id\":\"$long\"}").is_none()
+    assert of("\"s\"").is_none()
+}
+
+// Rust: statusline::status_line_of_leaves_out_what_does_not_look_right
+test "status line of leaves out what does not look right" {
+    let window = r#"{"total_input_tokens":45615,"total_output_tokens":50,"context_window_size":1000000,"current_usage":{"input_tokens":2,"output_tokens":50,"cache_creation_input_tokens":17761,"cache_read_input_tokens":27852},"used_percentage":5,"remaining_percentage":95}"#
+    assert of("null").is_none()
+    assert of("{\"context_window\":$window}").is_none()
+    let long = ""
+    for _ in 0..201u64 {
+        long.push("x")
+    }
+    assert of("{\"session_id\":\"$long\"}").is_none()
+    let odd_window = window.replace("\"context_window_size\":1000000", "\"context_window_size\":0")
+    let odd = "{\"session_id\":\"s1\",\"context_window\":$odd_window,\"rate_limits\":{\"seven_day\":{\"used_percentage\":\"35\",\"resets_at\":1794988800},\"five_hour\":{\"used_percentage\":3}}}"
+    match of(odd) {
+        .Some(r) => {
+            assert r.session_id == "s1"
+            assert r.context.is_none()
+            assert r.limits.is_none()
+            assert r.fast.is_none()
+        }
+        .None => { assert false }
+    }
+}
+
+priv fn fast(s: str) -> Option<bool> {
+    match of(s) {
+        .Some(r) => r.fast
+        .None => Option.None
+    }
+}
+
+// Rust: statusline::fast_mode_is_read_when_it_is_a_boolean
+test "fast mode is read when it is a boolean" {
+    assert fast(r#"{"session_id":"s1","fast_mode":true}"#) == .Some(true)
+    assert fast(r#"{"session_id":"s1","fast_mode":false}"#) == .Some(false)
+    assert fast(r#"{"session_id":"s1","fast_mode":"true"}"#).is_none()
+    assert fast(r#"{"session_id":"s1"}"#).is_none()
+}

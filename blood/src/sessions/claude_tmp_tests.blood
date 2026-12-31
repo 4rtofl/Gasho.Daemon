@@ -1,0 +1,521 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// claude_tmp/tests.rs (claude-tmp.test.ts of 4rtofl/Gasho.Legacy 91a86d8).
+namespace gasho.sessions.claude_tmp
+
+const UID: u32 = 1000u32
+const A: str = "0b4d15fc-2468-4535-a574-5db3ba695366"
+const B: str = "8b2865d0-3f0c-4a4c-9e0c-14092681530e"
+const C: str = "e2f97bb2-a44c-41b3-a9a6-24b4ade72272"
+const HOUR: i64 = 3600000i64
+/// 2026-11-18T12:00:00Z.
+const NOW: i64 = 1795521600000i64
+const MAX_AGE: i64 = 259200000i64
+const P1: str = "123456789012"
+const P2: str = "607163714066"
+const P3: str = "000000000001"
+const MINUTE: i64 = 60000i64
+
+struct Tmp {
+    dir: str
+    root: str
+    project: str
+}
+
+priv fn set_time(file: str, at: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(file, .Omit, .At { value: std.time.Timestamp { ns: at * 1000000 } })?
+}
+
+/// Sets the time of a folder and all that is in it.
+priv fn age(dir: str, at: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let p = "$dir/${e.name}"
+        if e.kind == .Dir {
+            age(p, at)?
+        } else if e.kind != .Symlink {
+            set_time(p, at)?
+        }
+    }
+    set_time(dir, at)?
+}
+
+priv fn mkdirs(dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(dir, 0o755u32)?
+}
+
+priv fn put(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(file, std.bytes.of_str(text))?
+}
+
+/// A session's folder as Claude Code leaves it, last changed at `at`.
+priv fn session(project: str, id: str, at: i64) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let dir = "$project/$id"
+    mkdirs("$dir/scratchpad")?
+    std.sys.Fs.create_dir("$dir/tasks")?
+    put("$dir/scratchpad/note.txt", "x")?
+    age(dir, at)?
+    dir
+}
+
+/// A process's folder (`s/<name>`) as Claude Code leaves it, last changed at `at`.
+priv fn process(root: str, name: str, at: i64) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let dir = "$root/claude-$UID/s/$name"
+    mkdirs("$dir/scratchpad")?
+    put("$dir/scratchpad/note.txt", "x")?
+    age(dir, at)?
+    dir
+}
+
+priv fn there(f: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(f)).is_ok()
+}
+
+priv fn nobody(_name: str) -> bool {
+    false
+}
+
+priv fn sweep(root: str, keep: str -> bool, now: i64) -> SweepResult needs { std.sys.Fs } {
+    sweep_claude_tmp(root, keep, now, CLAUDE_TMP_MAX_AGE_MS, UID)
+}
+
+priv fn setup(tmp_path: str) -> Tmp needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let dir = std.sys.Fs.resolve(tmp_path)?
+    let root = "$dir/root"
+    let project = "$root/claude-$UID/-home-rg-repo"
+    mkdirs(project)?
+    Tmp { dir: dir, root: root, project: project }
+}
+
+priv fn sorted(v: Vec<str>) -> str {
+    let c = v.clone()
+    c.sort()
+    std.text.join(c, "\n")
+}
+
+// Rust: claude_tmp::tests::the_folder_is_in_the_one_chosen_with_an_absolute_path_or_in_gashos_in_the_cache_folder
+test "the folder is in the one chosen with an absolute path, or in Gasho's in the cache folder" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let first = claude_tmp_root("/state", .None, .None)
+        let own = base_name(first)
+        // As the TypeScript gasho-daemon names it: the first 12 hex digits of SHA-256 of the state folder.
+        assert own == "7ac1387d11b1"
+        assert claude_tmp_root("/state", .Some("/data/tmp/".clone()), .Some("/c".clone())) == "/data/tmp/$own"
+        assert claude_tmp_root("/state", .None, .Some("/c".clone())) == "/c/gasho/claude-tmp/$own"
+        assert claude_tmp_root("/state", .Some("relative/tmp".clone()), .Some("/c".clone())) == "/c/gasho/claude-tmp/$own"
+        assert claude_tmp_root("/state", .Some("".clone()), .Some("/c".clone())) == "/c/gasho/claude-tmp/$own"
+        assert claude_tmp_root("/state", .None, .None) == "${gasho.util.home_dir()}/.cache/gasho/claude-tmp/$own"
+        // A daemon with another state folder has another folder; the same folder, the same one.
+        assert claude_tmp_root("/state/one", .None, .None) != claude_tmp_root("/state/two", .None, .None)
+        assert claude_tmp_root("/state/one/", .None, .None) == claude_tmp_root("/state/one", .None, .None)
+    }
+}
+
+// Rust: claude_tmp::tests::a_daemon_with_another_state_folder_leaves_the_first_ones_sessions_alone
+test "a daemon with another state folder leaves the first one's sessions alone" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let first = claude_tmp_root("/state/one", .Some(t.root.clone()), .None)
+        let second = claude_tmp_root("/state/two", .Some(t.root.clone()), .None)
+        let running = session("$first/claude-$UID/-home-rg-app", A, NOW - 100 * HOUR)?
+        let left = session("$second/claude-$UID/-home-rg-app", B, NOW - 100 * HOUR)?
+        let r = sweep(second, { n => nobody(n) }, NOW)
+        assert sorted(r.removed) == left
+        assert there(running)
+    }
+}
+
+// Rust: claude_tmp::tests::a_folder_is_ready_when_claude_code_can_make_its_own_in_it_and_leaves_nothing_of_the_try_behind
+test "a folder is ready when Claude Code can make its own in it, and nothing of the try is left" {
+    provide { std.sys.SystemFs, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let fresh = "${t.dir}/a/fresh"
+        prepare_claude_tmp(fresh, UID)?
+        assert std.sys.Fs.list("$fresh/claude-$UID")?.len() == 0
+        let file = "${t.dir}/file"
+        put(file, "x")?
+        assert !(try prepare_claude_tmp("$file/below", UID)).is_ok()
+        // Root writes in read-only folders.
+        if uid() != 0 {
+            // Already there, so that making it succeeds: read-only itself, and with a read-only claude-<uid> in it.
+            let read_only = "${t.dir}/read-only"
+            std.sys.Fs.create_dir_mode(read_only, 0o555u32)?
+            assert !(try prepare_claude_tmp(read_only, UID)).is_ok()
+            let inner = "${t.dir}/inner"
+            std.sys.Fs.create_dir(inner)?
+            std.sys.Fs.create_dir_mode("$inner/claude-$UID", 0o555u32)?
+            assert !(try prepare_claude_tmp(inner, UID)).is_ok()
+        }
+    }
+}
+
+// Rust: claude_tmp::tests::removing_a_session_removes_its_folder_in_every_working_folder_and_nothing_else
+test "removing a session removes its folder in every working folder and nothing else" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let other = "${t.root}/claude-$UID/-home-rg-other"
+        let mine = session(t.project, A, NOW)?
+        let moved = session(other, A, NOW)?
+        let kept = session(t.project, B, NOW)?
+        let removed = remove_session_tmp(t.root, A, UID)?
+        assert sorted(removed) == sorted([mine.clone(), moved.clone()])
+        assert !there(mine) && !there(moved) && there(kept)
+    }
+}
+
+// Rust: claude_tmp::tests::only_a_sessions_id_is_looked_for_a_path_in_its_place_finds_nothing
+test "only a session's id is looked for; a path in its place finds nothing" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        session(t.project, A, NOW)?
+        let upper = "0B4D15FC-2468-4535-A574-5DB3BA695366".clone()
+        for id in ["..".clone(), "../..".clone(), "../$A", "".clone(), "*".clone(), upper] {
+            assert session_tmp_dirs(t.root, id, UID).is_empty()
+        }
+        assert there("${t.project}/$A")
+    }
+}
+
+// Rust: claude_tmp::tests::a_symbolic_link_is_not_followed_at_any_level
+test "a symbolic link is not followed at any level" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let outside = "${t.dir}/outside"
+        let precious = session(outside, A, NOW)?
+        // In place of the session's folder, of the working folder, and of claude-<uid>.
+        std.sys.Fs.symlink(precious, "${t.project}/$A")?
+        assert remove_session_tmp(t.root, A, UID)?.is_empty()
+        std.sys.Fs.remove("${t.project}/$A")?
+        std.sys.Fs.symlink(outside, "${t.root}/claude-$UID/-link")?
+        assert remove_session_tmp(t.root, A, UID)?.is_empty()
+        let other = "${t.dir}/other-root"
+        std.sys.Fs.create_dir(other)?
+        std.sys.Fs.symlink(outside, "$other/claude-$UID")?
+        assert remove_session_tmp(other, A, UID)?.is_empty()
+        assert sweep(other, { n => nobody(n) }, NOW + 365 * 24 * HOUR).removed.is_empty()
+        assert there("$precious/scratchpad/note.txt")
+    }
+}
+
+// Rust: claude_tmp::tests::a_link_inside_a_sessions_folder_is_removed_and_what_it_points_to_stays
+test "a link inside a session's folder is removed and what it points to stays" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let outside = "${t.dir}/outside.txt"
+        put(outside, "keep")?
+        let mine = session(t.project, A, NOW)?
+        std.sys.Fs.symlink(outside, "$mine/scratchpad/link")?
+        remove_session_tmp(t.root, A, UID)?
+        assert !there(mine)
+        assert std.sys.Fs.read_text(outside)? == "keep"
+    }
+}
+
+// Rust: claude_tmp::tests::the_clean_up_removes_what_has_not_changed_for_72_hours_and_keeps_what_has
+test "the clean-up removes what has not changed for 72 hours and keeps what has" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let old = session(t.project, A, NOW - MAX_AGE - HOUR)?
+        let recent = session(t.project, B, NOW - MAX_AGE + HOUR)?
+        // Old itself, but with one file written lately, deep inside.
+        let touched = session(t.project, C, NOW - MAX_AGE - HOUR)?
+        set_time("$touched/scratchpad/note.txt", NOW - HOUR)?
+        let r = sweep(t.root, { n => nobody(n) }, NOW)
+        assert sorted(r.removed) == old
+        assert r.failed.is_empty()
+        assert there(recent) && there(touched)
+    }
+}
+
+// Rust: claude_tmp::tests::the_empty_folder_claude_code_makes_at_each_start_goes_after_72_hours_too
+test "the empty folder Claude Code makes at each start goes after 72 hours too" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let dir = "${t.project}/$B"
+        mkdirs("$dir/scratchpad")?
+        age(dir, NOW - MAX_AGE + HOUR)?
+        assert sweep(t.root, { n => nobody(n) }, NOW).removed.is_empty()
+        age(dir, NOW - MAX_AGE - HOUR)?
+        assert sorted(sweep(t.root, { n => nobody(n) }, NOW).removed) == dir
+    }
+}
+
+// Rust: claude_tmp::tests::the_clean_up_keeps_the_folder_of_a_session_in_use_however_old
+test "the clean-up keeps the folder of a session in use however old" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let running = session(t.project, A, NOW - 30 * 24 * HOUR)?
+        assert sweep(t.root, { id => id == A }, NOW).removed.is_empty()
+        assert there(running)
+    }
+}
+
+// Rust: claude_tmp::tests::a_session_opened_again_while_its_folder_is_being_read_is_kept
+test "a session opened again while its folder is being read is kept" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let dir = session(t.project, A, NOW - 30 * 24 * HOUR)?
+        let asked: u64 = 0
+        let r = sweep(t.root, { _ =>
+            asked += 1
+            asked > 1
+        }, NOW)
+        assert r.removed.is_empty()
+        assert asked == 2
+        assert there(dir)
+    }
+}
+
+// Rust: claude_tmp::tests::the_clean_up_touches_only_sessions_folders_in_claude_uid_of_the_folder_it_is_given
+test "the clean-up touches only sessions' folders in claude-uid of the folder it is given" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let long = NOW + 365 * 24 * HOUR
+        // Another user's, one beside claude-<uid>, one with another name, a file, and a folder outside.
+        let others: Vec<str> = [
+            session("${t.root}/claude-1001/-home-x", A, NOW)?,
+            session("${t.root}/not-claude", A, NOW)?,
+            session("${t.dir}/outside", A, NOW)?,
+        ]
+        let named = "${t.project}/not-a-session"
+        std.sys.Fs.create_dir(named)?
+        let file = "${t.project}/$C"
+        put(file, "x")?
+        assert sweep(t.root, { n => nobody(n) }, long).removed.is_empty()
+        for f in others { assert there(f) }
+        assert there(named) && there(file)
+    }
+}
+
+// Rust: claude_tmp::tests::a_folder_that_does_not_exist_yet_is_nothing_to_clean_up
+test "a folder that does not exist yet is nothing to clean up" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let r = sweep("${t.dir}/none", { n => nobody(n) }, NOW)
+        assert r.removed.is_empty() && r.failed.is_empty() && r.removed_bytes == 0
+        assert remove_session_tmp("${t.dir}/none", A, UID)?.is_empty()
+    }
+}
+
+// Rust: claude_tmp::tests::a_file_in_a_session_s_temporary_folder_names_that_session_other_paths_name_none
+test "a file in a session's temporary folder names that session; other paths name none" {
+    assert session_of_tmp_file("/c/claude-$UID/-w/$A/scratchpad/a.png", UID) == .Some(A.clone())
+    assert session_of_tmp_file("/c/claude-$UID/-w/$A", UID).is_none()
+    assert session_of_tmp_file("/c/claude-$UID/-w/not-a-session/a.png", UID).is_none()
+    assert session_of_tmp_file("/c/claude-1/-w/$A/a.png", UID).is_none()
+    assert session_of_tmp_file("/home/rg/$A/a.png", UID).is_none()
+}
+
+// Rust: claude_tmp::tests::a_process_s_folder_is_named_with_exactly_12_digits
+test "a process's folder is named with exactly 12 digits" {
+    assert is_process_tmp_name(P1)
+    let names: Vec<str> = ["".clone(), "12345678901".clone(), "1234567890123".clone(), "12345678901a".clone(), "１２３４５６７８９０１２".clone(), A.clone(), "foo".clone(), "../12345678".clone()]
+    for name in names {
+        assert !is_process_tmp_name(name)
+    }
+}
+
+// Rust: claude_tmp::tests::the_clean_up_removes_a_process_s_folder_that_has_not_changed_for_72_hours_and_keeps_what_has
+test "the clean-up removes a process's folder that has not changed for 72 hours and keeps what has" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let old = process(t.root, P1, NOW - MAX_AGE - HOUR)?
+        let recent = process(t.root, P2, NOW - MAX_AGE + HOUR)?
+        // Old itself, but with one file written lately, deep inside.
+        let touched = process(t.root, P3, NOW - MAX_AGE - HOUR)?
+        set_time("$touched/scratchpad/note.txt", NOW - HOUR)?
+        // The sessions' folders of the earlier layout are cleaned up as before, beside them.
+        let session_old = session(t.project, A, NOW - MAX_AGE - HOUR)?
+        let r = sweep(t.root, { n => nobody(n) }, NOW)
+        assert sorted(r.removed) == sorted([old.clone(), session_old.clone()])
+        assert r.failed.is_empty()
+        // The two note.txt of one byte each.
+        assert r.removed_bytes == 2
+        assert there(recent) && there(touched)
+        // claude-<uid>/s itself stays, for the Claude Codes that start next.
+        assert there("${t.root}/claude-$UID/s")
+    }
+}
+
+// Rust: claude_tmp::tests::the_clean_up_asks_about_a_process_s_folder_as_s_and_its_name_and_keeps_it_however_old
+test "the clean-up asks about a process's folder as s and its name, and keeps it however old" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let kept = process(t.root, P1, NOW - 30 * 24 * HOUR)?
+        let gone = process(t.root, P2, NOW - 30 * 24 * HOUR)?
+        let asked: Vec<str> = []
+        let r = sweep(t.root, { name =>
+            if !asked.contains(name) { asked.push(name.clone()) }
+            name == "s/$P1"
+        }, NOW)
+        assert sorted(r.removed) == gone
+        assert there("$kept/scratchpad/note.txt")
+        assert sorted(asked) == "s/$P1\ns/$P2"
+    }
+}
+
+// Rust: claude_tmp::tests::only_folders_named_with_12_digits_in_s_are_removed_and_a_symbolic_link_is_not_followed
+test "only folders named with 12 digits in s are removed, and a symbolic link is not followed" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let long = NOW + 365 * 24 * HOUR
+        let s = "${t.root}/claude-$UID/s"
+        let others: Vec<str> = []
+        for name in ["foo".clone(), A.clone(), "123".clone(), "1234567890123".clone()] {
+            others.push(process(t.root, name, NOW)?)
+        }
+        // A link named as a process's folder, and the folder it points to.
+        let outside = "${t.dir}/outside"
+        let precious = process(outside, P1, NOW)?
+        std.sys.Fs.symlink(precious, "$s/$P2")?
+        // A file named as one.
+        put("$s/$P3", "x")?
+        // Another user's, and one outside claude-<uid>.
+        others.push(process("${t.root}/claude-1001", P1, NOW)?)
+        let beside = "${t.root}/s/$P1"
+        mkdirs(beside)?
+        age(beside, NOW)?
+        others.push(move beside)
+        let r = sweep(t.root, { n => nobody(n) }, long)
+        assert r.removed.is_empty()
+        for f in others { assert there(f) }
+        assert there("$s/$P2") && there("$s/$P3")
+        assert there("$precious/scratchpad/note.txt")
+    }
+}
+
+// Rust: claude_tmp::tests::a_symbolic_link_in_place_of_s_is_not_followed
+test "a symbolic link in place of s is not followed" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let outside = "${t.dir}/outside"
+        let precious = process(outside, P1, NOW)?
+        std.sys.Fs.symlink(gasho.util.parent(precious), "${t.root}/claude-$UID/s")?
+        assert sweep(t.root, { n => nobody(n) }, NOW + 365 * 24 * HOUR).removed.is_empty()
+        assert there("$precious/scratchpad/note.txt")
+    }
+}
+
+// Rust: claude_tmp::tests::removing_a_session_leaves_the_processes_folders_alone
+test "removing a session leaves the processes' folders alone" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        let dir = process(t.root, P1, NOW - 30 * 24 * HOUR)?
+        // As if a folder of the earlier layout had a session's id in s.
+        let named = process(t.root, A, NOW - 30 * 24 * HOUR)?
+        assert remove_session_tmp(t.root, A, UID)?.is_empty()
+        assert there(dir) && there(named)
+    }
+}
+
+// Rust: claude_tmp::tests::a_file_in_a_process_s_folder_names_s_and_its_name
+test "a file in a process's folder names s and its name" {
+    let want: Option<str> = .Some("s/$P1")
+    assert session_of_tmp_file("/c/claude-$UID/s/$P1/scratchpad/a.png", UID) == want
+    assert session_of_tmp_file("/c/claude-$UID/s/$P1/scratchpad", UID) == want
+    assert session_of_tmp_file("/c/claude-$UID/s/$P1", UID).is_none()
+    assert session_of_tmp_file("/c/claude-$UID/s/123/a.png", UID).is_none()
+    assert session_of_tmp_file("/c/claude-$UID/s/foo/a.png", UID).is_none()
+    assert session_of_tmp_file("/c/claude-1/s/$P1/a.png", UID).is_none()
+    assert session_of_tmp_file("/c/x/s/$P1/a.png", UID).is_none()
+}
+
+priv fn near(n: Near) -> bool {
+    match n {
+        .Kept(k) => k
+        .ChangedSince(_) => false
+    }
+}
+
+// Rust: claude_tmp::tests::a_process_s_folder_made_from_10_minutes_before_to_a_minute_after_a_claude_code_started_is_that_one_s
+test "a process's folder made from 10 minutes before to a minute after a Claude Code started is that one's" {
+    let start = NOW - 30 * 24 * HOUR
+    let starts: Vec<i64> = [NOW, start]
+    let s = starts.view_of()
+    // However old.
+    assert near(made_near_a_start(.Some(start - 10 * MINUTE), s))
+    assert near(made_near_a_start(.Some(start - 6 * 1000), s))
+    assert near(made_near_a_start(.Some(start + MINUTE), s))
+    assert near(made_near_a_start(.Some(NOW - 200), s))
+    assert !near(made_near_a_start(.Some(start - 10 * MINUTE - 1), s))
+    assert !near(made_near_a_start(.Some(start + MINUTE + 1), s))
+    assert !near(made_near_a_start(.Some(NOW - HOUR), s))
+    // No Claude Code runs.
+    let none: Vec<i64> = []
+    assert !near(made_near_a_start(.Some(start), none.view_of()))
+}
+
+// Rust: claude_tmp::tests::when_the_time_a_folder_was_made_cannot_be_read_what_changed_after_the_earliest_start_less_10_minutes_is_kept
+test "when the time a folder was made cannot be read, what changed after the earliest start less 10 minutes is kept" {
+    let starts: Vec<i64> = [NOW - HOUR, NOW - 2 * 24 * HOUR, NOW]
+    match made_near_a_start(.None, starts.view_of()) {
+        .ChangedSince(since) => assert since == NOW - 2 * 24 * HOUR - 10 * MINUTE
+        .Kept(_) => assert false
+    }
+    let one: Vec<i64> = [NOW - HOUR]
+    match made_near_a_start(.None, one.view_of()) {
+        // Changed a day ago: not since then.
+        .ChangedSince(since) => assert since > NOW - 24 * HOUR
+        .Kept(_) => assert false
+    }
+    let none: Vec<i64> = []
+    match made_near_a_start(.None, none.view_of()) {
+        .Kept(k) => assert !k
+        .ChangedSince(_) => assert false
+    }
+}
+
+// Rust: claude_tmp::tests::a_folder_just_made_is_kept_for_a_claude_code_just_started_and_one_whose_start_is_unknown_keeps_all
+test "a folder just made is kept for a Claude Code just started, and one whose start is unknown keeps all" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-claude-tmp-")?
+        defer tmp.close() catch { _ => {} }
+        let t = setup(tmp.path())?
+        // Made now: the time it was made is now, or, where that cannot be read, it changed now.
+        let dir = "${t.root}/claude-$UID/s/$P1"
+        mkdirs("$dir/scratchpad")?
+        let real_now = gasho.time.now_ms()
+        let just: Vec<Option<i64>> = [.Some(real_now)]
+        assert made_for_running(dir, just.view_of())
+        let none: Vec<Option<i64>> = []
+        assert !made_for_running(dir, none.view_of())
+        let old = process(t.root, P2, NOW - 30 * 24 * HOUR)?
+        let unknown: Vec<Option<i64>> = [.Some(real_now - 365 * 24 * HOUR), .None]
+        assert made_for_running(old, unknown.view_of())
+    }
+}

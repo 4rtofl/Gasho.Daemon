@@ -1,0 +1,377 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The titles of the turns of conversations (turn_titles.rs), for the session screen that shows a turn at a time
+// (Gasho.Hub's docs/session-paging.md): made once a turn ends (the Stop hook of Claude Code's sessions, the end of the
+// turn of Codex's and Antigravity's), from the mark that begins the reply when it has one, else by Claude Code's Haiku,
+// and kept by the uuid of the turn's instruction. Codex's and Antigravity's turns are titled by Haiku too, with the
+// default account of Claude Code: their titles are those of Claude Code's sessions, and the protocol has no other maker
+// of them.
+//
+// Haiku runs as the plan's usage is read (plan_usage): in a folder of its own inside the plugins' data folder, where
+// gasho-daemon takes no Claude Code for a session and passes on no hook, its hooks off and its conversation not saved.
+//
+// The titles are a value of the main thread: `begin` titles from the mark or says to ask Haiku, the thread calls `haiku`
+// (then `gasho.sessions.plan_usage.reap`), and `finish` takes its title back on the main thread.
+
+namespace gasho.sessions.turn_titles
+
+/// How long a title is: about 20 characters, which a line of the list shows whole; more is cut.
+const TITLE_CHARS: u64 = 40
+/// How much of the reply Haiku reads: its end is what it came to, and its start says what it is about.
+const REPLY_CHARS: u64 = 6000
+/// How long Haiku may take: a few seconds, more on a Mac under load.
+pub const RUN_MS: u64 = 90000u64
+
+const SYSTEM: str = "You title a turn of a conversation between a person and Claude Code, for a list of the turns. Read the person's instruction and Claude's reply that ended the turn. Answer with JSON only, nothing else: {\"title\": \"...\", \"state\": \"done\"} or {\"title\": \"...\", \"state\": \"ask\"}. title: what came of the instruction, in the language of the instruction, about 20 characters (in Japanese, a phrase of about 20 characters without a final period). state: ask when the reply asks the person to answer, choose or check something before Claude can go on; done otherwise."
+
+/// Claude Code's arguments: Haiku, no tool, no MCP server, its hooks off, the conversation not saved.
+pub fn args() -> Vec<str> {
+    ["-p", "--model", "haiku", "--output-format", "json", "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--system-prompt", SYSTEM]
+}
+
+/// The titles made, by session, each by the uuid of its turn's instruction; a file a session in `dir`.
+pub struct TurnTitles {
+    pub dir: str
+    pub claude: str
+    /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
+    pub cwd: str
+    read: Map<str, Map<str, gasho.proto.TurnTitle>>
+    /// The run of Haiku under way for each turn (by the uuid of its instruction): when the turn's Stop comes again (a
+    /// Stop hook made Claude go on), the title of the later reply is the one kept.
+    making: Map<str, u64>
+    runs: u64
+    /// Set when gasho-daemon stops: a run under way ends at once and Claude Code is stopped.
+    pub stopped: u64
+    cells: gasho.sessions.plan_usage.Cells
+    pub run_ms: u64
+}
+
+pub fn TurnTitles.new(claude: str, dir: str, cwd: str) -> TurnTitles needs { gasho.c.C } {
+    TurnTitles { dir: dir.clone(), claude: claude.clone(), cwd: cwd.clone(), read: Map.new(), making: Map.new(), runs: 0u64, stopped: gasho.c.C.counter_new(0u64), cells: gasho.sessions.plan_usage.Cells.new(), run_ms: RUN_MS }
+}
+
+/// The file of a session's titles: by its id, which is a UUID for Claude Code's and Codex's sessions; an id of another
+/// agent's is taken when it is a plain name (letters, digits, "-" and "_"), and no file is kept otherwise.
+priv fn file(t: TurnTitles, session_id: str) -> Option<str> {
+    let plain = session_id.len() >= 1 && session_id.len() <= 128
+    for c in std.bytes.of_str(session_id) {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { plain = false }
+    }
+    if gasho.sessions.claude_tmp.is_session_id(session_id) || plain {
+        .Some(gasho.util.join(t.dir, "${session_id}.json"))
+    } else {
+        .None
+    }
+}
+
+/// The titles in a session's file.
+priv fn saved(t: TurnTitles, session_id: str) -> Map<str, gasho.proto.TurnTitle> needs { std.sys.Fs } {
+    let none: Map<str, gasho.proto.TurnTitle> = Map.new()
+    let f = match file(t, session_id) { .Some(f) => f, .None => { return none } }
+    let text = match gasho.fsx.read_text(f) { .Some(s) => s, .None => { return none } }
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return none } }
+    let o = match move v {
+        .Obj(m) => move m
+        _ => { return none }
+    }
+    let out: Map<str, gasho.proto.TurnTitle> = Map.new()
+    for k in o.keys_view() {
+        let value = match o.get_cloned_str(k) { .Some(x) => x, .None => { continue } }
+        let read: Result<gasho.proto.TurnTitle, gasho.proto.Bad> = try gasho.proto.TurnTitle.read(move value)
+        match move read {
+            .Ok(title) => out.insert(k.clone(), move title)
+            .Err(_) => { return none }
+        }
+    }
+    out
+}
+
+priv fn load(mut t: TurnTitles, session_id: str) needs { std.sys.Fs } {
+    if !t.read.contains(session_id) {
+        let s = saved(t, session_id)
+        t.read.insert(session_id.clone(), move s)
+    }
+}
+
+/// The titles of a session's turns, by the uuid of each instruction.
+pub fn TurnTitles.of(mut t: TurnTitles, session_id: str) -> Map<str, gasho.proto.TurnTitle> needs { std.sys.Fs } {
+    load(mut t, session_id)
+    t.read.lookup(session_id) ?? Map.new()
+}
+
+/// Keeps the title of a turn, and saves the session's titles. The text to log when they could not be saved.
+pub fn TurnTitles.keep(mut t: TurnTitles, session_id: str, uuid: str, title: gasho.proto.TurnTitle) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    load(mut t, session_id)
+    let titles = t.read.remove(session_id) ?? Map.new()
+    titles.insert(uuid.clone(), title.clone())
+    let log: Option<str> = .None
+    if file(t, session_id) is .Some(f) {
+        let made: Result<(), std.sys.IoError> = try { gasho.fsx.make_dirs(t.dir, 511u32)? }
+        match made {
+            .Ok(_) => {
+                if save(f, titles) is .Some(e) { log = .Some("could not save the titles of the turns of $session_id $e") }
+            }
+            .Err(e) => {
+                log = .Some("could not save the titles of the turns of $session_id $e")
+            }
+        }
+    }
+    t.read.insert(session_id.clone(), move titles)
+    log
+}
+
+/// Writes a session's titles to its file, through a file beside it renamed over it: a save that fails, or that
+/// gasho-daemon ends in the middle of, leaves the titles saved before. Why it failed.
+priv fn save(f: str, titles: Map<str, gasho.proto.TurnTitle>) -> Option<str> needs { std.sys.Fs, gasho.c.C } {
+    let o: Map<str, gasho.json.Value> = Map.new()
+    for k in titles.keys_view() {
+        if titles.get_view(k) is .Some(v) { o.insert(k.clone(), gasho.proto.TurnTitle.write(v.clone())) }
+    }
+    let text = gasho.json.write(gasho.json.Value.Obj(move o))
+    // "<id>.json.tmp"
+    let tmp = "$f.tmp"
+    let done: Result<(), gasho.terminals.Failed> = try gasho.terminals.write_private(tmp, text)
+    match done {
+        .Ok(_) => match try { std.sys.Fs.rename(tmp, f)? } {
+            .Ok(_) => Option.None
+            .Err(e) => {
+                std.sys.Fs.remove(tmp) catch { _ => {} }
+                .Some("$e")
+            }
+        }
+        .Err(e) => {
+            std.sys.Fs.remove(tmp) catch { _ => {} }
+            .Some(e.message.clone())
+        }
+    }
+}
+
+pub enum Begin {
+    /// Titled from its mark, and kept. `log`: why it could not be saved.
+    Marked { title: gasho.proto.TurnTitle, log: Option<str> }
+    /// Ask Haiku (`haiku`), then `finish` with this run number.
+    Haiku { run: u64, cell: u64 }
+}
+
+/// A turn (`uuid`) of a session ended with this reply.
+pub fn TurnTitles.begin(mut t: TurnTitles, session_id: str, uuid: str, reply: str) -> Begin needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if by_mark(reply) is .Some(title) {
+        // A run of Haiku under way titles an earlier reply of the turn.
+        let _ = t.making.remove(uuid)
+        let log = t.keep(session_id, uuid, title)
+        return .Marked { title: title.clone(), log: move log }
+    }
+    t.runs += 1
+    t.making.insert(uuid.clone(), t.runs)
+    .Haiku { run: t.runs, cell: t.cells.take() }
+}
+
+/// Keeps what Haiku gave. None, and nothing kept, when it gave none, or when the turn ended again meanwhile. The second
+/// value is the text to log when the title could not be saved.
+pub fn TurnTitles.finish(mut t: TurnTitles, session_id: str, uuid: str, run: u64, move title: Option<gasho.proto.TurnTitle>) -> (Option<gasho.proto.TurnTitle>, Option<str>) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if t.making.lookup(uuid) != .Some(run) { return (Option.None, Option.None) }
+    let _ = t.making.remove(uuid)
+    let title = match move title { .Some(x) => x, .None => { return (Option.None, Option.None) } }
+    let log = t.keep(session_id, uuid, title)
+    (.Some(move title), move log)
+}
+
+/// What a run of Haiku gave.
+pub struct Asked {
+    pub title: Option<gasho.proto.TurnTitle>
+    /// The text to log when there is none.
+    pub log: Option<str>
+}
+
+pub fn is_result(line: str) -> bool {
+    result_of(line).is_some()
+}
+
+/// Asks Haiku (with the default account's environment, `env`) for the title of a turn. Blocks: called on a thread, which
+/// hands the result to the main thread and then calls `gasho.sessions.plan_usage.reap`.
+pub fn haiku(claude: str, cwd: str, env: Vec<str>, prompt: str, reply: str, run_ms: u64, stopped: u64, cell: u64) -> (Asked, gasho.sessions.plan_usage.Reaper) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let made: Result<(), std.sys.IoError> = try { std.sys.Fs.make_dir_all(cwd)? }
+    if made is .Err(e) {
+        gasho.c.C.counter_set(cell, 0)
+        return (Asked { title: .None, log: .Some("could not title a turn $e") }, gasho.sessions.plan_usage.not_run(cell, stopped))
+    }
+    let input = "<instruction>\n$prompt\n</instruction>\n<reply>\n${reply_for_haiku(reply)}\n</reply>\n"
+    let (asked, reaper) = gasho.sessions.plan_usage.run_claude(claude, cwd, env, args(), input, is_result, run_ms, stopped, cell)
+    let title: Option<gasho.proto.TurnTitle> = .None
+    if asked.answer is .Some(line) { title = title_of(line) }
+    let log: Option<str> = .None
+    if title.is_none() {
+        let why = std.text.split(gasho.js.trim(asked.stderr), "\n")[0].clone()
+        let code = match asked.code {
+            .Some(c) => "Some($c)"
+            .None => "None".clone()
+        }
+        let started = match asked.spawn_error {
+            .Some(e) => e.clone()
+            .None => "started".clone()
+        }
+        log = .Some("Haiku gave no title for a turn (killed ${asked.killed}, code $code, $started) $why")
+    }
+    (Asked { title: move title, log: move log }, move reaper)
+}
+
+/// Stops a run under way (gasho-daemon is stopping).
+pub fn TurnTitles.stop(mut t: TurnTitles) needs { gasho.c.C } {
+    gasho.c.C.counter_set(t.stopped, 1)
+    t.cells.stop_all()
+}
+
+/// The reply as Haiku reads it: whole when short, else its start and its end.
+priv fn reply_for_haiku(reply: str) -> str {
+    let len = gasho.js.utf16_len(reply)
+    if len <= REPLY_CHARS { return reply.clone() }
+    let half = REPLY_CHARS / 2
+    "${gasho.js.utf16_take(reply, half)}\n…\n${utf16_drop(reply, len - half)}"
+}
+
+/// A text without its first `n` UTF-16 code units; a character cut in half becomes U+FFFD.
+priv fn utf16_drop(s: str, n: u64) -> str {
+    let units: u64 = 0
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() && units < n {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        units += if c >= 0x10000 { 2 } else { 1 }
+        at += d.len
+    }
+    if units > n { out.push("\u{fffd}") }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// The result in what Claude Code printed with --output-format json (a line), if this line is it.
+priv fn result_of(line: str) -> Option<gasho.json.Value> {
+    let v = match try gasho.json.parse(line) { .Ok(v) => v, .Err(_) => { return .None } }
+    if (v.str_at("type") ?? "".clone()) == "result" { .Some(move v) } else { .None }
+}
+
+/// The title in Haiku's answer: the JSON object in its result, which may come in a code block.
+priv fn title_of(line: str) -> Option<gasho.proto.TurnTitle> {
+    let v = match result_of(line) { .Some(v) => v, .None => { return .None } }
+    if v.bool_at("is_error") == .Some(true) { return .None }
+    let text = match v.str_at("result") { .Some(t) => t, .None => { return .None } }
+    let open = text.find("{") catch { _ => { return .None } }
+    let close: u64 = match std.bytes.rfind_byte(std.bytes.of_str(text), '}') { .Some(i) => i, .None => { return .None } }
+    // A "}" before the first "{" would make the range run backwards.
+    if close < open { return .None }
+    let answer = match try gasho.json.parse(text[open..(close + 1)].clone()) { .Ok(a) => a, .Err(_) => { return .None } }
+    let title = match answer.str_at("title") { .Some(t) => gasho.js.trim(t), .None => { return .None } }
+    if title.is_empty() { return .None }
+    let state: gasho.proto.TurnTitleState = if (answer.str_at("state") ?? "".clone()) == "ask" { .Ask } else { .Done }
+    .Some(gasho.proto.TurnTitle { text: gasho.sessions.turns.head(trim_periods(title), TITLE_CHARS), state: state, by: .Haiku })
+}
+
+priv fn trim_periods(s: str) -> str {
+    let out = s.clone()
+    loop {
+        if out.ends_with("。") {
+            out = out[0..(out.len() - "。".len())].clone()
+        } else if out.ends_with(".") {
+            out = out[0..(out.len() - 1)].clone()
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// The title that a reply gives itself: its first line begins with ✅ (done), ⏳ (in progress) or ❓ (asks), then maybe
+/// a short label and a colon ("✅ 完了: PR を作った"), then the title. The `**` around the label or the whole title are
+/// left out; those around a part of the title stay.
+pub fn by_mark(reply: str) -> Option<gasho.proto.TurnTitle> {
+    let line = ""
+    for l in std.text.split(reply, "\n") {
+        let t = gasho.js.trim(l.clone())
+        if !t.is_empty() {
+            line = move t
+            break
+        }
+    }
+    if line.is_empty() { return .None }
+    let bold = line.starts_with("**")
+    if bold { line = line[2..line.len()].clone() }
+    let state: gasho.proto.TurnTitleState = .Done
+    let mark: u64 = 0
+    if line.starts_with("✅") {
+        mark = "✅".len()
+    } else if line.starts_with("⏳") {
+        state = .Progress
+        mark = "⏳".len()
+    } else if line.starts_with("❓") {
+        state = .Ask
+        mark = "❓".len()
+    } else {
+        return .None
+    }
+    let tail = line[mark..line.len()].clone()
+    while tail.starts_with("\u{fe0f}") {
+        tail = tail["\u{fe0f}".len()..tail.len()].clone()
+    }
+    let rest = after(bold, tail)
+    // The first ':' or '：'.
+    let colon: u64 = rest.len()
+    let width: u64 = 0
+    if rest.contains(":") {
+        colon = rest.find(":") ?? rest.len()
+        width = 1
+    }
+    if rest.contains("：") {
+        let wide = rest.find("：") ?? rest.len()
+        if wide < colon {
+            colon = wide
+            width = "：".len()
+        }
+    }
+    let text = rest.clone()
+    if width > 0 {
+        if label_bold(rest[0..colon].clone()) is .Some(b) {
+            text = after(b, rest[(colon + width)..rest.len()].clone())
+        }
+    }
+    let kept = without_bold(text)
+    if kept.is_empty() { return .None }
+    .Some(gasho.proto.TurnTitle { text: gasho.sessions.turns.head(kept, TITLE_CHARS), state: state, by: .Mark })
+}
+
+/// Whether the `**` that begins a label is still open at its end; None for what is no label. A label is a short word
+/// before the colon (完了, Done); a colon further on is part of the title.
+priv fn label_bold(label: str) -> Option<bool> {
+    let label = gasho.js.trim_end(label)
+    let bold = false
+    let word = label.clone()
+    if label.starts_with("**") {
+        word = label[2..label.len()].clone()
+        bold = true
+        if word.ends_with("**") {
+            word = word[0..(word.len() - 2)].clone()
+            bold = false
+        }
+    }
+    if std.text.char_count(word) <= 4 && !word.contains("**") { .Some(bold) } else { .None }
+}
+
+/// What is left of a line once its start (the mark, the label) is taken off. When a `**` was open there (`bold`), the
+/// one that closes it goes too if it comes first; else the rest begins with one, as bold as it was.
+priv fn after(bold: bool, rest: str) -> str {
+    let rest = gasho.js.trim(rest)
+    if bold {
+        if rest.starts_with("**") { return gasho.js.trim(rest[2..rest.len()].clone()) }
+        return "**$rest"
+    }
+    rest
+}
+
+/// A title without the `**` around the whole of it (or the only one, at an end of it).
+priv fn without_bold(title: str) -> str {
+    let inner = if title.starts_with("**") { title[2..title.len()].clone() } else { title.clone() }
+    if inner.ends_with("**") { inner = inner[0..(inner.len() - 2)].clone() }
+    if inner.contains("**") { title.clone() } else { gasho.js.trim(inner) }
+}

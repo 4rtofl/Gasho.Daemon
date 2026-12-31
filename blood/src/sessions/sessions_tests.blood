@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.sessions
+
+priv fn status_name(s: gasho.proto.SessionStatus) -> str {
+    match s {
+        .Busy => "busy".clone()
+        .Waiting => "waiting".clone()
+        .Idle => "idle".clone()
+        .Unknown => "unknown".clone()
+        .Unrecognized => "unrecognized".clone()
+    }
+}
+
+priv fn mode_name(m: gasho.proto.RcMode) -> str {
+    match m {
+        .Server => "server".clone()
+        .Interactive => "interactive".clone()
+        .None => "none".clone()
+        .Unrecognized => "unrecognized".clone()
+    }
+}
+
+priv fn row(status: Option<str>, state: Option<str>) -> AgentRow {
+    AgentRow { status: status.clone(), state: state.clone() }
+}
+
+priv fn some(s: str) -> Option<str> {
+    .Some(s.clone())
+}
+
+// Rust: sessions::reads_the_list_leniently
+test "reads the list leniently" {
+    match try { agents_of("[{\"pid\":12.6,\"cwd\":\"/w\",\"startedAt\":\"soon\",\"sessionId\":\"s\",\"status\":\"busy\",\"extra\":1},{\"pid\":-3},7]")? } {
+        .Ok(rows) => {
+            assert rows[0].pid == .Some(13)
+            assert rows[0].started_at.is_none()
+            assert rows[0].cwd == some("/w")
+            assert rows[1].pid == .Some(-3)
+            assert rows[2].pid.is_none() && rows[2].cwd.is_none() && rows[2].status.is_none() && rows[2].session_id.is_none()
+        }
+        .Err(_) => assert false
+    }
+    assert !(try agents_of("{\"agents\":[]}")).is_ok()
+    assert !(try agents_of("")).is_ok()
+}
+
+// Rust: sessions::states_as_sessions_ts
+test "states as sessions.ts" {
+    assert status_name(map_status(row(some("waiting"), .None))) == "waiting"
+    assert status_name(map_status(row(some("other"), some("failed")))) == "idle"
+    assert status_name(map_status(row(.None, some("working")))) == "busy"
+    assert status_name(map_status(row(.None, .None))) == "unknown"
+    let busy: Option<AgentRow> = .Some(row(some("busy"), .None))
+    let shell: Option<RegistryInfo> = .Some(RegistryInfo { status: some("shell") })
+    let odd: Option<RegistryInfo> = .Some(RegistryInfo { status: some("odd") })
+    let none_row: Option<AgentRow> = .None
+    let none_reg: Option<RegistryInfo> = .None
+    assert status_name(session_status(busy, shell)) == "idle"
+    assert status_name(session_status(busy, odd)) == "busy"
+    assert status_name(session_status(none_row, none_reg)) == "unknown"
+    let waiting: Option<AgentRow> = .Some(AgentRow { status: some("busy"), waiting_for: some("input needed") })
+    let working: Option<RegistryInfo> = .Some(RegistryInfo { status: some("busy") })
+    assert waiting_for_of(waiting, working).is_none()
+    assert waiting_for_of(waiting, none_reg) == some("input needed")
+}
+
+// Rust: sessions::only_a_file_made_or_removed_or_changes_missed_may_be_a_session_that_started_or_ended
+test "only a file made or removed, or changes missed, may be a session that started or ended" {
+    assert !may_start_or_end(IN_MODIFY)
+    assert may_start_or_end(IN_CREATE)
+    assert may_start_or_end(IN_DELETE)
+    assert may_start_or_end(IN_Q_OVERFLOW)
+    assert !may_start_or_end(IN_MOVED_TO)
+}
+
+// Rust: sessions::a_file_only_opened_or_read_is_no_state_written
+test "a file only opened or read is no state written" {
+    for m in [IN_OPEN, IN_ACCESS, IN_CLOSE_NOWRITE] {
+        assert !may_change_state(m)
+    }
+    for m in [IN_CLOSE_WRITE, IN_MODIFY, IN_ATTRIB, IN_CREATE, IN_DELETE, IN_Q_OVERFLOW] {
+        assert may_change_state(m)
+    }
+}
+
+priv fn reg(b: Option<str>, entry: str) -> RegistryInfo {
+    RegistryInfo { bridge_session_id: b.clone(), entrypoint: .Some(entry.clone()) }
+}
+
+// Rust: sessions::remote_control
+test "remote control" {
+    let a: Option<RegistryInfo> = .Some(reg(some("session_1"), "sdk-cli"))
+    let b: Option<RegistryInfo> = .Some(reg(some("session_1"), "cli"))
+    let c: Option<RegistryInfo> = .Some(reg(.None, "cli"))
+    let d: Option<RegistryInfo> = .None
+    assert mode_name(rc_mode_of(a)) == "server"
+    assert mode_name(rc_mode_of(b)) == "interactive"
+    assert mode_name(rc_mode_of(c)) == "none"
+    assert mode_name(rc_mode_of(d)) == "none"
+    match registry_of("{\"sessionId\":\"s\",\"status\":\"idle\",\"statusUpdatedAt\":5}") {
+        .Some(r) => {
+            assert r.status == some("idle") && r.status_at == .Some(5.0)
+            assert r.name.is_none() && r.started_at.is_none()
+        }
+        .None => assert false
+    }
+    // The name and the start as `claude agents --json` lists them.
+    match registry_of("{\"sessionId\":\"s\",\"name\":\"impl-79\",\"startedAt\":1765000000123}") {
+        .Some(r) => assert r.name == some("impl-79") && r.started_at == .Some(1765000000123)
+        .None => assert false
+    }
+}
+
+// Added: the list and the states read from disk and from a process.
+test "the sessions' files of the processes that run, and the list of a claude that prints one" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-sessions-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path()
+        std.sys.Fs.create_dir("$dir/sessions")?
+        let me = gasho.c.C.getpid()
+        std.sys.Fs.write("$dir/sessions/$me.json", std.bytes.of_str("{\"sessionId\":\"mine\"}"))?
+        std.sys.Fs.write("$dir/sessions/999999999.json", std.bytes.of_str("{\"sessionId\":\"gone\"}"))?
+        std.sys.Fs.write("$dir/sessions/x.json", std.bytes.of_str("{}"))?
+        let running = read_running(dir)?
+        assert running.len() == 1 && running[0].info.session_id == .Some("mine".clone())
+        assert read_running("$dir/none")?.is_empty()
+        let bin = "$dir/claude"
+        std.sys.Fs.write(bin, std.bytes.of_str("#!/bin/sh\nprintf '[{\"pid\":1,\"sessionId\":\"%s\"}]' \"$$ANTHROPIC_BASE_URL$$EXTRA\"\n"))?
+        let c = std.ffi.CStr.from_str(bin)?
+        let _ = gasho.c.C.chmod(c, 0o755u32)
+        let env: Vec<str> = ["EXTRA=x".clone()]
+        match try { list_agents(bin, env)? } {
+            .Ok(rows) => assert rows.len() == 1 && rows[0].session_id == .Some("x".clone())
+            .Err(_) => assert false
+        }
+    }
+}

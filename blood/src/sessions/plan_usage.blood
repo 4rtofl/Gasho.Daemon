@@ -1,0 +1,523 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The Claude.ai plan's usage limits (plan_usage.rs), read through Claude Code as its /usage reads them, for the footer
+// of Gasho's session screen (usage.get). A Claude Code started with -p and stream-json input answers the Agent SDK's
+// control request get_usage with them, without any message to the model (no tokens used). Unlike the status line's
+// rate_limits (SessionInfo.limits), they hold the weekly limits of single models (Fable, …).
+//
+// It runs in a folder of its own inside the plugins' data folder, where gasho-daemon does not take a Claude Code for a
+// session. get_usage is experimental: only the fields read here are relied on, and an answer without them is "could
+// not read", so that the screen falls back to what the status line reported.
+//
+// The reader is a value of the main thread: `start` says whether to run Claude Code, the thread calls `run_claude`
+// (then `reap`), and `finish` takes what it came to back on the main thread.
+
+namespace gasho.sessions.plan_usage
+
+/// The two requests, a line each: the SDK's handshake, then get_usage without the scan of local transcripts.
+const INIT: str = r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#
+const USAGE: str = r#"{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#
+
+/// A result is told again for this long: get_usage starts a Claude Code, and the limits change slowly.
+pub const KEEP_MS: i64 = 30000
+/// How long Claude Code may take to answer: a few seconds on a Mac at rest, up to a minute on one under heavy load.
+pub const RUN_MS: u64 = 90000u64
+/// After SIGTERM, Claude Code gets this long before SIGKILL.
+pub const KILL_MS: u64 = 5000u64
+
+/// Claude Code's arguments. Its hooks are off: else the SessionStart and SessionEnd hooks of the person's settings and
+/// plugins would run at every read. --bare would not read Claude Code's login (OAuth).
+pub fn usage_args() -> Vec<str> {
+    ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#]
+}
+
+priv fn window_of(v: Option<gasho.json.Value>) -> Option<gasho.proto.PlanUsageWindow> needs { std.sys.Clock } {
+    let w = match v { .Some(w) => w, .None => { return .None } }
+    if !gasho.json.is_object(w) { return .None }
+    let percent = match w.get("utilization") {
+        .Some(p) => match p.as_f64() {
+            .Some(n) => if n.is_finite() { n } else { return .None }
+            .None => { return .None }
+        }
+        .None => { return .None }
+    }
+    let resets_at: Option<i64> = .None
+    if w.str_at("resets_at") is .Some(s) { resets_at = gasho.js.date_parse(s) }
+    .Some(gasho.proto.PlanUsageWindow { percent: percent, resets_at: resets_at })
+}
+
+/// The answer to get_usage, if this line of what Claude Code printed (stream-json: a message per line) is it.
+priv fn answer_of(line: str) -> Option<gasho.json.Value> {
+    if !line.contains("\"usage\"") { return .None }
+    let m = match try gasho.json.parse(line) { .Ok(v) => v, .Err(_) => { return .None } }
+    let res = match m.get("response") { .Some(r) => r, .None => { return .None } }
+    if (m.str_at("type") ?? "".clone()) == "control_response" && (res.str_at("request_id") ?? "".clone()) == "usage" { .Some(move res) } else { .None }
+}
+
+/// Whether a line is the answer to get_usage.
+pub fn is_usage_answer(line: str) -> bool {
+    answer_of(line).is_some()
+}
+
+priv fn none_usage(now: i64) -> gasho.proto.PlanUsage {
+    gasho.proto.PlanUsage { at: now, available: false, models: Vec.new() }
+}
+
+/// The limits in what Claude Code printed, or why there are none (in words for the person).
+pub fn usage_of(stdout: str, now: i64) -> Result<gasho.proto.PlanUsage, str> needs { std.sys.Clock } {
+    let lines = std.text.split(stdout, "\n")
+    for line in lines {
+        let res = match answer_of(line.clone()) { .Some(r) => r, .None => { continue } }
+        if (res.str_at("subtype") ?? "".clone()) != "success" {
+            let why = match res.str_at("error") {
+                .Some(e) => gasho.js.utf16_take(e, 200)
+                .None => "Claude Code がエラーを返しました".clone()
+            }
+            return .Err("使用量の上限を読めませんでした（$why）。")
+        }
+        let r: Option<gasho.json.Value> = res.get("response")
+        if r is .Some(x) {
+            if x.is_null() { r = .None }
+        }
+        let available: Option<gasho.json.Value> = field(r, "rate_limits_available")
+        if available is .Some(a) {
+            if a.as_bool() == .Some(false) { return .Ok(none_usage(now)) }
+        }
+        let rl: Option<gasho.json.Value> = field(r, "rate_limits")
+        let rl = match move rl {
+            .Some(x) => match x {
+                .Obj(_) => move x
+                .Arr(_) => move x
+                _ => { return .Err("使用量の上限を読めませんでした（Claude.ai から使用量を読めませんでした）。".clone()) }
+            }
+            .None => { return .Err("使用量の上限を読めませんでした（Claude.ai から使用量を読めませんでした）。".clone()) }
+        }
+        let five_hour = window_of(rl.get("five_hour"))
+        let seven_day = window_of(rl.get("seven_day"))
+        // /usage shows the Sonnet week on these plans only, and when the plan is not known.
+        let kind: Option<gasho.json.Value> = field(r, "subscription_type")
+        let sonnet_plan = match kind {
+            .None => true
+            .Some(k) => match k {
+                .Null => true
+                .Str(s) => s == "max" || s == "team"
+                _ => false
+            }
+        }
+        let seven_day_sonnet: Option<gasho.proto.PlanUsageWindow> = if sonnet_plan { window_of(rl.get("seven_day_sonnet")) } else { .None }
+        let models: Vec<gasho.proto.PlanUsageModelsItem> = Vec.new()
+        if rl.get("model_scoped") is .Some(scoped) {
+            match scoped {
+                .Arr(items) => {
+                    for s in items {
+                        let name = match s.str_at("display_name") { .Some(n) => gasho.js.trim(n), .None => { continue } }
+                        if name.is_empty() { continue }
+                        if window_of(.Some(s.clone())) is .Some(w) {
+                            models.push(gasho.proto.PlanUsageModelsItem { name: gasho.js.utf16_take(name, 40), percent: w.percent, resets_at: w.resets_at })
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if five_hour.is_none() && seven_day.is_none() && seven_day_sonnet.is_none() && models.is_empty() {
+            return .Err("使用量の上限を読めませんでした（答えに上限がありませんでした）。".clone())
+        }
+        return .Ok(gasho.proto.PlanUsage { at: now, available: true, five_hour: move five_hour, seven_day: move seven_day, seven_day_sonnet: move seven_day_sonnet, models: move models })
+    }
+    .Err("使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。".clone())
+}
+
+priv fn field(r: Option<gasho.json.Value>, key: str) -> Option<gasho.json.Value> {
+    match r {
+        .Some(x) => x.get(key)
+        .None => Option.None
+    }
+}
+
+/// What a run of Claude Code gave.
+pub struct Asked {
+    /// Its answer (a line of its output), once it printed one.
+    pub answer: Option<str> = .None
+    pub stderr: str = ""
+    /// It had not answered within the time.
+    pub killed: bool = false
+    /// Its exit code once it ended without answering.
+    pub code: Option<i64> = .None
+    /// The code of the error that kept it from starting ("ENOENT").
+    pub spawn_error: Option<str> = .None
+}
+
+/// The name of an error that keeps a command from starting, as Node.js names it.
+priv fn errno_name(k: std.sys.IoKind) -> str {
+    match k {
+        .NotFound => "ENOENT".clone()
+        .Denied => "EACCES".clone()
+        .NotDir => "ENOTDIR".clone()
+        .IsDir => "EISDIR".clone()
+        .NotPermitted => "EPERM".clone()
+        .Other { code } => if code == 8 { "ENOEXEC".clone() } else { "E$code" }
+        _ => "UNKNOWN".clone()
+    }
+}
+
+/// The cells that hold the process ids of the runs of Claude Code under way, so that the main thread can stop them when
+/// gasho-daemon stops. 0: free; 1: taken and not started yet.
+pub struct Cells {
+    cells: Vec<u64>
+}
+
+pub fn Cells.new() -> Cells {
+    Cells { cells: Vec.new() }
+}
+
+/// A free cell, taken.
+pub fn Cells.take(mut c: Cells) -> u64 needs { gasho.c.C } {
+    for h in c.cells {
+        if gasho.c.C.counter_get(h) == 0 {
+            gasho.c.C.counter_set(h, 1)
+            return h
+        }
+    }
+    let h = gasho.c.C.counter_new(1u64)
+    c.cells.push(h)
+    h
+}
+
+/// SIGTERM to the process group of every run that has one.
+pub fn Cells.stop_all(c: Cells) needs { gasho.c.C } {
+    for h in c.cells {
+        let pid = gasho.c.C.counter_get(h)
+        if pid > 1 { let _ = gasho.c.C.kill(-pid.to_i32(), 15) }
+    }
+}
+
+/// The environment of a Claude Code: `base` (gasho-daemon's) with an account's `env` ("NAME=value" each).
+pub fn claude_env(base: Vec<str>, env: Vec<str>) -> Vec<str> {
+    // The default account's login, as the sessions have it (not gasho-daemon's own CLAUDE_CONFIG_DIR). An API
+    // connection's (a turn's title): gasho-daemon's own login would go to its URL (accounts/api.rs OTHER_LOGINS).
+    let remove: Vec<str> = ["CLAUDE_CONFIG_DIR"]
+    if gasho.sessions.stubs_c.is_api_env(env) {
+        remove.push("ANTHROPIC_API_KEY".clone())
+        remove.push("CLAUDE_CODE_OAUTH_TOKEN".clone())
+    }
+    let kept: Vec<str> = []
+    for e in base {
+        let cut = e.find("=") ?? e.len()
+        let name = e[0..cut].clone()
+        if !remove.contains(name) { kept.push(e.clone()) }
+    }
+    gasho.proc.with_env(kept, env)
+}
+
+/// The process of a run, to be waited for (and stopped) once its answer has been handed on.
+pub struct Reaper {
+    child: Option<std.sys.IoChild>
+    pid: u32
+    deadline: u64
+    stop: u64
+    cell: u64
+    /// It had ended when the run returned.
+    ended: bool
+}
+
+priv fn nothing(cell: u64, stop: u64) -> Reaper {
+    Reaper { child: .None, pid: 0u32, deadline: 0u64, stop: stop, cell: cell, ended: true }
+}
+
+/// The reaper of a run that started nothing.
+pub fn not_run(cell: u64, stop: u64) -> Reaper {
+    nothing(cell, stop)
+}
+
+priv fn signal(pid: u32, sig: i32) needs { gasho.c.C } {
+    if pid > 0 { let _ = gasho.c.C.kill(-pid.to_i32(), sig) }
+}
+
+priv fn timed_out(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .TimedOut => true
+        .WouldBlock => true
+        _ => false
+    }
+}
+
+/// The exit code of the child if it ends before `until`, else None. Stops waiting when `stop` is set (0: none).
+priv fn wait_until(mut child: std.sys.IoChild, until: u64, stop: u64) -> (bool, Option<i64>) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    loop {
+        match try { child.wait_within(20000000u64)? } {
+            .Ok(ended) => {
+                if ended is .Some(x) {
+                    let code: Option<i64> = match x {
+                        .Code { code } => .Some(code.to_i64())
+                        _ => .None
+                    }
+                    return (true, code)
+                }
+            }
+            .Err(e) => {
+                if !timed_out(e) { return (true, Option.None) }
+            }
+        }
+        if (stop != 0 && gasho.c.C.counter_get(stop) != 0) || std.sys.Clock.now() >= until { break (false, Option.None) }
+    }
+}
+
+/// Runs Claude Code with `input` on its stdin and gives its answer as soon as it prints it: it takes seconds more to
+/// end, which it does by itself once it has answered (its stdin is closed). Its process group gets SIGTERM, then
+/// SIGKILL (`reap`), if it still runs `run_ms` after its start, or when `stop` (a counter of gasho.c) is set; the answer
+/// is then "killed" at once. Blocks: called on a thread.
+pub fn run_claude(claude: str, cwd: str, env: Vec<str>, args: Vec<str>, input: str, is_answer: fn(str) -> bool, run_ms: u64, stop: u64, cell: u64) -> (Asked, Reaper) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let command = std.sys.command(claude)
+    for a in args {
+        std.sys.arg(mut command, a)
+    }
+    std.sys.in_dir(mut command, cwd)
+    command.env = .Some(claude_env(gasho.c.environment(), env))
+    // A group of its own, so that what it starts is stopped with it.
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let deadline = std.sys.Clock.now() + run_ms * 1000000u64
+    let child = std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => {
+            gasho.c.C.counter_set(cell, 0)
+            return (Asked { spawn_error: .Some(errno_name(kind)) }, nothing(cell, stop))
+        }
+    }
+    let pid = child.pid()
+    gasho.c.C.counter_set(cell, pid.to_u64())
+    let asked = Asked {}
+    // It may end before it has read all of its stdin.
+    let bytes = std.bytes.of_str(input)
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        if gasho.c.C.counter_get(stop) != 0 || std.sys.Clock.now() >= deadline { break }
+        let end = if bytes.len() - sent > 4096 { sent + 4096 } else { bytes.len() }
+        match try { child.write_some(bytes[sent..end])? } {
+            .Ok(n) => {
+                sent += n
+            }
+            .Err(e) => {
+                if !timed_out(e) { break }
+            }
+        }
+    }
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let out_done = false
+    let err_done = false
+    let at: u64 = 0
+    loop {
+        if gasho.c.C.counter_get(stop) != 0 || std.sys.Clock.now() >= deadline {
+            asked.killed = true
+            break
+        }
+        if !out_done {
+            match try { child.read_stdout_within(mut out, 20000000u64)? } {
+                .Ok(n) => {
+                    out_done = n == 0
+                }
+                .Err(e) => {
+                    out_done = !timed_out(e)
+                }
+            }
+        }
+        if !err_done {
+            match try { child.read_stderr_within(mut err, 1000000u64)? } {
+                .Ok(n) => {
+                    err_done = n == 0
+                }
+                .Err(e) => {
+                    err_done = !timed_out(e)
+                }
+            }
+            if stderr.len() < 65536u64 && err.len() > 0 {
+                stderr.push_str(std.text.from_utf8_lossy(err.view_of()))
+            }
+            err.clear()
+        }
+        // Each whole line, and at the end of the output the rest.
+        loop {
+            let all = out.view_of()
+            let end: Option<u64> = .None
+            for i in at..all.len() {
+                if all[i] == '\n' {
+                    end = .Some(i)
+                    break
+                }
+            }
+            let (stop_at, next) = match end {
+                .Some(i) => (i, i + 1)
+                .None => {
+                    if !out_done || at >= all.len() { break }
+                    (all.len(), all.len())
+                }
+            }
+            let cut = if stop_at > at && all[stop_at - 1] == '\r' { stop_at - 1 } else { stop_at }
+            let line = std.text.from_utf8_lossy(all[at..cut])
+            at = next
+            if is_answer(line) {
+                asked.answer = .Some(move line)
+                break
+            }
+        }
+        if asked.answer.is_some() { break }
+        if out_done {
+            // It ended (or closed its output) without answering.
+            let (ended, code) = wait_until(mut child, deadline, stop)
+            if ended {
+                asked.code = code
+            } else {
+                asked.killed = true
+            }
+            break
+        }
+    }
+    asked.stderr = std.text.from_utf8_lossy(stderr.view_of())
+    // It is stopped once the time is up or the reader is stopped, also after it has answered; and it is waited for,
+    // not to stay a zombie (`reap`).
+    (move asked, Reaper { child: .Some(child), pid: pid, deadline: deadline, stop: stop, cell: cell, ended: false })
+}
+
+/// Waits for the process of a run to end, and stops it (SIGTERM, then SIGKILL) if it has not when its time is up.
+/// Blocks: called on the thread of the run, after its answer was handed on.
+pub fn reap(move r: Reaper) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let Reaper { child, pid, deadline, stop, cell, ended: _ } = move r
+    // Without a child, nothing was started.
+    let child = match move child {
+        .Some(c) => move c
+        .None => { return }
+    }
+    let (ended, _) = wait_until(mut child, deadline, stop)
+    if !ended {
+        signal(pid, 15)
+        // After SIGTERM its time is waited out, also when the reader is stopped.
+        let (gone, _) = wait_until(mut child, std.sys.Clock.now() + KILL_MS * 1000000u64, 0u64)
+        if !gone {
+            signal(pid, 9)
+            let _: Option<std.sys.Exit> = try { child.wait_within(5000000000u64)? } catch { _ => .None }
+        }
+    }
+    let _: std.sys.Exit = try { child.close_exit()? } catch { _ => .Unknown }
+    gasho.c.C.counter_set(cell, 0)
+}
+
+/// Why Claude Code gave no answer, for the person.
+pub fn failure(a: Asked) -> str {
+    if a.killed { return "使用量の上限を、時間内に読めませんでした。".clone() }
+    if a.code == .Some(127) || a.spawn_error == .Some("ENOENT".clone()) {
+        return "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。".clone()
+    }
+    // The code of the error that kept it from starting, such as EACCES for a file that may not be run.
+    if a.spawn_error is .Some(code) {
+        return "Claude Code を起動できませんでした（gasho-daemon の GASHO_CLAUDE_BIN、${code}）。"
+    }
+    let first = std.text.split(gasho.js.trim(a.stderr), "\n")[0].clone()
+    let why = gasho.js.utf16_take(first, 200)
+    if why.is_empty() {
+        "使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。".clone()
+    } else {
+        "使用量の上限を読めませんでした（$why）。"
+    }
+}
+
+/// Reads the limits of each account at most once every KEEP_MS: asks that come while Claude Code is being asked get the
+/// same answer, so that several browsers do not start several Claude Codes.
+pub struct Reader {
+    pub claude: str
+    /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
+    pub dir: str
+    /// By account id (accounts.rs).
+    last: Map<str, gasho.proto.PlanUsage>
+    running: Map<str, u64>
+    /// The requests that wait for the run of an account.
+    waiting: Map<str, Vec<str>>
+    runs: u64
+    /// How long Claude Code may take to answer (`RUN_MS`).
+    pub run_ms: u64
+    /// Set when gasho-daemon stops: a read under way, and any later one, ends at once and Claude Code is stopped.
+    pub stopped: u64
+    cells: Cells
+}
+
+pub fn Reader.new(claude: str, dir: str) -> Reader needs { gasho.c.C } {
+    Reader { claude: claude.clone(), dir: dir.clone(), last: Map.new(), running: Map.new(), waiting: Map.new(), runs: 0u64, run_ms: RUN_MS, stopped: gasho.c.C.counter_new(0u64), cells: Cells.new() }
+}
+
+/// What to do about a request for the limits of an account.
+pub enum Start {
+    /// Answer it with this.
+    Cached(gasho.proto.PlanUsage)
+    /// A run is under way; the request is answered when it ends.
+    Joined
+    /// Run Claude Code (`fetch`), then `finish` with this run number.
+    Run { run: u64, cell: u64 }
+}
+
+pub fn Reader.start(mut r: Reader, account: str, request_id: str, now: i64) -> Start needs { gasho.c.C } {
+    if r.last.lookup(account) is .Some(last) {
+        if now - last.at < KEEP_MS { return .Cached(last.clone()) }
+    }
+    let waiting = r.waiting.remove(account) ?? Vec.new()
+    waiting.push(request_id.clone())
+    r.waiting.insert(account.clone(), move waiting)
+    if r.running.contains(account) { return .Joined }
+    r.runs += 1
+    r.running.insert(account.clone(), r.runs)
+    .Run { run: r.runs, cell: r.cells.take() }
+}
+
+/// Runs Claude Code for the limits of an account, with `env` besides gasho-daemon's environment (the account's
+/// CLAUDE_CONFIG_DIR). Blocks: called on a thread, which hands the result to the main thread and then calls `reap`.
+/// Err: why it could not be run, as `finish` takes it (and to log).
+pub fn fetch(claude: str, dir: str, env: Vec<str>, run_ms: u64, stopped: u64, cell: u64) -> (Result<Asked, str>, Reaper) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    // Threads cannot hold std.mem.Arena, which gasho.fsx.make_dirs takes.
+    match try { std.sys.Fs.make_dir_all(dir)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.c.C.counter_set(cell, 0)
+            return (.Err("could not read the plan's usage limits $e"), nothing(cell, stopped))
+        }
+    }
+    let input = "$INIT\n$USAGE\n"
+    let (asked, reaper) = run_claude(claude, dir, env, usage_args(), input, is_usage_answer, run_ms, stopped, cell)
+    (.Ok(move asked), move reaper)
+}
+
+/// The result of a run: what to answer the requests that waited for it.
+pub struct Finished {
+    pub result: Result<gasho.proto.PlanUsage, str>
+    pub waiting: Vec<str>
+}
+
+pub fn Reader.finish(mut r: Reader, account: str, run: u64, asked: Result<Asked, str>, now: i64) -> Finished needs { std.sys.Clock } {
+    let result: Result<gasho.proto.PlanUsage, str> = match asked {
+        .Err(_) => .Err("使用量の上限を読めませんでした。".clone())
+        .Ok(a) => match a.answer {
+            .Some(answer) => match usage_of(answer, now) {
+                .Ok(u) => {
+                    let u = u.clone()
+                    u.account = .Some(account.clone())
+                    .Ok(move u)
+                }
+                .Err(e) => .Err(e.clone())
+            }
+            .None => .Err(failure(a))
+        }
+    }
+    if r.running.lookup(account) == .Some(run) {
+        let _ = r.running.remove(account)
+        if result is .Ok(u) { r.last.insert(account.clone(), u.clone()) }
+    }
+    let waiting = r.waiting.remove(account) ?? Vec.new()
+    Finished { result: move result, waiting: move waiting }
+}
+
+/// Stops a read under way (gasho-daemon is stopping).
+pub fn Reader.stop(mut r: Reader) needs { gasho.c.C } {
+    gasho.c.C.counter_set(r.stopped, 1)
+    r.cells.stop_all()
+}

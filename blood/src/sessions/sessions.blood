@@ -1,0 +1,252 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Finds Claude Code sessions on this machine (sessions.rs). `claude agents --json` is the supported interface;
+/// ~/.claude/sessions/<pid>.json is internal and only read for the Remote Control session id, for the state Claude Code
+/// recorded there last (the list takes seconds on a busy machine, 20 s and more) and for the conversation it names
+/// (/clear changes it). list_agents, read_registry and read_running wait: call them from a thread.
+namespace gasho.sessions.sessions
+
+/// A row of `claude agents --json`. The numbers the protocol has as integers are rounded, and left out when they are no
+/// numbers (4rtofl/Gasho.Hub#1).
+pub struct AgentRow {
+    pub pid: Option<i64> = .None
+    pub cwd: Option<str> = .None
+    pub kind: Option<str> = .None
+    pub started_at: Option<i64> = .None
+    pub session_id: Option<str> = .None
+    pub name: Option<str> = .None
+    pub status: Option<str> = .None
+    pub waiting_for: Option<str> = .None
+    pub state: Option<str> = .None
+}
+
+priv fn int_at(v: gasho.json.Value, key: str) -> Option<i64> {
+    match v.get(key) {
+        .Some(x) => gasho.proto.int_from_json(x)
+        .None => .None
+    }
+}
+
+pub fn AgentRow.of(v: gasho.json.Value) -> AgentRow {
+    AgentRow {
+        pid: int_at(v, "pid"),
+        cwd: v.str_at("cwd"),
+        kind: v.str_at("kind"),
+        started_at: int_at(v, "startedAt"),
+        session_id: v.str_at("sessionId"),
+        name: v.str_at("name"),
+        status: v.str_at("status"),
+        waiting_for: v.str_at("waitingFor"),
+        state: v.str_at("state"),
+    }
+}
+
+/// Why the list of sessions could not be read.
+pub struct Failed {
+    pub message: str
+}
+
+/// The rows of `claude agents --json`. Output in another form fails as unreadable output does: taken as no rows, it
+/// would end every session (4rtofl/Gasho.Epic#34).
+pub fn agents_of(stdout: str) -> Vec<AgentRow> fails { Failed } {
+    let data = match try { gasho.json.parse(stdout)? } {
+        .Ok(v) => move v
+        .Err(e) => { fail Failed { message: "claude agents --json: ${e.message}" } }
+    }
+    let out: Vec<AgentRow> = []
+    match data {
+        .Arr(rows) => {
+            for r in rows { out.push(AgentRow.of(r)) }
+        }
+        _ => { fail Failed { message: "claude agents --json printed no array".clone() } }
+    }
+    out
+}
+
+/// The rows of `claude agents --json`, run with gasho-daemon's environment and `env` ("NAME=value", an account's).
+pub fn list_agents(claude_bin: str, env: Vec<str>) -> Vec<AgentRow> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Failed } {
+    // An API connection's: with the sessions' environment only, not gasho-daemon's own login.
+    let full: Option<Vec<str>> = .None
+    if gasho.sessions.stubs_c.is_api_env(env) {
+        full = .Some(gasho.proc.with_env(gasho.terminals.own_clean_env(), env))
+    } else if !env.is_empty() {
+        full = .Some(gasho.proc.with_env(gasho.c.environment(), env))
+    }
+    let o = gasho.proc.Run {
+        cwd: gasho.util.tmp_dir(),
+        // It took 21 to 27 s on a Mac with a load average of 170 (2026-11-18); stopped earlier, it printed nothing.
+        timeout_ms: 60000u64,
+        max_buffer: 10485760u64,
+        env: full,
+    }
+    let args: Vec<str> = ["agents".clone(), "--json".clone()]
+    match try { gasho.proc.run(claude_bin, args, o)? } {
+        .Ok(ran) => agents_of(ran.stdout)?
+        .Err(e) => { fail Failed { message: e.message.clone() } }
+    }
+}
+
+pub fn map_status(row: AgentRow) -> gasho.proto.SessionStatus {
+    if row.status is .Some(s) {
+        if s == "busy" { return .Busy }
+        if s == "waiting" { return .Waiting }
+        if s == "idle" { return .Idle }
+    }
+    // Background sessions report `state` instead.
+    if row.state is .Some(s) {
+        if s == "working" { return .Busy }
+        if s == "blocked" { return .Waiting }
+        if s == "done" || s == "failed" || s == "stopped" { return .Idle }
+    }
+    .Unknown
+}
+
+// The bits of inotify (the folder of Claude Code's sessions is watched with them).
+pub const IN_ACCESS: u32 = 0x1u32
+pub const IN_MODIFY: u32 = 0x2u32
+pub const IN_ATTRIB: u32 = 0x4u32
+pub const IN_CLOSE_WRITE: u32 = 0x8u32
+pub const IN_CLOSE_NOWRITE: u32 = 0x10u32
+pub const IN_OPEN: u32 = 0x20u32
+pub const IN_MOVED_FROM: u32 = 0x40u32
+pub const IN_MOVED_TO: u32 = 0x80u32
+pub const IN_CREATE: u32 = 0x100u32
+pub const IN_DELETE: u32 = 0x200u32
+pub const IN_DELETE_SELF: u32 = 0x400u32
+pub const IN_MOVE_SELF: u32 = 0x800u32
+/// Events were lost: what was watched must be looked at again.
+pub const IN_Q_OVERFLOW: u32 = 0x4000u32
+
+/// Whether a change in Claude Code's sessions folder may be a session that started or ended: a file made or removed, or
+/// changes that may have been missed (give IN_Q_OVERFLOW for a failed watch too). A session writes its file again
+/// whenever its state changes, which is a modification.
+pub fn may_start_or_end(mask: u32) -> bool {
+    (mask & (IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_Q_OVERFLOW)) != 0
+}
+
+/// Whether a change in Claude Code's sessions folder may be a session's state written: anything but a file opened or
+/// read. On Linux the folder is told of every opening of its files, the daemon's own reads of the states among them:
+/// those would have the states read again, and again, every STATUS_READ_DELAY (4rtofl/Gasho.Epic#639).
+pub fn may_change_state(mask: u32) -> bool {
+    (mask & (IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_Q_OVERFLOW)) != 0
+}
+
+/// What ~/.claude/sessions/<pid>.json says.
+pub struct RegistryInfo {
+    pub session_id: Option<str> = .None
+    pub cwd: Option<str> = .None
+    pub bridge_session_id: Option<str> = .None
+    pub entrypoint: Option<str> = .None
+    /// "busy", "waiting", "idle", or "shell" (Claude's turn has ended and only shells and monitors run on).
+    pub status: Option<str> = .None
+    pub waiting_for: Option<str> = .None
+    /// When Claude Code wrote that state (ms).
+    pub status_at: Option<f64> = .None
+    /// The session's name, as `claude agents --json` lists it (/rename changes it).
+    pub name: Option<str> = .None
+    /// When its Claude Code started (ms), as `claude agents --json` lists it: another process given the PID of one that
+    /// ended has another.
+    pub started_at: Option<i64> = .None
+}
+
+pub fn registry_of(text: str) -> Option<RegistryInfo> {
+    let d = match try { gasho.json.parse(text)? } {
+        .Ok(v) => move v
+        .Err(_) => { return .None }
+    }
+    let at: Option<f64> = .None
+    if d.get("statusUpdatedAt") is .Some(v) {
+        if v.as_f64() is .Some(n) {
+            if n != 0.0 { at = .Some(n) }
+        }
+    }
+    .Some(RegistryInfo {
+        session_id: d.str_at("sessionId"),
+        cwd: d.str_at("cwd"),
+        bridge_session_id: d.str_at("bridgeSessionId"),
+        entrypoint: d.str_at("entrypoint"),
+        status: d.str_at("status"),
+        waiting_for: d.str_at("waitingFor"),
+        status_at: at,
+        name: d.str_at("name"),
+        started_at: int_at(d, "startedAt"),
+    })
+}
+
+pub fn read_registry(claude_dir: str, pid: i64) -> Option<RegistryInfo> needs { std.sys.Fs } {
+    match gasho.fsx.read_text(gasho.util.join(gasho.util.join(claude_dir, "sessions"), "$pid.json")) {
+        .Some(t) => registry_of(t)
+        .None => .None
+    }
+}
+
+pub struct Running {
+    pub pid: i64
+    pub info: RegistryInfo
+}
+
+/// What the files of ~/.claude/sessions say of the processes that run, each by its PID: also of a session that
+/// `claude agents` leaves out. A process that was given the PID of one that ended counts as it.
+pub fn read_running(claude_dir: str) -> Vec<Running> needs { std.sys.Fs, gasho.c.C } fails { std.sys.IoError } {
+    let out: Vec<Running> = []
+    let files = match try { std.sys.Fs.list(gasho.util.join(claude_dir, "sessions"))? } {
+        .Ok(f) => move f
+        .Err(e) => {
+            if e.kind == .NotFound { return out }
+            fail e
+        }
+    }
+    for f in files {
+        if !f.name.ends_with(".json") { continue }
+        let stem = f.name[0..(f.name.len() - 5)].clone()
+        let pid: i64 = std.num.parse_i64(stem) catch { _ => { continue } }
+        if pid <= 0 || !gasho.sessions.stubs_c.is_alive(pid) { continue }
+        if read_registry(claude_dir, pid) is .Some(info) {
+            out.push(Running { pid: pid, info: info.clone() })
+        }
+    }
+    out
+}
+
+/// Gasho's state of a session: the one Claude Code wrote last in its file, else the list's. "shell" is idle: Claude
+/// waits for the person then, while only shells and monitors run on.
+pub fn session_status(row: Option<AgentRow>, registry: Option<RegistryInfo>) -> gasho.proto.SessionStatus {
+    if registry is .Some(r) {
+        if r.status is .Some(s) {
+            if s == "busy" { return .Busy }
+            if s == "waiting" { return .Waiting }
+            if s == "idle" || s == "shell" { return .Idle }
+        }
+    }
+    match row {
+        .Some(r) => map_status(r)
+        .None => .Unknown
+    }
+}
+
+/// What a session waits for, from where its state came (see session_status).
+pub fn waiting_for_of(row: Option<AgentRow>, registry: Option<RegistryInfo>) -> Option<str> {
+    if registry is .Some(r) {
+        if r.status is .Some(s) {
+            if !s.is_empty() { return r.waiting_for.clone() }
+        }
+    }
+    match row {
+        .Some(r) => r.waiting_for.clone()
+        .None => .None
+    }
+}
+
+pub fn rc_mode_of(reg: Option<RegistryInfo>) -> gasho.proto.RcMode {
+    if reg is .Some(r) {
+        if r.bridge_session_id is .Some(b) {
+            if !b.is_empty() {
+                // Children of `claude remote-control` run as SDK processes; interactive sessions run as `cli`.
+                return if (r.entrypoint ?? "".clone()) == "sdk-cli" { .Server } else { .Interactive }
+            }
+        }
+    }
+    .None
+}

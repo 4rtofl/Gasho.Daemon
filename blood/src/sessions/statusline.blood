@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What Claude Code reports to its status line, for the sessions Gasho starts (statusline.rs): the context window, the
+// Claude.ai plan's usage limits and whether fast mode is on. The relay (gasho-terminal-host statusline-relay) posts it
+// to /statusline.
+
+namespace gasho.sessions.statusline
+
+/// What a status line update says about a session.
+pub struct StatusLineReport {
+    pub session_id: str
+    pub context: Option<gasho.proto.ContextWindow> = .None
+    pub limits: Option<gasho.proto.PlanLimits> = .None
+    /// `fast_mode`: whether fast mode is on for the session.
+    pub fast: Option<bool> = .None
+}
+
+/// A finite number from 0 to `max`.
+priv fn count(v: Option<gasho.json.Value>, max: f64) -> Option<f64> {
+    match v {
+        .Some(x) => match x.as_f64() {
+            .Some(n) => if n.is_finite() && n >= 0.0 && n <= max { .Some(n) } else { .None }
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+/// `v && typeof v === "object"`: an object, or an array.
+priv fn object(move v: Option<gasho.json.Value>) -> Option<gasho.json.Value> {
+    let x = match move v {
+        .Some(x) => move x
+        .None => { return .None }
+    }
+    let is = match x {
+        .Obj(_) => true
+        .Arr(_) => true
+        _ => false
+    }
+    if is { .Some(move x) } else { .None }
+}
+
+priv fn window_of(move v: Option<gasho.json.Value>, now: i64) -> Option<gasho.proto.UsageWindow> {
+    let w = match object(move v) { .Some(w) => w, .None => { return .None } }
+    let percent = match count(w.get("used_percentage"), 1000.0) { .Some(p) => p, .None => { return .None } }
+    // Unix time in seconds; up to a year ahead.
+    let resets_at = match count(w.get("resets_at"), now.to_f64() / 1000.0 + 366.0 * 86400.0) { .Some(p) => p, .None => { return .None } }
+    let at = match gasho.proto.int_from_f64(resets_at * 1000.0) { .Some(i) => i, .None => { return .None } }
+    .Some(gasho.proto.UsageWindow { percent: percent, resets_at: at })
+}
+
+priv fn context_of(body: gasho.json.Value, now: i64) -> Option<gasho.proto.ContextWindow> {
+    let c = match object(body.get("context_window")) { .Some(c) => c, .None => { return .None } }
+    let u = match object(c.get("current_usage")) { .Some(u) => u, .None => { return .None } }
+    let used: f64 = 0.0
+    let names: Vec<str> = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+    for k in names {
+        match count(u.get(k), 1000000000.0) {
+            .Some(n) => {
+                used += n
+            }
+            .None => { return .None }
+        }
+    }
+    if used > 1000000000.0 { return .None }
+    let size = match count(c.get("context_window_size"), 1000000000.0) { .Some(n) => n, .None => { return .None } }
+    let used = match gasho.proto.int_from_f64(used) { .Some(i) => i, .None => { return .None } }
+    let size = match gasho.proto.int_from_f64(size) { .Some(i) => i, .None => { return .None } }
+    if size <= 0 { return .None }
+    // Math.round(used / size * 100), kept to 0-100.
+    let percent = (used.to_f64() / size.to_f64() * 100.0).round()
+    let percent = if percent > 100.0 { 100.0 } else { percent }
+    .Some(gasho.proto.ContextWindow { used: used, size: size, percent: percent, at: now })
+}
+
+/// The context window and the plan's limits in what the relay sent (`session_id`, `context_window` and
+/// `rate_limits`). The context window counts once the session has replied (`current_usage`); before that, Claude Code
+/// knows only its size. The tokens in it are the latest reply's input, cache writes and cache reads (`current_usage`).
+/// Its share is those tokens over `context_window_size`, rounded to a whole number as Claude Code rounds; not
+/// `used_percentage`, which is of the auto-compact window when there is one. Its token counts are integers in the
+/// protocol: a fraction is rounded.
+pub fn status_line_of(body: gasho.json.Value, now: i64) -> Option<StatusLineReport> {
+    match body {
+        .Obj(_) => {}
+        .Arr(_) => {}
+        _ => { return .None }
+    }
+    let session_id = match body.str_at("session_id") {
+        .Some(s) => if !s.is_empty() && gasho.js.utf16_len(s) <= 200 { s } else { return .None }
+        .None => { return .None }
+    }
+    let fast: Option<bool> = match body.get("fast_mode") {
+        .Some(v) => v.as_bool()
+        .None => Option.None
+    }
+    let report = StatusLineReport { session_id: session_id, fast: fast }
+    report.context = context_of(body, now)
+    if object(body.get("rate_limits")) is .Some(r) {
+        let five_hour = window_of(r.get("five_hour"), now)
+        let seven_day = window_of(r.get("seven_day"), now)
+        if five_hour.is_some() || seven_day.is_some() {
+            report.limits = .Some(gasho.proto.PlanLimits { five_hour: move five_hour, seven_day: move seven_day, at: now })
+        }
+    }
+    .Some(move report)
+}

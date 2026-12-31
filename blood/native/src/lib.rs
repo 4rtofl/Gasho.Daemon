@@ -403,3 +403,15 @@ pub unsafe extern "C" fn gn_nfc(p: *const u8, n: usize) -> u64 {
     use unicode_normalization::UnicodeNormalization;
     set_result(unsafe { text(p, n) }.nfc().collect::<String>().into_bytes())
 }
+
+/// When a file was made (ms since the epoch), its link not followed; -1 where that cannot be read.
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_birth_ms(p: *const u8, n: usize) -> i64 {
+    std::fs::symlink_metadata(unsafe { text(p, n) })
+        .and_then(|m| m.created())
+        .ok()
+        .map_or(-1, |t| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))
+}

@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.sent
+
+priv fn session(id: str, active: i64) -> gasho.proto.SessionInfo {
+    gasho.proto.SessionInfo {
+        session_id: id.clone()
+        cwd: "/x".clone()
+        pr_links: []
+        rc_mode: gasho.proto.RcMode.None
+        status: gasho.proto.SessionStatus.Unknown
+        last_activity_at: .Some(active)
+    }
+}
+
+priv fn list(ids: Vec<str>) -> Vec<gasho.proto.SessionInfo> {
+    let out: Vec<gasho.proto.SessionInfo> = []
+    let n = ids.len().to_i64()
+    let i: i64 = 0
+    for id in ids {
+        out.push(session(id, n - i))
+        i += 1
+    }
+    out
+}
+
+/// "type ids [sessions]" of what `next` makes; "-" when it makes nothing.
+priv fn sent(mut s: SentSessions, sessions: Vec<gasho.proto.SessionInfo>, now: u64) -> str {
+    match s.next(sessions.clone(), now) {
+        .None => "-".clone()
+        .Some(m) => {
+            let v = gasho.proto.DaemonToHub.write(m)
+            let ids = match v.get("ids") {
+                .Some(x) => gasho.json.write(x)
+                .None => "null".clone()
+            }
+            let of: Vec<str> = []
+            if v.get("sessions") is .Some(.Arr(items)) {
+                for i in items {
+                    of.push(i.str_at("sessionId") ?? "".clone())
+                }
+            }
+            "${v.str_at("type") ?? "".clone()} $ids ${std.text.join(of, ",")}"
+        }
+    }
+}
+
+priv fn taking() -> SentSessions {
+    let s = new()
+    s.features(["sessions.changed".clone()])
+    s
+}
+
+// Rust: a_gasho_server_that_did_not_say_it_takes_sessions_changed_is_sent_the_whole_list_each_time
+test "a server that did not say it takes sessions.changed is sent the whole list each time" {
+    provide { std.mem.Arena } {
+        let s = new()
+        let l = list(["a".clone(), "b".clone(), "c".clone()])
+        assert sent(mut s, l, 1) == "sessions null a,b,c"
+        assert sent(mut s, l, 2) == "-"
+        l[1].last_activity_at = .Some(4i64)
+        let swapped: Vec<gasho.proto.SessionInfo> = [l[1].clone(), l[0].clone(), l[2].clone()]
+        l = swapped
+        assert sent(mut s, l, 3) == "sessions null b,a,c"
+        s.features(["machine.sessions".clone()])
+        l[2].title = .Some("c2".clone())
+        assert sent(mut s, l, 4) == "sessions null b,a,c"
+    }
+}
+
+// Rust: after_the_whole_list_only_the_sessions_that_changed_go_with_the_ids_only_when_the_order_or_the_set_changed
+test "only the changed sessions go, with the ids only when the order or the set changed" {
+    provide { std.mem.Arena } {
+        let s = taking()
+        let l = list(["a".clone(), "b".clone(), "c".clone()])
+        assert sent(mut s, l, 1) == "sessions null a,b,c"
+        l[0].last_activity_at = .Some(5i64)
+        assert sent(mut s, l, 2) == "sessions.changed null a"
+        assert sent(mut s, l, 3) == "-"
+        l[2].last_activity_at = .Some(6i64)
+        let l2: Vec<gasho.proto.SessionInfo> = [l[2].clone(), l[0].clone(), l[1].clone()]
+        assert sent(mut s, l2, 4) == "sessions.changed [\"c\",\"a\",\"b\"] c"
+        let l3: Vec<gasho.proto.SessionInfo> = [l2[0].clone(), l2[1].clone()]
+        assert sent(mut s, l3, 5) == "sessions.changed [\"c\",\"a\"] "
+        let l4: Vec<gasho.proto.SessionInfo> = [session("d", 7), l3[0].clone(), l3[1].clone()]
+        assert sent(mut s, l4, 6) == "sessions.changed [\"d\",\"c\",\"a\"] d"
+    }
+}
+
+// Rust: a_new_connection_starts_again_with_the_whole_list_until_the_gasho_server_says_it_takes_sessions_changed
+test "a new connection starts again with the whole list" {
+    provide { std.mem.Arena } {
+        let s = taking()
+        let l = list(["a".clone(), "b".clone()])
+        assert sent(mut s, l, 1) == "sessions null a,b"
+        l[0].last_activity_at = .Some(3i64)
+        assert sent(mut s, l, 2) == "sessions.changed null a"
+        s.forget()
+        assert sent(mut s, l, 3) == "sessions null a,b"
+        l[0].last_activity_at = .Some(4i64)
+        assert sent(mut s, l, 4) == "sessions null a,b"
+        s.features(["sessions.changed".clone()])
+        l[1].title = .Some("b2".clone())
+        assert sent(mut s, l, 5) == "sessions.changed null b"
+        s.forget()
+        s.features(["sessions.changed".clone()])
+        assert sent(mut s, l, 6) == "sessions null a,b"
+    }
+}
+
+// Rust: sessions_get_sends_the_whole_list_also_when_nothing_changed
+test "sessions.get sends the whole list also when nothing changed" {
+    provide { std.mem.Arena } {
+        let s = taking()
+        let l = list(["a".clone(), "b".clone()])
+        assert sent(mut s, l, 1) == "sessions null a,b"
+        s.ask_whole()
+        assert sent(mut s, l, 2) == "sessions null a,b"
+        assert sent(mut s, l, 3) == "-"
+        l[0].last_activity_at = .Some(3i64)
+        assert sent(mut s, l, 4) == "sessions.changed null a"
+        l[1].tokens = .Some(gasho.proto.TokenUsage { cache_read: 0i64, cache_write: 0i64, input: 1i64, output: 0i64 })
+        s.ask_whole()
+        assert sent(mut s, l, 5) == "sessions null a,b"
+    }
+}
+
+// Rust: the_whole_list_goes_again_once_five_minutes_passed_since_the_last_whole_one
+test "the whole list goes again after five minutes" {
+    provide { std.mem.Arena } {
+        let s = taking()
+        let l = list(["a".clone(), "b".clone()])
+        assert sent(mut s, l, 1) == "sessions null a,b"
+        l[0].last_activity_at = .Some(3i64)
+        assert sent(mut s, l, WHOLE_EVERY + 2) == "sessions null a,b"
+        l[0].last_activity_at = .Some(4i64)
+        assert sent(mut s, l, WHOLE_EVERY + 3) == "sessions.changed null a"
+    }
+}
+
+// Rust: a_change_of_the_tokens_only_waits_also_while_only_what_changed_goes
+test "a change of the tokens only waits" {
+    provide { std.mem.Arena } {
+        let s = taking()
+        let l = list(["a".clone(), "b".clone()])
+        assert sent(mut s, l, 1) == "sessions null a,b"
+        l[1].tokens = .Some(gasho.proto.TokenUsage { cache_read: 0i64, cache_write: 0i64, input: 1i64, output: 0i64 })
+        assert sent(mut s, l, 2) == "-"
+        l[1].tokens = .Some(gasho.proto.TokenUsage { cache_read: 0i64, cache_write: 0i64, input: 2i64, output: 0i64 })
+        assert sent(mut s, l, TOKENS_EVERY + 2) == "sessions.changed null b"
+        l[0].tokens = .Some(gasho.proto.TokenUsage { cache_read: 0i64, cache_write: 0i64, input: 3i64, output: 0i64 })
+        assert sent(mut s, l, TOKENS_EVERY + 3) == "-"
+        l[0].status = gasho.proto.SessionStatus.Idle
+        assert sent(mut s, l, TOKENS_EVERY + 4) == "sessions.changed null a"
+    }
+}
+
+// Rust: the_first_list_on_a_connection_goes_also_when_it_is_empty
+test "the first list goes also when it is empty" {
+    provide { std.mem.Arena } {
+        let s = taking()
+        let none: Vec<gasho.proto.SessionInfo> = []
+        assert sent(mut s, none, 1) == "sessions null "
+        assert sent(mut s, none, 2) == "-"
+        s.forget()
+        assert sent(mut s, none, 3) == "sessions null "
+    }
+}
+
+// Rust: sessions_of_one_id_go_in_the_whole_list
+test "sessions of one id go in the whole list" {
+    provide { std.mem.Arena } {
+        let s = taking()
+        let l = list(["a".clone(), "b".clone()])
+        assert sent(mut s, l, 1) == "sessions null a,b"
+        l.push(session("a", 0))
+        assert sent(mut s, l, 2) == "sessions null a,b,a"
+    }
+}

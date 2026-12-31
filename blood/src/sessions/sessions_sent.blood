@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What gasho-daemon sent of its sessions on the connection to the Gasho server, and what it sends next
+// (daemon/sessions_sent.rs): the whole list, or, to a server that said it takes them, only those that changed.
+
+namespace gasho.sessions.sent
+
+/// What hub.features names when the Gasho server takes sessions.changed.
+pub const SESSIONS_CHANGED: str = "sessions.changed"
+/// The whole list goes at least this often while only what changed goes (nanoseconds).
+pub const WHOLE_EVERY: u64 = 300000000000u64
+/// A list in which only the tokens changed waits until this long after the last one sent (daemon.rs).
+pub const TOKENS_EVERY: u64 = 40000000000u64
+
+pub struct SentSessions {
+    pub ids: Vec<str> = []
+    pub bodies: Vec<str> = []
+    /// The list sent without the tokens.
+    pub untokened: str = ""
+    /// When it was sent (std.sys.Clock.now).
+    pub at: Option<u64> = .None
+    pub takes_changed: bool = false
+    pub whole_at: Option<u64> = .None
+    pub whole_asked: bool = false
+}
+
+pub fn new() -> SentSessions {
+    SentSessions {}
+}
+
+/// A new connection (welcome): nothing was sent on it, and the Gasho server has said nothing it takes.
+pub fn SentSessions.forget(mut s: SentSessions) {
+    s = SentSessions {}
+}
+
+pub fn SentSessions.features(mut s: SentSessions, features: Vec<str>) {
+    s.takes_changed = features.contains("sessions.changed".clone())
+}
+
+pub fn SentSessions.ask_whole(mut s: SentSessions) {
+    s.whole_asked = true
+}
+
+/// What to send of `sessions`, the list as it is now in the order sent, taken as sent: none when nothing changed, or
+/// only the tokens since less than TOKENS_EVERY ago.
+pub fn SentSessions.next(mut s: SentSessions, move sessions: Vec<gasho.proto.SessionInfo>, now: u64) -> Option<gasho.proto.DaemonToHub> {
+    let bodies: Vec<str> = []
+    let ids: Vec<str> = []
+    for i in sessions {
+        bodies.push(gasho.json.write(gasho.proto.SessionInfo.write(i)))
+        ids.push(i.session_id.clone())
+    }
+    let asked = s.whole_asked
+    // The first list on a connection goes also when it is empty: the Gasho server drops the sessions it kept.
+    if !asked && s.at.is_some() && same(ids, s.ids) && same(bodies, s.bodies) { return .None }
+    let untokened = without_tokens(sessions)
+    if !asked && untokened == s.untokened {
+        if s.at is .Some(at) {
+            if now - at < TOKENS_EVERY { return .None }
+        }
+    }
+    // Two sessions of one id cannot be told apart in what changed: the whole list goes.
+    let unique = Set.new<str>()
+    let dup = false
+    for i in ids {
+        if !unique.insert(i.clone()) { dup = true }
+    }
+    let due = match s.whole_at {
+        .Some(at) => now - at >= WHOLE_EVERY
+        .None => true
+    }
+    let whole = asked || !s.takes_changed || dup || due
+    let message = if whole {
+        s.whole_at = .Some(now)
+        s.whole_asked = false
+        gasho.proto.DaemonToHub.Sessions(gasho.proto.DaemonToHubSessions { sessions: sessions })
+    } else {
+        let before: Map<str, str> = Map.new()
+        for i in 0..s.ids.len() {
+            before.insert(s.ids[i].clone(), s.bodies[i].clone())
+        }
+        let changed: Vec<gasho.proto.SessionInfo> = []
+        for n in 0..sessions.len() {
+            if before.get_cloned_str(ids[n]) != .Some(bodies[n].clone()) { changed.push(sessions[n].clone()) }
+        }
+        let order: Option<Vec<str>> = if same(ids, s.ids) { .None } else { .Some(ids.clone()) }
+        gasho.proto.DaemonToHub.SessionsChanged(gasho.proto.DaemonToHubSessionsChanged { ids: order, sessions: changed })
+    }
+    s.ids = ids
+    s.bodies = bodies
+    s.untokened = untokened
+    s.at = .Some(now)
+    .Some(message)
+}
+
+priv fn same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// The list as sent, without the tokens.
+priv fn without_tokens(sessions: Vec<gasho.proto.SessionInfo>) -> str {
+    let out = "".clone()
+    for i in sessions {
+        let bare = i.clone()
+        bare.tokens = .None
+        bare.token_hours = .None
+        out.push(gasho.json.write(gasho.proto.SessionInfo.write(bare)))
+        out.push("\n")
+    }
+    out
+}

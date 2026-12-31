@@ -1,0 +1,1695 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Reads Claude Code transcripts (~/.claude/projects/<dir>/<sessionId>.jsonl), as transcript.rs does. The format is
+/// internal to Claude Code, so unknown records are ignored rather than rejected. Also the background work a transcript
+/// says Claude started (BackgroundTasks, and mayRun of sessions.ts), and where a session's transcript is
+/// (findTranscript of sessions.ts).
+namespace gasho.sessions.transcript
+
+/// What Claude and the person wrote is sent whole: an answer with diagrams and tables runs to 9,000 characters, and a
+/// message sent from Gasho to 20,000. The limit only stops a runaway text: the screen loads 80 entries at a time, and 80
+/// texts this long still fit in the WebSocket's 16 MB.
+const MAX_TEXT: u64 = 40000
+const MAX_TOOL: u64 = 2000
+/// A compaction's summary is long (10,000 to 25,000 characters) and is read only when its fold is opened.
+const MAX_SUMMARY: u64 = 40000
+/// How many open calls are kept: a turn that leaves more open is not waiting on a dialog for the oldest.
+const MAX_OPEN_CALLS: u64 = 20
+/// How many of the files Claude sent are remembered: the latest ones, which the conversation shows.
+const MAX_SENT_FILES: u64 = 2000
+const MAX_CAPTION: u64 = 2000
+/// The ids of ended work that are remembered: a notice can be recorded before the result that started the work.
+const MAX_ENDED: u64 = 1000
+pub const MAX_TASK_TITLE: u64 = 200
+const MAX_TASK_COMMAND: u64 = 1000
+/// How much of a transcript is read and parsed at a time. A long conversation runs to hundreds of MB, and parsing it
+/// whole stops the daemon for seconds: between pieces, it answers the hooks and the terminals.
+const READ_BYTES: u64 = 1048576
+/// How many bytes of entries one transcript.append holds at most: the hub closes the connection on a message over 16 MB.
+const MAX_APPEND_BYTES: u64 = 4194304
+/// The line before the summary of a compaction, and the start of the lines for the model after it.
+const SUMMARY_HEAD: str = "\nSummary:\n"
+const SUMMARY_TAIL: str = "\n\nIf you need specific details from before compaction"
+
+// ---- Small helpers over JSON and text ----------------------------------------------------------------------------------
+
+/// The member of an object, without copying it.
+priv fn field(v: gasho.json.Value, key: str) -> Option<view gasho.json.Value> {
+    match v {
+        .Obj(m) => m.get_view_str(key)
+        _ => .None
+    }
+}
+
+priv fn is_true(rec: gasho.json.Value, key: str) -> bool {
+    rec.bool_at(key) == .Some(true)
+}
+
+priv fn obj_or_empty(v: Option<view gasho.json.Value>) -> gasho.json.Value {
+    match v {
+        .Some(x) => if gasho.json.is_object(x) { x.to_owned() } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+}
+
+priv fn non_empty(move o: Option<str>) -> Option<str> {
+    match move o {
+        .Some(s) => if s.is_empty() { .None } else { .Some(move s) }
+        .None => .None
+    }
+}
+
+/// The offset of the first `needle` in `s` at or after `from`.
+priv fn find_at(s: str, needle: str, from: u64) -> Option<u64> {
+    if from > s.len() { return .None }
+    std.text.find_sub_in(s, from, s.len(), needle)
+}
+
+/// `s[from..]`.
+priv fn after(s: str, from: u64) -> str {
+    s[from..s.len()].clone()
+}
+
+priv fn strip_prefix(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) { .Some(after(s, prefix.len())) } else { .None }
+}
+
+/// Whether the text at byte `at` starts with a character of `\w`.
+priv fn word_at(s: str, at: u64) -> bool {
+    at < s.len() && gasho.js.is_word(std.bytes.of_str(s)[at].to_u32())
+}
+
+/// Whether the character just before byte `at` is one of `\w`.
+priv fn word_before(s: str, at: u64) -> bool {
+    at > 0 && gasho.js.is_word(std.bytes.of_str(s)[at - 1].to_u32())
+}
+
+priv fn all_blank(s: str, from: u64) -> bool {
+    let i = from
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c: u32 = d.c
+        if !gasho.js.is_space(c) { return false }
+        i += d.len
+    }
+    true
+}
+
+// ---- Models and commands -----------------------------------------------------------------------------------------------
+
+/// "claude-opus-5-5" → "Opus 5.5". Other names are returned as they are.
+pub fn model_label(id: str) -> str {
+    parse_model(id) ?? id.clone()
+}
+
+priv fn parse_model(id: str) -> Option<str> {
+    let rest = match strip_prefix(id, "claude-") { .Some(r) => r, .None => { return .None } }
+    let b = std.bytes.of_str(rest)
+    let family: u64 = 0
+    while family < b.len() && b[family] >= 'a' && b[family] <= 'z' { family += 1 }
+    if family >= b.len() || b[family] != '-' { return .None }
+    let start = family + 1
+    let major = start
+    while major < b.len() && b[major] >= '0' && b[major] <= '9' { major += 1 }
+    if family == 0 || major == start { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(b[0] - 32u8)
+    for i in 1..family { out.push_byte(b[i]) }
+    out.push_byte(' ')
+    for i in start..major { out.push_byte(b[i]) }
+    if major < b.len() && b[major] == '-' {
+        let minor = major + 1
+        while minor < b.len() && b[minor] >= '0' && b[minor] <= '9' { minor += 1 }
+        if minor > major + 1 {
+            out.push_byte('.')
+            for i in (major + 1)..minor { out.push_byte(b[i]) }
+        }
+    }
+    .Some(out.to_str() catch { _ => "".clone() })
+}
+
+/// `baseModel` of hibernate.ts: "Opus 4.6 (1M context)" → "Opus 4.6" (`/\s*\(.*\)\s*$/` removed).
+pub fn base_model(name: str) -> str {
+    let b = std.bytes.of_str(name)
+    for i in 0..b.len() {
+        if b[i] != '(' { continue }
+        // `.*\)` cannot cross a line; after the ")" only blanks to the end.
+        let rest = after(name, i + 1)
+        let r = std.bytes.of_str(rest)
+        for j in 0..r.len() {
+            if r[j] == '\n' { break }
+            if r[j] == ')' && all_blank(rest, j + 1) {
+                return gasho.js.trim_end(name[0..i].clone())
+            }
+        }
+    }
+    name.clone()
+}
+
+/// `^\s*(?:<command-message>[\s\S]*?</command-message>\s*)?<command-name>([\s\S]*?)</command-name>`: the command's name,
+/// as written.
+priv fn command_name(content: str) -> Option<str> {
+    let s = gasho.js.trim_start(content)
+    if strip_prefix(s, "<command-message>") is .Some(rest) {
+        let from: u64 = 0
+        while find_at(rest, "</command-message>", from) is .Some(at) {
+            let next = gasho.js.trim_start(after(rest, at + 18))
+            if name_at(next) is .Some(n) { return .Some(n.clone()) }
+            from = at + 1
+        }
+    }
+    name_at(s)
+}
+
+priv fn name_at(s: str) -> Option<str> {
+    if !s.starts_with("<command-name>") { return .None }
+    match find_at(s, "</command-name>", 14) {
+        .Some(end) => .Some(s[14..end].clone())
+        .None => .None
+    }
+}
+
+/// What is between `<tag>` and the first `</tag>` after it.
+priv fn inner(s: str, open: str, close: str) -> Option<str> {
+    let start = match find_at(s, open, 0) { .Some(a) => a + open.len(), .None => { return .None } }
+    match find_at(s, close, start) {
+        .Some(end) => .Some(s[start..end].clone())
+        .None => .None
+    }
+}
+
+/// `<command-args>([\s\S]*?)</command-args>`.
+priv fn command_args(content: str) -> Option<str> {
+    inner(content, "<command-args>", "</command-args>")
+}
+
+/// `^\s*<local-command-(stdout|stderr)>([\s\S]*?)</local-command-\1>\s*$`: what a slash command printed.
+priv fn command_output(content: str) -> Option<str> {
+    let s = gasho.js.trim_end(gasho.js.trim_start(content))
+    let tags: Vec<str> = ["stdout", "stderr"]
+    for tag in tags {
+        let open = "<local-command-$tag>"
+        let close = "</local-command-$tag>"
+        if s.starts_with(open) {
+            let rest = after(s, open.len())
+            // The lazy group stops at the first closing tag followed by blanks only: the last one here.
+            if rest.ends_with(close) { return .Some(rest[0..rest.len() - close.len()].clone()) }
+        }
+    }
+    .None
+}
+
+/// Whether the bytes of `s` at `at` are `lit`.
+priv fn is_at(s: str, at: u64, lit: str) -> bool {
+    let b = std.bytes.of_str(s)
+    let l = std.bytes.of_str(lit)
+    if at + l.len() > b.len() { return false }
+    for k in 0..l.len() {
+        if b[at + k] != l[k] { return false }
+    }
+    true
+}
+
+/// Whether what follows the model's name at `at` lets it end there.
+priv fn model_ends(s: str, at: u64) -> bool {
+    at == s.len() || is_at(s, at, " and saved") || is_at(s, at, " for this session")
+}
+
+/// `Set model to `?([^`\n]+?)`?(?: and saved| for this session|$)`.
+priv fn model_set(text: str) -> Option<str> {
+    let from: u64 = 0
+    while find_at(text, "Set model to ", from) is .Some(at) {
+        let start = at + 13
+        let rest = after(text, start)
+        if rest.starts_with("`") { rest = after(rest, 1) }
+        let end: u64 = 0
+        while end < rest.len() {
+            if is_at(rest, end, "`") || is_at(rest, end, "\n") { break }
+            end += std.text.decode_char(rest, end).len
+            let ticked = is_at(rest, end, "`") && model_ends(rest, end + 1)
+            if ticked || model_ends(rest, end) { return .Some(rest[0..end].clone()) }
+        }
+        from = start
+    }
+    .None
+}
+
+/// `(?:Set effort level to|Effort stays|with) `?(low|medium|high|xhigh|max)`?`, without regard to case.
+priv fn effort_set(text: str) -> Option<gasho.proto.EffortLevel> {
+    let lower = gasho.sessions.stubs_a.lower_ascii(text)
+    let prefixes: Vec<str> = ["set effort level to ", "effort stays ", "with "]
+    let words: Vec<str> = ["low", "medium", "high", "xhigh", "max"]
+    let i: u64 = 0
+    while i < lower.len() {
+        for p in prefixes {
+            if is_at(lower, i, p) {
+                let next = i + p.len()
+                if is_at(lower, next, "`") { next += 1 }
+                for w in words {
+                    if is_at(lower, next, w) { return .Some(gasho.proto.EffortLevel.from_name(w)) }
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Whether the bytes of `s` from `at` are `word` (lower case), without regard to ASCII case.
+priv fn eq_at(s: str, at: u64, word: str) -> bool {
+    let b = std.bytes.of_str(s)
+    let w = std.bytes.of_str(word)
+    if at + w.len() > b.len() { return false }
+    for k in 0..w.len() {
+        let c = b[at + k]
+        let c = if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+        if c != w[k] { return false }
+    }
+    true
+}
+
+/// `^Ultracode (on|off)\b`, without regard to case.
+priv fn ultracode_set(text: str) -> Option<bool> {
+    if !eq_at(text, 0, "ultracode ") { return .None }
+    if eq_at(text, 10, "on") && !word_at(text, 12) { return .Some(true) }
+    if eq_at(text, 10, "off") && !word_at(text, 13) { return .Some(false) }
+    .None
+}
+
+/// What /fast printed: whether fast mode is on now, or else why it was not switched.
+priv enum FastPrinted {
+    On(bool)
+    Refused(str)
+}
+
+/// "Fast mode ON", "Fast mode OFF" (also when its panel is closed without a change) and "Kept Fast mode ON|OFF" say the
+/// state; other output ("Fast mode unavailable: Fast mode requires usage credits · …") is Claude Code's reason. Only the
+/// output of /fast is read so: /model's "Fast mode OFF (/fast turns it on)" says nothing of a switch.
+priv fn fast_printed(text: str) -> FastPrinted {
+    let head = strip_prefix(text, "Kept ") ?? text.clone()
+    if head.starts_with("Fast mode ON") && !word_at(head, 12) { return .On(true) }
+    if head.starts_with("Fast mode OFF") && !word_at(head, 13) { return .On(false) }
+    .Refused(text.clone())
+}
+
+priv fn is_rename(command: str) -> bool {
+    command == "rename" || command == "name"
+}
+
+/// A slash command (such as /model) or what it printed, as a short note; None for other text. Claude Code records these
+/// as user messages or as system records; "" for those not shown. A model switch also updates the session's model.
+priv fn command_note(content: str, mut meta: TranscriptMeta) -> Option<str> {
+    if command_name(content) is .Some(raw) {
+        if !raw.is_empty() {
+            let name = gasho.js.trim(raw)
+            meta.after_fast = name == "/fast"
+            let bare = strip_prefix(name, "/") ?? name.clone()
+            if is_rename(bare) { return .Some("".clone()) }
+            let args = match command_args(content) { .Some(a) => gasho.js.trim(a), .None => "".clone() }
+            return .Some(gasho.js.trim("$name $args"))
+        }
+    }
+    let output = match command_output(content) { .Some(o) => o, .None => { return .None } }
+    let text = gasho.js.trim(output)
+    let was_fast = meta.after_fast
+    meta.after_fast = false
+    if was_fast {
+        match fast_printed(text) {
+            .On(on) => {
+                meta.fast = .Some(on)
+                meta.fast_refused = .None
+            }
+            .Refused(why) => { meta.fast_refused = .Some(why.clone()) }
+        }
+        meta.fast_records += 1
+    }
+    if text.starts_with("Session renamed to:") || text.starts_with("Session is named:") {
+        return .Some("".clone())
+    }
+    let model = model_set(text)
+    if model is .Some(m) {
+        let m = gasho.js.trim(m)
+        meta.model = .Some(m.clone())
+        meta.named_model = .Some(move m)
+    }
+    if model.is_some() && text.contains("for this session only") {
+        meta.session_switches = .Some((meta.session_switches ?? 0) + 1)
+    }
+    if effort_set(text) is .Some(effort) { meta.effort = .Some(effort) }
+    if ultracode_set(text) is .Some(on) {
+        meta.ultracode = .Some(on)
+        meta.ultracode_records += 1
+    }
+    .Some(move text)
+}
+
+/// The end of the tag `<name` with what may follow it (`(?:\s[^>]*)?>`) at byte `open` of `s`: where it ends.
+priv fn tag_end(s: str, open: u64, name: str) -> Option<u64> {
+    let at = open + name.len()
+    if at >= s.len() || std.text.find_sub_in(s, open, at, name).is_none() { return .None }
+    if std.bytes.of_str(s)[at] == '>' { return .Some(at + 1) }
+    let d = std.text.decode_char(s, at)
+    let c: u32 = d.c
+    if !gasho.js.is_space(c) { return .None }
+    match find_at(s, ">", at + d.len) {
+        .Some(gt) => .Some(gt + 1)
+        .None => .None
+    }
+}
+
+/// Removes Claude Code's wrapper around pasted text, keeping the text.
+pub fn unwrap_pasted(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let b = std.bytes.of_str(text)
+    while find_at(text, "<pasted_content", i) is .Some(open) {
+        match tag_end(text, open, "<pasted_content") {
+            .None => {
+                out.push(text[i..open + 1].clone())
+                i = open + 1
+            }
+            .Some(head_end) => {
+                let start = head_end
+                if start < b.len() && b[start] == '\n' { start += 1 }
+                let from = start
+                let closed = false
+                while find_at(text, "</pasted_content", from) is .Some(close) {
+                    if tag_end(text, close, "</pasted_content") is .Some(close_end) {
+                        let end = if close > start && b[close - 1] == '\n' { close - 1 } else { close }
+                        out.push(text[i..open].clone())
+                        out.push(text[start..end].clone())
+                        i = close_end
+                        closed = true
+                        break
+                    }
+                    from = close + 1
+                }
+                if !closed {
+                    out.push(text[i..open + 1].clone())
+                    i = open + 1
+                }
+            }
+        }
+    }
+    out.push(after(text, i))
+    let o = std.bytes.of_str(out)
+    let s: u64 = 0
+    let e = o.len()
+    while s < e && o[s] == '\n' { s += 1 }
+    while e > s && o[e - 1] == '\n' { e -= 1 }
+    out[s..e].clone()
+}
+
+/// The summary Claude Code wrote at a compaction, without the lines around it that are meant for the model. Text of
+/// another shape is kept whole. The summary may quote these lines, so the last of the lines after it counts, and the line
+/// before it only near the start. A <summary> tag the model left around it is dropped too.
+pub fn compact_summary_text(raw: str) -> str {
+    let body = match find_at(raw, SUMMARY_HEAD, 0) {
+        .Some(head) => if gasho.js.utf16_index(raw, head) < 2000 { after(raw, head + SUMMARY_HEAD.len()) } else { raw.clone() }
+        .None => raw.clone()
+    }
+    let tail: Option<u64> = try std.text.rfind(body, SUMMARY_TAIL)
+    if tail is .Some(at) { body = body[0..at].clone() }
+    let t = gasho.js.trim(body)
+    if strip_prefix(t, "<summary>") is .Some(r) { t = gasho.js.trim_start(r) }
+    if t.ends_with("</summary>") { return gasho.js.trim_end(t[0..t.len() - 10].clone()) }
+    t
+}
+
+// ---- What the transcript tells of the session --------------------------------------------------------------------------
+
+/// Claude's question while the transcript has no answer to it (see TranscriptMeta.question).
+pub struct Question {
+    pub tool_use_id: str
+    /// A JSON object.
+    pub input: gasho.json.Value
+    pub at: Option<i64>
+}
+
+/// A tool call without a result yet (see TranscriptMeta.open_calls).
+pub struct OpenCall {
+    pub tool_use_id: str
+    pub name: str
+    /// A JSON object.
+    pub input: gasho.json.Value
+    pub at: Option<i64>
+    /// The folder Claude was in when it made the call: its permission dialog shows paths from there.
+    pub cwd: Option<str>
+}
+
+/// Session facts collected from transcript records.
+pub struct TranscriptMeta {
+    /// The G2RUSL texts Claude passed through g2_check (g2.rs): the cards its replies place by their tickets.
+    pub cards: gasho.sessions.stubs_a.Cards
+    pub title: Option<str>
+    /// The name given with /rename or --name (`custom-title`; the last one counts).
+    pub custom_title: Option<str>
+    pub git_branch: Option<str>
+    pub pr_links: Vec<gasho.proto.PrLink>
+    pub cost_usd: Option<f64>
+    pub bridge_session_id: Option<str>
+    pub last_activity_at: Option<i64>
+    /// "Opus 5.5": the model of the latest reply or model switch.
+    pub model: Option<str>
+    /// The model as Claude Code last named it in full ("Opus 4.6 (1M context)"), which a reply's record does not.
+    /// Dropped once a reply comes from another model.
+    pub named_model: Option<str>
+    /// The effort level of the latest reply or effort change, and ultracode after /effort ultracode on|off.
+    /// `ultracode_records` counts the outputs of /effort ultracode read, so that a new one can be told from earlier ones
+    /// (as `fast_records`).
+    pub effort: Option<gasho.proto.EffortLevel>
+    pub ultracode: Option<bool>
+    pub ultracode_records: i64
+    /// Whether fast mode is on, as the latest output of /fast says, and why the latest /fast did not switch it, if it did
+    /// not. `fast_records` counts the outputs of /fast read, so that a new one can be told from earlier ones.
+    pub fast: Option<bool>
+    pub fast_refused: Option<str>
+    pub fast_records: i64
+    /// The last command read was /fast: the output that follows is its.
+    pub after_fast: bool
+    /// When Claude last scheduled work to run later in its process (CronCreate, ScheduleWakeup).
+    pub scheduled_at: Option<i64>
+    /// How many times the transcript says the model was switched for this session only.
+    pub session_switches: Option<i64>
+    /// Claude's latest question (AskUserQuestion) while the transcript has no answer to it. Cleared by the call's result
+    /// or by a new message from the person.
+    pub question: Option<Question>
+    /// Claude's tool calls that the transcript has no result for yet, oldest first (the main conversation's only).
+    pub open_calls: Option<Vec<OpenCall>>
+    /// Work Claude started in the background (see BackgroundTasks).
+    pub background: BackgroundTasks
+    /// The files Claude sent to the person (SendUserFile), by their absolute paths, the latest last: the only files the
+    /// Gasho screen may read to show or download them (media.get).
+    pub sent_files: Option<Set<str>>
+    /// The scratchpads Claude Code told the model of (`environment`), oldest first: one for each time its process was
+    /// started, again or woken. The clean-up keeps their folders (claude_tmp.rs).
+    pub scratchpads: Set<str>
+    /// The calls of orchestration_delegate and orchestration_collect: a result names its call only, and theirs are shown
+    /// whole.
+    pub on_subtasks: Set<str>
+}
+
+pub fn TranscriptMeta.new() -> TranscriptMeta {
+    TranscriptMeta {
+        cards: gasho.sessions.stubs_a.Cards.new(),
+        title: .None,
+        custom_title: .None,
+        git_branch: .None,
+        pr_links: [],
+        cost_usd: .None,
+        bridge_session_id: .None,
+        last_activity_at: .None,
+        model: .None,
+        named_model: .None,
+        effort: .None,
+        ultracode: .None,
+        ultracode_records: 0,
+        fast: .None,
+        fast_refused: .None,
+        fast_records: 0,
+        after_fast: false,
+        scheduled_at: .None,
+        session_switches: .None,
+        question: .None,
+        open_calls: .None,
+        background: BackgroundTasks.new(),
+        sent_files: .None,
+        scratchpads: std.Set.new(),
+        on_subtasks: std.Set.new(),
+    }
+}
+
+/// The files a call of SendUserFile sent to the person (a relative path is from the folder Claude worked in, `cwd`), to
+/// show them as they are, or None for a call of another shape. Its files are remembered as the latest the conversation
+/// sent (see TranscriptMeta.sent_files), but for a path that could not be made absolute.
+priv fn sent_of(input: gasho.json.Value, cwd: Option<str>, mut meta: TranscriptMeta) -> Option<gasho.proto.SentFiles> {
+    let files = match gasho.sessions.stubs_a.sent_files(input, cwd) { .Some(f) => f, .None => { return .None } }
+    let remembered: Set<str> = std.Set.new()
+    let taken = std.mem.replace(mut meta.sent_files, .None)
+    if move taken is .Some(s) { remembered = move s }
+    for f in files {
+        // A path kept as the call gave it (not absolute) cannot be found, so is never read.
+        if !f.path.starts_with("/") { continue }
+        let _ = remembered.shift_remove(f.path)
+        let _ = remembered.insert(f.path.clone())
+    }
+    while remembered.len() > MAX_SENT_FILES {
+        let first = remembered.items_view()[0].clone()
+        let _ = remembered.shift_remove(first)
+    }
+    meta.sent_files = .Some(move remembered)
+    let caption: Option<str> = match input.str_at("caption") {
+        .Some(c) => {
+            let t = gasho.js.trim(c)
+            if t.is_empty() { .None } else { .Some(gasho.util.clip(t, MAX_CAPTION)) }
+        }
+        .None => .None
+    }
+    let attach: Option<bool> = if input.str_at("display") == .Some("attach".clone()) { .Some(true) } else { .None }
+    .Some(gasho.proto.SentFiles { files: move files, caption: move caption, attach: attach })
+}
+
+/// The text of a message record, without its tools' results.
+priv fn message_text(rec: gasho.json.Value) -> str {
+    let message = match field(rec, "message") { .Some(m) => m, .None => { return "".clone() } }
+    let content = match field(message, "content") { .Some(c) => c, .None => { return "".clone() } }
+    match content {
+        .Str(s) => s.clone()
+        .Arr(a) => {
+            let parts: Vec<str> = []
+            for b in a {
+                let part = "".clone()
+                if b.str_at("type") == .Some("text".clone()) {
+                    if field(b, "text") is .Some(t) {
+                        if !t.is_null() { part = gasho.js.string_of(t) }
+                    }
+                }
+                parts.push(move part)
+            }
+            std.text.join(parts, "\n")
+        }
+        _ => "".clone()
+    }
+}
+
+// ---- Background work ---------------------------------------------------------------------------------------------------
+
+/// The tools whose calls can start work that runs in the background, and what that work is.
+priv fn background_kind(tool: str) -> Option<gasho.proto.BackgroundTaskKind> {
+    match tool {
+        "Bash" | "PowerShell" => .Some(.Shell)
+        "Monitor" => .Some(.Monitor)
+        "Agent" | "Task" => .Some(.Agent)
+        "Workflow" => .Some(.Workflow)
+        _ => .None
+    }
+}
+
+/// Tools that stop background work by its id: TaskStop, and KillShell and KillBash before it.
+priv fn is_stop_tool(name: str) -> bool {
+    name == "TaskStop" || name == "KillShell" || name == "KillBash"
+}
+
+/// `[\w-]+` at the start of `s`.
+priv fn id_at(s: str) -> Option<str> {
+    let b = std.bytes.of_str(s)
+    let n: u64 = 0
+    while n < b.len() && (gasho.js.is_word(b[n].to_u32()) || b[n] == '-') { n += 1 }
+    if n > 0 { .Some(s[0..n].clone()) } else { .None }
+}
+
+/// The id that the result of a call names, for a record whose result Claude Code did not keep apart.
+priv fn started_id(kind: gasho.proto.BackgroundTaskKind, text: str) -> Option<str> {
+    match kind {
+        .Shell => {
+            let rest = match strip_prefix(text, "Command ") { .Some(r) => r, .None => { return .None } }
+            let prefixes: Vec<str> = [
+                "running in background with ID: ",
+                "was manually backgrounded by user with ID: ",
+                "was moved to the background (ID: ",
+            ]
+            for p in prefixes {
+                if strip_prefix(rest, p) is .Some(r) { return id_at(r) }
+            }
+            .None
+        }
+        .Monitor => match strip_prefix(text, "Monitor started (task ") { .Some(r) => id_at(r), .None => .None }
+        .Agent => {
+            let rest = match strip_prefix(text, "Async agent launched") { .Some(r) => r, .None => { return .None } }
+            let from: u64 = 0
+            while find_at(rest, "agentId: ", from) is .Some(i) {
+                // \b before "agentId": the text before it ends with "launched" when it comes at once.
+                if i > 0 && !word_before(rest, i) {
+                    if id_at(after(rest, i + 9)) is .Some(id) { return .Some(id.clone()) }
+                }
+                from = i + 1
+            }
+            .None
+        }
+        .Workflow => match strip_prefix(text, "Workflow launched in background. Task ID: ") {
+            .Some(r) => id_at(r)
+            .None => .None
+        }
+        .Unrecognized => .None
+    }
+}
+
+/// `<task-notification>[\s\S]*?</task-notification>`: each notice, by where it is.
+priv fn notices_in(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while find_at(text, "<task-notification>", i) is .Some(start) {
+        let end = match find_at(text, "</task-notification>", start) { .Some(e) => e + 20, .None => { break } }
+        out.push((start, end))
+        i = end
+    }
+    out
+}
+
+/// Claude Code's notices about background work, and the rest of the text.
+pub struct Split {
+    pub notes: Vec<str>
+    pub rest: str
+}
+
+/// Claude Code's notices about background work, recorded as user messages: what each says (its summary) as a note, and
+/// the rest of the text, which the person wrote. A text without notices comes back as it is.
+pub fn split_notices(text: str) -> Split {
+    if !text.contains("<task-notification>") { return Split { notes: [], rest: text.clone() } }
+    let notes: Vec<str> = []
+    let rest = ""
+    let i: u64 = 0
+    let found = notices_in(text)
+    for at in found {
+        let notice = text[at.0..at.1].clone()
+        let summary = match inner(notice, "<summary>", "</summary>") { .Some(s) => gasho.js.trim(s), .None => "".clone() }
+        notes.push(if summary.is_empty() { "Background task notification".clone() } else { move summary })
+        rest.push(text[i..at.0].clone())
+        i = at.1
+    }
+    rest.push(after(text, i))
+    Split { notes: move notes, rest: gasho.js.trim(rest) }
+}
+
+/// `<task-id>\s*([^<\s]+)\s*</task-id>`.
+priv fn task_id(notice: str) -> Option<str> {
+    let from: u64 = 0
+    while find_at(notice, "<task-id>", from) is .Some(at) {
+        let start = at + 9
+        let rest = gasho.js.trim_start(after(notice, start))
+        let n: u64 = 0
+        while n < rest.len() {
+            let d = std.text.decode_char(rest, n)
+            let c: u32 = d.c
+            if c == 60u32 || gasho.js.is_space(c) { break }
+            n += d.len
+        }
+        if n > 0 && gasho.js.trim_start(after(rest, n)).starts_with("</task-id>") {
+            return .Some(rest[0..n].clone())
+        }
+        from = start
+    }
+    .None
+}
+
+/// `<status>\s*(?:completed|failed|killed|stopped)\s*</status>`, or `<event>\s*\[Monitor expired`: a monitor that timed
+/// out says so only in an event, without a status.
+priv fn task_ended(notice: str) -> bool {
+    let from: u64 = 0
+    let words: Vec<str> = ["completed", "failed", "killed", "stopped"]
+    while find_at(notice, "<status>", from) is .Some(at) {
+        let start = at + 8
+        let rest = gasho.js.trim_start(after(notice, start))
+        for w in words {
+            if rest.starts_with(w) {
+                if gasho.js.trim_start(after(rest, w.len())).starts_with("</status>") { return true }
+                break
+            }
+        }
+        from = start
+    }
+    let event: u64 = 0
+    while find_at(notice, "<event>", event) is .Some(at) {
+        if gasho.js.trim_start(after(notice, at + 7)).starts_with("[Monitor expired") { return true }
+        event = at + 7
+    }
+    false
+}
+
+/// The first line of a text, clipped; None when it has none.
+pub fn first_line(move v: Option<str>, max: u64) -> Option<str> {
+    let s = match move v { .Some(s) => s, .None => { return .None } }
+    let t = gasho.js.trim(s)
+    let line = match find_at(t, "\n", 0) { .Some(nl) => t[0..nl].clone(), .None => t.clone() }
+    let line = gasho.js.trim(line)
+    if line.is_empty() { .None } else { .Some(gasho.util.clip(line, max)) }
+}
+
+/// The command a shell or a monitor runs (a monitor can watch a WebSocket instead). `input` is a JSON object.
+pub fn first_command(input: gasho.json.Value) -> Option<str> {
+    if input.str_at("command") is .Some(c) {
+        let t = gasho.js.trim(c)
+        if !t.is_empty() { return .Some(gasho.util.clip(t, MAX_TASK_COMMAND)) }
+    }
+    let ws: Option<str> = match field(input, "ws") { .Some(w) => w.str_at("url"), .None => .None }
+    match ws {
+        .Some(u) => .Some(gasho.util.clip(u, MAX_TASK_COMMAND))
+        .None => .None
+    }
+}
+
+/// A workflow's name: the saved workflow it runs, or the name in its script's `meta`
+/// (`\bname\s*:\s*["'`]([^"'`\n]+)["'`]`).
+priv fn workflow_name(input: gasho.json.Value) -> Option<str> {
+    if first_line(input.str_at("name"), MAX_TASK_TITLE) is .Some(n) { return .Some(n.clone()) }
+    let script = input.str_at("script") ?? "".clone()
+    let from: u64 = 0
+    while find_at(script, "name", from) is .Some(i) {
+        from = i + 1
+        if word_before(script, i) { continue }
+        let rest = gasho.js.trim_start(after(script, i + 4))
+        if !rest.starts_with(":") { continue }
+        let rest = gasho.js.trim_start(after(rest, 1))
+        let b = std.bytes.of_str(rest)
+        if b.is_empty() || !is_quote(b[0]) { continue }
+        let rest = after(rest, 1)
+        let r = std.bytes.of_str(rest)
+        let n: u64 = 0
+        while n < r.len() && !is_quote(r[n]) && r[n] != '\n' { n += 1 }
+        if n > 0 && n < r.len() && is_quote(r[n]) {
+            return first_line(.Some(rest[0..n].clone()), MAX_TASK_TITLE)
+        }
+    }
+    .None
+}
+
+priv fn is_quote(c: u8) -> bool {
+    c == '"' || c == '\'' || c == '`'
+}
+
+priv struct Call {
+    name: str
+    input: gasho.json.Value
+    at: Option<i64>
+}
+
+/// Work that Claude started in the background, followed through the transcript: the tool call that can start some (Bash
+/// or PowerShell with `run_in_background`, or moved there later; Monitor; Agent; Workflow), its result that names the
+/// work it started, and Claude Code's notice when that work has ended (or the result of a TaskStop for it). Work whose
+/// end is not recorded may still run; whether it does is Claude Code's to say (see may_run).
+pub struct BackgroundTasks {
+    pub started: Vec<gasho.proto.BackgroundTask>
+    pub calls: Map<str, Call>
+    pub ended: Set<str>
+}
+
+pub fn BackgroundTasks.new() -> BackgroundTasks {
+    BackgroundTasks { started: [], calls: Map.new(), ended: std.Set.new() }
+}
+
+/// What was started and has no end recorded, in the order it started.
+pub fn BackgroundTasks.list(t: BackgroundTasks) -> Vec<gasho.proto.BackgroundTask> {
+    t.started.clone()
+}
+
+/// A call of Claude's tools (main conversation only).
+priv fn BackgroundTasks.call(mut t: BackgroundTasks, move id: Option<str>, name: str, input: gasho.json.Value, at: Option<i64>) {
+    let id = match non_empty(move id) { .Some(i) => i, .None => { return } }
+    if background_kind(name).is_none() && !is_stop_tool(name) { return }
+    let input = if gasho.json.is_object(input) { input.clone() } else { gasho.json.object_new() }
+    let _ = t.calls.put(move id, Call { name: name.clone(), input: move input, at: at })
+}
+
+/// The result of a call: `kept` is what Claude Code kept about it (the record's `toolUseResult`, when the record holds
+/// only this result), `text` what Claude read.
+priv fn BackgroundTasks.result(
+    mut t: BackgroundTasks,
+    move tool_use_id: Option<str>,
+    kept: gasho.json.Value,
+    text: str,
+    is_error: bool,
+    at: Option<i64>,
+) {
+    let tool_use_id = match non_empty(move tool_use_id) { .Some(i) => i, .None => { return } }
+    let call = match t.calls.remove(tool_use_id) { .Some(c) => c, .None => { return } }
+    if is_error { return }
+    let r_empty = true
+    match kept {
+        .Obj(o) => { r_empty = o.is_empty() }
+        .Arr(a) => { r_empty = a.is_empty() }
+        _ => {}
+    }
+    let Call { name, input, at: called_at } = move call
+    if is_stop_tool(name) {
+        let id = input.str_at("task_id")
+        if id.is_none() { id = input.str_at("shell_id") }
+        if id.is_none() { id = kept.str_at("task_id") }
+        if non_empty(move id) is .Some(i) { t.end(i) }
+        return
+    }
+    let kind = match background_kind(name) { .Some(k) => k, .None => { return } }
+    let id: Option<str> = match kind {
+        .Shell => kept.str_at("backgroundTaskId")
+        .Agent => if kept.str_at("status") == .Some("async_launched".clone()) { kept.str_at("agentId") } else { .None }
+        _ => kept.str_at("taskId")
+    }
+    if non_empty(id.clone()).is_none() && r_empty { id = started_id(kind, gasho.js.trim(text)) }
+    let id = match non_empty(move id) { .Some(i) => i, .None => { return } }
+    if t.ended.contains(id) { return }
+    let command: Option<str> = if kind == .Shell || kind == .Monitor { first_command(input) } else { .None }
+    let title = first_line(input.str_at("description"), MAX_TASK_TITLE)
+    if title.is_none() && kind == .Workflow { title = workflow_name(input) }
+    if title.is_none() { title = first_line(command.clone(), MAX_TASK_TITLE) }
+    if title.is_none() { title = first_line(input.str_at("subagent_type"), MAX_TASK_TITLE) }
+    let task = gasho.proto.BackgroundTask {
+        id: id.clone(),
+        kind: kind,
+        title: title ?? name.clone(),
+        command: move command,
+        started_at: if called_at.is_some() { called_at } else { at },
+    }
+    for i in 0..t.started.len() {
+        if t.started[i].id == id {
+            t.started[i] = move task
+            return
+        }
+    }
+    t.started.push(move task)
+}
+
+/// Takes as ended the work that `running` says no longer runs (see may_run).
+pub fn BackgroundTasks.settle(mut t: BackgroundTasks, running: |gasho.proto.BackgroundTask| -> bool) {
+    let ended: Vec<str> = []
+    for task in t.started {
+        if !running(task) { ended.push(task.id.clone()) }
+    }
+    for id in ended { t.end(id) }
+}
+
+/// A text that may hold Claude Code's notices about background work (a queued or delivered message).
+pub fn BackgroundTasks.notices(mut t: BackgroundTasks, text: str) {
+    if !text.contains("<task-notification>") { return }
+    let found = notices_in(text)
+    for at in found {
+        let notice = text[at.0..at.1].clone()
+        if task_id(notice) is .Some(id) {
+            if task_ended(notice) { t.end(id) }
+        }
+    }
+}
+
+priv fn BackgroundTasks.end(mut t: BackgroundTasks, id: str) {
+    let i: u64 = 0
+    while i < t.started.len() {
+        if t.started[i].id == id {
+            let _ = std.Vec.remove(mut t.started, i) catch { _ => { return } }
+        } else {
+            i += 1
+        }
+    }
+    let _ = t.ended.insert(id.clone())
+    if t.ended.len() > MAX_ENDED {
+        let first = t.ended.items_view()[0].clone()
+        let _ = t.ended.shift_remove(first)
+    }
+}
+
+/// Claude Code's own state of a session (its registry's status, else its list's), and when it was written.
+pub struct ClaudeState {
+    pub status: Option<str> = .None
+    pub at: Option<f64> = .None
+}
+
+/// Whether background work that a session's transcript started and has not seen end may still run, as far as Claude
+/// Code's own state says: "idle" means that nothing runs in the background, "shell" that only shells and monitors do.
+/// That state says nothing of work started after Claude Code wrote it. Work started before the session's Claude Code (a
+/// conversation resumed or forked) ended with the Claude Code that ran it (mayRun of sessions.ts).
+pub fn may_run(task: gasho.proto.BackgroundTask, claude: ClaudeState, started_at: Option<i64>) -> bool {
+    if started_at is .Some(s) {
+        if task.started_at is .Some(t) {
+            if t.to_f64() < s.to_f64() { return false }
+        }
+    }
+    if claude.at is .Some(at) {
+        if task.started_at is .Some(t) {
+            if t.to_f64() > at { return true }
+        }
+    }
+    match claude.status {
+        .Some(s) => if s == "idle" {
+            false
+        } else if s == "shell" {
+            task.kind == .Shell || task.kind == .Monitor
+        } else {
+            true
+        }
+        .None => true
+    }
+}
+
+/// The background work that may still run (see may_run), in the order it started.
+pub fn running_tasks(
+    tasks: [gasho.proto.BackgroundTask],
+    claude: ClaudeState,
+    started_at: Option<i64>,
+) -> Vec<gasho.proto.BackgroundTask> {
+    let out: Vec<gasho.proto.BackgroundTask> = []
+    for t in tasks {
+        if may_run(t, claude, started_at) { out.push(t.clone()) }
+    }
+    out
+}
+
+/// Transcripts record `cse_…`; the registry and the claude.ai URL use `session_…` with the same suffix.
+pub fn to_url_session_id(id: str) -> str {
+    match strip_prefix(id, "cse_") {
+        .Some(rest) => "session_$rest"
+        .None => id.clone()
+    }
+}
+
+// ---- Records into entries ----------------------------------------------------------------------------------------------
+
+priv fn content_to_string(c: gasho.json.Value) -> str {
+    match c {
+        .Null => "".clone()
+        .Str(s) => s.clone()
+        .Arr(a) => {
+            let parts: Vec<str> = []
+            for b in a {
+                match b {
+                    .Obj(o) => {
+                        match b.str_at("text") {
+                            .Some(t) => parts.push(t.clone())
+                            .None => parts.push(if b.str_at("type") == .Some("image".clone()) {
+                                "[image]".clone()
+                            } else {
+                                gasho.js.stringify(b)
+                            })
+                        }
+                    }
+                    _ => parts.push(gasho.js.stringify(b))
+                }
+            }
+            std.text.join(parts, "\n")
+        }
+        _ => gasho.js.stringify(c)
+    }
+}
+
+pub fn entry(
+    uuid: str,
+    move ts: Option<str>,
+    role: gasho.proto.TranscriptEntryRole,
+    move blocks: Vec<gasho.proto.TranscriptBlock>,
+    side: bool,
+) -> gasho.proto.TranscriptEntry {
+    gasho.proto.TranscriptEntry {
+        uuid: uuid.clone(),
+        ts: move ts,
+        role: role,
+        blocks: move blocks,
+        is_sidechain: .Some(side),
+    }
+}
+
+pub fn text_block(move text: str) -> gasho.proto.TranscriptBlock {
+    gasho.proto.TranscriptBlock.Text(gasho.proto.TranscriptBlockText { text: move text })
+}
+
+priv fn one_text(move text: str) -> Vec<gasho.proto.TranscriptBlock> {
+    let out: Vec<gasho.proto.TranscriptBlock> = []
+    out.push(text_block(move text))
+    out
+}
+
+/// The scratchpad that a record of Claude Code's environment names (`attachment` of type `environment`).
+priv fn scratchpad_of(rec: gasho.json.Value) -> Option<str> {
+    let a = match field(rec, "attachment") { .Some(a) => a, .None => { return .None } }
+    if a.str_at("type") != .Some("environment".clone()) { return .None }
+    let snapshot = match field(a, "snapshot") { .Some(s) => s, .None => { return .None } }
+    non_empty(snapshot.str_at("scratchpadDirectory"))
+}
+
+/// Text of a message's block: what the person wrote without the pasted wrapper and the notices.
+priv fn push_text(
+    raw: str,
+    user: bool,
+    mut blocks: Vec<gasho.proto.TranscriptBlock>,
+    mut interrupted: bool,
+) {
+    let t = if user { unwrap_pasted(split_notices(raw).rest) } else { raw.clone() }
+    if t.is_empty() { return }
+    if t.starts_with("[Request interrupted by user") { interrupted = true }
+    blocks.push(text_block(gasho.util.clip(t, MAX_TEXT)))
+}
+
+/// Converts one transcript record into a renderable entry (or None) and updates `meta`.
+pub fn parse_record(rec: gasho.json.Value, mut meta: TranscriptMeta) -> Option<gasho.proto.TranscriptEntry> needs { std.sys.Clock } {
+    let side = is_true(rec, "isSidechain")
+    let kind = rec.str_at("type") ?? "".clone()
+    match kind {
+        "ai-title" => {
+            if rec.str_at("aiTitle") is .Some(t) { meta.title = .Some(t.clone()) }
+            return .None
+        }
+        "custom-title" => {
+            if rec.str_at("customTitle") is .Some(t) {
+                let t = gasho.js.trim(t)
+                if !t.is_empty() { meta.custom_title = .Some(move t) }
+            }
+            return .None
+        }
+        "pr-link" => {
+            if field(rec, "prNumber") is .Some(n) {
+                if rec.str_at("prUrl") is .Some(url) {
+                    if rec.str_at("prRepository") is .Some(repo) {
+                        let known = false
+                        for p in meta.pr_links { if p.url == url { known = true } }
+                        if !known {
+                            if gasho.proto.int_from_json(n) is .Some(number) {
+                                meta.pr_links.push(gasho.proto.PrLink { number: number, url: url.clone(), repository: repo.clone() })
+                            }
+                        }
+                    }
+                }
+            }
+            return .None
+        }
+        "cost-state" => {
+            if field(rec, "totalCostUSD") is .Some(c) {
+                if c.as_f64() is .Some(c) { meta.cost_usd = .Some(c) }
+            }
+            return .None
+        }
+        "bridge-session" => {
+            if rec.str_at("bridgeSessionId") is .Some(b) { meta.bridge_session_id = .Some(to_url_session_id(b)) }
+            return .None
+        }
+        "attachment" => {
+            return attachment(rec, side, mut meta)
+        }
+        "queue-operation" => {
+            // What Claude Code queued for Claude: Claude Code's notices about background work are recorded here first.
+            if rec.str_at("content") is .Some(c) { meta.background.notices(c) }
+            return .None
+        }
+        "user" | "assistant" | "system" => {}
+        _ => { return .None }
+    }
+    message_record(rec, kind, side, mut meta)
+}
+
+priv fn attachment(
+    rec: gasho.json.Value,
+    side: bool,
+    mut meta: TranscriptMeta,
+) -> Option<gasho.proto.TranscriptEntry> needs { std.sys.Clock } {
+    let a = obj_or_empty(field(rec, "attachment"))
+    let kind = a.str_at("type")
+    // A message the person sent while Claude worked, which Claude got before the turn ended: Claude Code records no user
+    // message for it, only this.
+    if kind == .Some("queued_command".clone()) && a.str_at("commandMode") == .Some("prompt".clone()) && !side {
+        let human = match field(a, "origin") { .Some(o) => o.str_at("kind") == .Some("human".clone()), .None => false }
+        if human {
+            if a.str_at("prompt") is .Some(prompt) {
+                let user = rec.clone()
+                user.set_str("type", "user")
+                let message = gasho.json.object_new()
+                message.set_str("role", "user")
+                message.set_str("content", prompt)
+                user.set("message", move message)
+                return match parse_record(user, mut meta) {
+                    .Some(e) => {
+                        let e = move e
+                        e.queued = .Some(true)
+                        .Some(move e)
+                    }
+                    .None => .None
+                }
+            }
+        }
+    }
+    // Claude Code tells the model which model it is at the start of a turn.
+    if kind == .Some("model".clone()) && !side {
+        let identity = obj_or_empty(field(a, "identity"))
+        let name: Option<str> = identity.str_at("marketingName")
+        if name.is_none() {
+            if identity.str_at("modelId") is .Some(id) { name = .Some(model_label(id)) }
+        }
+        if non_empty(move name) is .Some(n) {
+            meta.model = .Some(n.clone())
+            meta.named_model = .Some(n.clone())
+        }
+    }
+    if scratchpad_of(rec) is .Some(dir) { let _ = meta.scratchpads.insert(dir.clone()) }
+    // A notice queued for Claude, such as one that background work has ended.
+    if a.str_at("prompt") is .Some(prompt) {
+        if !side { meta.background.notices(prompt) }
+    }
+    .None
+}
+
+priv fn message_record(
+    rec: gasho.json.Value,
+    kind: str,
+    side: bool,
+    mut meta: TranscriptMeta,
+) -> Option<gasho.proto.TranscriptEntry> needs { std.sys.Clock } {
+    // Claude Code's notices come as messages to Claude (not in a tool's result, which could quote one). The subagents'
+    // own work is not followed.
+    if kind == "user" && !side { meta.background.notices(message_text(rec)) }
+    if is_true(rec, "isMeta") {
+        // A Stop hook kept Claude from ending its turn, and Claude went on: the pages of session-paging show the answer
+        // before it. Claude Code passes Claude what the hook said in this message however the hook blocked; a
+        // hook_blocking_error is recorded only for a "block" decision, not for exit code 2. Another hook's block
+        // (PreToolUse, SubagentStop, ...) does not part the answers. The words are read from Claude Code's records, not
+        // promised by it: README.md's "Claude Code の会話の記録での Stop の hook の止め" says what breaks if they change.
+        if kind == "user" && !side && message_text(rec).starts_with("Stop hook feedback:") {
+            let e = entry(rec.str_at("uuid") ?? "".clone(), rec.str_at("timestamp"), .System, [], side)
+            e.stop_blocked = .Some(true)
+            return .Some(move e)
+        }
+        return .None
+    }
+    if non_empty(rec.str_at("gitBranch")) is .Some(branch) { meta.git_branch = .Some(branch.clone()) }
+    let ts = rec.str_at("timestamp")
+    let at: Option<i64> = match ts { .Some(t) => gasho.js.date_parse(t), .None => .None }
+    if at is .Some(t) {
+        if t > (meta.last_activity_at ?? 0) { meta.last_activity_at = .Some(t) }
+    }
+    let uuid = rec.str_at("uuid") ?? "".clone()
+
+    if kind == "system" {
+        if rec.str_at("subtype") == .Some("compact_boundary".clone()) {
+            let text = non_empty(rec.str_at("content")) ?? "Conversation compacted".clone()
+            let e = entry(uuid, move ts, .System, one_text(move text), side)
+            e.compaction = .Some(.Mark)
+            return .Some(move e)
+        }
+        let run: Option<str> = match field(rec, "commandRun") { .Some(r) => r.str_at("command"), .None => .None }
+        if run is .Some(c) {
+            if is_rename(c) { return .None }
+            meta.after_fast = c == "fast"
+        }
+        return match rec.str_at("content") {
+            .Some(raw) => {
+                let t = command_note(raw, mut meta) ?? raw.clone()
+                if t.is_empty() {
+                    .None
+                } else {
+                    .Some(entry(uuid, move ts, .System, one_text(gasho.util.clip(t, MAX_TEXT)), side))
+                }
+            }
+            .None => .None
+        }
+    }
+
+    let message = obj_or_empty_view(field(rec, "message"))
+    if kind == "assistant" && !side {
+        if message.str_at("model") is .Some(model) {
+            if !model.starts_with("<") {
+                let label = model_label(model)
+                if meta.named_model is .Some(n) {
+                    if base_model(n) != label { meta.named_model = .None }
+                }
+                meta.model = .Some(move label)
+                // Each reply records the effort level it was made with.
+                if rec.str_at("effort") is .Some(e) {
+                    if e == "low" || e == "medium" || e == "high" || e == "xhigh" || e == "max" {
+                        meta.effort = .Some(gasho.proto.EffortLevel.from_name(e))
+                    }
+                }
+            }
+        }
+    }
+    let content = field(message, "content")
+    if is_true(rec, "isCompactSummary") {
+        // The summary a compaction left, recorded as a user message: a system entry that goes with the compaction's mark.
+        let raw = match content { .Some(c) => content_to_string(c), .None => "".clone() }
+        let summary = compact_summary_text(raw)
+        if summary.is_empty() { return .None }
+        let e = entry(uuid, move ts, .System, one_text(gasho.util.clip(summary, MAX_SUMMARY)), side)
+        e.compaction = .Some(.Summary)
+        return .Some(move e)
+    }
+    if kind == "user" {
+        // Claude Code's notices about background work are shown as notes, not as something the user said.
+        let text: Option<str> = match content {
+            .Some(c) => match c {
+                .Str(s) => .Some(s.clone())
+                .Arr(a) => {
+                    let all = true
+                    for b in a {
+                        if b.str_at("type") != .Some("text".clone()) { all = false }
+                    }
+                    if all { .Some(content_to_string(c)) } else { .None }
+                }
+                _ => .None
+            }
+            .None => .None
+        }
+        if text is .Some(text) {
+            let split = split_notices(text)
+            if !split.notes.is_empty() && unwrap_pasted(split.rest).is_empty() {
+                let note = gasho.util.clip(std.text.join(split.notes, "\n"), MAX_TEXT)
+                return .Some(entry(uuid, move ts, .System, one_text(move note), side))
+            }
+        }
+        if content is .Some(c) {
+            match c {
+                .Str(s) => {
+                    if command_note(s, mut meta) is .Some(note) {
+                        // Slash commands (such as /model) and their output are shown as notes, not as something the user
+                        // said.
+                        if note.is_empty() { return .None }
+                        return .Some(entry(uuid, move ts, .System, one_text(gasho.util.clip(note, MAX_TEXT)), side))
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let user = kind == "user"
+    let role: gasho.proto.TranscriptEntryRole = if user { .User } else { .Assistant }
+    let blocks: Vec<gasho.proto.TranscriptBlock> = []
+    let interrupted = false
+    if content is .Some(c) {
+        match c {
+            .Str(s) => push_text(s, user, mut blocks, mut interrupted)
+            .Arr(a) => {
+                // What Claude Code kept about a tool's result goes with the record: it says which one only when it holds
+                // one.
+                let results: u64 = 0
+                for b in a {
+                    if b.str_at("type") == .Some("tool_result".clone()) { results += 1 }
+                }
+                for b in a {
+                    if !gasho.json.is_object(b) { continue }
+                    let ty = b.str_at("type") ?? "".clone()
+                    match ty {
+                        "text" => push_text(b.str_at("text") ?? "".clone(), user, mut blocks, mut interrupted)
+                        "tool_use" => tool_use(rec, b, !user, side, at, mut meta, mut blocks)
+                        "tool_result" => tool_result(rec, b, user, side, results, at, mut meta, mut blocks)
+                        "image" => blocks.push(.Image)
+                        // thinking and other block types are not shown.
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if blocks.is_empty() { return .None }
+    // The person wrote something (or stopped Claude) since the question: it is no longer waiting for an answer.
+    if user && !side {
+        for b in blocks {
+            match b {
+                .Text(_) => {
+                    meta.question = .None
+                    meta.open_calls = .None
+                }
+                _ => {}
+            }
+        }
+    }
+    let e = entry(uuid, move ts, role, move blocks, side)
+    if interrupted { e.interrupted = .Some(true) }
+    .Some(move e)
+}
+
+priv fn obj_or_empty_view(v: Option<view gasho.json.Value>) -> gasho.json.Value {
+    match v {
+        .Some(x) => x.to_owned()
+        .None => gasho.json.Value.Null
+    }
+}
+
+/// A call of a tool, in an assistant's (`assistant`) or a person's message.
+priv fn tool_use(
+    rec: gasho.json.Value,
+    b: gasho.json.Value,
+    assistant: bool,
+    side: bool,
+    at: Option<i64>,
+    mut meta: TranscriptMeta,
+    mut blocks: Vec<gasho.proto.TranscriptBlock>,
+) {
+    let id = b.str_at("id")
+    let name = b.str_at("name")
+    let input = match field(b, "input") { .Some(v) => v.to_owned(), .None => gasho.json.Value.Null }
+    let named = name ?? "".clone()
+    let full = non_empty(id.clone())
+    if assistant && !side && named == "AskUserQuestion" && gasho.json.is_object(input) {
+        if full is .Some(i) {
+            meta.question = .Some(Question { tool_use_id: i.clone(), input: input.clone(), at: at })
+        }
+    }
+    if assistant && !side && gasho.sessions.stubs_a.is_check(named) {
+        if full is .Some(i) { meta.cards.called(i, input) }
+    }
+    let bg_id = id.clone()
+    if assistant && !side { meta.background.call(move bg_id, named, input, at) }
+    if assistant && (named == "CronCreate" || named == "ScheduleWakeup") {
+        if at is .Some(t) { meta.scheduled_at = .Some(t) }
+    }
+    if assistant && !side {
+        if full is .Some(i) {
+            let call = OpenCall {
+                tool_use_id: i.clone(),
+                name: named.clone(),
+                input: if gasho.json.is_object(input) { input.clone() } else { gasho.json.object_new() },
+                at: at,
+                cwd: non_empty(rec.str_at("cwd")),
+            }
+            let calls: Vec<OpenCall> = []
+            let taken = std.mem.replace(mut meta.open_calls, .None)
+            if move taken is .Some(c) { calls = move c }
+            calls.push(move call)
+            if calls.len() > MAX_OPEN_CALLS {
+                let dropped: Option<OpenCall> = try std.Vec.remove(mut calls, 0)
+                let _ = move dropped
+            }
+            meta.open_calls = .Some(move calls)
+        }
+    }
+    if id is .Some(i) {
+        if gasho.sessions.stubs_a.is_on_subtasks(named) { let _ = meta.on_subtasks.insert(i.clone()) }
+    }
+    let shown = if input.is_null() { "{}".clone() } else { gasho.js.stringify(input) }
+    let sent: Option<gasho.proto.SentFiles> = if assistant && named == gasho.sessions.stubs_a.SEND_FILE_TOOL {
+        sent_of(input, rec.str_at("cwd"), mut meta)
+    } else {
+        .None
+    }
+    blocks.push(gasho.proto.TranscriptBlock.ToolUse(gasho.proto.TranscriptBlockToolUse {
+        id: move id,
+        name: match move name { .Some(n) => n, .None => "tool".clone() },
+        input: gasho.util.clip(shown, MAX_TOOL),
+        summary: .Some(gasho.util.input_summary(input, 300)),
+        sent: move sent,
+    }))
+}
+
+/// The result of a tool's call.
+priv fn tool_result(
+    rec: gasho.json.Value,
+    b: gasho.json.Value,
+    user: bool,
+    side: bool,
+    results: u64,
+    at: Option<i64>,
+    mut meta: TranscriptMeta,
+    mut blocks: Vec<gasho.proto.TranscriptBlock>,
+) {
+    let done = b.str_at("tool_use_id")
+    let answered = false
+    if meta.question is .Some(q) {
+        answered = done == .Some(q.tool_use_id.clone())
+    }
+    if answered { meta.question = .None }
+    let taken = std.mem.replace(mut meta.open_calls, .None)
+    if move taken is .Some(calls) {
+        let calls = move calls
+        std.Vec.retain(mut calls, |c| done != .Some(c.tool_use_id.clone()))
+        meta.open_calls = if calls.is_empty() { .None } else { .Some(move calls) }
+    }
+    let text = match field(b, "content") { .Some(c) => content_to_string(c), .None => "".clone() }
+    let is_error = is_true(b, "is_error")
+    if user && !side {
+        if done is .Some(i) { meta.cards.answered(i, is_error) }
+        let kept = gasho.json.Value.Null
+        if results == 1 {
+            if field(rec, "toolUseResult") is .Some(k) { kept = k.to_owned() }
+        }
+        let bg_id = done.clone()
+        meta.background.result(move bg_id, kept, text, is_error, at)
+    }
+    let whole = match done { .Some(i) => meta.on_subtasks.contains(i), .None => false }
+    blocks.push(gasho.proto.TranscriptBlock.ToolResult(gasho.proto.TranscriptBlockToolResult {
+        tool_use_id: move done,
+        content: gasho.util.clip(text, if whole { gasho.sessions.stubs_a.MAX_ANSWER_SHOWN } else { MAX_TOOL }),
+        is_error: is_error,
+    }))
+}
+
+// ---- Reading the file --------------------------------------------------------------------------------------------------
+
+/// An entry of a piece of the file, where its line starts in the piece, and whether it is a slash command's own record
+/// (Turns.take).
+priv struct Parsed {
+    entry: gasho.proto.TranscriptEntry
+    at: u64
+    command: bool
+}
+
+/// Reads the records of the lines of `buf` that have ended.
+priv fn parse_lines(buf: [u8], mut meta: TranscriptMeta) -> Vec<Parsed> needs { std.sys.Clock } {
+    let out: Vec<Parsed> = []
+    let start: u64 = 0
+    while std.bytes.find_byte_opt(buf[start..buf.len()], '\n') is .Some(nl) {
+        let at = start
+        let line = std.text.from_utf8_lossy(buf[start..start + nl])
+        start += nl + 1
+        if all_blank(line, 0) { continue }
+        let rec: gasho.json.Value = gasho.json.parse(line) catch { _ => { continue } }
+        if !gasho.json.is_object(rec) { continue }
+        if parse_record(rec, mut meta) is .Some(entry) {
+            let content = field(rec, "content")
+            if content.is_none() {
+                if field(rec, "message") is .Some(m) { content = field(m, "content") }
+            }
+            let command = match content {
+                .Some(c) => match c {
+                    .Str(s) => command_name(s).is_some()
+                    _ => false
+                }
+                .None => false
+            }
+            out.push(Parsed { entry: move entry, at: at, command: command })
+        }
+    }
+    out
+}
+
+/// Follows a transcript from its start: reads what was appended since the last read, and keeps where each entry's line
+/// starts, so that a page of entries is read from those lines only.
+pub struct TranscriptTail {
+    pub file: str
+    /// Bytes read; the last `rest.len()` of them are a line not complete yet.
+    pub offset: u64
+    pub rest: Vec<u8>
+    /// Where the line of each entry read starts, by the entry's index.
+    pub starts: Vec<u64>
+    /// The turns of the entries read.
+    pub turns: gasho.sessions.turns.Turns
+    /// As TranscriptMeta.on_subtasks, of the entries read: a page may have a result without its call.
+    pub on_subtasks: Set<str>
+    /// How often the file was opened to read what was appended (for the tests).
+    pub opened: u64
+}
+
+/// A page of a conversation: up to `limit` entries before an entry, where they start, and how many there are.
+pub struct Page {
+    pub entries: Vec<gasho.proto.TranscriptEntry>
+    pub start: i64
+    pub total: i64
+}
+
+pub fn TranscriptTail.new(file: str) -> TranscriptTail {
+    TranscriptTail {
+        file: file.clone(),
+        offset: 0,
+        rest: [],
+        starts: [],
+        turns: gasho.sessions.turns.Turns.new(),
+        on_subtasks: std.Set.new(),
+        opened: 0,
+    }
+}
+
+/// The turns of the entries read so far, oldest first.
+pub fn TranscriptTail.turns_read(t: TranscriptTail) -> [gasho.proto.TranscriptTurn] {
+    t.turns.items.view_of()
+}
+
+/// The entries appended since the last read, a piece of the file at a time (each given to `each`); `meta` takes what they
+/// say, and is given with them as it is by then. Blocks on the file.
+pub fn TranscriptTail.read(
+    mut t: TranscriptTail,
+    mut meta: TranscriptMeta,
+    each: (mut TranscriptMeta, move Vec<gasho.proto.TranscriptEntry>) -> (),
+) needs { std.sys.Fs, std.sys.Clock } {
+    t.opened += 1
+    let fd: Option<std.os.Fd> = try std.sys.Fs.open_os(std.path.OsPath.from_str(t.file), .Read)
+    let fd = match move fd { .Some(f) => f, .None => { return } }
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_fd(fd)
+    let size = match stat { .Some(s) => s.len, .None => { return } }
+    if size < t.offset {
+        // The file was rewritten; start over.
+        t.offset = 0
+        t.rest = []
+        t.starts = []
+        t.turns = gasho.sessions.turns.Turns.new()
+    }
+    while t.offset < size {
+        let want = std.num.min(READ_BYTES, size - t.offset)
+        let data = std.bytes.Bytes.new()
+        data.push_bytes(t.rest.view_of())
+        let base = t.offset - data.len()
+        let got: Option<u64> = try std.sys.Fs.read_at(fd, t.offset, want, mut data)
+        let n = match got { .Some(n) => n, .None => { break } }
+        if n == 0 { break }
+        t.offset += n
+        let all = data.view_of()
+        let complete = match std.bytes.rfind_byte(all, '\n') { .Some(i) => i + 1, .None => 0 }
+        t.rest = all[complete..all.len()].to_vec()
+        let parsed = parse_lines(all[0..complete], mut meta)
+        let out: Vec<gasho.proto.TranscriptEntry> = []
+        for p in move parsed {
+            let Parsed { entry, at, command } = move p
+            let _ = t.turns.take(entry, t.starts.len().to_i64(), command)
+            for b in entry.blocks {
+                match b {
+                    .ToolUse(u) => {
+                        if gasho.sessions.stubs_a.is_on_subtasks(u.name) {
+                            if u.id is .Some(id) { let _ = t.on_subtasks.insert(id.clone()) }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out.push(move entry)
+            t.starts.push(base + at)
+        }
+        if !out.is_empty() { each(mut meta, move out) }
+    }
+}
+
+/// Up to `limit` entries just before the entry `before` (the latest without it), of those read so far.
+pub fn TranscriptTail.page(
+    t: TranscriptTail,
+    before: Option<i64>,
+    limit: i64,
+) -> Page needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let total = t.starts.len().to_i64()
+    let end = std.num.max(std.num.min(before ?? total, total), 0)
+    let start = std.num.max(end - limit, 0)
+    if start >= end { return Page { entries: [], start: start, total: total } }
+    let from = t.starts[start.to_u64()]
+    let to = if end < total { t.starts[end.to_u64()] } else { t.offset - t.rest.len() }
+    // An entry is made from its own line, and by the calls its results are of; what the lines say about the session was
+    // taken when they were read.
+    let meta = TranscriptMeta.new()
+    meta.on_subtasks = t.on_subtasks.clone()
+    let buf = read_range(t.file, from, to - from)?
+    let parsed = parse_lines(buf.view_of(), mut meta)
+    let entries: Vec<gasho.proto.TranscriptEntry> = []
+    for p in move parsed {
+        let Parsed { entry, at: _, command: _ } = move p
+        entries.push(move entry)
+    }
+    Page { entries: move entries, start: start, total: total }
+}
+
+priv fn read_range(file: str, start: u64, length: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(file), .Read)?
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    let buf = std.bytes.Bytes.new()
+    let got: u64 = 0
+    while got < length {
+        let n = std.sys.Fs.read_at(fd, start + got, length - got, mut buf)?
+        if n == 0 { break }
+        got += n
+    }
+    buf
+}
+
+/// A transcript read to its end.
+pub struct Followed {
+    pub tail: TranscriptTail
+    pub meta: TranscriptMeta
+}
+
+/// Reads a transcript to its end for what it says about the session; browsers load its entries a page at a time.
+pub fn follow_transcript(file: str) -> Followed needs { std.sys.Fs, std.sys.Clock } {
+    let tail = TranscriptTail.new(file)
+    let meta = TranscriptMeta.new()
+    tail.read(mut meta, { mut m, move e => let _ = e })
+    Followed { tail: move tail, meta: move meta }
+}
+
+/// The scratchpads a transcript names, as TranscriptMeta.scratchpads, read without following it: only the lines that
+/// name one are parsed. Nothing when it cannot be read.
+pub fn scratchpads_in(file: str) -> Set<str> needs { std.sys.Fs } {
+    let found: Set<str> = std.Set.new()
+    let fd: Option<std.os.Fd> = try std.sys.Fs.open_os(std.path.OsPath.from_str(file), .Read)
+    let fd = match move fd { .Some(f) => f, .None => { return found } }
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    let at: u64 = 0
+    let rest: Vec<u8> = []
+    while true {
+        let data = std.bytes.Bytes.new()
+        data.push_bytes(rest.view_of())
+        let got: Option<u64> = try std.sys.Fs.read_at(fd, at, READ_BYTES, mut data)
+        let n = match got { .Some(n) => n, .None => { break } }
+        at += n
+        let all = data.view_of()
+        // At the end of the file, what is left is a line too.
+        let start: u64 = 0
+        while start < all.len() {
+            let end = match std.bytes.find_byte_opt(all[start..all.len()], '\n') {
+                .Some(i) => start + i + 1
+                .None => if n == 0 { all.len() } else { break }
+            }
+            scratchpad_line(all[start..end], mut found)
+            start = end
+        }
+        if n == 0 { break }
+        rest = all[start..all.len()].to_vec()
+    }
+    found
+}
+
+priv fn scratchpad_line(line: [u8], mut found: Set<str>) {
+    if std.bytes.find(line, 0, line.len(), std.bytes.of_str("\"scratchpadDirectory\"")) == line.len() { return }
+    let rec: gasho.json.Value = gasho.json.parse_bytes(line) catch { _ => { return } }
+    if rec.str_at("type") != .Some("attachment".clone()) { return }
+    if scratchpad_of(rec) is .Some(dir) { let _ = found.insert(dir.clone()) }
+}
+
+/// Entries in runs that each fit in one transcript.append, in order; an entry larger than that goes alone.
+pub fn append_batches(
+    move entries: Vec<gasho.proto.TranscriptEntry>,
+    max: Option<u64>,
+) -> Vec<Vec<gasho.proto.TranscriptEntry>> {
+    let max = max ?? MAX_APPEND_BYTES
+    let out: Vec<Vec<gasho.proto.TranscriptEntry>> = []
+    let batch: Vec<gasho.proto.TranscriptEntry> = []
+    let bytes: u64 = 0
+    for entry in move entries {
+        let size = gasho.json.write(gasho.proto.TranscriptEntry.write(entry)).len()
+        if !batch.is_empty() && bytes + size > max {
+            out.push(std.mem.replace(mut batch, []))
+            bytes = 0
+        }
+        batch.push(move entry)
+        bytes += size
+    }
+    if !batch.is_empty() { out.push(move batch) }
+    out
+}
+
+/// Where Claude Code keeps a session's transcript, in any folder of ~/.claude/projects (findTranscript). A link to it is
+/// given only when there is no other: a copy of the session that is asked has one, for a while (ask_copy/claude.rs).
+pub fn find_transcript(claude_dir: str, session_id: str) -> Option<str> needs { std.sys.Fs } {
+    let projects = gasho.util.join(claude_dir, "projects")
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(projects)
+    let entries = match move listed { .Some(l) => l, .None => { return .None } }
+    let link: Option<str> = .None
+    for d in entries {
+        if d.kind != .Dir { continue }
+        let file = "$projects/${d.name}/$session_id.jsonl"
+        let stat: Option<std.sys.Stat> = try std.sys.Fs.lstat(file)
+        let linked = match stat { .Some(s) => s.kind == .Symlink, .None => { continue } }
+        if !linked { return .Some(move file) }
+        // A link to nothing is no transcript.
+        if link.is_none() && leads_somewhere(file) { link = .Some(move file) }
+    }
+    link
+}
+
+/// Whether what a link names is there.
+priv fn leads_somewhere(path: str) -> bool needs { std.sys.Fs } {
+    let fd: Option<std.os.Fd> = try std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadNonBlock)
+    match move fd {
+        .Some(f) => {
+            std.sys.Fs.close(move f) catch { _ => {} }
+            true
+        }
+        .None => false
+    }
+}

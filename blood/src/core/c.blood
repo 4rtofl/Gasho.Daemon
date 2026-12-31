@@ -14,6 +14,7 @@ pub shareable extern service C {
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
     fn getpid() -> i32 = "getpid"
     fn getuid() -> u32 = "getuid"
+    fn birth_ms(path: [u8]) -> i64 = "gn_birth_ms"
     fn kill(pid: i32, signal: i32) -> i32 = "kill"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
     fn umask(mask: u32) -> u32 = "umask"

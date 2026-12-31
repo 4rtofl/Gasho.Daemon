@@ -1,0 +1,237 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The turns of a conversation, for the session screen that shows a turn at a time (turns.rs): one instruction of the
+/// person's, and what came of it until the next. They are found as the transcript is read, entry by entry
+/// (TranscriptTail), so that the screen lists them all without loading the whole conversation.
+namespace gasho.sessions.turns
+
+/// How much of an instruction, and of the first sentence of a reply, a turn holds: enough for a line of the list.
+const PROMPT_CHARS: u64 = 300
+const ANSWER_CHARS: u64 = 120
+
+/// The turns of a conversation, oldest first.
+pub struct Turns {
+    pub items: Vec<gasho.proto.TranscriptTurn>
+    /// Where the notes of a switch begin, while neither a reply nor an instruction has come after them.
+    pub switch_at: Option<i64>
+}
+
+priv enum Instruction {
+    /// Begins a turn, with the instruction as the list shows it.
+    Prompt(str)
+    /// A switch's note: the next instruction's turn begins here.
+    Switch
+    Nothing
+}
+
+pub fn Turns.new() -> Turns {
+    Turns { items: [], switch_at: .None }
+}
+
+pub fn Turns.list(t: Turns) -> [gasho.proto.TranscriptTurn] {
+    t.items.view_of()
+}
+
+/// Takes the entry at `index` of the conversation; whether it begins a turn. `command`: the entry is a slash command's
+/// own record (its note); Claude Code's other notes, such as that remote control is on, begin none.
+pub fn Turns.take(mut t: Turns, e: gasho.proto.TranscriptEntry, index: i64, command: bool) -> bool {
+    if e.is_sidechain.unwrap_or(false) { return false }
+    match instruction(e, command) {
+        .Prompt(prompt) => {
+            let at = t.switch_at.unwrap_or(index)
+            t.switch_at = .None
+            t.items.push(gasho.proto.TranscriptTurn {
+                index: at,
+                uuid: e.uuid.clone(),
+                ts: e.ts.clone(),
+                prompt: prompt.clone(),
+                end_ts: e.ts.clone(),
+            })
+            return true
+        }
+        .Switch => {
+            if t.switch_at.is_none() { t.switch_at = .Some(index) }
+        }
+        .Nothing => {
+            if e.role == .Assistant { t.switch_at = .None }
+        }
+    }
+    // The notes of a switch wait to see whose they are.
+    if t.switch_at.is_none() && !t.items.is_empty() {
+        let n = t.items.len() - 1
+        if e.ts.is_some() { t.items[n].end_ts = e.ts.clone() }
+        if e.role == .Assistant {
+            if reply_text(e) is .Some(r) {
+                if first_sentence(r) is .Some(answer) { t.items[n].answer = .Some(answer.clone()) }
+            }
+        }
+    }
+    false
+}
+
+/// The turns of a conversation that gasho-daemon holds whole (Codex's and Antigravity's sessions), oldest first. Such a
+/// conversation has no record of a slash command's own: "/compact" of Codex's is a compaction, more of the turn before.
+pub fn turns_of(entries: [gasho.proto.TranscriptEntry]) -> Vec<gasho.proto.TranscriptTurn> {
+    let turns = Turns.new()
+    for i in 0..entries.len() {
+        let _ = turns.take(entries[i], i.to_i64(), false)
+    }
+    let Turns { items, switch_at: _ } = move turns
+    items
+}
+
+/// The turns that the entries just added began, among the turns of the conversation they were added to.
+pub fn begun_by(
+    turns: [gasho.proto.TranscriptTurn],
+    added: [gasho.proto.TranscriptEntry],
+) -> Vec<gasho.proto.TranscriptTurn> {
+    let out: Vec<gasho.proto.TranscriptTurn> = []
+    for t in turns {
+        for e in added {
+            if e.uuid == t.uuid {
+                out.push(t.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The texts of the text blocks of an entry.
+priv fn texts_of(e: gasho.proto.TranscriptEntry) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in e.blocks {
+        match b {
+            .Text(t) => out.push(t.text.clone())
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What an entry is as an instruction: the person's message (not one Claude took in during its work, which is more of
+/// the same turn), a shell command, or a slash command's note.
+priv fn instruction(e: gasho.proto.TranscriptEntry, command: bool) -> Instruction {
+    if e.compaction.is_some() || e.interrupted.unwrap_or(false) { return .Nothing }
+    let texts = texts_of(e)
+    let text = gasho.js.trim(std.text.join(texts, "\n"))
+    match e.role {
+        .User => {
+            let image = false
+            for b in e.blocks {
+                match b {
+                    .Image => { image = true }
+                    _ => {}
+                }
+            }
+            if e.queued.unwrap_or(false) || (text.is_empty() && !image) || text.starts_with("<bash-stdout>")
+                || text.starts_with("<bash-stderr>")
+            {
+                return .Nothing
+            }
+            if text.starts_with("<bash-input>") {
+                let cmd = text[12..text.len()].clone()
+                if cmd.ends_with("</bash-input>") {
+                    cmd = cmd[0..cmd.len() - 13].clone()
+                }
+                return .Prompt(head("!${gasho.js.trim(cmd)}", PROMPT_CHARS))
+            }
+            .Prompt(head(text, PROMPT_CHARS))
+        }
+        .System => {
+            if !(command && texts.len() == 1 && text.starts_with("/")) { return .Nothing }
+            let name = first_word(text)
+            if name == "/model" || name == "/effort" || name == "/fast" {
+                .Switch
+            } else {
+                .Prompt(head(text, PROMPT_CHARS))
+            }
+        }
+        _ => .Nothing
+    }
+}
+
+/// Unicode's White_Space, as Rust's `char::is_whitespace`.
+pub fn is_whitespace(c: u32) -> bool {
+    (c >= 0x9u32 && c <= 0xdu32) || c == 0x20u32 || c == 0x85u32 || c == 0xa0u32 || c == 0x1680u32
+        || (c >= 0x2000u32 && c <= 0x200au32) || c == 0x2028u32 || c == 0x2029u32 || c == 0x202fu32 || c == 0x205fu32
+        || c == 0x3000u32
+}
+
+/// The part of a text before its first blank.
+priv fn first_word(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c: u32 = d.c
+        if is_whitespace(c) { return s[0..i].clone() }
+        i += d.len
+    }
+    s.clone()
+}
+
+/// The text of a reply: its last text block (one before it led to the tools that followed).
+pub fn reply_text(e: gasho.proto.TranscriptEntry) -> Option<str> {
+    let i = e.blocks.len()
+    while i > 0 {
+        i -= 1
+        match e.blocks[i] {
+            .Text(t) => {
+                if !gasho.js.trim(t.text).is_empty() { return .Some(t.text.clone()) }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// The first sentence of a text: its first line that says something, without the marks of a heading or a list, up to the
+/// end of its first sentence.
+pub fn first_sentence(text: str) -> Option<str> {
+    let lines = std.text.split(text, "\n")
+    for k in 0..lines.len() {
+        let l = lines[k].clone()
+        // As Rust's `lines`: a "\r" before the line's end is not part of it.
+        if k + 1 < lines.len() && l.ends_with("\r") { l = l[0..l.len() - 1].clone() }
+        let b = std.bytes.of_str(l)
+        let start: u64 = 0
+        while start < b.len() && (b[start] == '#' || b[start] == '>' || b[start] == '-' || b[start] == '*'
+            || b[start] == ' ' || b[start] == '\t')
+        {
+            start += 1
+        }
+        let line = gasho.js.trim(l[start..l.len()].clone())
+        if line.is_empty() || line.starts_with("```") { continue }
+        return .Some(head(sentence_of(line), ANSWER_CHARS))
+    }
+    .None
+}
+
+priv fn sentence_of(line: str) -> str {
+    let i: u64 = 0
+    while i < line.len() {
+        let d = std.text.decode_char(line, i)
+        let c: u32 = d.c
+        let after = i + d.len
+        let next_blank = if after >= line.len() {
+            true
+        } else {
+            let n: u32 = std.text.decode_char(line, after).c
+            is_whitespace(n)
+        }
+        // 。！？ end a sentence wherever they are; . ! ? only before a blank or the end.
+        if c == 0x3002u32 || c == 0xff01u32 || c == 0xff1fu32 || ((c == 46u32 || c == 33u32 || c == 63u32) && next_blank) {
+            return line[0..after].clone()
+        }
+        i = after
+    }
+    line.clone()
+}
+
+/// The first `max` characters (UTF-16 units, as the screen counts) of a text, with "…" when it goes on.
+pub fn head(s: str, max: u64) -> str {
+    if gasho.js.utf16_len(s) <= max { return s.clone() }
+    "${gasho.js.utf16_take(s, max)}…"
+}

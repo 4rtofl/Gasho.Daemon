@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Claude Code's fast mode, kept to the session Gasho switches it in (fast_setting.rs, 4rtofl/Gasho.Epic#780). Gasho
+/// starts its sessions with fastModePerSessionOptIn, so each starts with fast mode off; but `/fast on` still saves the
+/// person's preference (`fastMode` in the user's settings), which every session started outside Gasho would start with.
+/// So the key is read right before Gasho types /fast, and put back as it was once Claude Code has written it: only that
+/// key, and only when it changed. The file is the settings of the session's account (its CLAUDE_CONFIG_DIR, ~/.claude
+/// for "home"), written through a link as `hooks install` writes it.
+namespace gasho.sessions.fast_setting
+
+/// The key Claude Code saves fast mode to.
+priv const KEY: str = "fastMode"
+
+/// `fastMode` in a settings file as it was before /fast: None when the key (or the file) is not there.
+pub struct Remembered {
+    pub value: Option<gasho.json.Value>
+}
+
+pub struct Failed {
+    pub message: str
+}
+
+/// The settings in `file` as an object; an empty one when there is no file.
+priv fn read(file: str) -> gasho.json.Value needs { std.sys.Fs } fails { Failed } {
+    let text = ""
+    match try { std.sys.Fs.read(file)? } {
+        .Ok(bytes) => {
+            match try { std.text.from_utf8(bytes)? } {
+                .Ok(t) => { text = t.clone() }
+                .Err(_) => { fail Failed { message: "$file: stream did not contain valid UTF-8" } }
+            }
+        }
+        .Err(e) => {
+            if e.kind == .NotFound { return gasho.json.object_new() }
+            fail Failed { message: "$file: $e" }
+        }
+    }
+    match try { gasho.json.parse(text)? } {
+        .Ok(v) => {
+            if !gasho.json.is_object(v) { fail Failed { message: "$file: not a JSON object" } }
+            v
+        }
+        .Err(e) => { fail Failed { message: "$file: ${e.message}" } }
+    }
+}
+
+/// Reads `fastMode` before /fast is typed. An error (a file that cannot be read) leaves the file alone afterwards.
+pub fn remember(file: str) -> Remembered needs { std.sys.Fs } fails { Failed } {
+    let o = read(file)?
+    Remembered { value: o.get(KEY) }
+}
+
+/// Writes a settings file at once (written aside and renamed over it), so that a Claude Code that reads it again as it
+/// changes never reads half of it. Through a link (settings kept with dotfiles), the file it links to is written, with
+/// the mode it had (hooks.rs write_whole).
+priv fn write_whole(file: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let real = gasho.fsx.target(file)
+    let tmp = "$real.gasho-${gasho.c.C.getpid()}"
+    // ~/.claude is there once Claude Code has run.
+    std.sys.Fs.make_dir_all(gasho.util.parent(real))?
+    std.sys.Fs.write(tmp, std.bytes.of_str(text))?
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(real))? } {
+        .Ok(st) => {
+            let c: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(tmp)
+            if c is .Some(p) {
+                let _ = gasho.c.C.chmod(p, st.mode.to_u32() & 0o7777u32)
+            }
+        }
+        .Err(_) => {}
+    }
+    errdefer std.sys.Fs.remove(tmp) catch { _ => {} }
+    std.sys.Fs.rename(tmp, real)?
+}
+
+/// Puts `fastMode` back as it was remembered, when it is not so now: the key is set again, or taken away when there was
+/// none. The rest of the file is kept as it is. Returns whether the file was written.
+pub fn put_back(file: str, before: Remembered) -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let settings = read(file)?
+    let now = settings.get(KEY)
+    let same = match now {
+        .Some(a) => match before.value {
+            .Some(b) => a.same(b)
+            .None => false
+        }
+        .None => before.value.is_none()
+    }
+    if same { return false }
+    if before.value is .Some(v) {
+        settings.set(KEY, v.clone())
+    } else {
+        let _ = settings.remove(KEY)
+    }
+    let text = "${gasho.js.stringify_pretty(settings)}\n"
+    match try { write_whole(file, text)? } {
+        .Ok(_) => true
+        .Err(e) => { fail Failed { message: "$file: $e" } }
+    }
+}

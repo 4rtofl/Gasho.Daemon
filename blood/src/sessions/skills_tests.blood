@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.skills
+
+priv fn write(file: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 0o755u32)?
+    std.sys.Fs.write(file, std.bytes.of_str(text))?
+}
+
+priv fn show(list: Vec<gasho.proto.SkillInfo>) -> str {
+    let out: Vec<str> = []
+    for s in list { out.push("${s.name}=${s.description ?? "-".clone()}") }
+    std.text.join(out, "|")
+}
+
+priv fn names(list: Vec<gasho.proto.SkillInfo>) -> str {
+    let out: Vec<str> = []
+    for s in list { out.push(s.name.clone()) }
+    std.text.join(out, ",")
+}
+
+// Rust: skills::frontmatter_values
+test "frontmatter values" {
+    let f = frontmatter("---\nname: a\ndescription: >\n  folded\n  text\nother: \"q\\u0041\"\nx: 'it''s'\n---\n# Title\n")
+    let got: Vec<str> = []
+    for x in f.fields { got.push("${x.key}=${x.value}") }
+    assert std.text.join(got, "|") == "name=a|description=folded text|other=qA|x=it's"
+    assert f.body == "# Title\n"
+    let f = frontmatter("no frontmatter")
+    assert f.fields.is_empty()
+    assert f.body == "no frontmatter"
+}
+
+// Rust: skills::entries
+test "entries" {
+    let e = entry_of("---\nuser-invocable: false\n---\n## Does things\n")
+    assert e.description == .Some("Does things".clone()) && !e.invocable
+    let long = ""
+    for _ in 0..300u64 { long.push_byte('a') }
+    let e = entry_of("---\nname: bad name\ndescription: $long\n---\n")
+    assert e.name.is_none()
+    assert gasho.js.utf16_len(e.description ?? "".clone()) == 200
+}
+
+// Rust: skills::skills_of_a_session
+test "skills of a session" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-skills-")?
+        defer tmp.close() catch { _ => {} }
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let claude = "$root/.claude"
+        let repo = "$root/repo"
+        let cwd = "$repo/app"
+        gasho.fsx.make_dirs(cwd, 0o755u32)?
+        write("$claude/skills/review/SKILL.md", "---\nname: impl-review\ndescription: Reviews\n---\n")?
+        write("$claude/skills/off/SKILL.md", "---\ndescription: Off\n---\n")?
+        write("$claude/commands/deploy.md", "Deploys it\n")?
+        write("$claude/commands/front/comp.md", "---\ndescription: Component\n---\n")?
+        write("$claude/settings.json", "{\"skillOverrides\":{\"off\":\"off\"},\"enabledPlugins\":{\"p@m\":true}}")?
+        write("$repo/.claude/skills/review/SKILL.md", "---\ndescription: Project review\n---\n")?
+        write("$cwd/.claude/commands/local.md", "Local\n")?
+        let plugin = "$root/plugins/p"
+        write("$plugin/.claude-plugin/plugin.json", "{\"name\":\"pl\"}")?
+        write("$plugin/skills/do/SKILL.md", "---\ndescription: Does\n---\n")?
+        write("$plugin/commands/run.md", "Runs\n")?
+        write("$claude/plugins/installed_plugins.json", "{\"plugins\":{\"p@m\":[{\"scope\":\"user\",\"installPath\":\"$plugin\"}]}}")?
+        write("$root/.claude.json", "{\"oauthAccount\":{\"organizationUuid\":\"o\",\"accountUuid\":\"a\"}}")?
+        write("$claude/skills/synced/o_a/pdf/SKILL.md", "---\ndescription: PDF\n---\n")?
+        let places = SkillPlaces {
+            claude_dir: claude.clone(),
+            claude_json: "$root/.claude.json",
+            cwd: cwd.clone(),
+            worktree: .Some(gasho.proto.SessionWorktree { path: repo.clone(), repo: repo.clone() }),
+            plugin_dirs: [],
+        }
+        assert show(list_skills(places)) == "anthropic-skills:pdf=PDF|deploy=Deploys it|front:comp=Component|impl-review=Reviews|local=Local|pl:do=Does|pl:run=Runs|review=Project review"
+    }
+}
+
+// Rust: skills::the_plugin_has_the_skills_and_the_menu_of_a_session_started_with_it_lists_them_under_its_name
+test "the plugin has the skills, and the menu of a session started with it lists them under its name" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        // The repository's claude-plugin, beside blood/.
+        let plugin = std.sys.Fs.resolve("../claude-plugin")?
+        let manifest = read_json("$plugin/.claude-plugin/plugin.json") ?? gasho.json.object_new()
+        assert manifest.str_at("name") == .Some("gasho".clone())
+        let empty = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-skills-")?
+        defer empty.close() catch { _ => {} }
+        let dir = empty.path()
+        let with = SkillPlaces { claude_dir: "$dir/claude", claude_json: "$dir/claude.json", cwd: dir.clone(), worktree: .None, plugin_dirs: [plugin.clone()] }
+        assert names(list_skills(with)) == "gasho:launch-gasho-session,gasho:manage-gasho-automations,gasho:remove-gasho-worktree,gasho:verify-in-chrome"
+        let without = SkillPlaces { claude_dir: "$dir/claude", claude_json: "$dir/claude.json", cwd: dir.clone(), worktree: .None, plugin_dirs: [] }
+        assert list_skills(without).is_empty()
+    }
+}

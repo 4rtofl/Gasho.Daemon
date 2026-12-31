@@ -1,0 +1,243 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tokens used per day (token_days.rs), kept in token-days.json in gasho-daemon's state folder: the home screen's
+// heatmap looks back a year, further than transcripts are read for, and a session's days stay after the session is
+// removed. Each session's day holds what its transcripts add up to, so reading them again after a restart replaces
+// the value and counts nothing twice. When each fork was made is kept beside them, in token-forks.json: a fork opened
+// again after it was removed has no other record of it, and its transcript starts with a copy of the conversation it
+// was forked from. Both files are written as the TypeScript gasho-daemon writes them, and read by it.
+
+namespace gasho.sessions.token_days
+
+const DAY: i64 = 86400000
+/// Japan Standard Time, whatever the time zone of the working server or the browser.
+const JST: i64 = 32400000
+/// The days kept and sent: the 53 weeks that the heatmap can show.
+pub const TOKEN_DAYS: i64 = 371
+
+/// The day (YYYY-MM-DD, Japan Standard Time) that a moment falls on.
+pub fn token_day_of(at: i64) -> str {
+    gasho.time.iso(at + JST)[0..10].clone()
+}
+
+/// The first day of the last year: the oldest one kept and sent.
+pub fn first_day(now: i64) -> str {
+    token_day_of(now - (TOKEN_DAYS - 1) * DAY)
+}
+
+pub struct TokenDays {
+    file: str
+    forks_file: str
+    sessions: Map<str, Map<str, i64>>
+    forks: Map<str, i64>
+    /// The days whose total changed since they were last taken.
+    changed: Set<str>
+    unsaved: bool
+}
+
+/// A number of the files that the TypeScript gasho-daemon keeps: finite and above 0, as an integer.
+priv fn positive(v: gasho.json.Value) -> Option<i64> {
+    let n = match v.as_f64() { .Some(n) => n, .None => { return .None } }
+    if !(n.is_finite() && n > 0.0) { return .None }
+    gasho.proto.int_from_json(v)
+}
+
+priv fn read_object(file: str) -> Option<Map<str, gasho.json.Value>> needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(file) { .Some(t) => t, .None => { return .None } }
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return .None } }
+    match move v {
+        .Obj(m) => .Some(move m)
+        _ => .None
+    }
+}
+
+pub fn TokenDays.new(file: str) -> TokenDays {
+    let forks_file = gasho.util.join(gasho.util.parent(file), "token-forks.json")
+    TokenDays { file: file.clone(), forks_file: forks_file, sessions: Map.new(), forks: Map.new(), changed: Set.new(), unsaved: false }
+}
+
+pub fn TokenDays.load(mut s: TokenDays) needs { std.sys.Fs } {
+    if read_object(s.forks_file) is .Some(saved) {
+        for id in saved.keys_view() {
+            if saved.get_view(id) is .Some(at) {
+                if positive(at.clone()) is .Some(at) { s.forks.insert(id.clone(), at) }
+            }
+        }
+    }
+    let saved = match read_object(s.file) { .Some(m) => m, .None => { return } }
+    for id in saved.keys_view() {
+        let days = match saved.get_cloned_str(id) {
+            .Some(v) => v
+            .None => { continue }
+        }
+        let days = match move days {
+            .Obj(m) => move m
+            _ => { continue }
+        }
+        let kept: Map<str, i64> = Map.new()
+        for d in days.keys_view() {
+            if days.get_view(d) is .Some(t) {
+                if positive(t.clone()) is .Some(t) { kept.insert(d.clone(), t) }
+            }
+        }
+        if kept.len() > 0 { s.sessions.insert(id.clone(), move kept) }
+    }
+}
+
+/// The session is a fork made at `at`: replies in its transcript from before then are not its own.
+pub fn TokenDays.remember_fork(mut s: TokenDays, session_id: str, at: i64) {
+    if s.forks.lookup(session_id) == .Some(at) { return }
+    s.forks.insert(session_id.clone(), at)
+    s.unsaved = true
+}
+
+/// When the session was forked, if it is a fork.
+pub fn TokenDays.forked_at(s: TokenDays, session_id: str) -> Option<i64> {
+    s.forks.lookup(session_id)
+}
+
+/// What a session's transcripts add up to, per day. A day they no longer have keeps the value it had.
+pub fn TokenDays.record(mut s: TokenDays, session_id: str, days: Vec<(str, i64)>, now: i64) {
+    let first = first_day(now)
+    for d in days {
+        let day = d.0.clone()
+        let tokens = d.1
+        if day < first { continue }
+        let kept: Option<i64> = match s.sessions.get_view(session_id) {
+            .Some(m) => m.lookup(day)
+            .None => Option.None
+        }
+        if kept == .Some(tokens) { continue }
+        // In place: the sessions keep their order.
+        let of_session = s.sessions.lookup(session_id) ?? Map.new()
+        of_session.insert(day.clone(), tokens)
+        s.sessions.insert(session_id.clone(), move of_session)
+        let _ = s.changed.insert(move day)
+        s.unsaved = true
+    }
+}
+
+/// What has been recorded for a session, per day.
+pub fn TokenDays.of(s: TokenDays, session_id: str) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    if s.sessions.get_view(session_id) is .Some(m) {
+        for d in m.keys_view() {
+            out.push((d.clone(), m.lookup(d) ?? 0))
+        }
+    }
+    out
+}
+
+priv fn total(s: TokenDays, day: str) -> i64 {
+    let n: i64 = 0
+    for id in s.sessions.keys_view() {
+        if s.sessions.get_view(id) is .Some(m) {
+            n += m.lookup(day) ?? 0
+        }
+    }
+    n
+}
+
+priv fn totals_of(s: TokenDays, mut days: Vec<str>) -> Vec<(str, i64)> {
+    days.sort()
+    let out: Vec<(str, i64)> = []
+    for d in days {
+        out.push((d.clone(), total(s, d)))
+    }
+    out
+}
+
+/// Every day of the last year with its total, oldest first. What had changed counts as told.
+pub fn TokenDays.all(mut s: TokenDays, now: i64) -> Vec<(str, i64)> {
+    s.changed = Set.new()
+    let first = first_day(now)
+    let seen: Set<str> = Set.new()
+    for id in s.sessions.keys_view() {
+        if s.sessions.get_view(id) is .Some(m) {
+            for d in m.keys_view() {
+                if !(d < first) { let _ = seen.insert(d.clone()) }
+            }
+        }
+    }
+    let days: Vec<str> = []
+    for d in seen.items_view() {
+        days.push(d.clone())
+    }
+    totals_of(s, mut days)
+}
+
+/// The days whose total changed since the last call, oldest first.
+pub fn TokenDays.take_changed(mut s: TokenDays) -> Vec<(str, i64)> {
+    let days: Vec<str> = []
+    for d in s.changed.items_view() {
+        days.push(d.clone())
+    }
+    s.changed = Set.new()
+    totals_of(s, mut days)
+}
+
+/// Writes what changed, leaving out the days too old to be shown; a failure is tried again the next time. The text to
+/// log when it failed.
+pub fn TokenDays.save(mut s: TokenDays, now: i64) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if !s.unsaved { return .None }
+    s.unsaved = false
+    let first = first_day(now)
+    let sessions: Map<str, Map<str, i64>> = Map.new()
+    let json: Map<str, gasho.json.Value> = Map.new()
+    for id in s.sessions.keys_view() {
+        if s.sessions.get_view(id) is .Some(days) {
+            let kept: Map<str, i64> = Map.new()
+            let obj: Map<str, gasho.json.Value> = Map.new()
+            for d in days.keys_view() {
+                if d < first { continue }
+                let t = days.lookup(d) ?? 0
+                kept.insert(d.clone(), t)
+                obj.insert(d.clone(), gasho.json.num(t))
+            }
+            if kept.len() == 0 { continue }
+            sessions.insert(id.clone(), move kept)
+            json.insert(id.clone(), gasho.json.Value.Obj(move obj))
+        }
+    }
+    s.sessions = move sessions
+    // What a fork copied is older than the fork: once that is too old to be shown, it can no longer be counted twice.
+    let forks: Map<str, i64> = Map.new()
+    let fork_json: Map<str, gasho.json.Value> = Map.new()
+    for id in s.forks.keys_view() {
+        let at = s.forks.lookup(id) ?? 0
+        if token_day_of(at) < first { continue }
+        forks.insert(id.clone(), at)
+        fork_json.insert(id.clone(), gasho.json.num(at))
+    }
+    s.forks = move forks
+    let text = gasho.json.write(gasho.json.Value.Obj(move json))
+    let fork_text = gasho.json.write(gasho.json.Value.Obj(move fork_json))
+    let wrote: Result<(), gasho.terminals.Failed> = try write_both(s.file, text, s.forks_file, fork_text)
+    match wrote {
+        .Ok(_) => .None
+        .Err(e) => {
+            s.unsaved = true
+            .Some("could not save the tokens per day ${e.message}")
+        }
+    }
+}
+
+/// Saves at the time it is now.
+pub fn TokenDays.save_now(mut s: TokenDays) -> Option<str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    s.save(gasho.time.now_ms())
+}
+
+priv fn write_both(file: str, json: str, forks_file: str, forks: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { gasho.terminals.Failed } {
+    match try { gasho.fsx.make_dirs(gasho.util.parent(file), 448u32)? } {
+        .Ok(_) => {}
+        .Err(_) => { fail gasho.terminals.Failed { message: "the folder of $file cannot be made" } }
+    }
+    one(forks_file, forks)?
+    one(file, json)?
+}
+
+priv fn one(file: str, text: str) needs { std.sys.Fs, gasho.c.C } fails { gasho.terminals.Failed } {
+    gasho.terminals.replace_private(file, text)?
+}

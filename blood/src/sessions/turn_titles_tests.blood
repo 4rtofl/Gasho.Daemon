@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.turn_titles
+
+/// A title as "state/by/text"; "none" without one.
+priv fn shown(t: Option<gasho.proto.TurnTitle>) -> str {
+    match t {
+        .Some(x) => "${gasho.proto.TurnTitleState.name(x.state)}/${gasho.proto.TurnTitleBy.name(x.by)}/${x.text}"
+        .None => "none".clone()
+    }
+}
+
+priv fn mark(reply: str) -> str {
+    shown(by_mark(reply))
+}
+
+// Rust: turn_titles::a_reply_that_begins_with_a_mark_titles_itself
+test "a reply that begins with a mark titles itself" {
+    assert mark("✅ 完了: PR を作った\n\n本文") == "done/mark/PR を作った"
+    assert mark("\n⏳ 途中：テストを流している") == "progress/mark/テストを流している"
+    assert mark("❓ 確認: どちらにしますか") == "ask/mark/どちらにしますか"
+    assert mark("**✅ 直した**") == "done/mark/直した"
+    // A colon further on is the title's.
+    assert mark("✅ 版を上げた: 1.51 にした") == "done/mark/版を上げた: 1.51 にした"
+    // No mark, or nothing after it: Haiku makes it.
+    assert mark("直しました。") == "none"
+    assert mark("✅ 完了:") == "none"
+    assert mark("") == "none"
+}
+
+// Rust: turn_titles::a_title_leaves_out_the_bold_around_its_label_and_around_itself
+test "a title leaves out the bold around its label and around itself" {
+    let replies: Vec<str> = ["✅ **完了:** PR を作った", "**✅ 完了:** PR を作った", "**✅ 完了**: PR を作った", "**✅** 完了: PR を作った", "✅ **完了**：PR を作った", "✅ **完了: PR を作った**", "**✅ 完了: PR を作った**", "✅ 完了: **PR を作った**", "✅ **完了:** **PR を作った**", "✅ **PR を作った**", "**✅ PR を作った"]
+    for reply in replies {
+        assert mark(reply) == "done/mark/PR を作った"
+    }
+    // What is bold in the title stays so.
+    let kept: Vec<str> = ["PR を **Draft** で作った", "**PR** を作った", "作ったのは **PR**", "**PR** と **Issue**", "**版**は: 1.51"]
+    for t in kept {
+        assert mark("✅ $t") == "done/mark/$t"
+    }
+    // Nothing after the label.
+    assert mark("✅ **完了:**") == "none"
+}
+
+const SESSION: str = "0b5f7a4e-2a3b-4c5d-8e9f-0a1b2c3d4e5f"
+
+priv fn done(text: str) -> gasho.proto.TurnTitle {
+    gasho.proto.TurnTitle { text: text.clone(), state: .Done, by: .Mark }
+}
+
+/// The titles kept in `dir`, as a gasho-daemon that starts reads them.
+priv fn titles_in(dir: str) -> TurnTitles needs { gasho.c.C } {
+    TurnTitles.new("claude", dir, gasho.util.join(dir, "x"))
+}
+
+priv fn kept_in(dir: str, session: str) -> str needs { std.sys.Fs, gasho.c.C } {
+    let titles = titles_in(dir)
+    let all = titles.of(session)
+    let out: Vec<str> = []
+    for k in all.keys_view() {
+        if all.get_view(k) is .Some(t) { out.push("$k=${t.text}") }
+    }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+priv fn files(dir: str) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let listed = std.sys.Fs.list(dir) catch { _ => { Vec.new() } }
+    for e in listed {
+        out.push(e.name.clone())
+    }
+    std.text.join(out, " ")
+}
+
+// Rust: turn_titles::a_save_that_fails_or_ends_on_the_way_leaves_the_titles_before
+// A save is made to fail by a folder where its temporary file goes (the Rust test runs itself again under ulimit, which a
+// Blood test cannot).
+test "a save that fails leaves the titles before" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-titles-")?
+        defer dir.close() catch { _ => {} }
+        let only = "$SESSION.json"
+        let first = titles_in(dir.path())
+        assert first.keep(SESSION, "u1", done("a")).is_none()
+        assert kept_in(dir.path(), SESSION) == "u1=a"
+        let tmp = gasho.util.join(dir.path(), "$only.tmp")
+        std.sys.Fs.create_dir(tmp)?
+        let second = titles_in(dir.path())
+        assert second.keep(SESSION, "u2", done("b")).is_some()
+        assert kept_in(dir.path(), SESSION) == "u1=a"
+        std.sys.Fs.remove_tree(tmp) catch { _ => {} }
+        // What a process that ended left is not in the way of the next save, which leaves nothing.
+        std.sys.write_text(tmp, "half") catch { _ => {} }
+        let third = titles_in(dir.path())
+        assert third.keep(SESSION, "u3", done("c")).is_none()
+        assert kept_in(dir.path(), SESSION) == "u1=a u3=c"
+        assert files(dir.path()) == only
+    }
+}
+
+// Rust: turn_titles::the_titles_of_two_turns_kept_at_once_are_both_kept_and_saved
+// The titles are a value of the main thread, so two are never kept at once; both are kept and saved.
+test "the titles of two turns are both kept and saved" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-titles-")?
+        defer dir.close() catch { _ => {} }
+        for round in 0..20u64 {
+            let session = "s$round"
+            let titles = titles_in(dir.path())
+            assert titles.keep(session, "u1", done("u1")).is_none()
+            assert titles.keep(session, "u2", done("u2")).is_none()
+            assert kept_in(dir.path(), session) == "u1=u1 u2=u2"
+        }
+    }
+}
+
+/// A Claude Code that says how it was started, and answers as Haiku would with `result` (JSON text of a string).
+priv fn fake_claude(dir: str, result: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let script = gasho.util.join(dir, "claude")
+    let line = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":$result}"
+    let quoted = line.replace("'", "'\\''")
+    gasho.sessions.plan_usage.write_program(script, "#!/bin/sh\nprintf '%s\\n' \"$$@\" > \"$dir/args\"\npwd > \"$dir/cwd\"\ncat > \"$dir/input\"\nprintf '%s\\n' '$quoted'\n")?
+    script
+}
+
+/// One turn made as the daemon makes it: from the mark, else by Haiku on a thread.
+priv fn make(mut t: TurnTitles, session: str, uuid: str, prompt: str, reply: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match t.begin(session, uuid, reply) {
+        .Marked { title, .. } => shown(.Some(title.clone()))
+        .Haiku { run, cell } => {
+            let (asked, reaper) = haiku(t.claude, t.cwd, Vec.new(), prompt, reply, t.run_ms, t.stopped, cell)
+            let (title, _) = t.finish(session, uuid, run, asked.title.clone())
+            gasho.sessions.plan_usage.reap(move reaper)
+            shown(title)
+        }
+    }
+}
+
+priv fn read(file: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text(file) ?? "".clone()
+}
+
+// Rust: turn_titles::haiku_titles_a_reply_without_a_mark_and_the_title_is_kept
+test "haiku titles a reply without a mark and the title is kept" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-titles-")?
+        defer dir.close() catch { _ => {} }
+        let claude = fake_claude(dir.path(), r#""```json\n{\"title\": \"PR を作るか確認。\", \"state\": \"ask\"}\n```""#)?
+        let kept = gasho.util.join(dir.path(), "titles")
+        let titles = TurnTitles.new(claude, kept, gasho.util.join(dir.path(), "plugin-data/_titles"))
+        let t = make(mut titles, SESSION, "u1", "PR を作って", "本文を書きました。作りますか？")
+        assert t == "ask/haiku/PR を作るか確認"
+
+        // Haiku, without tools, hooks or a saved conversation, in the folder kept apart; it reads the turn on stdin.
+        let args = std.text.split(read(gasho.util.join(dir.path(), "args")), "\n")
+        let pairs: Vec<(str, str)> = [("--model", "haiku"), ("--tools", ""), ("--output-format", "json")]
+        for p in pairs {
+            let at = args.find_index(|a| a == p.0) ?? 0
+            assert args[at + 1] == p.1
+        }
+        assert args.contains("--no-session-persistence")
+        assert args.contains(r#"{"disableAllHooks":true}"#)
+        assert read(gasho.util.join(dir.path(), "cwd")).trim().ends_with("plugin-data/_titles")
+        let input = read(gasho.util.join(dir.path(), "input"))
+        assert input.contains("PR を作って") && input.contains("作りますか？")
+
+        // Kept, it is read back by another gasho-daemon.
+        let again = TurnTitles.new("claude", kept, gasho.util.join(dir.path(), "x"))
+        assert shown(again.of(SESSION).lookup("u1")) == t
+
+        // A reply with a mark does not start Claude Code.
+        std.sys.Fs.remove(gasho.util.join(dir.path(), "args"))?
+        assert make(mut titles, SESSION, "u1", "a", "✅ 完了: 直した") == "done/mark/直した"
+        assert !gasho.fsx.exists(gasho.util.join(dir.path(), "args"))
+
+        // An answer without a title gives none.
+        let claude = fake_claude(dir.path(), "\"I cannot.\"")?
+        let none = TurnTitles.new(claude, kept, gasho.util.join(dir.path(), "t"))
+        assert make(mut none, SESSION, "u1", "a", "b") == "none"
+        // Nor one whose braces close before they open.
+        let claude = fake_claude(dir.path(), "\"} or {\"")?
+        let back = TurnTitles.new(claude, kept, gasho.util.join(dir.path(), "t"))
+        assert make(mut back, SESSION, "u1", "a", "b") == "none"
+    }
+}

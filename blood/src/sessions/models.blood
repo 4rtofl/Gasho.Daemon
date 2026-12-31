@@ -1,0 +1,333 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The models as Claude Code's /model picker names them on this machine (models.rs; models.json in the state folder, in
+// the form the TypeScript gasho-daemon writes): read from a picker on screen, and, when they are unknown or a day old, by
+// opening one idle session's picker and closing it again (Esc) without changing anything (the parts of daemon.ts for
+// them).
+//
+// The daemon holds the names (`Models`) and `Probing` as values of the main thread. What types and reads the session's
+// terminal is the service `Picker`: the part that launches sessions writes a layer of it, and runs `probe_models_in` on a
+// thread.
+
+namespace gasho.sessions.models
+
+/// How long the model names read from the /model picker are trusted before an idle session is asked again.
+const MODELS_MAX_AGE_MS: i64 = 86400000
+/// At most one look at the /model picker just to read the model names, per this interval.
+const MODELS_PROBE_INTERVAL_MS: i64 = 600000
+/// A session is used to read the model names only once it has run this long (Claude Code has finished starting).
+const PROBE_MIN_AGE_MS: i64 = 30000
+/// After a look at the model names whose "/model" was not taken in time, how long to watch for the picker it opens.
+const LATE_PICKER_WATCH_MS: i64 = 300000
+/// How long to watch for a /model picker that Claude Code may still open (see close_late_picker).
+const LATE_PICKER_WAIT_MS: u64 = 10000u64
+
+/// models.json in the state folder: the models as Claude Code's /model picker names them, and when they were read.
+pub struct Models {
+    pub at: i64
+    pub options: Vec<gasho.proto.ModelOption>
+}
+
+pub fn read_models(state_dir: str) -> Option<Models> needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(gasho.util.join(state_dir, "models.json")) { .Some(t) => t, .None => { return .None } }
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return .None } }
+    let at = match v.get("at") {
+        .Some(x) => match gasho.proto.int_from_json(x) { .Some(i) => i, .None => { return .None } }
+        .None => { return .None }
+    }
+    let options: Vec<gasho.proto.ModelOption> = Vec.new()
+    match v.get("options") {
+        .Some(list) => match list {
+            .Arr(items) => {
+                for x in items {
+                    let o: Result<gasho.proto.ModelOption, gasho.proto.Bad> = try gasho.proto.ModelOption.read(x.clone())
+                    match move o {
+                        .Ok(o) => options.push(move o)
+                        .Err(_) => { return .None }
+                    }
+                }
+            }
+            _ => { return .None }
+        }
+        .None => { return .None }
+    }
+    .Some(Models { at: at, options: move options })
+}
+
+/// Writes the names to models.json. A failure is dropped, as in the Rust version.
+pub fn write_models(state_dir: str, models: Models) needs { gasho.c.C } {
+    let options: Vec<gasho.json.Value> = Vec.new()
+    for o in models.options {
+        options.push(gasho.proto.ModelOption.write(o.clone()))
+    }
+    let m: Map<str, gasho.json.Value> = Map.new()
+    m.insert("at".clone(), gasho.json.num(models.at))
+    m.insert("options".clone(), gasho.json.Value.Arr(move options))
+    let text = gasho.json.write(gasho.json.Value.Obj(move m))
+    let _: Result<(), gasho.terminals.Failed> = try gasho.terminals.write_private(gasho.util.join(state_dir, "models.json"), "$text\n")
+}
+
+/// The models of the /model picker by Claude Code's names: "Opus 5.5", and for "default" the model it stands for
+/// ("Sonnet 5.5"), read from the start of its description.
+pub fn picker_catalog(options: Vec<gasho.screen.PickerOption>) -> Vec<gasho.proto.ModelOption> {
+    let out: Vec<gasho.proto.ModelOption> = Vec.new()
+    for a in gasho.sessions.model_catalog.aliases() {
+        let found: Option<u64> = options.find_index(|x| gasho.dialogs.picker_matches(x.label, a))
+        let i = match found { .Some(i) => i, .None => { continue } }
+        let name = ""
+        if a == "default" {
+            if options[i].detail is .Some(d) {
+                name = gasho.js.trim(std.text.split(d, "·")[0].clone())
+            }
+        } else {
+            name = options[i].label.clone()
+        }
+        if name.is_empty() { name = options[i].label.clone() }
+        out.push(gasho.proto.ModelOption { id: a.clone(), name: move name })
+    }
+    out
+}
+
+/// Whether the names just read are taken: a list with fewer models than a recent one is not (part of the picker may have
+/// been cut off). `options` is what picker_catalog gave.
+pub fn taken(kept: Option<Models>, options: Vec<gasho.proto.ModelOption>, now: i64) -> bool {
+    if options.is_empty() { return false }
+    if kept is .Some(k) {
+        if now - k.at < MODELS_MAX_AGE_MS && options.len() < k.options.len() { return false }
+    }
+    true
+}
+
+priv fn catalog_name(catalog: Option<Vec<gasho.proto.CatalogModel>>, model: str) -> Option<str> {
+    if catalog is .Some(c) {
+        for m in c {
+            if m.value == model { return .Some(m.display_name.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn picker_name(models: Option<Models>, model: str) -> Option<str> {
+    if models is .Some(m) {
+        for o in m.options {
+            if o.id == model { return .Some(o.name.clone()) }
+        }
+    }
+    .None
+}
+
+/// The name of a model for messages: the picker's name with its version when known ("Opus 5.5"; modelName in daemon.ts),
+/// else the account's list's. Another of Claude Code's models (4rtofl/Gasho.Epic#1159) by the list's name ("Mythos 5.2"),
+/// else by its value.
+pub fn model_name(models: Option<Models>, catalog: Option<Vec<gasho.proto.CatalogModel>>, model: str) -> str {
+    let kind = ""
+    match gasho.sessions.model_catalog.alias(model) {
+        .Some(a) => {
+            if a == "default" { return "既定のモデル".clone() }
+            kind = if a == "opus" { "Opus".clone() } else if a == "fable" { "Fable".clone() } else if a == "sonnet" { "Sonnet".clone() } else { "Haiku".clone() }
+        }
+        .None => { return catalog_name(catalog, model) ?? model.clone() }
+    }
+    if picker_name(models, model) is .Some(n) { return n.clone() }
+    catalog_name(catalog, model) ?? kind.clone()
+}
+
+/// A name without a "(default)" at its end.
+priv fn without_default(current: str) -> str {
+    let t = gasho.js.trim_end(current)
+    let mark = "(default)"
+    if t.len() >= mark.len() && std.text.is_char_boundary(t, t.len() - mark.len()) {
+        if std.text.ascii_lower_str(t[(t.len() - mark.len())..t.len()].clone()) == mark {
+            return gasho.js.trim_end(t[0..(t.len() - mark.len())].clone())
+        }
+    }
+    current.clone()
+}
+
+/// Whether the session already uses the model asked for: its name ("Opus 5.5") is the one the picker gives for that model,
+/// else the account's list (for another of Claude Code's models, only the list). A session on another version ("Opus 4.6")
+/// is switched. "default" always switches: the session's name does not say whether it follows the default (sameModel in
+/// daemon.ts).
+pub fn same_model(models: Option<Models>, catalog: Option<Vec<gasho.proto.CatalogModel>>, current: Option<str>, model: str) -> bool {
+    let current = match current {
+        .Some(c) => if c.is_empty() { return false } else { c.clone() }
+        .None => { return false }
+    }
+    if model == "default" { return false }
+    let name: Option<str> = .None
+    if gasho.sessions.model_catalog.alias(model).is_some() { name = picker_name(models, model) }
+    if name.is_none() { name = catalog_name(catalog, model) }
+    let name = match move name { .Some(n) => n, .None => { return false } }
+    std.text.lower(name) == std.text.lower(without_default(current))
+}
+
+/// What the daemon keeps of the looks at the model names.
+pub struct Probing {
+    /// Sessions whose /model picker may still open from a look, watched until then.
+    late_picker: Map<str, i64>
+    next_models_probe: i64
+}
+
+pub fn Probing.new() -> Probing {
+    Probing { late_picker: Map.new(), next_models_probe: 0 }
+}
+
+/// A /model picker may still open in this session: no longer watched.
+pub fn Probing.forget_late_picker(mut p: Probing, session_id: str) {
+    let _ = p.late_picker.remove(session_id)
+}
+
+/// The session went on under another id (/clear).
+pub fn Probing.move_late_picker(mut p: Probing, from: str, to: str) {
+    if p.late_picker.remove(from) is .Some(v) { p.late_picker.insert(to.clone(), v) }
+}
+
+/// Whether the picker that a look at the model names opened late is to be closed now (close_probe_picker): the session is
+/// watched, in time, and the screen shows the picker or its question. It is then watched no longer.
+pub fn Probing.late_picker_to_close(mut p: Probing, session_id: str, picker_shown: bool, now: i64) -> bool {
+    let until = match p.late_picker.lookup(session_id) { .Some(u) => u, .None => { return false } }
+    if now > until {
+        p.forget_late_picker(session_id)
+        return false
+    }
+    if !picker_shown { return false }
+    p.forget_late_picker(session_id)
+    true
+}
+
+/// A session that could be asked for the model names.
+pub struct Candidate {
+    pub session_id: str
+    pub terminal: str
+    pub pid: i64
+    pub name: str
+    pub launched_at: i64
+    pub hibernated: bool
+    /// Its status is idle.
+    pub idle: bool
+    /// Input not typed yet.
+    pub pending: u64
+    /// Something types in it now.
+    pub flushing: bool
+    /// Its terminal did not answer this refresh: the reads before typing wait for it far longer, and the refresh with
+    /// them.
+    pub unanswered: bool
+    /// Its account is an API connection's.
+    pub api: bool
+}
+
+/// When the model names are unknown or old, the /model picker of the newest session that has been running for a while and
+/// is idle is opened and closed again to read them: its conversation is the shortest, so the /model note disturbs the
+/// least, and its Claude Code has finished starting. Which session that is, if it is time (probe_models_when_stale).
+pub fn probe_target(models: Option<Models>, p: Probing, now: i64, all: Vec<Candidate>) -> Option<u64> {
+    let stale = true
+    if models is .Some(m) { stale = now - m.at > MODELS_MAX_AGE_MS }
+    if !stale || now < p.next_models_probe { return .None }
+    let best: Option<u64> = .None
+    for i in 0..all.len() {
+        let ok = !all[i].hibernated && now - all[i].launched_at > PROBE_MIN_AGE_MS && all[i].idle && all[i].pending == 0 && !all[i].flushing && !all[i].unanswered && !all[i].api
+        if !ok { continue }
+        let newer = match best {
+            .Some(b) => all[i].launched_at > all[b].launched_at
+            .None => true
+        }
+        if newer { best = .Some(i) }
+    }
+    best
+}
+
+pub enum TypeResult {
+    Sent
+    NotTyped
+    /// Claude Code did not take the Enter in time.
+    Unsure
+}
+
+/// What a look at the model names came to.
+pub enum Probe {
+    Read
+    NotRead
+    /// Claude Code did not take the Enter of "/model" in time, and may still open the picker.
+    Unsure
+}
+
+/// What types in and reads a session's terminal, for the looks at the model names.
+pub service Picker {
+    /// Whether the session is idle now.
+    fn is_idle() -> bool
+    /// What someone has typed in the input box; None when there is none to be told.
+    fn typed() -> Option<str> fails { gasho.terminals.Failed }
+    /// Types "/model".
+    fn type_model() -> TypeResult fails { gasho.terminals.Failed }
+    /// Waits for the picker (with `or_question`, or its "Switch model?" question): the screen it is on.
+    fn wait_picker(ms: u64, interval_ms: u64, or_question: bool) -> Option<str>
+    /// Takes the names on a screen (remember_models); whether they were taken.
+    fn remember(screen: str) -> bool
+    fn close_picker() fails { gasho.terminals.Failed }
+}
+
+/// Opens the /model picker only to read the model names, and closes it again without changing anything (Esc).
+pub fn probe_models() -> Probe needs { Picker } fails { gasho.terminals.Failed } {
+    match Picker.type_model()? {
+        .NotTyped => { return .NotRead }
+        .Unsure => {
+            close_late_picker()?
+            return .Unsure
+        }
+        .Sent => {}
+    }
+    let read = false
+    if Picker.wait_picker(3000u64, 200u64, false) is .Some(screen) { read = Picker.remember(screen) }
+    Picker.close_picker()?
+    if read { .Read } else { .NotRead }
+}
+
+/// After "/model" came back unsure from typing, Claude Code may still open the picker: closed if it does.
+pub fn close_late_picker() needs { Picker } fails { gasho.terminals.Failed } {
+    if Picker.wait_picker(LATE_PICKER_WAIT_MS, 200u64, true).is_some() { Picker.close_picker()? }
+}
+
+/// The look itself (probe_models_in): not while someone is typing in the session's terminal (their text would be erased),
+/// nor when it is no longer idle.
+priv fn look() -> Probe needs { Picker } fails { gasho.terminals.Failed } {
+    if !Picker.is_idle() { return .Read }
+    let typed = Picker.typed()?
+    if typed != .Some("".clone()) { return .Read }
+    probe_models()?
+}
+
+/// The look begins: nothing else looks for a while.
+pub fn Probing.begin(mut p: Probing, now: i64) {
+    p.next_models_probe = now + MODELS_PROBE_INTERVAL_MS
+}
+
+/// Reads the model names in a session's /model picker (opened and closed again). Blocks: called on a thread, after
+/// `Probing.begin`; its result goes to `Probing.finish`. Err: why it could not be read.
+pub fn probe_models_in() -> Result<Probe, str> needs { Picker } {
+    match try { look()? } {
+        .Ok(p) => .Ok(p)
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+/// What came of a look. After a failure, the next try waits as long as the names are trusted: a picker that could not be
+/// read once is likely to stay so. The text to log.
+pub fn Probing.finish(mut p: Probing, session_id: str, name: str, result: Result<Probe, str>, now: i64) -> Option<str> {
+    match result {
+        .Ok(probe) => match probe {
+            .Read => .None
+            other => {
+                p.next_models_probe = now + MODELS_MAX_AGE_MS
+                // The picker may open later still; it is closed when it does (see late_picker_to_close).
+                if other is .Unsure { p.late_picker.insert(session_id.clone(), now + LATE_PICKER_WATCH_MS) }
+                .Some("could not read the model names in $name; trying again in a day")
+            }
+        }
+        .Err(e) => {
+            p.next_models_probe = now + MODELS_MAX_AGE_MS
+            .Some("could not read the model names in $name $e")
+        }
+    }
+}

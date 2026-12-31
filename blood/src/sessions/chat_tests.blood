@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.chat
+
+/// visuals::RULE_TEXT (the figures of a reply), as the screen's part gives it.
+priv const VISUALS_RULE: str = "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。"
+
+priv fn lines(v: Vec<str>) -> str {
+    std.text.join(v, "\n")
+}
+
+priv fn mcp(tools: str, names: Vec<str>, rule: str) -> ChatMcp {
+    ChatMcp {
+        claude_args: ["--mcp-config={\"mcpServers\":{\"gasho\":{\"command\":\"/opt/gasho/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"$tools\"]}}}", "--allowedTools=left-out".clone()],
+        tool_names: names.clone(),
+        rule: rule.clone(),
+    }
+}
+
+// Rust: chat::a_chat_of_claude_code_has_web_search_and_fetching_only_and_no_mcp_server
+test "a chat of Claude Code has web search and fetching only, and no MCP server" {
+    assert lines(claude_chat_args(.None, false)) == "--tools=WebSearch,WebFetch\n--allowedTools=WebSearch,WebFetch\n--strict-mcp-config"
+    // With Read, which the hook alone allows.
+    assert lines(claude_chat_args(.None, true)) == "--tools=WebSearch,WebFetch,Read\n--allowedTools=WebSearch,WebFetch\n--strict-mcp-config"
+}
+
+// Rust: chat::a_chat_of_claude_code_given_the_figures_tools_has_gashos_mcp_server_alone
+test "a chat of Claude Code given the figures' tools has Gasho's MCP server alone" {
+    let m = mcp("visuals", ["mcp__gasho__visual_guide".clone(), "mcp__gasho__visual_check".clone()], VISUALS_RULE)
+    let got = claude_chat_args(.Some(move m), false)
+    assert got.len() == 6
+    assert got[0] == "--tools=WebSearch,WebFetch"
+    assert got[1] == "--allowedTools=WebSearch,WebFetch,mcp__gasho__visual_guide,mcp__gasho__visual_check"
+    assert got[2] == "--strict-mcp-config"
+    assert got[3] == "--mcp-config={\"mcpServers\":{\"gasho\":{\"command\":\"/opt/gasho/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"visuals\"]}}}"
+    assert got[4] == "--append-system-prompt"
+    assert got[5] == VISUALS_RULE
+}
+
+// Rust: chat::a_chat_of_claude_code_given_set_steps_has_it_and_its_paragraph
+test "a chat of Claude Code given set_steps has it and its paragraph" {
+    let m = mcp("steps", ["mcp__gasho__set_steps".clone()], gasho.sessions.steps.RULE_TEXT)
+    let got = claude_chat_args(.Some(move m), false)
+    assert got[1] == "--allowedTools=WebSearch,WebFetch,mcp__gasho__set_steps"
+    assert got[3].ends_with("\"--tools\",\"steps\"]}}}")
+    assert got[5] == gasho.sessions.steps.RULE_TEXT
+    let both = mcp("visuals,steps", ["mcp__gasho__visual_guide".clone(), "mcp__gasho__visual_check".clone(), "mcp__gasho__set_steps".clone()], "$VISUALS_RULE${gasho.sessions.steps.RULE_TEXT}")
+    let got = claude_chat_args(.Some(move both), false)
+    assert got[1] == "--allowedTools=WebSearch,WebFetch,mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps"
+    assert got[5] == "$VISUALS_RULE${gasho.sessions.steps.RULE_TEXT}"
+}
+
+// Rust: chat::a_text_for_the_shell_is_typed_into_a_chat_of_claude_code_after_a_space_and_the_rest_as_it_is
+test "a text for the shell is typed into a chat of Claude Code after a space, and the rest as it is" {
+    assert claude_chat_text("!ls -a") == " !ls -a"
+    assert claude_chat_text("!") == " !"
+    assert claude_chat_text("!a\nb") == " !a\nb"
+    assert claude_chat_text("天気は？ !") == "天気は？ !"
+    assert claude_chat_text("/compact") == "/compact"
+}
+
+priv fn json(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => { gasho.json.Value.Null } }
+}
+
+// Rust: chat::a_chat_of_codex_is_read_only_never_asks_and_searches_the_web_keeping_the_config_it_has
+test "a chat of Codex is read-only, never asks and searches the web, keeping the config it has" {
+    let p = json("{\"cwd\":\"/c\",\"config\":{\"model_reasoning_effort\":\"high\"}}")
+    codex_chat_params(mut p)
+    assert gasho.json.write(p) == "{\"cwd\":\"/c\",\"config\":{\"model_reasoning_effort\":\"high\",\"web_search\":\"live\"},\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\"}"
+    let p = json("{\"threadId\":\"t\"}")
+    codex_chat_params(mut p)
+    assert gasho.json.write(p.get("config") ?? gasho.json.Value.Null) == "{\"web_search\":\"live\"}"
+    let env = codex_acp_chat_env()
+    assert env.0 == "CODEX_CONFIG"
+    assert env.1 == "{\"sandbox_mode\":\"read-only\",\"approval_policy\":\"never\",\"web_search\":\"live\"}"
+}
+
+// Rust: chat::a_chat_of_antigravity_runs_as_its_agent_with_web_search_and_fetching_only_and_no_mcp_server
+test "a chat of Antigravity runs as its agent, with web search and fetching only, and no MCP server" {
+    assert lines(agy_chat_args()) == "acp\n--agent\ngasho-chat"
+    let agent = agy_chat_agent()
+    assert agent.starts_with("---\n")
+    let parts = agent[4..agent.len()].clone().split("\n---\n")
+    let front = parts[0].split("\n")
+    assert front[0] == "name: gasho-chat"
+    assert front.contains("mainAgent: true")
+    assert front.contains("subagent: false")
+    assert front.contains("inheritMcp: false")
+    assert front.contains("tools: [search_web]")
+    assert parts[1].contains("nothing else")
+}
+
+// Rust: chat::the_hook_of_a_chats_folder_runs_gasho_daemon_before_every_tool_call
+test "the hook of a chat's folder runs gasho-daemon before every tool call" {
+    let want = json("{\"gasho-chat\":{\"PreToolUse\":[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/gasho daemon/gasho-daemon' 'antigravity-hook' 'chat'\",\"timeout\":10}]}]}}")
+    assert gasho.json.write(agy_chat_hooks("/opt/gasho daemon/gasho-daemon")) == gasho.json.write(want)
+}
+
+// Rust: chat::the_agent_and_the_hook_are_written_into_a_chats_folder_over_what_is_there
+test "the agent and the hook are written into a chat's folder over what is there" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-chat-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path()
+        gasho.fsx.make_dirs("$dir/.agents/agents", 0o755u32)?
+        let file = "$dir/.agents/agents/gasho-chat.md"
+        std.sys.Fs.write(file, std.bytes.of_str("---\nname: gasho-chat\ntools: [run_command]\n---\n"))?
+        prepare_agy_chat(dir, "/g/gasho-daemon")?
+        assert std.sys.Fs.read_text(file)? == agy_chat_agent()
+        assert std.sys.Fs.stat(file)?.mode.to_u32() & 0o777u32 == 0o600u32
+        let hooks = json(std.sys.Fs.read_text("$dir/.agents/hooks.json")?)
+        assert gasho.json.write(hooks) == gasho.json.write(agy_chat_hooks("/g/gasho-daemon"))
+    }
+}
+
+// Rust: chat::a_profile_this_version_does_not_know_is_taken_for_a_chat
+test "a profile this version does not know is taken for a chat" {
+    assert profile_of(.Some("chat".clone())).is_some()
+    assert profile_of(.Some("later".clone())).is_some()
+    assert profile_of(.Some("".clone())).is_none()
+    assert profile_of(.None).is_none()
+    assert word_of(.Unrecognized) == "chat"
+}
+
+// Rust: chat::the_folders_of_chats_are_kept_across_a_restart_without_those_that_are_gone
+test "the folders of chats are kept across a restart, without those that are gone" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-chat-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let file = "$dir/chat-folders.json"
+        let a = "$dir/a"
+        let b = "$dir/b"
+        std.sys.Fs.create_dir(a)?
+        std.sys.Fs.create_dir(b)?
+        let loaded = load(file)
+        assert loaded.warning.is_none()
+        let folders = load(file).folders
+        assert !folders.contains(a)
+        assert folders.add(a).is_none()
+        assert folders.add(b).is_none()
+        assert load(file).folders.contains(a)
+        std.sys.Fs.remove(a)?
+        let c = "$dir/c"
+        assert folders.add(c).is_none()
+        let again = load(file).folders
+        assert !again.contains(a)
+        assert again.contains(b)
+        assert again.contains(c)
+    }
+}
+
+// Rust: chat::a_chats_folder_is_known_by_the_name_with_its_symbolic_links_followed_too
+test "a chat's folder is known by the name with its symbolic links followed too" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-chat-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let target = "$dir/data"
+        std.sys.Fs.create_dir(target)?
+        let link = "$dir/link"
+        std.sys.Fs.symlink(target, link)?
+        let chat = "$link/chat"
+        std.sys.Fs.create_dir(chat)?
+        let folders = load("$dir/chat-folders.json").folders
+        assert folders.add(chat).is_none()
+        let real = std.sys.Fs.resolve(chat)?
+        assert folders.contains(real)
+        assert folders.contains(chat)
+        assert !folders.contains(target)
+    }
+}
+
+// Rust: chat::folders_that_cannot_be_saved_are_logged_and_kept_and_are_saved_whole_at_the_next_change
+test "folders that cannot be saved are logged and kept, and are saved whole at the next change" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-chat-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let first = "$dir/chat-0"
+        let second = "$dir/chat-1"
+        std.sys.Fs.create_dir(first)?
+        std.sys.Fs.create_dir(second)?
+        let missing = "$dir/missing"
+        let file = "$missing/chat-folders.json"
+        let folders = load(file).folders
+        let logged = folders.add(first) ?? "".clone()
+        assert logged.starts_with("could not save $file ")
+        assert folders.contains(first)
+        std.sys.Fs.create_dir(missing)?
+        assert folders.add(second).is_none()
+        let saved = load(file).folders
+        assert saved.contains(first) && saved.contains(second)
+        // Added: a file that is not a list is not read.
+        std.sys.Fs.write(file, std.bytes.of_str("{}"))?
+        assert load(file).warning.is_some()
+    }
+}

@@ -1,0 +1,269 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tokens a session has used (tokens.rs), from Claude Code's transcripts: the session's own and its subagents' (kept
+// beside it in <project>/<sessionId>/subagents/, workflows included). Every reply records its usage; a reply written as
+// several records (one per content block) repeats the same usage, so each reply (its message id) counts once.
+
+namespace gasho.sessions.tokens
+
+pub const HOUR: i64 = 3600000
+/// Hours of use kept per session: the home screen compares the last 24 hours with the 24 before.
+pub const TOKEN_HOURS: i64 = 48
+/// Bytes read from one file per update; the rest is read the next time.
+const READ_MAX: u64 = 33554432
+
+@derive(Copy, Eq, Show)
+pub struct Usage {
+    pub input: i64 = 0
+    pub output: i64 = 0
+    pub cache_write: i64 = 0
+    pub cache_read: i64 = 0
+}
+
+pub fn Usage.add(mut t: Usage, u: Usage, sign: i64) {
+    t.input += sign * u.input
+    t.output += sign * u.output
+    t.cache_write += sign * u.cache_write
+    t.cache_read += sign * u.cache_read
+}
+
+pub fn Usage.sum(t: Usage) -> i64 {
+    t.input + t.output + t.cache_write + t.cache_read
+}
+
+pub fn Usage.wire(t: Usage) -> gasho.proto.TokenUsage {
+    gasho.proto.TokenUsage { input: t.input, output: t.output, cache_write: t.cache_write, cache_read: t.cache_read }
+}
+
+/// The usage a transcript line records (a reply of Claude).
+pub struct Reply {
+    pub id: str
+    pub at: i64
+    pub usage: Usage
+    /// The line is a copy of a reply made before /branch moved the conversation to this transcript (Claude Code marks
+    /// these with forkedFrom).
+    pub copied: bool
+}
+
+/// Whether a value is what JavaScript takes as true.
+priv fn truthy(v: Option<gasho.json.Value>) -> bool {
+    match v {
+        .None => false
+        .Some(x) => match x {
+            .Null => false
+            .Bool(b) => b
+            .Int(i) => i != 0
+            .UInt(u) => u != 0u64
+            .Float(f) => f != 0.0 && !f.is_nan()
+            .Str(s) => !s.is_empty()
+            .Arr(_) => true
+            .Obj(_) => true
+        }
+    }
+}
+
+priv fn count_of(u: gasho.json.Value, key: str) -> i64 {
+    match u.get(key) {
+        .Some(v) => match v.as_f64() {
+            .Some(n) => if n.is_finite() && n > 0.0 { gasho.proto.int_from_json(v) ?? 0 } else { 0 }
+            .None => 0
+        }
+        .None => 0
+    }
+}
+
+/// The usage a transcript line records (a reply of Claude), or None.
+pub fn usage_of_line(line: str) -> Option<Reply> needs { std.sys.Clock } {
+    // Most lines record no usage; skip them before parsing.
+    if !line.contains("\"usage\"") { return .None }
+    let r = match try gasho.json.parse(line) { .Ok(v) => v, .Err(_) => { return .None } }
+    let message = match r.get("message") { .Some(m) => m, .None => { return .None } }
+    let u = match message.get("usage") {
+        .Some(u) => if truthy(.Some(u.clone())) { u } else { return .None }
+        .None => { return .None }
+    }
+    let id = match message.str_at("id") { .Some(i) => i, .None => { return .None } }
+    if (r.str_at("type") ?? "".clone()) != "assistant" { return .None }
+    let at: i64 = 0
+    if r.str_at("timestamp") is .Some(t) {
+        at = gasho.js.date_parse(t) ?? 0
+    }
+    let usage = Usage { input: count_of(u, "input_tokens"), output: count_of(u, "output_tokens"), cache_write: count_of(u, "cache_creation_input_tokens"), cache_read: count_of(u, "cache_read_input_tokens") }
+    .Some(Reply { id: id, at: at, usage: usage, copied: truthy(r.get("forkedFrom")) })
+}
+
+/// The .jsonl files under `dir` (any depth); none when it does not exist.
+priv fn transcripts_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let todo: Vec<str> = [dir.clone()]
+    while todo.try_pop() is .Some(d) {
+        let entries = match try std.sys.Fs.list(d) { .Ok(v) => v, .Err(_) => { continue } }
+        for e in entries {
+            let path = gasho.util.join(d, e.name)
+            if e.kind == .Dir { todo.push(path.clone()) }
+            if path.ends_with(".jsonl") { out.push(path) }
+        }
+    }
+    out
+}
+
+struct Counted {
+    hour: i64
+    day: str
+    day_tokens: i64
+    usage: Usage
+}
+
+struct Read {
+    offset: u64 = 0u64
+    rest: Vec<u8>
+}
+
+/// Counts the tokens of one session; `update` reads what was written since the last call. `since` (ms): replies made
+/// before it are not counted. A fork's transcript starts with a copy of the conversation it was forked from, with the
+/// replies' times and usage; those tokens were used by that session, not by the fork. After /branch the same process
+/// goes on in a new transcript that starts with such a copy: the session still shows them as its own, but the days
+/// leave them out, as the days of the id they were made under already hold them. A value: the main thread holds it and
+/// hands it to the thread that reads, which hands it back.
+pub struct TokenCounter {
+    transcript: str
+    since: i64
+    replies: Map<str, Counted>
+    total: Usage
+    by_hour: Map<i64, Usage>
+    by_day: Map<str, i64>
+    files: Map<str, Read>
+    unread: bool
+}
+
+pub fn TokenCounter.new(transcript: str, since: Option<i64>) -> TokenCounter {
+    TokenCounter { transcript: transcript.clone(), since: since ?? 0, replies: Map.new(), total: Usage {}, by_hour: Map.new(), by_day: Map.new(), files: Map.new(), unread: false }
+}
+
+/// Reads the session's transcript and its subagents' from where the last call stopped; whether anything changed.
+pub fn TokenCounter.update(mut c: TokenCounter) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let name = c.transcript.clone()
+    if std.bytes.rfind_byte(std.bytes.of_str(c.transcript), '/') is .Some(i) {
+        name = c.transcript[(i + 1)..c.transcript.len()].clone()
+    }
+    let stem = if name.ends_with(".jsonl") { name[0..(name.len() - 6)].clone() } else { name.clone() }
+    let subagents = gasho.util.join(gasho.util.join(gasho.util.parent(c.transcript), stem), "subagents")
+    let changed = false
+    c.unread = false
+    let files: Vec<str> = [c.transcript.clone()]
+    for f in transcripts_in(subagents) {
+        files.push(f.clone())
+    }
+    for file in files {
+        if read(mut c, file) { changed = true }
+    }
+    changed
+}
+
+priv fn read(mut c: TokenCounter, file: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let known = c.files.remove(file) ?? Read { rest: Vec.new() }
+    let changed = read_on(mut c, file, mut known)
+    c.files.insert(file.clone(), move known)
+    changed
+}
+
+priv fn read_on(mut c: TokenCounter, file: str, mut known: Read) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let fd = match try std.sys.Fs.open(file, .Read) { .Ok(f) => f, .Err(_) => { return false } }
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd) catch { _ => { return false } }
+    if size < known.offset {
+        // Rewritten: what was counted from it stays counted (replies are counted by id), and it is read again.
+        known.offset = 0
+        known.rest.clear()
+    }
+    if size == known.offset { return false }
+    let want = if size - known.offset > READ_MAX { READ_MAX } else { size - known.offset }
+    let chunk = std.bytes.Bytes.new()
+    let got = std.sys.Fs.read_at(fd, known.offset, want, mut chunk) catch { _ => { return false } }
+    known.offset += got
+    if known.offset < size { c.unread = true }
+    // Only whole lines: the rest (with a character split between reads) waits for the next read.
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(known.rest.view_of())
+    data.push_bytes(chunk.view_of())
+    let all = data.view_of()
+    let complete: u64 = 0
+    if std.bytes.rfind_byte(all, '\n') is .Some(i) { complete = i + 1 }
+    known.rest = std.slice.to_vec(all[complete..all.len()])
+    let changed = false
+    let start: u64 = 0
+    for i in 0..complete {
+        if all[i] != '\n' { continue }
+        let line = std.text.from_utf8_lossy(all[start..i])
+        start = i + 1
+        if usage_of_line(line) is .Some(reply) {
+            if reply.at >= c.since && count(mut c, reply) { changed = true }
+        }
+    }
+    changed
+}
+
+/// Counts a reply, replacing what an earlier record of the same reply counted.
+priv fn count(mut c: TokenCounter, r: Reply) -> bool {
+    let hour = gasho.time.div_euclid(r.at, HOUR) * HOUR
+    let day = gasho.sessions.token_days.token_day_of(r.at)
+    let day_tokens = if r.copied { 0i64 } else { r.usage.sum() }
+    if c.replies.get_view(r.id) is .Some(before) {
+        if before.hour == hour && before.day == day && before.day_tokens == day_tokens && before.usage == r.usage {
+            return false
+        }
+        let bh = before.hour
+        let bd = before.day.clone()
+        let bt = before.day_tokens
+        let bu = before.usage
+        c.total.add(bu, -1)
+        if c.by_hour.lookup(bh) is .Some(h) {
+            let h = h
+            h.add(bu, -1)
+            c.by_hour.insert(bh, h)
+        }
+        let old = c.by_day.lookup(bd) ?? 0
+        c.by_day.insert(move bd, old - bt)
+    }
+    c.replies.insert(r.id.clone(), Counted { hour: hour, day: day.clone(), day_tokens: day_tokens, usage: r.usage })
+    c.total.add(r.usage, 1)
+    let old = c.by_day.lookup(day) ?? 0
+    c.by_day.insert(move day, old + day_tokens)
+    let h = c.by_hour.lookup(hour) ?? Usage {}
+    h.add(r.usage, 1)
+    c.by_hour.insert(hour, h)
+    true
+}
+
+pub fn TokenCounter.totals(c: TokenCounter) -> Usage {
+    c.total
+}
+
+/// Whether the last update reached the end of every file: until then, the days add up to less than they will.
+pub fn TokenCounter.complete(c: TokenCounter) -> bool {
+    !c.unread
+}
+
+/// The tokens used per day (Japan Standard Time); days without use are left out.
+pub fn TokenCounter.days(c: TokenCounter) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    for d in c.by_day.keys_view() {
+        let t = c.by_day.lookup(d) ?? 0
+        if t > 0 { out.push((d.clone(), t)) }
+    }
+    out
+}
+
+/// The use per hour over the last TOKEN_HOURS hours, oldest first; hours without use are left out.
+pub fn TokenCounter.hours(c: TokenCounter, now: i64) -> Vec<(i64, Usage)> {
+    let since = gasho.time.div_euclid(now, HOUR) * HOUR - (TOKEN_HOURS - 1) * HOUR
+    let out: Vec<(i64, Usage)> = []
+    for h in c.by_hour.keys_view() {
+        let u = c.by_hour.lookup(h) ?? Usage {}
+        if h >= since && u.sum() > 0 { out.push((h, u)) }
+    }
+    std.Vec.sort_by_key(mut out, |e| e.0)
+    out
+}

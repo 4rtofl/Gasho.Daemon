@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Small entries of other files that sessions.blood needs (managed.rs is_alive, accounts/api.rs is_api_env). Move to
+/// their owners' files when those are written.
+namespace gasho.sessions.stubs_c
+
+/// Whether a process with this id exists and may be signalled (managed.rs).
+pub fn is_alive(pid: i64) -> bool needs { gasho.c.C } {
+    if pid <= 0 || pid > 2147483647 { return false }
+    gasho.c.C.kill(pid.to_i32(), 0i32) == 0
+}
+
+/// An API connection's environment (accounts/api.rs).
+pub fn is_api_env(env: Vec<str>) -> bool {
+    for e in env {
+        if e.starts_with("ANTHROPIC_BASE_URL=") { return true }
+    }
+    false
+}
+
+/// The words of the hook's command of an Antigravity session (agy_hooks.rs).
+pub const AGY_HOOK_WORD: str = "antigravity-hook"
+/// The word after it of the hook of a chat's folder (chat.rs): only the web is let through.
+pub const AGY_CHAT_WORD: str = "chat"

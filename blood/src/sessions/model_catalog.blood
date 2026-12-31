@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The models Claude Code offers an account (model_catalog.rs, 4rtofl/Gasho.Epic#1159), as its SDK's initialize reply
+// lists them: Claude Code is started in print mode with the account's CLAUDE_CONFIG_DIR, is sent one initialize request
+// on stdin, which is then closed, and answers with `models` before it ends. No model is asked anything, so it uses
+// nothing of the plan's usage. It starts without hooks (whose SessionEnd would reach gasho-daemon as a session that never
+// was), without MCP servers, and keeps no transcript. The models are kept by account in accounts.rs.
+
+namespace gasho.sessions.model_catalog
+
+/// The models of Claude Code's /model picker by the value `--model` and `/model` take: the aliases.
+pub fn aliases() -> Vec<str> {
+    ["default", "opus", "fable", "sonnet", "haiku"]
+}
+
+/// The id of gasho-daemon's initialize request, which its answer carries back.
+pub const REQUEST_ID: str = "gasho-model-catalog"
+
+/// How Claude Code is started to answer it.
+pub fn args() -> Vec<str> {
+    ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#]
+}
+
+/// How long it is given to answer (it takes about a second).
+const TIMEOUT_MS: u64 = 30000u64
+
+/// The longest value of a model taken.
+const MAX_VALUE: u64 = 200
+
+/// The line sent to Claude Code's stdin.
+pub fn request() -> str {
+    "{\"type\":\"control_request\",\"request_id\":\"$REQUEST_ID\",\"request\":{\"subtype\":\"initialize\"}}\n"
+}
+
+/// The alias a model is, when it is one of the /model picker's five.
+pub fn alias(model: str) -> Option<str> {
+    for a in aliases() {
+        if a == model { return .Some(a.clone()) }
+    }
+    .None
+}
+
+/// Whether a model's value is one `--model` and `/model` can be given: an alias or a model's ID ("claude-mythos-5-2",
+/// "claude-opus-4-6[1m]"). Not one that is empty, would be read as an option, or has a blank or another character.
+pub fn is_value(v: str) -> bool {
+    if v.is_empty() || v.len() > MAX_VALUE || v.starts_with("-") { return false }
+    for b in std.bytes.of_str(v) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == ':' || b == '[' || b == ']' || b == '@' || b == '/'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn number(s: str) -> Option<u64> {
+    let n = std.num.parse_u64(s) catch { _ => { return .None } }
+    if n <= 4294967295u64 { .Some(n) } else { .None }
+}
+
+/// The effort level that the model `id` runs at when none is asked for or saved, which the reply does not tell (as of
+/// Claude Code 2.1.358): <https://code.claude.com/docs/en/model-config>, "Adjust effort level". None for one that has no
+/// levels, or that the page does not name.
+pub fn default_effort(id: str) -> Option<gasho.proto.EffortLevel> {
+    let name = id.clone()
+    while name.ends_with("[1m]") {
+        name = name[0..(name.len() - 4)].clone()
+    }
+    if !name.starts_with("claude-") { return .None }
+    let parts = std.text.split(name[7..name.len()].clone(), "-")
+    if parts.len() < 2 { return .None }
+    let family = parts[0].clone()
+    let major = match number(parts[1].clone()) { .Some(n) => n, .None => { return .None } }
+    // "claude-opus-5-20260101" has a date there.
+    let minor: u64 = 0
+    if parts.len() > 2 {
+        if number(parts[2].clone()) is .Some(n) {
+            if n < 100 { minor = n }
+        }
+    }
+    let at_least_55 = major > 5 || (major == 5 && minor >= 5)
+    if (family == "opus" || family == "sonnet") && at_least_55 { return .Some(.Medium) }
+    if (family == "fable" && major == 5 && minor == 2) || (family == "haiku" && major == 5 && minor == 5) { return .Some(.Medium) }
+    if family == "opus" && major == 4 && minor == 7 { return .Some(.Xhigh) }
+    let high = (family == "opus" && ((major == 4 && (minor == 6 || minor == 8)) || (major == 5 && minor == 0)))
+        || (family == "sonnet" && ((major == 4 && minor == 6) || (major == 5 && minor == 0)))
+        || (family == "fable" && major == 5 && (minor == 0 || minor == 1))
+    if high { .Some(.High) } else { .None }
+}
+
+priv fn text_of(m: gasho.json.Value, key: str) -> Option<str> {
+    match m.str_at(key) {
+        .Some(s) => {
+            let t = gasho.js.trim(s)
+            if t.is_empty() { .None } else { .Some(move t) }
+        }
+        .None => .None
+    }
+}
+
+priv fn yes(m: gasho.json.Value, key: str) -> Option<bool> {
+    if m.bool_at(key) == .Some(true) { .Some(true) } else { .None }
+}
+
+/// One of the reply's `models` as Gasho tells it. None without a value `--model` can take, or without a name.
+priv fn model_of(m: gasho.json.Value) -> Option<gasho.proto.CatalogModel> {
+    let value = match text_of(m, "value") { .Some(v) => v, .None => { return .None } }
+    if !is_value(value) { return .None }
+    let display_name = match text_of(m, "displayName") { .Some(v) => v, .None => { return .None } }
+    // supportedEffortLevels, as far as Gasho knows the levels; none for a model that says it takes no effort.
+    let levels: Vec<gasho.proto.EffortLevel> = Vec.new()
+    if m.get("supportedEffortLevels") is .Some(l) {
+        match l {
+            .Arr(items) => {
+                for x in items {
+                    if x.as_str() is .Some(s) {
+                        match gasho.proto.EffortLevel.from_name(s) {
+                            .Unrecognized => {}
+                            level => levels.push(level)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let takes_effort = m.bool_at("supportsEffort") != .Some(false)
+    let effort_levels: Option<Vec<gasho.proto.EffortLevel>> = if takes_effort && !levels.is_empty() { .Some(move levels) } else { .None }
+    .Some(gasho.proto.CatalogModel { description: text_of(m, "description"), display_name: display_name, effort_levels: move effort_levels, fast: yes(m, "supportsFastMode"), overflow: yes(m, "overflow"), resolved_model: text_of(m, "resolvedModel"), value: value })
+}
+
+/// The models of Claude Code's answer to gasho-daemon's initialize request, in Claude Code's order, among the lines of
+/// its output (a JSON message each). None when no line answers it, or the answer has no model.
+pub fn catalog_of(stdout: str) -> Option<Vec<gasho.proto.CatalogModel>> {
+    for line in std.text.split(stdout, "\n") {
+        let v = match try gasho.json.parse(line.clone()) { .Ok(v) => v, .Err(_) => { continue } }
+        if (v.str_at("type") ?? "".clone()) != "control_response" { continue }
+        let r = match v.get("response") { .Some(r) => r, .None => { continue } }
+        if (r.str_at("request_id") ?? "".clone()) != REQUEST_ID { continue }
+        if (r.str_at("subtype") ?? "".clone()) != "success" { return .None }
+        let out: Vec<gasho.proto.CatalogModel> = Vec.new()
+        let response = match r.get("response") { .Some(x) => x, .None => { return .None } }
+        if response.get("models") is .Some(models) {
+            match models {
+                .Arr(items) => {
+                    for m in items {
+                        if model_of(m.clone()) is .Some(m) {
+                            if out.find_index(|o| o.value == m.value).is_none() { out.push(m.clone()) }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        return if out.is_empty() { .None } else { .Some(move out) }
+    }
+    .None
+}
+
+/// Whether an account offered `models` is taken to be in the Cyber Verification Program (4rtofl/Gasho.Epic#1442): it is
+/// offered a model of Claude Mythos, which every tier of the program includes and other accounts are not offered.
+pub fn has_mythos(models: Vec<gasho.proto.CatalogModel>) -> bool {
+    for m in models {
+        if m.value.starts_with("claude-mythos") { return true }
+        if m.resolved_model is .Some(id) {
+            if id.starts_with("claude-mythos") { return true }
+        }
+    }
+    false
+}
+
+/// Makes the empty folder an agent is asked in for the models it offers.
+pub fn make_folder(dir: str) needs { std.sys.Fs } fails { gasho.terminals.Failed } {
+    match try { make_private(dir)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail gasho.terminals.Failed { message: "cannot make $dir $e" } }
+    }
+}
+
+/// gasho.fsx.make_dirs takes std.mem.Arena, which a thread cannot hold.
+priv fn make_private(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir.is_empty() || gasho.fsx.exists(dir) { return }
+    make_private(gasho.util.parent(dir))?
+    match try { std.sys.Fs.create_dir_mode(dir, 448u32)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            if e.kind != .Exists { fail e }
+        }
+    }
+}
+
+/// Asks Claude Code (`bin`, with the account's `env`) for the models it offers, in the empty folder `cwd`. Blocks:
+/// called on a thread.
+pub fn read(bin: str, env: Vec<str>, cwd: str) -> Vec<gasho.proto.CatalogModel> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.terminals.Failed } {
+    make_folder(cwd)?
+    // accounts.rs command_with: gasho-daemon's own environment, cleaned, with `env`, and no colors.
+    let changes = env.clone()
+    changes.push("NO_COLOR=1".clone())
+    let all = gasho.proc.with_env(gasho.terminals.own_clean_env(), changes)
+    let o = gasho.proc.Run { cwd: cwd.clone(), timeout_ms: TIMEOUT_MS, max_buffer: 8388608u64, env: .Some(move all), own_group: true, stdin: .Some(std.slice.to_vec(std.bytes.of_str(request()))) }
+    let ran: Result<gasho.proc.Ran, gasho.proc.RunError> = try gasho.proc.run(bin, args(), o)
+    let stdout = ""
+    match move ran {
+        .Ok(out) => {
+            stdout = out.stdout.clone()
+        }
+        .Err(e) => {
+            // It may answer and still end with another code.
+            if catalog_of(e.stdout).is_some() {
+                stdout = e.stdout.clone()
+            } else {
+                let why = gasho.js.trim(if e.stderr.is_empty() { e.message.clone() } else { e.stderr.clone() })
+                fail gasho.terminals.Failed { message: std.text.split(why, "\n")[0].clone() }
+            }
+        }
+    }
+    match catalog_of(stdout) {
+        .Some(c) => c
+        .None => { fail gasho.terminals.Failed { message: "Claude Code did not answer with its models".clone() } }
+    }
+}

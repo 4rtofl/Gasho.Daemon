@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.turns
+
+priv fn entry(uuid: str, role: gasho.proto.TranscriptEntryRole, text: str) -> gasho.proto.TranscriptEntry {
+    let ts = if uuid.len() < 2 { "2026-12-10T10:0$uuid:00Z" } else { "2026-12-10T10:$uuid:00Z" }
+    let blocks: Vec<gasho.proto.TranscriptBlock> = []
+    blocks.push(gasho.sessions.transcript.text_block(text.clone()))
+    gasho.sessions.transcript.entry(uuid, .Some(move ts), role, move blocks, false)
+}
+
+priv fn user(uuid: str, text: str) -> gasho.proto.TranscriptEntry { entry(uuid, .User, text) }
+priv fn reply(uuid: str, text: str) -> gasho.proto.TranscriptEntry { entry(uuid, .Assistant, text) }
+priv fn note(uuid: str, text: str) -> gasho.proto.TranscriptEntry { entry(uuid, .System, text) }
+
+priv fn results(uuid: str) -> gasho.proto.TranscriptEntry {
+    let e = user(uuid, "")
+    let blocks: Vec<gasho.proto.TranscriptBlock> = []
+    blocks.push(gasho.proto.TranscriptBlock.ToolResult(gasho.proto.TranscriptBlockToolResult {
+        tool_use_id: .Some("t".clone()),
+        content: "ok".clone(),
+        is_error: false,
+    }))
+    e.blocks = move blocks
+    e
+}
+
+/// `commands`: the entries that are slash commands' own records.
+priv fn read(entries: [gasho.proto.TranscriptEntry], commands: Vec<str>) -> Turns {
+    let turns = Turns.new()
+    for i in 0..entries.len() {
+        let _ = turns.take(entries[i], i.to_i64(), commands.contains(entries[i].uuid))
+    }
+    turns
+}
+
+/// Each turn as "index|prompt|answer".
+priv fn shape(turns: [gasho.proto.TranscriptTurn]) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in turns {
+        let answer = match t.answer { .Some(a) => a.clone(), .None => "".clone() }
+        out.push("${t.index}|${t.prompt}|$answer")
+    }
+    out
+}
+
+// Rust: tests::a_turn_begins_at_each_instruction_and_holds_what_came_of_it_until_the_next
+test "a turn begins at each instruction and holds what came of it until the next" {
+    let queued = user("5", "PR の本文も直して")
+    queued.queued = .Some(true)
+    let compacted = note("10", "Conversation compacted")
+    compacted.compaction = .Some(.Mark)
+    let interrupted = user("11", "[Request interrupted by user]")
+    interrupted.interrupted = .Some(true)
+    let side = user("12", "a subagent's prompt")
+    side.is_sidechain = .Some(true)
+    let entries: Vec<gasho.proto.TranscriptEntry> = [
+        note("0", "Claude Code の注記"),
+        user("1", "  直して  "),
+        reply("2", "直します。まず読みます"),
+        results("3"),
+        reply("4", "## 直しました。\n\n- 1 つめ"),
+        // Taken in during the work: more of the same turn.
+        move queued,
+        reply("6", "PR の本文も直しました！続けて"),
+        // A switch typed with an instruction begins that instruction's turn, its notes included.
+        note("7", "/model opus"),
+        note("8", "Set model to Opus 5.5"),
+        user("9", "見直して"),
+        move compacted,
+        move interrupted,
+        move side,
+        // A slash command and a shell command are turns of their own; what the shell printed is not.
+        note("13", "/compact"),
+        user("14", "<bash-input>git status</bash-input>"),
+        user("15", "<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>"),
+        // A note of Claude Code's own that reads like a command.
+        note("16", "/remote-control is active · Continue here"),
+    ]
+    let commands: Vec<str> = ["7", "13"]
+    let turns = read(entries.view_of(), commands)
+    let got = shape(turns.items.view_of())
+    assert got.len() == 4
+    assert got[0] == "1|直して|PR の本文も直しました！"
+    assert got[1] == "7|見直して|"
+    assert got[2] == "13|/compact|"
+    assert got[3] == "14|!git status|"
+    assert turns.items[0].uuid == "1"
+    assert turns.items[0].end_ts == .Some("2026-12-10T10:06:00Z".clone())
+    assert turns.items[1].uuid == "9"
+}
+
+// Rust: tests::a_switch_that_a_reply_follows_begins_no_turn
+test "a switch that a reply follows begins no turn" {
+    // /model typed alone: its notes stay in the turn before, and the next instruction begins at itself.
+    let entries: Vec<gasho.proto.TranscriptEntry> = [
+        user("1", "a"),
+        reply("2", "b"),
+        note("3", "/effort high"),
+        reply("4", "c"),
+        user("5", "d"),
+    ]
+    let commands: Vec<str> = ["3"]
+    let turns = read(entries.view_of(), commands)
+    assert turns.items.len() == 2
+    assert turns.items[0].index == 0 && turns.items[1].index == 4
+}
+
+// Rust: tests::fast_mode_typed_before_an_instruction_begins_that_instructions_turn
+test "fast mode typed before an instruction begins that instructions turn" {
+    // Gasho types /fast on (and /model before it) right before the text: one turn, from the first switch.
+    let entries: Vec<gasho.proto.TranscriptEntry> = [
+        user("1", "a"),
+        reply("2", "b"),
+        note("3", "/model opus"),
+        note("4", "Set model to Opus 5.5 for this session only"),
+        note("5", "/fast on"),
+        note("6", "Fast mode ON"),
+        user("7", "急いで直して"),
+        reply("8", "直します"),
+    ]
+    let commands: Vec<str> = ["3", "5"]
+    let turns = read(entries.view_of(), commands)
+    let got = shape(turns.items.view_of())
+    assert got.len() == 2
+    assert got[0] == "0|a|b"
+    assert got[1] == "2|急いで直して|直します"
+    assert turns.items[1].uuid == "7"
+}
+
+// Rust: tests::a_conversation_held_whole_has_its_turns_and_the_entries_added_tell_which_began
+test "a conversation held whole has its turns and the entries added tell which began" {
+    let queued = user("3", "テストも")
+    queued.queued = .Some(true)
+    let entries: Vec<gasho.proto.TranscriptEntry> = [
+        user("1", "直して"),
+        reply("2", "直します。"),
+        // Sent while the agent worked: more of the same turn.
+        move queued,
+        results("4"),
+        user("5", "<bash-input>ls</bash-input>"),
+        user("6", "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"),
+        user("7", "見直して"),
+        reply("8", "見直しました。"),
+    ]
+    let turns = turns_of(entries.view_of())
+    let got = shape(turns.view_of())
+    assert got.len() == 3
+    assert got[0] == "0|直して|直します。"
+    assert got[1] == "4|!ls|"
+    assert got[2] == "6|見直して|見直しました。"
+    let began = begun_by(turns.view_of(), entries.view_of()[6..8])
+    assert began.len() == 1 && began[0].uuid == "7"
+    assert begun_by(turns.view_of(), entries.view_of()[1..4]).is_empty()
+}
+
+// Rust: tests::the_first_sentence_of_a_reply_is_its_first_line_that_says_something_up_to_its_end
+test "the first sentence of a reply is its first line that says something up to its end" {
+    assert first_sentence("\n## 見出しです\n本文") == .Some("見出しです".clone())
+    assert first_sentence("Done. Next, the tests") == .Some("Done.".clone())
+    assert first_sentence("v1.2 is out") == .Some("v1.2 is out".clone())
+    assert first_sentence("```\ncode\n```\nあと") == .Some("code".clone())
+    assert first_sentence("  \n ").is_none()
+    let long = ""
+    for _ in 0..200u64 { long.push("あ") }
+    let cut = first_sentence(long) ?? "".clone()
+    assert gasho.js.utf16_len(cut) == 121
+}

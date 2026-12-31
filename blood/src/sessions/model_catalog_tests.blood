@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.model_catalog
+
+/// The `models` of Claude Code 2.1.353's initialize reply for an account of the Cyber Verification Program, as it gave
+/// them on 2026-12-20 (the reply's account, commands and the rest are left out).
+pub fn models_2_1_353() -> str {
+    r#"[   {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)", "description": "Opus 5.5 · For complex work and everyday tasks", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsFastMode": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5", "description": "For complex work and everyday tasks", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsFastMode": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "fable", "resolvedModel": "claude-fable-5-2", "displayName": "Fable 5.2", "description": "For your toughest challenges", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsFastMode": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5", "description": "Most efficient for simpler tasks", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5", "description": "Fastest for quick answers", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "claude-fable-5-1", "resolvedModel": "claude-fable-5-1", "displayName": "Fable 5.1", "description": "For your toughest challenges", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "claude-haiku-4-5-20251001", "resolvedModel": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "description": "Fastest for quick answers", "overflow": true, "supportsThinkingOff": true},   {"value": "claude-sonnet-5", "resolvedModel": "claude-sonnet-5", "displayName": "Sonnet 5", "description": "Most efficient for simpler tasks", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": true},   {"value": "claude-opus-5", "resolvedModel": "claude-opus-5", "displayName": "Opus 5", "description": "For complex work and everyday tasks", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsFastMode": true, "supportsAutoMode": true, "supportsThinkingOff": true},   {"value": "claude-fable-5", "resolvedModel": "claude-fable-5", "displayName": "Fable 5", "description": "For your toughest challenges", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8", "description": "For complex work and everyday tasks", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsFastMode": true, "supportsAutoMode": true, "supportsThinkingOff": true},   {"value": "claude-opus-4-7", "resolvedModel": "claude-opus-4-7", "displayName": "Opus 4.7", "description": "For complex work and everyday tasks", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": true},   {"value": "claude-opus-4-6", "resolvedModel": "claude-opus-4-6", "displayName": "Opus 4.6", "description": "For complex work and everyday tasks", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": true},   {"value": "claude-mythos-5-2", "resolvedModel": "claude-mythos-5-2", "displayName": "Mythos 5.2", "description": "", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsFastMode": true, "supportsAutoMode": true, "supportsThinkingOff": false},   {"value": "claude-mythos-5-1", "resolvedModel": "claude-mythos-5-1", "displayName": "Mythos 5.1", "description": "", "overflow": true, "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true, "supportsAutoMode": true, "supportsThinkingOff": false} ]"#.clone()
+}
+
+/// Claude Code's line that answers gasho-daemon's initialize request with `models` (a JSON array).
+pub fn reply(models: str) -> str {
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$REQUEST_ID\",\"response\":{\"commands\":[],\"models\":$models,\"pid\":1,\"claude_code_version\":\"2.1.353\"}}}"
+}
+
+/// The catalog of Claude Code 2.1.353's reply.
+pub fn catalog_2_1_353() -> Vec<gasho.proto.CatalogModel> {
+    catalog_of(reply(models_2_1_353())) ?? Vec.new()
+}
+
+priv fn catalog(s: str) -> Vec<gasho.proto.CatalogModel> {
+    catalog_of(s) ?? Vec.new()
+}
+
+priv fn values(c: Vec<gasho.proto.CatalogModel>) -> str {
+    let out: Vec<str> = []
+    for m in c {
+        out.push(m.value.clone())
+    }
+    std.text.join(out, " ")
+}
+
+priv fn json_of(c: Vec<gasho.proto.CatalogModel>, value: str) -> str {
+    for m in c {
+        if m.value == value { return gasho.json.write(gasho.proto.CatalogModel.write(m.clone())) }
+    }
+    "".clone()
+}
+
+priv fn levels(c: Vec<gasho.proto.CatalogModel>, value: str) -> str {
+    for m in c {
+        if m.value == value {
+            if m.effort_levels is .Some(l) {
+                let out: Vec<str> = []
+                for x in l {
+                    out.push(gasho.proto.EffortLevel.name(x))
+                }
+                return std.text.join(out, " ")
+            }
+            return "none".clone()
+        }
+    }
+    "missing".clone()
+}
+
+const ALL: str = r#"["low","medium","high","xhigh","max"]"#
+
+// Rust: model_catalog::tests::the_models_of_claude_code_s_initialize_reply_are_the_accounts_catalog_in_its_order_mythos_among_them
+test "the models of claude code s initialize reply are the accounts catalog in its order mythos among them" {
+    // What Claude Code wrote before the reply (another message) and after it changes nothing.
+    let other = r#"{"type":"system","subtype":"commands_changed"}"#
+    let c = catalog("$other\n${reply(models_2_1_353())}\n$other\n")
+    assert values(c) == "default opus fable sonnet haiku claude-fable-5-1 claude-haiku-4-5-20251001 claude-sonnet-5 claude-opus-5 claude-fable-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6 claude-mythos-5-2 claude-mythos-5-1"
+    assert json_of(c, "claude-mythos-5-2") == "{\"displayName\":\"Mythos 5.2\",\"effortLevels\":$ALL,\"fast\":true,\"overflow\":true,\"resolvedModel\":\"claude-mythos-5-2\",\"value\":\"claude-mythos-5-2\"}"
+    assert json_of(c, "default") == "{\"description\":\"Opus 5.5 · For complex work and everyday tasks\",\"displayName\":\"Default (recommended)\",\"effortLevels\":$ALL,\"fast\":true,\"resolvedModel\":\"claude-opus-5-5\",\"value\":\"default\"}"
+    // The five of the picker are not among the other models; the ten after them are.
+    let overflow: u64 = 0
+    for m in c {
+        if m.overflow == .Some(true) { overflow += 1 }
+    }
+    assert overflow == 10
+    // Sonnet 5.5 has no fast mode; Haiku 4.5 takes no effort; Opus 4.6 has no xhigh.
+    assert !json_of(c, "sonnet").contains("\"fast\"")
+    assert levels(c, "claude-haiku-4-5-20251001") == "none"
+    assert levels(c, "claude-opus-4-6") == "low medium high max"
+}
+
+// Rust: model_catalog::tests::a_model_of_a_family_gasho_does_not_know_is_told_as_claude_code_names_it
+test "a model of a family gasho does not know is told as claude code names it" {
+    let c = catalog(reply(r#"[{"value":"opus","displayName":"Opus 5.5"},{"value":"claude-zephyr-9-1","resolvedModel":"claude-zephyr-9-1","displayName":"Zephyr 9.1","description":"New","overflow":true,"supportsEffort":true,"supportedEffortLevels":["low","ultra","max"],"supportsFastMode":false}]"#))
+    // A level Gasho does not know is left out.
+    assert json_of(c, "claude-zephyr-9-1") == r#"{"description":"New","displayName":"Zephyr 9.1","effortLevels":["low","max"],"overflow":true,"resolvedModel":"claude-zephyr-9-1","value":"claude-zephyr-9-1"}"#
+    // A model that says it takes no effort has none, whatever levels it lists.
+    let c = catalog(reply(r#"[{"value":"claude-x-1","displayName":"X 1","supportsEffort":false,"supportedEffortLevels":["low"]}]"#))
+    assert levels(c, "claude-x-1") == "none"
+}
+
+// Rust: model_catalog::tests::a_reply_without_models_another_answer_or_a_failure_is_no_catalog
+test "a reply without models another answer or a failure is no catalog" {
+    assert catalog_of("").is_none()
+    assert catalog_of("not json\n").is_none()
+    assert catalog_of(reply("[]")).is_none()
+    // Another request's answer.
+    assert catalog_of(reply(models_2_1_353()).replace(REQUEST_ID, "someone-else")).is_none()
+    // A failure.
+    assert catalog_of("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"$REQUEST_ID\",\"error\":\"not logged in\"}}").is_none()
+    // A model without a value or a name, with a value `--model` could not take, or twice, is left out.
+    let c = catalog(reply(r#"[{"displayName":"No value"},{"value":"claude-a-1"},{"value":"-x","displayName":"An option"},{"value":"a b","displayName":"A blank"},{"value":"claude-b-1","displayName":"B 1"},{"value":"claude-b-1","displayName":"B 1 again"}]"#))
+    assert c.len() == 1
+    assert c[0].display_name == "B 1"
+}
+
+// Rust: model_catalog::tests::a_model_value_is_an_alias_or_a_model_id_that_claude_code_s_model_flag_takes
+test "a model value is an alias or a model id that claude code s model flag takes" {
+    for ok in ["default".clone(), "opus".clone(), "claude-mythos-5-2".clone(), "claude-opus-4-6[1m]".clone(), "claude-haiku-4-5-20251001".clone()] {
+        assert is_value(ok)
+    }
+    let long = ""
+    for _ in 0..201u64 {
+        long.push("a")
+    }
+    for no in ["".clone(), "-x".clone(), "--model".clone(), "a b".clone(), "opus\n".clone(), "opus;rm".clone(), long.clone()] {
+        assert !is_value(no)
+    }
+    assert alias("opus") == .Some("opus".clone())
+    assert alias("default") == .Some("default".clone())
+    assert alias("claude-mythos-5-2").is_none()
+    assert alias("Opus").is_none()
+}
+
+// Rust: model_catalog::tests::the_request_is_one_line_of_initialize_and_claude_code_starts_without_hooks_mcp_servers_or_a_transcript
+test "the request is one line of initialize and claude code starts without hooks mcp servers or a transcript" {
+    let line = request()
+    assert line.ends_with("\n") && std.text.split(line.trim(), "\n").len() == 1
+    let v = gasho.json.parse(line.trim())?
+    assert v.str_at("type") == .Some("control_request".clone())
+    assert v.str_at("request_id") == .Some(REQUEST_ID.clone())
+    if v.get("request") is .Some(r) {
+        assert r.str_at("subtype") == .Some("initialize".clone())
+    } else {
+        assert false
+    }
+    let a = args()
+    for flag in ["-p".clone(), "--no-session-persistence".clone(), "--strict-mcp-config".clone()] {
+        assert a.contains(flag)
+    }
+    let at = a.find_index(|x| x == "--settings") ?? 0
+    assert gasho.json.write(gasho.json.parse(a[at + 1])?) == r#"{"disableAllHooks":true}"#
+}
+
+// Rust: model_catalog::tests::the_effort_level_of_a_model_that_none_is_asked_for_is_known_by_its_id
+test "the effort level of a model that none is asked for is known by its id" {
+    let cases: Vec<(str, str)> = [("claude-opus-5-6", "medium"), ("claude-opus-5-5[1m]", "medium"), ("claude-sonnet-6", "medium"), ("claude-fable-5-2", "medium"), ("claude-haiku-5-5", "medium"), ("claude-opus-5", "high"), ("claude-opus-5-20260101", "high"), ("claude-fable-5-1", "high"), ("claude-sonnet-4-6", "high"), ("claude-opus-4-7", "xhigh"), ("claude-haiku-4-5-20251001", "none"), ("claude-mythos-5-2", "none"), ("claude-fable-6", "none"), ("qwen3-coder", "none")]
+    for c in cases {
+        let got = match default_effort(c.0) {
+            .Some(l) => gasho.proto.EffortLevel.name(l)
+            .None => "none".clone()
+        }
+        assert got == c.1
+    }
+}

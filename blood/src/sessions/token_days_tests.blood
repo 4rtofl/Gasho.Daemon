@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.token_days
+
+priv fn at(s: str) -> i64 needs { std.sys.Clock } {
+    gasho.js.date_parse(s) ?? -1
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } {
+    at("2026-11-18T03:00:00Z")
+}
+
+priv fn one_day(day: str, t: i64) -> Vec<(str, i64)> {
+    [(day.clone(), t)]
+}
+
+priv fn show(v: Vec<(str, i64)>) -> str {
+    let out: Vec<str> = []
+    for d in v {
+        out.push("${d.0}=${d.1}")
+    }
+    std.text.join(out, " ")
+}
+
+priv fn mode(path: str) -> u16 needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) {
+        .Ok(s) => s.mode & 0o777u16
+        .Err(_) => 0u16
+    }
+}
+
+priv fn text(path: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text(path) ?? "".clone()
+}
+
+// Rust: token_days::the_day_is_that_of_japan
+test "the day is that of japan" {
+    provide { std.sys.Clock.Live } {
+        assert token_day_of(at("2026-11-17T14:59:59.999Z")) == "2026-11-17"
+        assert token_day_of(at("2026-11-17T15:00:00Z")) == "2026-11-18"
+    }
+}
+
+// Rust: token_days::reading_again_replaces_and_sessions_add_up
+test "reading again replaces and sessions add up" {
+    provide { std.sys.Clock.Live } {
+        let d = TokenDays.new("/nonexistent/token-days.json")
+        d.record("a", one_day("2026-11-18", 10), now())
+        d.record("a", one_day("2026-11-18", 10), now())
+        d.record("b", one_day("2026-11-18", 5), now())
+        assert show(d.take_changed()) == "2026-11-18=15"
+        d.record("a", one_day("2026-11-18", 10), now())
+        assert show(d.take_changed()) == ""
+        d.record("a", one_day("2026-11-18", 12), now())
+        assert show(d.take_changed()) == "2026-11-18=17"
+    }
+}
+
+// Rust: token_days::days_stay_after_a_restart
+test "days stay after a restart" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-days-")?
+        defer dir.close() catch { _ => {} }
+        let file = gasho.util.join(dir.path(), "token-days.json")
+        let before = TokenDays.new(file)
+        before.record("removed", one_day("2026-11-10", 40), now())
+        before.record("kept", one_day("2026-11-18", 7), now())
+        assert before.save(now()).is_none()
+        // The file as the TypeScript gasho-daemon writes it.
+        assert text(file) == r#"{"removed":{"2026-11-10":40},"kept":{"2026-11-18":7}}"#
+        assert text(gasho.util.join(dir.path(), "token-forks.json")) == "{}"
+        assert mode(file) == 0o600u16
+        let after = TokenDays.new(file)
+        after.load()
+        after.record("kept", one_day("2026-11-18", 9), now())
+        assert show(after.all(now())) == "2026-11-10=40 2026-11-18=9"
+        assert show(after.take_changed()) == ""
+    }
+}
+
+// Rust: token_days::only_the_last_371_days
+test "only the last 371 days" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-days-")?
+        defer dir.close() catch { _ => {} }
+        let file = gasho.util.join(dir.path(), "token-days.json")
+        let d = TokenDays.new(file)
+        d.record("a", [("2025-11-12".clone(), 1i64), ("2025-11-13".clone(), 2i64)], now())
+        assert show(d.all(now())) == "2025-11-13=2"
+        assert d.save(at("2026-11-19T03:00:00Z")).is_none()
+        assert text(file) == "{}"
+    }
+}
+
+// Rust: token_days::forks_stay_until_too_old
+test "forks stay until too old" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-days-")?
+        defer dir.close() catch { _ => {} }
+        let file = gasho.util.join(dir.path(), "token-days.json")
+        let before = TokenDays.new(file)
+        before.remember_fork("recent", now() - 1000)
+        before.remember_fork("old", at("2025-11-12T03:00:00Z"))
+        assert before.save(now()).is_none()
+        let after = TokenDays.new(file)
+        after.load()
+        assert after.forked_at("recent") == .Some(now() - 1000)
+        assert after.forked_at("old").is_none()
+        assert after.forked_at("other").is_none()
+    }
+}
+
+// Rust: token_days::reads_what_the_typescript_one_wrote
+test "reads what the typescript one wrote" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-days-")?
+        defer dir.close() catch { _ => {} }
+        let file = gasho.util.join(dir.path(), "token-days.json")
+        // As token-days.ts writes them; values that are not counts are left out.
+        std.sys.Fs.write(file, std.slice.to_vec(std.bytes.of_str(r#"{"a":{"2026-11-17":16,"2026-11-18":26},"b":{"2026-11-18":3,"2026-11-16":0,"x":"y"},"c":5,"d":{}}"#)))?
+        std.sys.Fs.write(gasho.util.join(dir.path(), "token-forks.json"), std.slice.to_vec(std.bytes.of_str(r#"{"f":1795398000000,"g":-1,"h":"x"}"#)))?
+        let d = TokenDays.new(file)
+        d.load()
+        assert show(d.all(now())) == "2026-11-17=16 2026-11-18=29"
+        assert d.forked_at("f") == .Some(1795398000000)
+        assert d.forked_at("g").is_none()
+        d.record("a", one_day("2026-11-18", 27), now())
+        assert d.save(now()).is_none()
+        assert text(file) == r#"{"a":{"2026-11-17":16,"2026-11-18":27},"b":{"2026-11-18":3}}"#
+        assert text(gasho.util.join(dir.path(), "token-forks.json")) == r#"{"f":1795398000000}"#
+    }
+}

@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sessions whose tab is pinned (daemon/pins.rs): kept in pinned-sessions.json beside managed.json. The main thread
+// alone touches it, so no lock is needed.
+
+namespace gasho.sessions.pins
+
+/// At most this many ids are kept, the latest pinned last.
+pub const MAX_PINNED: u64 = 200
+
+pub struct Pins {
+    pub file: str
+    /// The ids of the sessions pinned, the earliest first.
+    pub ids: Vec<str> = []
+    /// Lines for the daemon's log (no permission to write it here).
+    pub notes: Vec<str> = []
+}
+
+/// Reads `file`; none when there is none yet, or when it cannot be read (told in notes).
+pub fn load(file: str) -> Pins needs { std.sys.Fs } {
+    let p = Pins { file: file.clone() }
+    match try std.sys.Fs.read(file) {
+        .Ok(bytes) => match try parse(std.text.from_utf8_lossy(bytes)) {
+            .Ok(ids) => p.ids = ids
+            .Err(e) => p.notes.push("cannot read $file; starting without the pinned tabs ${e.message}")
+        }
+        .Err(e) => {
+            if !gasho.fsx.not_found(e) { p.notes.push("cannot read $file; starting without the pinned tabs") }
+        }
+    }
+    p
+}
+
+priv fn parse(text: str) -> Vec<str> fails { gasho.json.Bad } {
+    let v = gasho.json.parse(text)?
+    let out: Vec<str> = []
+    match v {
+        .Arr(items) => {
+            for i in items {
+                if i.as_str() is .Some(s) {
+                    out.push(s.clone())
+                } else {
+                    fail gasho.json.Bad { message: "invalid type: expected a string".clone() }
+                }
+            }
+        }
+        _ => { fail gasho.json.Bad { message: "invalid type: expected a sequence".clone() } }
+    }
+    out
+}
+
+pub fn Pins.has(p: Pins, id: str) -> bool {
+    p.ids.contains(id.clone())
+}
+
+/// Pins the session or unpins it, and saves the list when it changed.
+pub fn Pins.set(mut p: Pins, id: str, pinned: bool) needs { std.sys.Fs, gasho.c.C } {
+    let at = position(p.ids, id)
+    if pinned {
+        if at is .Some(_) { return }
+        p.ids.push(id.clone())
+        while p.ids.len() > MAX_PINNED {
+            let _ = try p.ids.remove(0)
+        }
+    } else {
+        let .Some(n) = at else { return }
+        let _ = try p.ids.remove(n)
+    }
+    p.save()
+}
+
+/// The session goes on under another id (/clear): it stays pinned.
+pub fn Pins.rekey(mut p: Pins, from: str, to: str) needs { std.sys.Fs, gasho.c.C } {
+    let .Some(n) = position(p.ids, from) else { return }
+    p.ids[n] = to.clone()
+    p.save()
+}
+
+priv fn position(v: Vec<str>, id: str) -> Option<u64> {
+    for i in 0..v.len() {
+        if v[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Pins.save(mut p: Pins) needs { std.sys.Fs, gasho.c.C } {
+    let list: Vec<gasho.json.Value> = []
+    for i in p.ids {
+        list.push(gasho.json.text(i))
+    }
+    let text = "${gasho.json.write(gasho.json.Value.Arr(list))}\n"
+    match try gasho.terminals.replace_private(p.file, text) {
+        .Ok(_) => {}
+        .Err(e) => p.notes.push("could not save ${p.file} ${e.message}")
+    }
+}

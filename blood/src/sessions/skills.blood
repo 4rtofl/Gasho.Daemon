@@ -1,0 +1,763 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The skills and custom commands that a session's Claude Code takes after "/" (skills.rs), read where Claude Code reads
+/// them (code.claude.com/docs/en/skills and …/plugins-reference): the person's ~/.claude, the session's folder and those
+/// above it up to the top of its repository, the enabled plugins, and the skills synced from claude.ai.
+/// Claude Code's built-in commands and bundled skills are inside Claude Code, so they are not here.
+/// Reading waits: call list_skills from a thread.
+namespace gasho.sessions.skills
+
+/// Synced skills always answer to this prefix. Their bare name answers too, unless another command has it.
+pub const SYNCED_PREFIX: str = "anthropic-skills:"
+/// What is read of a SKILL.md or a command file: enough for its frontmatter and the start of its text.
+pub const HEAD_BYTES: u64 = 16384u64
+pub const MAX_DESCRIPTION: u64 = 200u64
+pub const MAX_SKILLS: u64 = 1000u64
+/// How deep the folders of a commands folder are read ("a/b/c.md" is /a:b:c).
+pub const MAX_COMMAND_DEPTH: u64 = 3u64
+
+pub struct SkillPlaces {
+    /// ~/.claude
+    pub claude_dir: str
+    /// ~/.claude.json, which names the claude.ai account whose synced skills are used.
+    pub claude_json: str
+    /// The session's folder.
+    pub cwd: str
+    pub worktree: Option<gasho.proto.SessionWorktree>
+    /// The plugins the session's Claude Code was started with (`--plugin-dir`): gasho-daemon's own.
+    pub plugin_dirs: Vec<str>
+}
+
+/// A skill or a command file as read: the name its frontmatter gives, its description, whether "/" offers it.
+pub struct Entry {
+    pub name: Option<str>
+    pub description: Option<str>
+    pub invocable: bool
+}
+
+/// An entry and what runs it: the folder of a skill, or the command of a command file or a plugin's skill.
+priv struct Named {
+    entry: Entry
+    key: str
+}
+
+/// The key to order names by their UTF-16 code units, as JavaScript compares them.
+priv fn unit_rank(c: u32) -> u32 {
+    if c >= 0xe000 && c <= 0xffff { c + 0x200000u32 } else { c }
+}
+
+priv fn utf16_cmp(a: str, b: str) -> std.Ordering {
+    let x: Vec<u32> = []
+    for ch in a.chars() {
+        let c: u32 = ch
+        x.push(unit_rank(c))
+    }
+    let y: Vec<u32> = []
+    for ch in b.chars() {
+        let c: u32 = ch
+        y.push(unit_rank(c))
+    }
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        if x[i] < y[i] { return .Less }
+        if x[i] > y[i] { return .Greater }
+    }
+    if x.len() < y.len() { .Less } else if x.len() > y.len() { .Greater } else { .Equal }
+}
+
+priv fn read_json(file: str) -> Option<gasho.json.Value> needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(file) { .Some(t) => t, .None => { return .None } }
+    match try { gasho.json.parse(text)? } {
+        .Ok(v) => if gasho.json.is_object(v) { .Some(move v) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+priv fn kind_of(p: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))? } {
+        .Ok(st) => .Some(st.kind)
+        .Err(_) => .None
+    }
+}
+
+priv fn is_dir(p: str) -> bool needs { std.sys.Fs } {
+    match kind_of(p) {
+        .Some(k) => k == .Dir
+        .None => false
+    }
+}
+
+priv fn is_file(p: str) -> bool needs { std.sys.Fs } {
+    match kind_of(p) {
+        .Some(k) => k == .File
+        .None => false
+    }
+}
+
+/// The names in a folder but those starting with ".", ordered as JavaScript orders them.
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(entries) => {
+            for e in entries {
+                if !e.name.starts_with(".") { names.push(e.name.clone()) }
+            }
+        }
+        .Err(_) => {}
+    }
+    names.sort_by({ a, b => utf16_cmp(a, b) })
+    names
+}
+
+/// The start of a file, or None when it is not a file that can be read.
+priv fn read_head(file: str) -> Option<str> needs { std.sys.Fs } {
+    // A FIFO would block the open: only regular files are opened.
+    if !is_file(file) { return .None }
+    match try { gasho.sessions.history.read_range(file, 0, HEAD_BYTES)? } {
+        .Ok(b) => .Some(std.text.from_utf8_lossy(b))
+        .Err(_) => .None
+    }
+}
+
+/// Blanks of any length as one space (`\s+` → " ").
+priv fn collapse(s: str) -> str {
+    let out = ""
+    let blank = false
+    for ch in s.chars() {
+        let c: u32 = ch
+        if gasho.js.is_space(c) {
+            blank = true
+            continue
+        }
+        if blank {
+            out.push_byte(' ')
+            blank = false
+        }
+        out.push(std.text.from_scalar(c))
+    }
+    if blank { out.push_byte(' ') }
+    out
+}
+
+/// A text as one line of at most MAX_DESCRIPTION UTF-16 units; None if nothing is left.
+pub fn one_line(s: Option<str>) -> Option<str> {
+    let text = match s {
+        .Some(t) => gasho.js.trim(collapse(t))
+        .None => { return .None }
+    }
+    if text.is_empty() { return .None }
+    if gasho.js.utf16_len(text) > MAX_DESCRIPTION {
+        return .Some("${gasho.js.utf16_take(text, MAX_DESCRIPTION - 1)}…")
+    }
+    .Some(move text)
+}
+
+/// Characters Claude Code refuses in a command's name (blanks too: a name with them cannot be typed as one word):
+/// `[\s<>\p{Cc}\p{Cf}\p{Co}\p{Cn}]`.
+priv fn refused_char(u: u32) -> bool {
+    gasho.js.is_space(u) || u == 60 || u == 62
+        || u <= 0x1f || (u >= 0x7f && u <= 0x9f)
+        // Format characters (Cf) that names meet: soft hyphen, the zero-width and bidirectional marks, BOM.
+        || u == 0xad || (u >= 0x600 && u <= 0x605) || u == 0x61c || u == 0x6dd || u == 0x70f || u == 0x180e
+        || (u >= 0x200b && u <= 0x200f) || (u >= 0x202a && u <= 0x202e) || (u >= 0x2060 && u <= 0x2064)
+        || (u >= 0x2066 && u <= 0x206f) || u == 0xfeff || (u >= 0xfff9 && u <= 0xfffb)
+        // Private use (Co).
+        || (u >= 0xe000 && u <= 0xf8ff) || (u >= 0xf0000 && u <= 0xffffd) || (u >= 0x100000 && u <= 0x10fffd)
+        // Noncharacters, which are unassigned (Cn).
+        || (u >= 0xfdd0 && u <= 0xfdef) || (u & 0xfffe) == 0xfffe
+}
+
+priv fn valid_name(n: str) -> bool {
+    let len = gasho.js.utf16_len(n)
+    if len == 0 || len > 200 || n.starts_with(".") { return false }
+    for ch in n.chars() {
+        let c: u32 = ch
+        if refused_char(c) { return false }
+    }
+    true
+}
+
+pub struct Field {
+    pub key: str
+    pub value: str
+}
+
+pub struct Frontmatter {
+    pub fields: Vec<Field>
+    pub body: str
+}
+
+priv struct Line {
+    key: str
+    rest: str
+}
+
+/// `^([A-Za-z0-9_-]+)\s*:(?:\s+(.*))?$`: a key and what follows it.
+priv fn key_line(line: str) -> Option<Line> {
+    let b = std.bytes.of_str(line)
+    let n: u64 = 0
+    while n < b.len() && ((b[n] >= 'a' && b[n] <= 'z') || (b[n] >= 'A' && b[n] <= 'Z') || (b[n] >= '0' && b[n] <= '9') || b[n] == '_' || b[n] == '-') {
+        n += 1
+    }
+    if n == 0 { return .None }
+    let rest = gasho.js.trim_start(line[n..line.len()].clone())
+    if !rest.starts_with(":") { return .None }
+    let rest = rest[1..rest.len()].clone()
+    if rest.is_empty() { return .Some(Line { key: line[0..n].clone(), rest: "".clone() }) }
+    // `\s+(.*)$`: a blank first, and `.` takes no line break.
+    if !starts_blank(rest) { return .None }
+    if rest.contains("\n") || rest.contains("\r") || rest.contains("\u{2028}") || rest.contains("\u{2029}") { return .None }
+    .Some(Line { key: line[0..n].clone(), rest: rest })
+}
+
+priv fn starts_blank(s: str) -> bool {
+    for ch in s.chars() {
+        let c: u32 = ch
+        return gasho.js.is_space(c)
+    }
+    false
+}
+
+/// `^[|>][+-]?\d*(\s+#.*)?$`.
+priv fn block_scalar(s: str) -> bool {
+    if !(s.starts_with("|") || s.starts_with(">")) { return false }
+    let b = std.bytes.of_str(s)
+    let i: u64 = 1
+    if i < b.len() && (b[i] == '+' || b[i] == '-') { i += 1 }
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    let rest = s[i..s.len()].clone()
+    if rest.is_empty() { return true }
+    let t = gasho.js.trim_start(rest)
+    t.len() < rest.len() && t.starts_with("#")
+}
+
+priv fn double_quoted(s: str) -> str {
+    match try { gasho.json.parse(s)? } {
+        .Ok(v) => {
+            if v.as_str() is .Some(t) { return t.clone() }
+        }
+        .Err(_) => {}
+    }
+    // YAML escapes that JSON does not take: shown as written.
+    let from: u64 = if s.starts_with("\"") { 1 } else { 0 }
+    let out = s[from..s.len()].clone()
+    if out.ends_with("\"") { out[0..(out.len() - 1)].clone() } else { out }
+}
+
+priv fn is_end(l: str) -> bool {
+    if !(l.starts_with("---") || l.starts_with("...")) { return false }
+    for ch in l[3..l.len()].clone().chars() {
+        let c: u32 = ch
+        if !gasho.js.is_space(c) { return false }
+    }
+    true
+}
+
+priv fn all_of(first: str, more: Vec<str>) -> str {
+    let parts: Vec<str> = [first.clone()]
+    for m in more {
+        parts.push(m.clone())
+    }
+    std.text.join(parts, " ")
+}
+
+/// The top-level keys of a Markdown file's frontmatter (from a first line "---" to the next), each value as one line of
+/// text: a quoted string, a block scalar ("|", ">") or a plain value over several lines. Nested values come as text. The
+/// last of a key counts, in the place of its first.
+pub fn frontmatter(text: str) -> Frontmatter {
+    let text_nb = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
+    let lines: Vec<str> = []
+    let raw = text_nb.split("\n")
+    for l in raw {
+        lines.push(if l.ends_with("\r") { l[0..(l.len() - 1)].clone() } else { l.clone() })
+    }
+    let end: u64 = 0
+    if !lines.is_empty() && gasho.js.trim_end(lines[0]) == "---" {
+        let i: u64 = 1
+        while i < lines.len() {
+            if is_end(lines[i]) {
+                end = i
+                break
+            }
+            i += 1
+        }
+    }
+    let fields: Vec<Field> = []
+    if end == 0 { return Frontmatter { fields: fields, body: text.clone() } }
+    let i: u64 = 1
+    while i < end {
+        let found = key_line(lines[i])
+        let .Some(kl) = found else {
+            i += 1
+            continue
+        }
+        let first = gasho.js.trim(kl.rest)
+        let more: Vec<str> = []
+        while i + 1 < end && (starts_blank(lines[i + 1]) || gasho.js.trim(lines[i + 1]).is_empty()) {
+            i += 1
+            more.push(gasho.js.trim(lines[i]))
+        }
+        let value = if block_scalar(first) {
+            std.text.join(more, " ")
+        } else if first.starts_with("\"") {
+            double_quoted(all_of(first, more))
+        } else if first.starts_with("'") {
+            let v = all_of(first, more)
+            if v.starts_with("'") { v = v[1..v.len()].clone() }
+            if v.ends_with("'") { v = v[0..(v.len() - 1)].clone() }
+            v.replace("''", "'")
+        } else {
+            all_of(first, more)
+        }
+        let value = gasho.js.trim(collapse(value))
+        let at: u64 = 0
+        while at < fields.len() && fields[at].key != kl.key { at += 1 }
+        if at < fields.len() {
+            fields[at].value = value
+        } else {
+            fields.push(Field { key: kl.key.clone(), value: value })
+        }
+        i += 1
+    }
+    let rest: Vec<str> = []
+    let j = end + 1
+    while j < lines.len() {
+        rest.push(lines[j].clone())
+        j += 1
+    }
+    Frontmatter { fields: fields, body: std.text.join(rest, "\n") }
+}
+
+priv fn field(f: Frontmatter, key: str) -> Option<str> {
+    for x in f.fields {
+        if x.key == key { return .Some(x.value.clone()) }
+    }
+    .None
+}
+
+priv fn without_hashes(l: str) -> str {
+    let i: u64 = 0
+    while i < l.len() && l.byte(i) == '#' { i += 1 }
+    l[i..l.len()].clone()
+}
+
+pub fn entry_of(text: str) -> Entry {
+    let f = frontmatter(text)
+    // Without a description, Claude Code uses the first line of the text.
+    let first: Option<str> = .None
+    let body = f.body.split("\n")
+    for l in body {
+        let t = gasho.js.trim(without_hashes(l))
+        if !t.is_empty() {
+            first = .Some(move t)
+            break
+        }
+    }
+    let name: Option<str> = .None
+    if field(f, "name") is .Some(n) {
+        if valid_name(n) { name = .Some(n.clone()) }
+    }
+    let described: Option<str> = .None
+    if field(f, "description") is .Some(d) {
+        if !d.is_empty() { described = .Some(d.clone()) }
+    }
+    let description = if described.is_some() { one_line(described) } else { one_line(first) }
+    let invocable = gasho.config.lower(field(f, "user-invocable") ?? "".clone())
+    let off = invocable == "false" || invocable == "no" || invocable == "off" || invocable == "0"
+    Entry { name: name, description: description, invocable: !off }
+}
+
+/// A SKILL.md or a command file, or None when there is none.
+priv fn read_entry(file: str) -> Option<Entry> needs { std.sys.Fs } {
+    match read_head(file) {
+        .Some(t) => .Some(entry_of(t))
+        .None => .None
+    }
+}
+
+/// The session's folder and those above it, up to the top of its worktree (only the folder, outside a repository).
+priv fn project_dirs(cwd: str, worktree: Option<gasho.proto.SessionWorktree>) -> Vec<str> needs { std.sys.Fs } {
+    let start = gasho.util.resolve(cwd)
+    let top = start.clone()
+    if worktree is .Some(w) {
+        if gasho.util.is_inside(start, gasho.util.resolve(w.path)) { top = gasho.util.resolve(w.path) }
+    }
+    let dirs: Vec<str> = []
+    let d = start
+    while true {
+        dirs.push(d.clone())
+        if d == "/" || d == top { break }
+        d = gasho.util.parent(d)
+    }
+    dirs
+}
+
+/// The skills of a skills folder (`<name>/SKILL.md`), with their folder's name.
+priv fn skills_in(mut out: Vec<Named>, dir: str, skip: str) needs { std.sys.Fs } {
+    for n in names_in(dir) {
+        if n == skip || !valid_name(n) { continue }
+        if read_entry(gasho.util.join(gasho.util.join(dir, n), "SKILL.md")) is .Some(e) {
+            out.push(Named { entry: e.clone(), key: n.clone() })
+        }
+    }
+}
+
+/// The command files of a commands folder: "deploy.md" is /deploy, "frontend/component.md" /frontend:component.
+priv fn commands_in(mut out: Vec<Named>, dir: str, nested: bool, prefix: str, depth: u64) needs { std.sys.Fs } {
+    for n in names_in(dir) {
+        let file = gasho.util.join(dir, n)
+        if is_dir(file) {
+            if nested && depth < MAX_COMMAND_DEPTH && valid_name(n) {
+                commands_in(mut out, file, nested, "$prefix$n:", depth + 1)
+            }
+            continue
+        }
+        if !n.ends_with(".md") { continue }
+        let base = n[0..(n.len() - 3)].clone()
+        if !is_file(file) || !valid_name(base) { continue }
+        if read_entry(file) is .Some(e) {
+            out.push(Named { entry: e.clone(), key: "$prefix$base" })
+        }
+    }
+}
+
+/// The manifest's paths (one, or several) inside the plugin's folder; those outside it are not loaded.
+priv fn paths_of(root: str, value: Option<gasho.json.Value>) -> Vec<str> needs { std.sys.Fs } {
+    let list: Vec<str> = []
+    if value is .Some(v) {
+        match v {
+            .Str(s) => list.push(s.clone())
+            .Arr(a) => {
+                for x in a {
+                    if x.as_str() is .Some(s) { list.push(s.clone()) }
+                }
+            }
+            _ => {}
+        }
+    }
+    let out: Vec<str> = []
+    for v in list {
+        let p = gasho.util.resolve(gasho.util.join(root, v))
+        if gasho.util.is_inside(p, root) { out.push(move p) }
+    }
+    out
+}
+
+priv fn base_name(p: str) -> str {
+    let parts = gasho.util.components(p)
+    if parts.is_empty() { "".clone() } else { parts[parts.len() - 1].clone() }
+}
+
+/// A plugin's skills: its `skills/` folder, the folders its manifest adds (each a folder of skills or one skill), or the
+/// plugin itself when it is one SKILL.md. A folder's name that the "/" menu cannot show has those characters as "-".
+priv fn plugin_skill_entries(root: str, manifest: gasho.json.Value, plugin: str) -> Vec<Named> needs { std.sys.Fs } {
+    let listed = paths_of(root, manifest.get("skills"))
+    let default_dir = gasho.util.join(root, "skills")
+    let out: Vec<Named> = []
+    if listed.is_empty() && !is_dir(default_dir) {
+        if read_entry(gasho.util.join(root, "SKILL.md")) is .Some(e) {
+            out.push(Named { entry: e.clone(), key: plugin.clone() })
+        }
+        return out
+    }
+    let dirs: Vec<str> = [default_dir.clone()]
+    for d in listed {
+        if d != default_dir { dirs.push(d.clone()) }
+    }
+    for dir in dirs {
+        if read_entry(gasho.util.join(dir, "SKILL.md")) is .Some(one) {
+            let key = if dir == root { plugin.clone() } else { base_name(dir) }
+            out.push(Named { entry: one.clone(), key: key })
+            continue
+        }
+        for n in names_in(dir) {
+            if read_entry(gasho.util.join(gasho.util.join(dir, n), "SKILL.md")) is .Some(e) {
+                let key = ""
+                for ch in n.chars() {
+                    let c: u32 = ch
+                    if refused_char(c) { key.push_byte('-') } else { key.push(std.text.from_scalar(c)) }
+                }
+                out.push(Named { entry: e.clone(), key: key })
+            }
+        }
+    }
+    out
+}
+
+/// A plugin's commands: its `commands/` folder (its files, not its folders), or what its manifest names instead.
+priv fn plugin_command_entries(root: str, manifest: gasho.json.Value) -> Vec<Named> needs { std.sys.Fs } {
+    let declared = manifest.get("commands")
+    let out: Vec<Named> = []
+    if declared is .Some(d) {
+        if d is .Obj(commands) {
+            let keys = commands.keys_view()
+            let values = commands.values_view()
+            for i in 0..keys.len() {
+                let spec = values[i].clone()
+                if !valid_name(keys[i]) || !gasho.json.is_object(spec) { continue }
+                let file: Option<str> = .None
+                if spec.str_at("source") is .Some(s) {
+                    let found = paths_of(root, .Some(gasho.json.Value.Str(s.clone())))
+                    if !found.is_empty() { file = .Some(found[0].clone()) }
+                }
+                let e: Option<Entry> = .None
+                if file is .Some(f) {
+                    e = read_entry(f)
+                } else if spec.str_at("content") is .Some(content) {
+                    e = .Some(entry_of(content))
+                }
+                if move e is .Some(entry) {
+                    let entry = entry
+                    if spec.str_at("description") is .Some(text) {
+                        entry.description = one_line(.Some(text.clone()))
+                    }
+                    out.push(Named { entry: entry, key: keys[i].clone() })
+                }
+            }
+            return out
+        }
+    }
+    let listed: Vec<str> = if declared.is_none() { [gasho.util.join(root, "commands")] } else { paths_of(root, declared) }
+    for p in listed {
+        if is_dir(p) {
+            commands_in(mut out, p, false, "", 0)
+            continue
+        }
+        let name = base_name(p)
+        let base = if name.ends_with(".md") { name[0..(name.len() - 3)].clone() } else { name.clone() }
+        if name.ends_with(".md") && valid_name(base) {
+            if read_entry(p) is .Some(e) {
+                out.push(Named { entry: e.clone(), key: base.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// The skills and commands of the plugin in `root`, as "<plugin>:<name>"; none when it is off. `on` is what the
+/// settings say of it (with None, the manifest's `defaultEnabled` says, else it is on); `always` for --plugin-dir.
+priv fn plugin_entries(mut out: Vec<Named>, root: str, fallback: Option<str>, on: Option<gasho.json.Value>, always: bool) needs { std.sys.Fs } {
+    let manifest = read_json(gasho.util.join(gasho.util.join(root, ".claude-plugin"), "plugin.json")) ?? gasho.json.object_new()
+    if !always {
+        // `enabled[id] ?? manifest.defaultEnabled ?? true`, which must be true.
+        let chosen: Option<gasho.json.Value> = on.clone()
+        if chosen.is_none() {
+            if manifest.get("defaultEnabled") is .Some(v) {
+                if !v.is_null() { chosen = .Some(v.clone()) }
+            }
+        }
+        if chosen is .Some(v) {
+            if !(v.as_bool() ?? false) { return }
+        }
+    }
+    let name: Option<str> = .None
+    if manifest.str_at("name") is .Some(n) {
+        if valid_name(n) { name = .Some(n.clone()) }
+    }
+    if name.is_none() { name = fallback.clone() }
+    let .Some(name) = move name else { return }
+    if !valid_name(name) { return }
+    let prefix = "$name:"
+    for s in plugin_skill_entries(root, manifest, name) {
+        let key = match s.entry.name {
+            .Some(n) => if n.starts_with(prefix) { n.clone() } else { "$name:$n" }
+            .None => "$name:${s.key}"
+        }
+        out.push(Named { entry: s.entry.clone(), key: key })
+    }
+    for c in plugin_command_entries(root, manifest) {
+        out.push(Named { entry: c.entry.clone(), key: "$name:${c.key}" })
+    }
+}
+
+/// The skills and commands of the plugins Claude Code loads in the session's folder, as "<plugin>:<name>".
+priv fn plugin_skills(p: SkillPlaces, enabled: Map<str, gasho.json.Value>) -> Vec<Named> needs { std.sys.Fs } {
+    let installed = read_json(gasho.util.join(gasho.util.join(p.claude_dir, "plugins"), "installed_plugins.json"))
+    let here: Vec<str> = [gasho.util.resolve(p.cwd)]
+    if p.worktree is .Some(w) { here.push(gasho.util.resolve(w.path)) }
+    let out: Vec<Named> = []
+    let plugins: Option<gasho.json.Value> = .None
+    if installed is .Some(i) { plugins = i.get("plugins") }
+    if plugins is .Some(all) {
+        if all is .Obj(m) {
+            let ids = m.keys_view()
+            let lists = m.values_view()
+            for k in 0..ids.len() {
+                let id = ids[k].clone()
+                let installs: Vec<gasho.json.Value> = []
+                match lists[k] {
+                    .Arr(a) => { installs = a.clone() }
+                    _ => { continue }
+                }
+                let chosen: Option<str> = .None
+                let found = false
+                for i in installs {
+                    let scope = i.str_at("scope") ?? "".clone()
+                    if !gasho.json.is_object(i) || !(scope == "project" || scope == "local") { continue }
+                    if i.str_at("projectPath") is .Some(pp) {
+                        if here.contains(gasho.util.resolve(pp)) {
+                            chosen = i.str_at("installPath")
+                            found = true
+                            break
+                        }
+                    }
+                }
+                if !found {
+                    for i in installs {
+                        let scope = i.str_at("scope") ?? "".clone()
+                        if gasho.json.is_object(i) && (scope == "user" || scope == "managed") {
+                            chosen = i.str_at("installPath")
+                            break
+                        }
+                    }
+                }
+                let .Some(path) = move chosen else { continue }
+                let parts = id.split("@")
+                let fallback: Option<str> = .Some(parts[0].clone())
+                let on: Option<gasho.json.Value> = .None
+                if enabled.get_cloned_str(id) is .Some(v) {
+                    if !v.is_null() { on = .Some(v.clone()) }
+                }
+                plugin_entries(mut out, gasho.util.resolve(path), fallback, on, false)
+            }
+        }
+    }
+    // A plugin given with --plugin-dir is loaded for that session whatever the settings say.
+    for dir in p.plugin_dirs {
+        let name = base_name(dir)
+        let fallback: Option<str> = if name.is_empty() { .None } else { .Some(move name) }
+        plugin_entries(mut out, gasho.util.resolve(dir), fallback, .None, true)
+    }
+    out
+}
+
+/// The skills synced from the claude.ai account Claude Code is signed in with, as "anthropic-skills:<name>".
+priv fn synced_skills(p: SkillPlaces) -> Vec<Named> needs { std.sys.Fs } {
+    let out: Vec<Named> = []
+    let org = ""
+    let acc = ""
+    if read_json(p.claude_json) is .Some(j) {
+        if j.get("oauthAccount") is .Some(a) {
+            let .Some(o) = a.str_at("organizationUuid") else { return out }
+            let .Some(u) = a.str_at("accountUuid") else { return out }
+            org = o.clone()
+            acc = u.clone()
+        } else {
+            return out
+        }
+    } else {
+        return out
+    }
+    let folder = "${org}_$acc"
+    if !valid_name(folder) { return out }
+    let found: Vec<Named> = []
+    skills_in(mut found, "${p.claude_dir}/skills/synced/$folder", "")
+    for s in found {
+        let key = match s.entry.name {
+            .Some(n) => "$SYNCED_PREFIX$n"
+            .None => "$SYNCED_PREFIX${s.key}"
+        }
+        out.push(Named { entry: s.entry.clone(), key: key })
+    }
+    out
+}
+
+/// What is taken and listed while the names are gathered.
+priv struct Listing {
+    out: Vec<gasho.proto.SkillInfo>
+    taken: Set<str>
+    overrides: Map<str, gasho.json.Value>
+}
+
+/// Adds `e` under the first of `first` (its frontmatter's name) and `key` that no one has yet.
+priv fn add(mut l: Listing, first: Option<str>, key: str, e: Entry, overridable: bool) {
+    let name = ""
+    let found = false
+    if first is .Some(f) {
+        if !l.taken.contains(f) {
+            name = f.clone()
+            found = true
+        }
+    }
+    if !found {
+        if l.taken.contains(key) { return }
+        name = key.clone()
+    }
+    let _ = l.taken.insert(name.clone())
+    if !e.invocable { return }
+    // skillOverrides name skills without a plugin's prefix (and plugins are not subject to them).
+    let bare = if name.starts_with(SYNCED_PREFIX) { name[SYNCED_PREFIX.len()..name.len()].clone() } else { name.clone() }
+    if overridable {
+        if l.overrides.get_cloned_str(bare) is .Some(v) {
+            if (v.as_str() ?? "".clone()) == "off" { return }
+        }
+    }
+    l.out.push(gasho.proto.SkillInfo { name: name, description: e.description.clone() })
+}
+
+/// The settings' `key`, later files over earlier ones, key by key.
+priv fn merged(settings: Vec<gasho.json.Value>, key: str) -> Map<str, gasho.json.Value> {
+    let out: Map<str, gasho.json.Value> = Map.new()
+    for s in settings {
+        if s.get(key) is .Some(v) {
+            if v is .Obj(o) {
+                let keys = o.keys_view()
+                let values = o.values_view()
+                for i in 0..keys.len() {
+                    let _ = out.put(keys[i].clone(), values[i].clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What can be typed after "/" in a session's Claude Code, by name.
+pub fn list_skills(p: SkillPlaces) -> Vec<gasho.proto.SkillInfo> needs { std.sys.Fs } {
+    let settings: Vec<gasho.json.Value> = []
+    let files: Vec<str> = [gasho.util.join(p.claude_dir, "settings.json"), gasho.util.join(p.cwd, ".claude/settings.json"), gasho.util.join(p.cwd, ".claude/settings.local.json")]
+    for f in files {
+        if read_json(f) is .Some(v) { settings.push(v.clone()) }
+    }
+    // Later files win, key by key: the folder's local settings over its shared ones over the person's.
+    let overrides = merged(settings, "skillOverrides")
+    let enabled = merged(settings, "enabledPlugins")
+
+    let projects = project_dirs(p.cwd, p.worktree)
+    let skill_dirs: Vec<str> = []
+    for d in projects { skill_dirs.push(gasho.util.join(d, ".claude/skills")) }
+    // A linked worktree without skills of its own at its top gets those of the repository's main checkout.
+    if p.worktree is .Some(wt) {
+        if wt.path != wt.repo && projects.contains(gasho.util.resolve(wt.path)) && !is_dir(gasho.util.join(wt.path, ".claude/skills")) {
+            skill_dirs.push(gasho.util.join(wt.repo, ".claude/skills"))
+        }
+    }
+
+    let personal: Vec<Named> = []
+    skills_in(mut personal, gasho.util.join(p.claude_dir, "skills"), "synced")
+    let project: Vec<Named> = []
+    for d in skill_dirs { skills_in(mut project, d, "") }
+    let personal_commands: Vec<Named> = []
+    commands_in(mut personal_commands, gasho.util.join(p.claude_dir, "commands"), true, "", 0)
+    let project_commands: Vec<Named> = []
+    for d in projects { commands_in(mut project_commands, gasho.util.join(d, ".claude/commands"), true, "", 0) }
+    let plugins = plugin_skills(p, enabled)
+    let synced = synced_skills(p)
+
+    // The first of a name is the one Claude Code runs: a personal skill over a project one, a skill over a command.
+    let l = Listing { out: [], taken: Set.new(), overrides: overrides }
+    // In a folder of skills, the frontmatter's name is the command; the folder's name also runs it.
+    for s in personal { add(mut l, s.entry.name, s.key, s.entry, true) }
+    for s in project { add(mut l, s.entry.name, s.key, s.entry, true) }
+    for c in personal_commands { add(mut l, .None, c.key, c.entry, true) }
+    for c in project_commands { add(mut l, .None, c.key, c.entry, true) }
+    for s in plugins { add(mut l, .None, s.key, s.entry, false) }
+    for s in synced { add(mut l, .None, s.key, s.entry, true) }
+    let out = l.out.clone()
+    // JavaScript compares the names by their UTF-16 code units.
+    out.sort_by({ a, b => utf16_cmp(a.name, b.name) })
+    if out.len() > MAX_SKILLS { out.truncate(MAX_SKILLS) }
+    out
+}

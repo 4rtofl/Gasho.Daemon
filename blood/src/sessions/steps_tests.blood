@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.steps
+
+priv fn json(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => { gasho.json.Value.Null } }
+}
+
+priv fn reasons(args: gasho.json.Value) -> str {
+    match try { check(args)? } {
+        .Ok(_) => "taken".clone()
+        .Err(e) => std.text.join(e.reasons, "\n")
+    }
+}
+
+// Rust: steps::a_right_list_of_steps_is_taken
+test "a right list of steps is taken" {
+    let args = json("{\"steps\":[{\"title\":\"今の Activity の作りを読む\",\"status\":\"completed\"},{\"title\":\"試作を書く\",\"status\":\"in_progress\"},{\"title\":\"画面で確かめて報告する\",\"status\":\"pending\"}]}")
+    match try { check(args)? } {
+        .Ok(s) => assert s.count == 3 && s.completed == 1 && s.current == .Some("試作を書く".clone())
+        .Err(_) => assert false
+    }
+    let a = answer(args)
+    assert a.0 == "工程を受けました（3 件中 1 件完了）。今の工程：試作を書く。" && !a.1
+    let done = json("{\"steps\":[{\"title\":\"読む\",\"status\":\"completed\"}]}")
+    assert answer(done).0 == "工程を受けました（1 件中 1 件完了）。すべての工程が終わりました。"
+    let ahead = json("{\"steps\":[{\"title\":\"読む\",\"status\":\"pending\"}]}")
+    assert answer(ahead).0 == "工程を受けました（1 件中 0 件完了）。今の工程はありません。"
+    assert tool("set_steps").str_at("name") == .Some("set_steps".clone())
+    assert gasho.json.write(tool("set_steps")).starts_with("{\"name\":\"set_steps\",\"title\":\"作業の工程を書く\",")
+}
+
+// Rust: steps::two_steps_at_work_an_empty_title_and_an_unknown_status_are_refused_with_their_reasons
+test "two steps at work, an empty title and an unknown status are refused with their reasons" {
+    let two = json("{\"steps\":[{\"title\":\"読む\",\"status\":\"in_progress\"},{\"title\":\"書く\",\"status\":\"in_progress\"}]}")
+    assert reasons(two) == "`steps`：in_progress の工程が 2 つあります（steps[0]・steps[1]）。今の工程は 1 つだけにします。"
+    let a = answer(two)
+    assert a.1
+    assert a.0.starts_with("工程を受けられません。")
+    assert a.0.contains("- `steps`：in_progress の工程が 2 つあります")
+
+    let empty = json("{\"steps\":[{\"title\":\"  \",\"status\":\"pending\"},{\"status\":\"pending\"}]}")
+    assert reasons(empty) == "`steps[0].title`：工程の名前が空です。\n`steps[1].title`：工程の名前がありません。"
+    let unknown = json("{\"steps\":[{\"title\":\"読む\",\"status\":\"done\"},{\"title\":\"書く\"}]}")
+    assert reasons(unknown) == "`steps[0].status`：知らない状態です（done）。pending・in_progress・completed のどれかにします。\n`steps[1].status`：状態がありません。pending・in_progress・completed のどれかにします。"
+    // Not a list, an empty one, a step that is not an object, a title that is not a text.
+    let cases: Vec<str> = ["{}".clone(), "{\"steps\":\"読む\"}".clone(), "{\"steps\":[]}".clone(), "{\"steps\":[\"読む\"]}".clone(), "{\"steps\":[{\"title\":1,\"status\":\"pending\"}]}".clone()]
+    for c in cases {
+        assert answer(json(c)).1
+    }
+}

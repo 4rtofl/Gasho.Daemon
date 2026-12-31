@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.pins
+
+// Rust: pins_are_kept_in_their_file_in_the_order_they_were_pinned
+test "pins are kept in their file in the order they were pinned" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-pins-")?
+        defer dir.close() catch { _ => {} }
+        let file = gasho.util.join(dir.path(), "pinned-sessions.json")
+        let pins = load(file)
+        pins.set("a", true)
+        pins.set("b", true)
+        pins.set("a", true)
+        pins.rekey("b", "c")
+        let again = load(file)
+        assert again.has("a") && again.has("c") && !again.has("b")
+        assert gasho.fsx.read_text(file) == .Some("[\"a\",\"c\"]\n".clone())
+        again.set("a", false)
+        assert gasho.fsx.read_text(file) == .Some("[\"c\"]\n".clone())
+    }
+}
+
+// Rust: the_earliest_pinned_are_let_go_past_the_most_kept
+test "the earliest pinned are let go past the most kept" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-pins-")?
+        defer dir.close() catch { _ => {} }
+        let pins = load(gasho.util.join(dir.path(), "pinned-sessions.json"))
+        for n in 0..(MAX_PINNED + 1) {
+            pins.set("$n", true)
+        }
+        assert !pins.has("0") && pins.has("1") && pins.has("200")
+    }
+}
+
+// Rust: pins_that_cannot_be_saved_are_logged_and_kept_and_are_saved_whole_at_the_next_change
+test "pins that cannot be saved are logged and kept and saved whole at the next change" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-pins-")?
+        defer dir.close() catch { _ => {} }
+        let missing = gasho.util.join(dir.path(), "missing")
+        let file = gasho.util.join(missing, "pinned-sessions.json")
+        let pins = load(file)
+        pins.set("a", true)
+        assert pins.notes.len() == 1 && pins.notes[0].starts_with("could not save $file ")
+        assert pins.has("a")
+        std.sys.Fs.create_dir(missing)?
+        pins.set("b", true)
+        assert gasho.fsx.read_text(file) == .Some("[\"a\",\"b\"]\n".clone())
+    }
+}

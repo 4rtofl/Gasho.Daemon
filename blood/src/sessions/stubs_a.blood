@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What transcript.rs takes from other parts of the Rust version (g2/cards.rs, media.rs, orchestration.rs), written here
+/// until their owners' files take them.
+namespace gasho.sessions.stubs_a
+
+// ---- g2/cards.rs (screen): the texts of g2_check ------------------------------------------------------------------
+
+const MAX_TEXTS: u64 = 200
+const MAX_KEPT: u64 = 4194304
+/// The calls of g2_check not answered yet that are remembered.
+const MAX_CALLS: u64 = 50
+/// `g2rusl::limits::SOURCE`.
+const SOURCE: u64 = 32768
+
+/// The texts of a session, by their tickets (the latest last), and the calls of g2_check not answered yet.
+pub struct Cards {
+    pub texts: Map<str, str>
+    pub calls: Map<str, Option<str>>
+}
+
+pub fn Cards.new() -> Cards {
+    Cards { texts: Map.new(), calls: Map.new() }
+}
+
+pub fn Cards.is_empty(c: Cards) -> bool {
+    c.texts.is_empty() && c.calls.is_empty()
+}
+
+/// Whether a tool, by its name in a record of Claude Code's form, is Gasho's g2_check.
+pub fn is_check(name: str) -> bool {
+    name == "mcp__gasho__g2_check"
+}
+
+/// g2_check was called (`id`) with `input`; an agent may tell the call before its input.
+pub fn Cards.called(mut c: Cards, id: str, input: gasho.json.Value) {
+    let source = input.str_at("source")
+    let known: Option<str> = match c.calls.get_cloned_str(id) {
+        .Some(k) => move k
+        .None => .None
+    }
+    let next: Option<str> = match move source {
+        .Some(s) => if s.len() <= SOURCE { .Some(move s) } else { move known }
+        .None => move known
+    }
+    let _ = c.calls.put(id.clone(), move next)
+    if c.calls.len() > MAX_CALLS {
+        let first = c.calls.keys_view()[0].clone()
+        let _ = c.calls.shift_remove(first)
+    }
+}
+
+/// A tool's call ended: the text of one of g2_check that did not fail is the session's.
+pub fn Cards.answered(mut c: Cards, id: str, is_error: bool) {
+    let taken = c.calls.shift_remove(id.clone())
+    if move taken is .Some(source) {
+        if move source is .Some(s) {
+            if !is_error { c.add(move s) }
+        }
+    }
+}
+
+/// `g2rusl::ticket`: FNV-1a, then splitmix64's last steps.
+@overflow(wrap)
+pub fn ticket(source: str) -> str {
+    let hash: u64 = 0xcbf29ce484222325u64
+    let b = std.bytes.of_str(source)
+    for i in 0..b.len() {
+        hash = (hash ^ b[i].to_u64()) * 0x00000100000001b3u64
+    }
+    hash = (hash ^ (hash >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    hash = (hash ^ (hash >> 27u64)) * 0x94d049bb133111ebu64
+    hash = hash ^ (hash >> 31u64)
+    let digits = std.bytes.of_str("0123456789abcdefghijklmnopqrstuvwxyz")
+    let out = ""
+    for _ in 0..6u64 {
+        out.push_byte(digits[hash % 36u64])
+        hash = hash / 36u64
+    }
+    out
+}
+
+/// Takes the text of a call that has ended.
+pub fn Cards.add(mut c: Cards, move source: str) {
+    if source.len() > SOURCE { return }
+    let t = ticket(source)
+    let _ = c.texts.shift_remove(t.clone())
+    let _ = c.texts.put(move t, move source)
+    c.trim()
+}
+
+/// Takes the texts of an older part of the session's record: those known already stay the later ones.
+pub fn Cards.add_older(mut c: Cards, move older: Cards) {
+    let Cards { texts, calls: _ } = move older
+    let newer = std.mem.replace(mut c.texts, move texts)
+    let keys = newer.keys_view()
+    let values = newer.values_view()
+    for i in 0..keys.len() {
+        let _ = c.texts.shift_remove(keys[i].clone())
+        let _ = c.texts.put(keys[i].clone(), values[i].clone())
+    }
+    c.trim()
+}
+
+/// Leaves out the oldest past what is kept.
+priv fn Cards.trim(mut c: Cards) {
+    let bytes: u64 = 0
+    let values = c.texts.values_view()
+    for v in values { bytes += v.len() }
+    while c.texts.len() > MAX_TEXTS || bytes > MAX_KEPT {
+        if c.texts.is_empty() { break }
+        let first = c.texts.keys_view()[0].clone()
+        if c.texts.shift_remove(first) is .Some(source) { bytes -= source.len() }
+    }
+}
+
+// ---- orchestration.rs (accounts) ------------------------------------------------------------------------------------
+
+/// How much of an answer of orchestration_delegate or orchestration_collect the screens are given (MAX_TASKS * 4000).
+pub const MAX_ANSWER_SHOWN: u64 = 32000
+
+/// Whether `name` is orchestration_delegate or orchestration_collect, as the agents' conversations name them.
+pub fn is_on_subtasks(name: str) -> bool {
+    let tool = if name.starts_with("mcp__gasho__") {
+        name[12..name.len()].clone()
+    } else if name.starts_with("mcp_gasho_") {
+        name[10..name.len()].clone()
+    } else {
+        return false
+    }
+    tool == "orchestration_delegate" || tool == "orchestration_collect"
+}
+
+// ---- media.rs (files): the files of SendUserFile ---------------------------------------------------------------------
+
+pub const SEND_FILE_TOOL: str = "SendUserFile"
+const MAX_FILES_PER_CALL: u64 = 50
+const MAX_PATH: u64 = 4096
+
+/// `path.extname`.
+pub fn extname(p: str) -> str {
+    let b = std.bytes.of_str(p)
+    let end = b.len()
+    while end > 0 && b[end - 1] == '/' { end -= 1 }
+    let start: u64 = end
+    while start > 0 && b[start - 1] != '/' { start -= 1 }
+    let dot: u64 = end
+    while dot > start && b[dot - 1] != '.' { dot -= 1 }
+    // No dot, or one at the start of the name only.
+    if dot <= start + 1 { return "".clone() }
+    p[dot - 1..end].clone()
+}
+
+/// What a file is shown as, by the extension of its name.
+pub fn sent_file_kind(file: str) -> gasho.proto.SentFileKind {
+    let ext = lower_ascii(extname(file))
+    match ext {
+        ".png" | ".jpg" | ".jpeg" | ".gif" | ".webp" | ".avif" | ".bmp" | ".svg" => .Image
+        ".mp4" | ".m4v" | ".mov" | ".webm" | ".ogv" => .Video
+        _ => .File
+    }
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        let c = b[i]
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    out.to_str() catch { _ => "".clone() }
+}
+
+/// `path.normalize(p)` of an absolute path, keeping a trailing slash.
+priv fn normalize_abs(p: str) -> str {
+    let out = gasho.util.resolve_in("/", p)
+    if p.ends_with("/") && out != "/" { "$out/" } else { out }
+}
+
+/// The files a call of SendUserFile names (`files`, from `cwd` when not absolute), or None when its input is not that
+/// shape: the call is then shown as a tool call.
+pub fn sent_files(input: gasho.json.Value, cwd: Option<str>) -> Option<Vec<gasho.proto.SentFile>> {
+    let files = match input.get("files") {
+        .Some(v) => match move v {
+            .Arr(a) => move a
+            _ => { return .None }
+        }
+        .None => { return .None }
+    }
+    if files.is_empty() { return .None }
+    for f in files {
+        if f.as_str().is_none() { return .None }
+    }
+    let out: Vec<gasho.proto.SentFile> = []
+    for i in 0..files.len() {
+        if i >= MAX_FILES_PER_CALL { break }
+        let given = files[i].as_str() ?? "".clone()
+        let p = gasho.js.trim(given)
+        let abs: Option<str> = if p.starts_with("/") {
+            .Some(normalize_abs(p))
+        } else {
+            match cwd {
+                .Some(dir) => if dir.starts_with("/") && !p.is_empty() {
+                    .Some(gasho.util.resolve_in(dir, p))
+                } else {
+                    .None
+                }
+                .None => .None
+            }
+        }
+        match move abs {
+            .Some(a) => {
+                if gasho.js.utf16_len(a) <= MAX_PATH && !a.contains("\u{0}") {
+                    let kind = sent_file_kind(a)
+                    out.push(gasho.proto.SentFile { kind: kind, path: move a })
+                } else {
+                    out.push(gasho.proto.SentFile { kind: .File, path: given.clone() })
+                }
+            }
+            .None => out.push(gasho.proto.SentFile { kind: .File, path: given.clone() })
+        }
+    }
+    .Some(move out)
+}

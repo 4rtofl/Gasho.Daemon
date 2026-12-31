@@ -1,0 +1,1312 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.transcript
+
+priv fn v(s: str) -> gasho.json.Value {
+    gasho.json.parse(s) catch { _ => gasho.json.Value.Null }
+}
+
+/// The JSON string of a text.
+priv fn q(s: str) -> str {
+    gasho.json.write(gasho.json.text(s))
+}
+
+priv struct Read {
+    entries: Vec<gasho.proto.TranscriptEntry>
+    meta: TranscriptMeta
+}
+
+priv fn parse(records: [str]) -> Read needs { std.sys.Clock } {
+    let meta = TranscriptMeta.new()
+    let entries: Vec<gasho.proto.TranscriptEntry> = []
+    for r in records {
+        let rec = v(r)
+        assert gasho.json.is_object(rec)
+        if parse_record(rec, mut meta) is .Some(e) { entries.push(e.clone()) }
+    }
+    Read { entries: move entries, meta: move meta }
+}
+
+/// The entry of one record, as it is sent (JSON), or Null when the record has none.
+priv fn one(rec: str, mut meta: TranscriptMeta) -> gasho.json.Value needs { std.sys.Clock } {
+    let r = v(rec)
+    assert gasho.json.is_object(r)
+    match parse_record(r, mut meta) {
+        .Some(e) => gasho.proto.TranscriptEntry.write(e)
+        .None => gasho.json.Value.Null
+    }
+}
+
+priv fn feed(records: [str], mut meta: TranscriptMeta) needs { std.sys.Clock } {
+    for r in records {
+        let _ = one(r, mut meta)
+    }
+}
+
+priv fn texts(e: gasho.proto.TranscriptEntry) -> str {
+    let out: Vec<str> = []
+    for b in e.blocks {
+        match b {
+            .Text(t) => out.push(t.text.clone())
+            _ => {}
+        }
+    }
+    std.text.join(out, "\u{1}")
+}
+
+/// The text of an entry's first block.
+priv fn first_text(move e: Option<gasho.proto.TranscriptEntry>) -> str {
+    match move e {
+        .Some(e) => match e.blocks[0] {
+            .Text(t) => t.text.clone()
+            _ => "".clone()
+        }
+        .None => "".clone()
+    }
+}
+
+priv fn call(id: str, name: str, input: str, ts: str) -> str {
+    r#"{"type":"assistant","uuid":"a-@ID","timestamp":"@TS","message":{"model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"@ID","name":"@NAME","input":@INPUT}]}}"#.replace("@ID", id).replace("@TS", ts).replace("@NAME", name).replace("@INPUT", input)
+}
+
+/// `kept`: the JSON of what Claude Code kept, or "".
+priv fn result(id: str, text: str, kept: str, ts: str) -> str {
+    let extra = if kept.is_empty() { "".clone() } else { ",\"toolUseResult\":$kept" }
+    r#"{"type":"user","uuid":"u-@ID","timestamp":"@TS","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"@ID","content":@TEXT}]}@KEPT}"#.replace("@ID", id).replace("@TS", ts).replace("@KEPT", extra).replace("@TEXT", q(text))
+}
+
+priv fn ms(s: str) -> i64 needs { std.sys.Clock } {
+    gasho.js.date_parse(s) ?? 0
+}
+
+priv fn repeat(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+/// What a slash command printed, as a user message.
+priv fn printed(text: str, mut meta: TranscriptMeta) -> gasho.json.Value needs { std.sys.Clock } {
+    one(r#"{"type":"user","uuid":@U,"message":{"role":"user","content":@C}}"#.replace("@U", q(text)).replace("@C", q("<local-command-stdout>$text</local-command-stdout>")), mut meta)
+}
+
+priv fn ids(tasks: [gasho.proto.BackgroundTask]) -> str {
+    let out: Vec<str> = []
+    for t in tasks { out.push(t.id.clone()) }
+    std.text.join(out, ",")
+}
+
+priv fn background_ids(meta: TranscriptMeta) -> str {
+    ids(meta.background.started.view_of())
+}
+
+priv fn set_list(move s: Option<Set<str>>) -> str {
+    match move s {
+        .Some(s) => std.text.join(s.items(), ",")
+        .None => "-".clone()
+    }
+}
+
+/// Claude Code's notice about a task: one that ended with `status`, else (status "") an event of one that runs on.
+priv fn notice(task_id: str, status: str) -> str {
+    let said = if status.is_empty() { "<event>tick</event>\n".clone() } else { "<status>$status</status>\n" }
+    "<task-notification>\n<task-id>$task_id</task-id>\n$said<summary>…</summary>\n</task-notification>"
+}
+
+const CALLED: str = "2026-11-14T16:13:41.000Z"
+const ANSWERED: str = "2026-11-14T16:13:42.000Z"
+
+// Rust: tests::names_of_models
+test "names of models" {
+    assert model_label("claude-opus-5-5") == "Opus 5.5"
+    assert model_label("claude-sonnet-4-5-20250929") == "Sonnet 4.5"
+    assert model_label("claude-haiku-5") == "Haiku 5"
+    assert model_label("claude-3-5-sonnet") == "claude-3-5-sonnet"
+    assert base_model("Opus 4.6 (1M context)") == "Opus 4.6"
+    assert base_model("Opus 4.6") == "Opus 4.6"
+    assert base_model("a (b) c") == "a (b) c"
+}
+
+// Rust: tests::user_text_assistant_tools_and_meta
+test "user text assistant tools and meta" {
+    provide { std.sys.Clock.Live } {
+        let records: Vec<str> = [
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-11-11T08:56:45.000Z","gitBranch":"main","message":{"role":"user","content":"[Request interrupted by user]"}}"#.clone(),
+            r#"{"type":"assistant","uuid":"a1","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"..."},{"type":"text","text":"実行します"},{"type":"tool_use","id":"t1","name":"Write","input":{"file_path":"/x.ts","n":1.0,"content":"@A"}}]}}"#.replace("@A", repeat("a", 5000)),
+            r#"{"type":"ai-title","aiTitle":"Title"}"#.clone(),
+            r#"{"type":"pr-link","prNumber":12,"prUrl":"https://github.com/o/r/pull/12","prRepository":"o/r"}"#.clone(),
+            r#"{"type":"pr-link","prNumber":12,"prUrl":"https://github.com/o/r/pull/12","prRepository":"o/r"}"#.clone(),
+            r#"{"type":"cost-state","totalCostUSD":0.25}"#.clone(),
+            r#"{"type":"bridge-session","bridgeSessionId":"cse_abc"}"#.clone(),
+            r#"{"type":"user","isMeta":true,"message":{"content":"hidden"}}"#.clone(),
+        ]
+        let got = parse(records.view_of())
+        assert got.entries.len() == 2
+        assert got.entries[0].interrupted == .Some(true)
+        assert got.entries[0].role == .User
+        match got.entries[1].blocks[1] {
+            .ToolUse(u) => {
+                assert u.summary == .Some("/x.ts".clone())
+                assert u.input.starts_with(r#"{"file_path":"/x.ts","n":1,"content":"aaa"#)
+                assert u.input.ends_with("… (+3040 chars)")
+            }
+            _ => { assert false }
+        }
+        let meta = got.meta
+        assert meta.git_branch == .Some("main".clone())
+        assert meta.last_activity_at == .Some(ms("2026-11-11T08:56:45.000Z"))
+        assert meta.model == .Some("Opus 5.5".clone())
+        assert meta.effort == .Some(.High)
+        assert meta.title == .Some("Title".clone())
+        assert meta.pr_links.len() == 1
+        assert meta.cost_usd == .Some(0.25)
+        assert meta.bridge_session_id == .Some("session_abc".clone())
+    }
+}
+
+// Rust: tests::commands_and_what_they_printed
+test "commands and what they printed" {
+    provide { std.sys.Clock.Live } {
+        let records: Vec<str> = [
+            r#"{"type":"user","message":{"content":"<command-message>model</command-message>\n<command-name>/model</command-name>\n<command-args>opus</command-args>"}}"#.clone(),
+            r#"{"type":"user","message":{"content":"<local-command-stdout>Set model to Opus 4.6 (1M context) for this session only</local-command-stdout>"}}"#.clone(),
+            r#"{"type":"user","message":{"content":"<local-command-stdout>Set effort level to xhigh</local-command-stdout>"}}"#.clone(),
+            r#"{"type":"system","content":"<local-command-stdout>Ultracode on</local-command-stdout>"}"#.clone(),
+            r#"{"type":"user","message":{"content":"<command-name>/rename</command-name>"}}"#.clone(),
+            r#"{"type":"user","message":{"content":"<local-command-stdout>Session renamed to: x</local-command-stdout>"}}"#.clone(),
+            r#"{"type":"system","commandRun":{"command":"rename"},"content":"anything"}"#.clone(),
+        ]
+        let got = parse(records.view_of())
+        assert got.entries.len() == 4
+        assert texts(got.entries[0]) == "/model opus"
+        assert texts(got.entries[1]) == "Set model to Opus 4.6 (1M context) for this session only"
+        assert texts(got.entries[2]) == "Set effort level to xhigh"
+        assert texts(got.entries[3]) == "Ultracode on"
+        for e in got.entries { assert e.role == .System }
+        assert got.meta.named_model == .Some("Opus 4.6 (1M context)".clone())
+        assert got.meta.session_switches == .Some(1)
+        assert got.meta.effort == .Some(.Xhigh)
+        assert got.meta.ultracode == .Some(true)
+    }
+}
+
+// Rust: tests::pasted_text_notices_and_compaction
+test "pasted text notices and compaction" {
+    provide { std.sys.Clock.Live } {
+        assert unwrap_pasted("<pasted_content id=\"x\">\nhello\n</pasted_content id=\"x\">") == "hello"
+        assert unwrap_pasted("a <pasted_content>b</pasted_content> c") == "a b c"
+        assert unwrap_pasted("<pasted_contentX>b</pasted_content>") == "<pasted_contentX>b</pasted_content>"
+        let n = "<task-notification><task-id>b1</task-id><status>completed</status><summary>Done</summary></task-notification>"
+        let split = split_notices("$n and more")
+        assert split.notes.len() == 1 && split.notes[0] == "Done" && split.rest == "and more"
+        let summary = "This session is being continued.\nSummary:\n<summary>The work</summary>\n\nIf you need specific details from before compaction, read it."
+        assert compact_summary_text(summary) == "The work"
+        let records: Vec<str> = [
+            r#"{"type":"system","subtype":"compact_boundary"}"#.clone(),
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":@S}}"#.replace("@S", q(summary)),
+            r#"{"type":"user","message":{"content":@N}}"#.replace("@N", q(n)),
+        ]
+        let got = parse(records.view_of())
+        assert got.entries[0].compaction == .Some(.Mark)
+        assert texts(got.entries[0]) == "Conversation compacted"
+        assert got.entries[1].compaction == .Some(.Summary)
+        assert texts(got.entries[2]) == "Done"
+        assert got.entries[2].role == .System
+    }
+}
+
+// Rust: tests::background_work_and_what_claude_code_says_of_it
+test "background work and what claude code says of it" {
+    provide { std.sys.Clock.Live } {
+        let records: Vec<str> = [
+            call("a1", "Agent", r#"{"description":"reader 2","prompt":"…"}"#, "2026-11-14T16:23:04.000Z"),
+            result("a1", "Async agent launched successfully.", r#"{"status":"async_launched","agentId":"aeec7"}"#, "2026-11-14T16:23:04.500Z"),
+            call("t1", "Bash", r#"{"command":"sleep 900\nmore","run_in_background":true}"#, "2026-11-14T16:30:00.000Z"),
+            result("t1", "Command running in background with ID: b1.", "", "2026-11-14T16:30:00.500Z"),
+            call("m1", "Monitor", r#"{"ws":{"url":"wss://x"}}"#, "2026-11-14T16:30:01.000Z"),
+            result("m1", "Monitor started (task m-1)", "", "2026-11-14T16:30:01.500Z"),
+            call("w1", "Workflow", r#"{"script":"export const meta = { name: 'review-all' }"}"#, "2026-11-14T16:30:02.000Z"),
+            result("w1", "Workflow launched in background. Task ID: w-1", "", "2026-11-14T16:30:02.500Z"),
+            call("s1", "TaskStop", r#"{"task_id":"m-1"}"#, "2026-11-14T16:30:03.000Z"),
+            result("s1", "stopped", "", "2026-11-14T16:30:03.500Z"),
+        ]
+        let got = parse(records.view_of())
+        let meta = std.mem.replace(mut got.meta, TranscriptMeta.new())
+        let list = meta.background.list()
+        assert list.len() == 3
+        assert list[0].id == "aeec7" && list[0].kind == .Agent && list[0].title == "reader 2" && list[0].command.is_none()
+        assert list[1].id == "b1" && list[1].kind == .Shell && list[1].title == "sleep 900"
+        assert list[1].command == .Some("sleep 900\nmore".clone())
+        assert list[2].id == "w-1" && list[2].kind == .Workflow && list[2].title == "review-all" && list[2].command.is_none()
+        let claude = ClaudeState { status: .Some("shell".clone()), at: .Some(ms("2026-11-14T16:31:00.000Z").to_f64()) }
+        meta.background.settle({ x => may_run(x, claude, .None) })
+        assert background_ids(meta) == "b1"
+        // The end that a notice tells.
+        let meta2 = TranscriptMeta.new()
+        meta2.background.notices("<task-notification><task-id> b1 </task-id><status> killed </status></task-notification>")
+        assert meta2.background.ended.contains("b1")
+    }
+}
+
+// Rust: tests::claude_codes_state_says_what_still_runs
+test "claude codes state says what still runs" {
+    let all: Vec<gasho.proto.BackgroundTask> = []
+    let specs: Vec<(str, gasho.proto.BackgroundTaskKind, i64)> = [
+        ("s".clone(), .Shell, 2000),
+        ("m".clone(), .Monitor, 2000),
+        ("a".clone(), .Agent, 2000),
+        ("w".clone(), .Workflow, 2000),
+        ("old".clone(), .Shell, 500),
+    ]
+    for s in specs {
+        all.push(gasho.proto.BackgroundTask { id: s.0.clone(), kind: s.1, title: s.0.clone(), started_at: .Some(s.2) })
+    }
+    assert running(all.view_of(), "idle", .None, .Some(1000)) == ""
+    assert running(all.view_of(), "shell", .None, .Some(1000)) == "s,m"
+    assert running(all.view_of(), "busy", .None, .Some(1000)) == "s,m,a,w"
+    assert running(all.view_of(), "waiting", .None, .None) == "s,m,a,w,old"
+    assert running(all.view_of(), "idle", .Some(1500.0), .Some(1000)) == "s,m,a,w"
+    assert running(all.view_of(), "idle", .Some(2500.0), .Some(1000)) == ""
+}
+
+priv fn running(tasks: [gasho.proto.BackgroundTask], status: str, at: Option<f64>, started: Option<i64>) -> str {
+    let claude = ClaudeState { status: .Some(status.clone()), at: at }
+    let got = running_tasks(tasks, claude, started)
+    ids(got.view_of())
+}
+
+// Rust: tests::files_claude_sent_and_questions
+test "files claude sent and questions" {
+    provide { std.sys.Clock.Live } {
+        let records: Vec<str> = [r#"{"type":"assistant","cwd":"/work","message":{"content":[{"type":"tool_use","id":"f1","name":"SendUserFile","input":{"files":["shot.png","/tmp/a.pdf"],"caption":" look ","display":"attach"}},{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[]}}]}}"#.clone()]
+        let got = parse(records.view_of())
+        match got.entries[0].blocks[0] {
+            .ToolUse(u) => {
+                match u.sent {
+                    .Some(sent) => {
+                        assert sent.caption == .Some("look".clone())
+                        assert sent.attach == .Some(true)
+                    }
+                    .None => { assert false }
+                }
+            }
+            _ => { assert false }
+        }
+        // Any file, not only an image or a video: the screen may download it.
+        assert set_list(got.meta.sent_files.clone()) == "/work/shot.png,/tmp/a.pdf"
+        match got.meta.question {
+            .Some(question) => { assert question.tool_use_id == "q1" }
+            .None => { assert false }
+        }
+        match got.meta.open_calls {
+            .Some(calls) => { assert calls.len() == 2 }
+            .None => { assert false }
+        }
+    }
+}
+
+/// An answer as long as orchestration_delegate's and collect's: past 2,000 characters.
+priv fn long_answer(word: str) -> str {
+    r#"{"tasks":"@A"}"#.replace("@A", repeat(word, 1500))
+}
+
+priv fn shown(e: gasho.proto.TranscriptEntry) -> str {
+    match e.blocks[0] {
+        .ToolResult(r) => r.content.clone()
+        .ToolUse(u) => u.input.clone()
+        _ => "?".clone()
+    }
+}
+
+priv fn entry_json(e: gasho.proto.TranscriptEntry) -> str {
+    gasho.json.write(gasho.proto.TranscriptEntry.write(e))
+}
+
+/// Reads what was appended and returns the entries read.
+priv fn read_new(mut tail: TranscriptTail, mut meta: TranscriptMeta) -> Vec<gasho.proto.TranscriptEntry> needs { std.sys.Fs, std.sys.Clock } {
+    let got: Vec<gasho.proto.TranscriptEntry> = []
+    tail.read(mut meta, { mut m, move entries =>
+        for e in entries { got.push(e.clone()) }
+    })
+    got
+}
+
+// Rust: tests::the_answers_of_orchestration_delegate_and_collect_are_shown_whole_also_first_on_a_page_and_others_are_cut
+test "the answers of orchestration delegate and collect are shown whole also first on a page and others are cut" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let answer = long_answer("作業を始めました。")
+        let replies = long_answer("`src/main.rs` を直しました。")
+        let at = "2026-12-25T00:00:00.000Z"
+        let input = r#"{"tasks":[{"prompt":"@P"}]}"#.replace("@P", repeat("調", 5000))
+        let records: Vec<str> = [
+            call("t1", "mcp__gasho__orchestration_delegate", input, at),
+            result("t1", answer, "", at),
+            call("t2", "mcp__gasho__orchestration_collect", "{}", at),
+            result("t2", replies, "", at),
+            call("t3", "mcp__gasho__orchestration_roster", "{}", at),
+            result("t3", answer, "", at),
+        ]
+        let lines = ""
+        for r in records {
+            lines.push(r)
+            lines.push("\n")
+        }
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("s.jsonl")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(lines))?
+        let tail = TranscriptTail.new(file)
+        let meta = TranscriptMeta.new()
+        let read = read_new(mut tail, mut meta)
+        assert shown(read[0]).ends_with(" chars)")
+        assert shown(read[1]) == answer
+        assert shown(read[3]) == replies
+        assert shown(read[5]) == gasho.util.clip(answer, 2000)
+        let pairs: Vec<(i64, u64)> = [(2, 1), (4, 3), (6, 5)]
+        for p in pairs {
+            let page = tail.page(.Some(p.0), 1)?
+            assert page.entries.len() == 1
+            assert entry_json(page.entries[0]) == entry_json(read[p.1])
+        }
+    }
+}
+
+priv fn append(file: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(file), .Append)?
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn uuids(entries: [gasho.proto.TranscriptEntry]) -> str {
+    let out: Vec<str> = []
+    for e in entries { out.push(e.uuid.clone()) }
+    std.text.join(out, ",")
+}
+
+priv fn line(i: u64) -> str {
+    "{\"type\":\"user\",\"uuid\":\"u$i\",\"message\":{\"content\":\"m$i\"}}\n"
+}
+
+// Rust: tests::tail_reads_what_is_appended_and_pages
+test "tail reads what is appended and pages" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("s.jsonl")?
+        let all = ""
+        for i in 0..5u64 { all.push(line(i)) }
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(all))?
+        let followed = follow_transcript(file)
+        let Followed { tail, meta } = move followed
+        let page = tail.page(.None, 2)?
+        assert page.start == 3 && page.total == 5
+        assert uuids(page.entries.view_of()) == "u3,u4"
+        let page = tail.page(.Some(3), 10)?
+        assert page.start == 0 && page.entries.len() == 3
+        let page = tail.page(.Some(0), 10)?
+        assert page.entries.is_empty()
+        // A line written in two pieces is read once whole.
+        let more = line(5)
+        let bytes = std.bytes.of_str(more)
+        append(file, bytes[0..10])?
+        let got = read_new(mut tail, mut meta)
+        assert got.is_empty()
+        append(file, bytes[10..bytes.len()])?
+        let got = read_new(mut tail, mut meta)
+        assert uuids(got.view_of()) == "u5"
+        let page = tail.page(.None, 1)?
+        assert page.total == 6
+        // Batches that fit in a message.
+        let twice = got.clone()
+        twice.push(got[0].clone())
+        let batches = append_batches(move twice, .Some(10))
+        assert batches.len() == 2
+        // A file rewritten shorter is read again from its start.
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(line(9)))?
+        let got = read_new(mut tail, mut meta)
+        assert uuids(got.view_of()) == "u9"
+        let page = tail.page(.None, 10)?
+        assert page.total == 1
+    }
+}
+
+// Rust: tests::assistant_tool_use_and_user_tool_result_thinking_is_dropped
+test "assistant tool use and user tool result thinking is dropped" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let a = one(r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"thinking","thinking":"..."},{"type":"text","text":"実行します"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"touch perm-1.txt"}}]}}"#, mut meta)
+        let want = v(r#"[{"type":"text","text":"実行します"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":"{\"command\":\"touch perm-1.txt\"}","summary":"touch perm-1.txt"}]"#)
+        assert (a.get("blocks") ?? gasho.json.Value.Null).same(want)
+        // The summary is taken before the input is clipped, so long inputs still get one.
+        let long = r#"{"type":"assistant","uuid":"a2","message":{"content":[{"type":"tool_use","id":"t2","name":"Write","input":{"file_path":"/x.ts","content":"@A"}}]}}"#.replace("@A", repeat("a", 5000))
+        let rec = v(long)
+        match parse_record(rec, mut meta) {
+            .Some(e) => match e.blocks[0] {
+                .ToolUse(u) => {
+                    assert u.summary == .Some("/x.ts".clone())
+                    assert gasho.js.utf16_len(u.input) < 2100
+                }
+                _ => { assert false }
+            }
+            .None => { assert false }
+        }
+        let r = one(r#"{"type":"user","uuid":"u2","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"ok"}],"is_error":false}]}}"#, mut meta)
+        assert (r.get("blocks") ?? gasho.json.Value.Null).same(v(r#"[{"type":"tool_result","toolUseId":"toolu_1","content":"ok","isError":false}]"#))
+    }
+}
+
+priv fn text_of(rec: str) -> str needs { std.sys.Clock } {
+    let meta = TranscriptMeta.new()
+    let r = v(rec)
+    first_text(parse_record(r, mut meta))
+}
+
+// Rust: tests::long_texts_are_sent_whole_only_a_runaway_text_is_cut
+test "long texts are sent whole only a runaway text is cut" {
+    provide { std.sys.Clock.Live } {
+        // An answer with diagrams and tables: one of 8,229 characters was cut at 4,000, in the middle of a diagram.
+        let answer = repeat("│ 図の行 │\n", 1000)
+        assert text_of(r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":@T}]}}"#.replace("@T", q(answer))) == answer
+        // Gasho sends messages of up to 20,000 characters.
+        let message = repeat("あ", 20000)
+        assert text_of(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":@T}}"#.replace("@T", q(message))) == message
+        // Past 40,000 characters, the rest is left out and how much is noted.
+        let runaway = repeat("x", 40010)
+        let want = "${repeat("x", 40000)}… (+10 chars)"
+        assert text_of(r#"{"type":"assistant","uuid":"a2","message":{"content":[{"type":"text","text":@T}]}}"#.replace("@T", q(runaway))) == want
+    }
+}
+
+// Rust: tests::is_meta_records_and_account_records_are_skipped
+test "is meta records and account records are skipped" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        assert one(r#"{"type":"user","isMeta":true,"message":{"content":"caveat"}}"#, mut meta).is_null()
+        assert one(r#"{"type":"session-owner","accountUuid":"x"}"#, mut meta).is_null()
+    }
+}
+
+// Rust: tests::to_url_session_id_maps_cse_to_session
+test "to url session id maps cse to session" {
+    assert to_url_session_id("cse_01X") == "session_01X"
+    assert to_url_session_id("session_01X") == "session_01X"
+}
+
+// Rust: tests::tail_returns_only_complete_lines_even_when_a_multibyte_character_is_split_across_writes
+test "tail returns only complete lines even when a multibyte character is split across writes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("s.jsonl")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("{\"type\":\"user\",\"uuid\":\"1\",\"message\":{\"content\":\"最初\"}}\n"))?
+        let followed = follow_transcript(file)
+        let Followed { tail, meta: _ } = move followed
+        let page = tail.page(.None, 80)?
+        assert page.total == 1
+        let meta = TranscriptMeta.new()
+        let next = "{\"type\":\"assistant\",\"uuid\":\"2\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"日本語の応答\"}]}}\n"
+        let bytes = std.bytes.of_str(next)
+        // Inside the 3-byte character.
+        let found: Option<u64> = try std.text.find(next, "本")
+        let cut = (found ?? 0u64) + 1
+        append(file, bytes[0..cut])?
+        let got = read_new(mut tail, mut meta)
+        assert got.is_empty()
+        let page = tail.page(.None, 80)?
+        assert page.entries.len() == 1
+        append(file, bytes[cut..bytes.len()])?
+        let got = read_new(mut tail, mut meta)
+        assert got.len() == 1
+        assert got[0].blocks.len() == 1 && texts(got[0]) == "日本語の応答"
+    }
+}
+
+priv fn sized(e: gasho.proto.TranscriptEntry) -> u64 {
+    entry_json(e).len()
+}
+
+// Rust: tests::appended_entries_are_sent_in_runs_that_each_stay_within_the_limit_in_order
+test "appended entries are sent in runs that each stay within the limit in order" {
+    let entries: Vec<gasho.proto.TranscriptEntry> = []
+    for i in 0..50u64 {
+        let blocks: Vec<gasho.proto.TranscriptBlock> = []
+        blocks.push(text_block(repeat("あ", 300)))
+        entries.push(entry("u$i", .None, .User, move blocks, false))
+    }
+    // Sizes vary with the digits of the uuid: compare against the first of the two-digit ones.
+    let size = sized(entries[10])
+    let batches = append_batches(entries.clone(), .Some(size * 8))
+    assert batches.len() == 7
+    let joined = ""
+    for b in batches {
+        let total: u64 = 0
+        for e in b {
+            total += sized(e)
+            joined.push(e.uuid)
+        }
+        assert total <= size * 8
+    }
+    let want = ""
+    for e in entries { want.push(e.uuid) }
+    assert joined == want
+    // An entry larger than the limit goes alone.
+    let two: Vec<gasho.proto.TranscriptEntry> = [entries[0].clone(), entries[1].clone()]
+    let alone = append_batches(move two, .Some(sized(entries[0]) - 1))
+    assert alone.len() == 2 && alone[0].len() == 1 && alone[1].len() == 1
+    assert alone[0][0].uuid == "u0" && alone[1][0].uuid == "u1"
+}
+
+priv fn blocks_of(e: gasho.json.Value) -> gasho.json.Value {
+    e.get("blocks") ?? gasho.json.Value.Null
+}
+
+priv fn text_blocks(s: str) -> gasho.json.Value {
+    v(r#"[{"type":"text","text":@T}]"#.replace("@T", q(s)))
+}
+
+priv fn is_system(e: gasho.json.Value) -> bool {
+    e.str_at("role") == .Some("system".clone())
+}
+
+// Rust: tests::slash_commands_and_their_output_become_notes_and_a_model_switch_updates_the_sessions_model
+test "slash commands and their output become notes and a model switch updates the sessions model" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let command = one(r#"{"type":"user","uuid":"c1","message":{"role":"user","content":"<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>sonnet</command-args>"}}"#, mut meta)
+        assert is_system(command)
+        assert blocks_of(command).same(text_blocks("/model sonnet"))
+        let output = printed("Set model to `Haiku 5.5` for this session only", mut meta)
+        assert is_system(output)
+        assert blocks_of(output).same(text_blocks("Set model to `Haiku 5.5` for this session only"))
+        assert meta.model == .Some("Haiku 5.5".clone())
+        let _ = printed("Kept model as `Haiku 5.5`", mut meta)
+        assert meta.model == .Some("Haiku 5.5".clone())
+    }
+}
+
+// Rust: tests::a_skill_called_as_a_slash_command_is_a_note_with_its_arguments_not_the_tags
+test "a skill called as a slash command is a note with its arguments not the tags" {
+    provide { std.sys.Clock.Live } {
+        // Claude Code writes `<command-message>` first for a skill (#83).
+        let meta = TranscriptMeta.new()
+        let e = one(r#"{"type":"user","uuid":"k1","message":{"role":"user","content":"<command-message>launch-gasho-session</command-message>\n<command-name>/launch-gasho-session</command-name>\n<command-args>#6</command-args>"}}"#, mut meta)
+        assert is_system(e)
+        assert blocks_of(e).same(text_blocks("/launch-gasho-session #6"))
+        let bare = one(r#"{"type":"user","uuid":"k2","message":{"role":"user","content":"<command-message>simplify</command-message>\n<command-name>/simplify</command-name>"}}"#, mut meta)
+        assert blocks_of(bare).same(text_blocks("/simplify"))
+    }
+}
+
+// Rust: tests::the_model_comes_from_the_model_attachment_and_from_replies_but_not_from_subagents
+test "the model comes from the model attachment and from replies but not from subagents" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let _ = one(r#"{"type":"attachment","attachment":{"type":"model","identity":{"modelId":"claude-opus-5-5","marketingName":"Opus 5.5"}}}"#, mut meta)
+        assert meta.model == .Some("Opus 5.5".clone())
+        let _ = one(r#"{"type":"assistant","uuid":"a1","isSidechain":true,"message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"x"}]}}"#, mut meta)
+        assert meta.model == .Some("Opus 5.5".clone())
+        let _ = one(r#"{"type":"assistant","uuid":"a2","message":{"model":"claude-fable-5-1","content":[{"type":"text","text":"y"}]}}"#, mut meta)
+        assert meta.model == .Some("Fable 5.1".clone())
+        let _ = one(r#"{"type":"assistant","uuid":"a3","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error"}]}}"#, mut meta)
+        assert meta.model == .Some("Fable 5.1".clone())
+        assert model_label("claude-sonnet-5-5") == "Sonnet 5.5"
+        assert model_label("gpt-x") == "gpt-x"
+    }
+}
+
+priv fn queued(prompt: str, origin: str, side: bool) -> str {
+    r#"{"type":"attachment","uuid":"q1","timestamp":"2026-11-25T11:03:14.238Z","attachment":{"type":"queued_command","prompt":@P,"commandMode":"prompt","origin":@O,"humanTurn":true},"isSidechain":@S}"#.replace("@P", q(prompt)).replace("@O", origin).replace("@S", "$side")
+}
+
+// Rust: tests::a_message_sent_while_claude_worked_shows_as_the_persons_but_claude_codes_notices_queued_so_do_not
+test "a message sent while claude worked shows as the persons but claude codes notices queued so do not" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let got = one(queued("QUEUED-ONE: what is 2+2?", r#"{"kind":"human"}"#, false), mut meta)
+        // Marked: Claude took it in during its work, so it begins no turn (session-paging).
+        assert got.same(v(r#"{"uuid":"q1","ts":"2026-11-25T11:03:14.238Z","role":"user","blocks":[{"type":"text","text":"QUEUED-ONE: what is 2+2?"}],"isSidechain":false,"queued":true}"#))
+        let n = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"
+        let meta = TranscriptMeta.new()
+        assert one(queued(n, r#"{"kind":"task-notification"}"#, false), mut meta).is_null()
+        let meta = TranscriptMeta.new()
+        assert one(queued("x", r#"{"kind":"human"}"#, true), mut meta).is_null()
+    }
+}
+
+priv fn feedback(uuid: str, said: str, side: bool) -> str {
+    r#"{"type":"user","uuid":"@U","timestamp":"2026-12-10T12:28:07.427Z","isSidechain":@S,"isMeta":true,"message":{"role":"user","content":@C}}"#.replace("@U", uuid).replace("@S", "$side").replace("@C", q("Stop hook feedback:\n$said"))
+}
+
+priv fn blocked(event: str) -> str {
+    r#"{"type":"attachment","uuid":"h1","attachment":{"type":"hook_blocking_error","hookName":"@E","hookEvent":"@E","blockingError":{"blockingError":"KB に保存してから終わること","command":"command hook 15"}}}"#.replace("@E", event)
+}
+
+priv fn summary(uuid: str) -> str {
+    r#"{"type":"system","subtype":"stop_hook_summary","uuid":"@U","hookCount":2,"hookErrors":["KB に保存してから終わること"],"preventedContinuation":false}"#.replace("@U", uuid)
+}
+
+priv fn said(uuid: str, text: str) -> str {
+    r#"{"type":"assistant","uuid":"@U","message":{"content":[{"type":"text","text":@T}]}}"#.replace("@U", uuid).replace("@T", q(text))
+}
+
+// Rust: tests::where_a_stop_hook_kept_claude_going_is_an_entry_with_no_blocks_and_other_hooks_blocks_are_not
+test "where a stop hook kept claude going is an entry with no blocks and other hooks blocks are not" {
+    provide { std.sys.Clock.Live } {
+        // As Claude Code records a Stop hook's "block" decision: what the hook said (a meta message), the block, and a
+        // summary of the hooks run. For a hook that exits with 2, the same without the block.
+        let records: Vec<str> = [
+            said("a1", "✅ 完了: 直しました"),
+            feedback("m1", "KB に保存してから終わること", false),
+            blocked("Stop"),
+            summary("s1"),
+            said("a2", "KB に保存しました"),
+            feedback("m2", "[command hook 19]: README.md を読み直してから終わること", false),
+            summary("s2"),
+            said("a3", "読み直しました"),
+        ]
+        let got = parse(records.view_of())
+        assert uuids(got.entries.view_of()) == "a1,m1,a2,m2,a3"
+        assert gasho.proto.TranscriptEntry.write(got.entries[1]).same(v(r#"{"uuid":"m1","ts":"2026-12-10T12:28:07.427Z","role":"system","blocks":[],"isSidechain":false,"stopBlocked":true}"#))
+        let meta = TranscriptMeta.new()
+        assert one(blocked("PreToolUse"), mut meta).is_null()
+        // A Stop hook's feedback in a subagent's sidechain is not the session's turn.
+        assert one(feedback("m3", "KB に保存してから終わること", true), mut meta).is_null()
+    }
+}
+
+// Rust: tests::commands_recorded_as_system_records_are_notes_too
+test "commands recorded as system records are notes too" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let e = one(r#"{"type":"system","subtype":"local_command","uuid":"s1","content":"<local-command-stdout>Kept model as `Sonnet 5.5`</local-command-stdout>"}"#, mut meta)
+        assert blocks_of(e).same(text_blocks("Kept model as `Sonnet 5.5`"))
+        let command = one(r#"{"type":"system","subtype":"local_command","uuid":"s2","content":"<command-name>/model</command-name>\n  <command-message>model</command-message>\n  <command-args></command-args>"}"#, mut meta)
+        assert blocks_of(command).same(text_blocks("/model"))
+    }
+}
+
+priv fn system_local(uuid: str, content: str, run: str) -> str {
+    let extra = if run.is_empty() { "".clone() } else { ",\"commandRun\":$run" }
+    r#"{"type":"system","subtype":"local_command","uuid":"@U","content":@C@X}"#.replace("@U", uuid).replace("@X", extra).replace("@C", q(content))
+}
+
+priv fn user_record(uuid: str, content: str) -> str {
+    r#"{"type":"user","uuid":"@U","message":{"role":"user","content":@C}}"#.replace("@U", uuid).replace("@C", q(content))
+}
+
+// Rust: tests::rename_or_name_and_what_it_printed_are_not_shown_in_the_chat
+test "rename or name and what it printed are not shown in the chat" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let name = "端末画面とプラグイン画面の更新ボタン"
+        let records: Vec<str> = [
+            system_local("r1", "<command-name>/rename</command-name>\n            <command-message>rename</command-message>\n            <command-args>$name</command-args>", ""),
+            system_local("r2", "<local-command-stdout>Session renamed to: $name</local-command-stdout>", "{\"command\":\"rename\",\"args\":\"x\"}"),
+            user_record("r3", "<command-name>/name</command-name>\n  <command-args>$name</command-args>"),
+            user_record("r4", "<local-command-stdout>Session renamed to: $name</local-command-stdout>"),
+            // What else it prints, and words it may print one day: the record says which command printed them.
+            system_local("r5", "<local-command-stdout>Session is named: $name (a newer rename landed first)</local-command-stdout>", "{\"command\":\"rename\",\"args\":\"\"}"),
+            system_local("r6", "<local-command-stdout>Couldn't generate a name: no conversation yet. Usage: /rename <name></local-command-stdout>", "{\"command\":\"rename\",\"args\":\"\"}"),
+            system_local("r7", "<local-command-stdout>Now called $name</local-command-stdout>", "{\"command\":\"name\",\"args\":\"x\"}"),
+            user_record("r8", "<local-command-stdout>Session is named: $name (a newer rename landed first)</local-command-stdout>"),
+        ]
+        for rec in records {
+            assert one(rec, mut meta).is_null()
+        }
+        // Other commands are still notes, and what they print still counts.
+        let other = one(system_local("r9", "<command-name>/model</command-name>", ""), mut meta)
+        assert blocks_of(other).same(text_blocks("/model"))
+        let words = "Set model to Opus 5.5 for this session only"
+        let output = one(system_local("r10", "<local-command-stdout>$words</local-command-stdout>", "{\"command\":\"model\",\"args\":\"\"}"), mut meta)
+        assert blocks_of(output).same(text_blocks(words))
+        assert meta.model == .Some("Opus 5.5".clone())
+    }
+}
+
+// Rust: tests::the_effort_level_comes_from_replies_and_from_effort_and_model_output_ultracode_from_effort_ultracode
+test "the effort level comes from replies and from effort and model output ultracode from effort ultracode" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let _ = one(r#"{"type":"assistant","uuid":"a","effort":"medium","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"はい"}]}}"#, mut meta)
+        assert meta.effort == .Some(.Medium)
+        let _ = printed("Set effort level to high (saved as your default for new sessions): Comprehensive implementation", mut meta)
+        assert meta.effort == .Some(.High)
+        let _ = printed("Ultracode on (this session only): dynamic workflows on every task. Effort stays high.", mut meta)
+        assert meta.ultracode == .Some(true)
+        let _ = printed("Set model to `Sonnet 5.5 (default)` for this session only with `xhigh` effort", mut meta)
+        assert meta.effort == .Some(.Xhigh)
+        assert meta.model == .Some("Sonnet 5.5 (default)".clone())
+        let _ = printed("Ultracode off. Effort stays xhigh.", mut meta)
+        assert meta.ultracode == .Some(false)
+        assert meta.ultracode_records == 2
+        assert meta.effort == .Some(.Xhigh)
+    }
+}
+
+// Rust: tests::a_character_of_several_bytes_where_ultracodes_on_or_off_would_be_leaves_ultracode_as_it_was
+test "a character of several bytes where ultracodes on or off would be leaves ultracode as it was" {
+    provide { std.sys.Clock.Live } {
+        let says: Vec<str> = ["Ultracode あ", "Ultracode 🚀", "Ultracode — on", "Ultracode oん", "Ultracode o🚀", "Ultracode o—", "Ultracode of—"]
+        let was: Vec<Option<bool>> = [.None, .Some(true), .Some(false)]
+        for s in says {
+            for w in was {
+                let meta = TranscriptMeta.new()
+                meta.ultracode = w
+                let shown = printed(s, mut meta)
+                assert blocks_of(shown).same(text_blocks(s))
+                assert meta.ultracode == w && meta.ultracode_records == 0
+            }
+        }
+    }
+}
+
+priv fn read_ultracode(said: str, on: bool) needs { std.sys.Clock } {
+    let meta = TranscriptMeta.new()
+    meta.ultracode = .Some(!on)
+    let _ = printed(said, mut meta)
+    assert meta.ultracode == .Some(on) && meta.ultracode_records == 1
+}
+
+// Rust: tests::ultracode_on_and_off_are_read_without_regard_to_case
+test "ultracode on and off are read without regard to case" {
+    provide { std.sys.Clock.Live } {
+        read_ultracode("Ultracode on", true)
+        read_ultracode("Ultracode off", false)
+        read_ultracode("ULTRACODE ON", true)
+        read_ultracode("ultracode Off", false)
+        read_ultracode("Ultracode on—", true)
+        read_ultracode("Ultracode off—", false)
+    }
+}
+
+// Rust: tests::a_message_queued_with_a_character_of_several_bytes_after_ultracode_is_read
+test "a message queued with a character of several bytes after ultracode is read" {
+    provide { std.sys.Clock.Live } {
+        let says: Vec<str> = ["Ultracode あ", "Ultracode 🚀", "Ultracode — on"]
+        for s in says {
+            let meta = TranscriptMeta.new()
+            let rec = r#"{"type":"attachment","uuid":"q1","attachment":{"type":"queued_command","prompt":@P,"commandMode":"prompt","origin":{"kind":"human"}}}"#.replace("@P", q("<local-command-stdout>$s</local-command-stdout>"))
+            let shown = one(rec, mut meta)
+            assert blocks_of(shown).same(text_blocks(s))
+            assert shown.bool_at("queued") == .Some(true)
+            assert meta.ultracode.is_none() && meta.ultracode_records == 0
+        }
+    }
+}
+
+priv fn fast(args: str, mut meta: TranscriptMeta) needs { std.sys.Clock } {
+    let content = "<command-name>/fast</command-name>\n            <command-message>fast</command-message>\n            <command-args>$args</command-args>"
+    let _ = one(r#"{"type":"user","message":{"role":"user","content":@C}}"#.replace("@C", q(content)), mut meta)
+}
+
+// Rust: tests::fast_mode_comes_from_what_fast_printed_and_not_from_the_model_pickers_words
+test "fast mode comes from what fast printed and not from the model pickers words" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        // As Claude Code 2.1.347 records /fast on in an account without usage credits.
+        fast("on", mut meta)
+        let why = "Fast mode unavailable: Fast mode requires usage credits · /usage-credits to turn them on"
+        let shown = printed(why, mut meta)
+        assert blocks_of(shown).same(text_blocks(why))
+        assert meta.fast.is_none() && meta.fast_refused == .Some(why.clone()) && meta.fast_records == 1
+        fast("on", mut meta)
+        let _ = printed("Fast mode ON", mut meta)
+        assert meta.fast == .Some(true) && meta.fast_refused.is_none() && meta.fast_records == 2
+        // /model's words about fast mode are not /fast's.
+        let _ = one(r#"{"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>"}}"#, mut meta)
+        let _ = printed("Set model to Opus 5.5 · Fast mode OFF (/fast turns it on)", mut meta)
+        let _ = printed("Fast mode OFF (/fast turns it on)", mut meta)
+        assert meta.fast == .Some(true) && meta.fast_records == 2
+        // The panel of /fast closed without a change, and "Kept …".
+        fast("", mut meta)
+        let _ = printed("Fast mode OFF", mut meta)
+        assert meta.fast == .Some(false) && meta.fast_records == 3
+        fast("", mut meta)
+        let _ = printed("Kept Fast mode ON", mut meta)
+        assert meta.fast == .Some(true) && meta.fast_records == 4
+        // An output that follows no /fast says nothing.
+        let _ = printed("Fast mode OFF", mut meta)
+        assert meta.fast == .Some(true) && meta.fast_records == 4
+        // The system record of a command run (commandRun), as newer versions write it.
+        let _ = one(system_local("f", "<local-command-stdout>Fast mode OFF</local-command-stdout>", "{\"command\":\"fast\",\"args\":\"off\"}"), mut meta)
+        assert meta.fast == .Some(false) && meta.fast_records == 5
+    }
+}
+
+// Rust: tests::session_only_model_switches_are_counted_so_a_new_one_can_be_told_from_earlier_ones
+test "session only model switches are counted so a new one can be told from earlier ones" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let _ = printed("Set model to `Sonnet 5.5` and saved as your default for new sessions", mut meta)
+        assert meta.session_switches.is_none()
+        let _ = printed("Set model to `Haiku 5.5` for this session only with `high` effort", mut meta)
+        let _ = printed("Kept model as `Haiku 5.5`", mut meta)
+        let _ = printed("Set model to `Sonnet 5.5 (default)` for this session only", mut meta)
+        assert meta.session_switches == .Some(2)
+    }
+}
+
+// Rust: tests::the_name_given_with_rename_or_name_is_recorded_as_custom_title_and_the_last_one_counts
+test "the name given with rename or name is recorded as custom title and the last one counts" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        assert one(r#"{"type":"custom-title","customTitle":"フォークの試し","sessionId":"s1"}"#, mut meta).is_null()
+        assert meta.custom_title == .Some("フォークの試し".clone())
+        let _ = one(r#"{"type":"custom-title","customTitle":"  調査 その2 "}"#, mut meta)
+        assert meta.custom_title == .Some("調査 その2".clone())
+        // Nothing usable: the name stays.
+        let _ = one(r#"{"type":"custom-title","customTitle":"   "}"#, mut meta)
+        let _ = one(r#"{"type":"custom-title"}"#, mut meta)
+        assert meta.custom_title == .Some("調査 その2".clone())
+        // The title Claude Code generates is another thing.
+        let _ = one(r#"{"type":"ai-title","aiTitle":"テストの整理"}"#, mut meta)
+        assert meta.custom_title == .Some("調査 その2".clone())
+        assert meta.title == .Some("テストの整理".clone())
+    }
+}
+
+// Rust: tests::a_compaction_is_a_mark_and_a_summary_not_something_the_user_said
+test "a compaction is a mark and a summary not something the user said" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let mark = one(r#"{"type":"system","subtype":"compact_boundary","content":"Conversation compacted","isMeta":false,"uuid":"m1","timestamp":"2026-11-13T16:47:18.040Z","level":"info","compactMetadata":{"trigger":"auto","preTokens":237557}}"#, mut meta)
+        assert mark.same(v(r#"{"uuid":"m1","ts":"2026-11-13T16:47:18.040Z","role":"system","blocks":[{"type":"text","text":"Conversation compacted"}],"isSidechain":false,"compaction":"mark"}"#))
+        let parts: Vec<str> = [
+            "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n",
+            "<system-reminder>\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\n</system-reminder>\n",
+            "Summary:\n## 依頼\n- 連続したツールをまとめる\n\n",
+            "If you need specific details from before compaction (like exact code snippets, error messages, or content you generated), read the full transcript at: /home/u/.claude/projects/x/s.jsonl\n",
+            "Continue the conversation from where it left off without asking the user any further questions.\n\n",
+            "The messages after this summary are the most recent messages from before compaction, kept verbatim.",
+        ]
+        let content = std.text.join(parts, "")
+        let summary = one(r#"{"type":"user","uuid":"s1","parentUuid":"m1","isVisibleInTranscriptOnly":true,"isCompactSummary":true,"message":{"role":"user","content":@C}}"#.replace("@C", q(content)), mut meta)
+        assert is_system(summary)
+        assert summary.str_at("compaction") == .Some("summary".clone())
+        assert blocks_of(summary).same(text_blocks("## 依頼\n- 連続したツールをまとめる"))
+    }
+}
+
+// Rust: tests::the_summary_of_a_compaction_keeps_text_of_another_shape_and_lines_it_quotes
+test "the summary of a compaction keeps text of another shape and lines it quotes" {
+    assert compact_summary_text("  要約だけ  ") == "要約だけ"
+    let quoted = "Summary:\n- 次の行で終わる:\n\nIf you need specific details from before compaction (quoted)\n- 続き"
+    assert compact_summary_text("前置き\n$quoted\n\nIf you need specific details from before compaction, read …")
+        == "- 次の行で終わる:\n\nIf you need specific details from before compaction (quoted)\n- 続き"
+    // "Summary:" counts only near the start; later, it is part of the summary.
+    let late = "${repeat("x", 3000)}\nSummary:\nmore"
+    assert compact_summary_text(late) == late
+    // Claude Code v2.1.323 once left the model's closing tag in.
+    assert compact_summary_text("前置き\nSummary:\n1. 依頼\n</summary>\n\nIf you need specific details from before compaction …") == "1. 依頼"
+}
+
+priv fn ask(id: str, side: bool, input: str, mut meta: TranscriptMeta) -> Option<gasho.proto.TranscriptEntry> needs { std.sys.Clock } {
+    let r = r#"{"type":"assistant","uuid":"a-@ID","timestamp":"2026-11-14T07:53:36.089Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"@ID","name":"AskUserQuestion","input":@IN}]},"isSidechain":@S}"#.replace("@ID", id).replace("@S", "$side").replace("@IN", input)
+    let rec = v(r)
+    parse_record(rec, mut meta)
+}
+
+priv fn answer(id: str, mut meta: TranscriptMeta) needs { std.sys.Clock } {
+    let _ = one(r#"{"type":"user","uuid":"r-@ID","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"@ID","content":"answered"}]}}"#.replace("@ID", id), mut meta)
+}
+
+priv fn question_id(meta: TranscriptMeta) -> str {
+    match meta.question {
+        .Some(q) => q.tool_use_id.clone()
+        .None => "-".clone()
+    }
+}
+
+// Rust: tests::claudes_latest_question_is_kept_whole_while_it_has_no_answer_its_result_or_a_new_message_clears_it
+test "claudes latest question is kept whole while it has no answer its result or a new message clears it" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let input = r#"{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":"@L"},{"label":"Blue"}]}]}"#.replace("@L", repeat("x", 3000))
+        // The entry shows the input clipped; the question is kept whole, to answer it by.
+        match ask("toolu_1", false, input, mut meta) {
+            .Some(e) => match e.blocks[0] {
+                .ToolUse(u) => { assert gasho.js.utf16_len(u.input) < 3000 }
+                _ => { assert false }
+            }
+            .None => { assert false }
+        }
+        match meta.question {
+            .Some(question) => {
+                assert question.tool_use_id == "toolu_1"
+                assert question.input.same(v(input))
+                assert question.at == .Some(ms("2026-11-14T07:53:36.089Z"))
+            }
+            .None => { assert false }
+        }
+        // Another call's result leaves it; its own clears it.
+        answer("toolu_other", mut meta)
+        assert question_id(meta) == "toolu_1"
+        answer("toolu_1", mut meta)
+        assert question_id(meta) == "-"
+        let _ = ask("toolu_2", false, input, mut meta)
+        let _ = one(r#"{"type":"user","uuid":"u","message":{"role":"user","content":"やっぱり別の案で"}}"#, mut meta)
+        assert question_id(meta) == "-"
+        // A subagent's question is not the session's.
+        let _ = ask("toolu_3", true, input, mut meta)
+        assert question_id(meta) == "-"
+    }
+}
+
+// Rust: tests::claude_codes_notice_that_background_work_ended_is_a_note_not_something_the_user_said
+test "claude codes notice that background work ended is a note not something the user said" {
+    provide { std.sys.Clock.Live } {
+        let n = "<task-notification>\n<task-id>blzugcwfb</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n<status>completed</status>\n<summary>Background command \"Wait for the run\" completed (exit code 0)</summary>\n</task-notification>"
+        let meta = TranscriptMeta.new()
+        let e = one(r#"{"type":"user","uuid":"n1","origin":{"kind":"task-notification"},"message":{"role":"user","content":@C}}"#.replace("@C", q(n)), mut meta)
+        assert is_system(e)
+        assert blocks_of(e).same(text_blocks("Background command \"Wait for the run\" completed (exit code 0)"))
+        let arr = one(r#"{"type":"user","uuid":"n2","message":{"role":"user","content":[{"type":"text","text":@C}]}}"#.replace("@C", q(n)), mut meta)
+        assert is_system(arr)
+        // What the person wrote alongside a notice stays theirs, without the notice.
+        let mixed = one(user_record("n3", "$n\n直して"), mut meta)
+        assert mixed.str_at("role") == .Some("user".clone())
+        assert blocks_of(mixed).same(text_blocks("直して"))
+    }
+}
+
+// Rust: tests::the_transcript_keeps_the_models_full_name_past_its_replies_until_another_model_replies
+test "the transcript keeps the models full name past its replies until another model replies" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("t.jsonl")?
+        let named = r#"{"type":"attachment","attachment":{"type":"model","identity":{"modelId":"claude-opus-4-6","marketingName":"Opus 4.6 (1M context)"}}}"#
+        let reply = r#"{"type":"assistant","uuid":"@U","timestamp":"2026-11-18T01:00:00.000Z","message":{"role":"assistant","model":"@M","content":[{"type":"text","text":"はい"}]}}"#
+        let first = "$named\n${reply.replace("@U", "a1").replace("@M", "claude-opus-4-6")}\n"
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(first))?
+        let followed = follow_transcript(file)
+        let Followed { tail, meta } = move followed
+        assert meta.model == .Some("Opus 4.6".clone())
+        assert meta.named_model == .Some("Opus 4.6 (1M context)".clone())
+        let second = "${reply.replace("@U", "a2").replace("@M", "claude-sonnet-5-5")}\n"
+        append(file, std.bytes.of_str(second))?
+        let _ = read_new(mut tail, mut meta)
+        assert meta.model == .Some("Sonnet 5.5".clone())
+        assert meta.named_model.is_none()
+    }
+}
+
+// Rust: tests::work_claude_scheduled_to_run_later_is_noticed_in_the_transcript
+test "work claude scheduled to run later is noticed in the transcript" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("t.jsonl")?
+        let lines = "${call("Read", "Read", "{}", "2026-11-18T01:00:00.000Z")}\n${call("CronCreate", "CronCreate", "{}", "2026-11-18T02:00:00.000Z")}\n${call("Bash", "Bash", "{}", "2026-11-18T03:00:00.000Z")}\n"
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(lines))?
+        let followed = follow_transcript(file)
+        assert followed.meta.scheduled_at == .Some(ms("2026-11-18T02:00:00.000Z"))
+    }
+}
+
+priv fn open_ids(meta: TranscriptMeta) -> str {
+    match meta.open_calls {
+        .Some(calls) => {
+            let out: Vec<str> = []
+            for c in calls { out.push(c.tool_use_id.clone()) }
+            std.text.join(out, ",")
+        }
+        .None => "-".clone()
+    }
+}
+
+/// permissions.rs `dialog_call` without a dialog's text: the earliest call that may have a permission dialog.
+priv fn dialog(meta: TranscriptMeta) -> str {
+    let not_asking: Vec<str> = ["AskUserQuestion", "ExitPlanMode", "Agent", "Task"]
+    match meta.open_calls {
+        .Some(calls) => {
+            for c in calls {
+                if !not_asking.contains(c.name) { return c.tool_use_id.clone() }
+            }
+            "-".clone()
+        }
+        .None => "-".clone()
+    }
+}
+
+priv fn waiting(id: str, name: str, input: str, mut meta: TranscriptMeta) needs { std.sys.Clock } {
+    let _ = one(r#"{"type":"assistant","uuid":"@ID","timestamp":"2026-11-14T17:13:11.780Z","cwd":"/w","message":{"role":"assistant","content":[{"type":"tool_use","id":"@ID","name":"@N","input":@IN}]}}"#.replace("@ID", id).replace("@N", name).replace("@IN", input), mut meta)
+}
+
+priv fn done(id: str, mut meta: TranscriptMeta) needs { std.sys.Clock } {
+    let _ = one(r#"{"type":"user","uuid":"r@ID","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"@ID","content":"ok"}]}}"#.replace("@ID", id), mut meta)
+}
+
+// Rust: tests::the_transcript_keeps_the_calls_without_a_result_until_the_person_writes
+test "the transcript keeps the calls without a result until the person writes" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        waiting("toolu_1", "Read", r#"{"file_path":"/a"}"#, mut meta)
+        done("toolu_1", mut meta)
+        assert open_ids(meta) == "-"
+        waiting("toolu_2", "Agent", r#"{"prompt":"調べて"}"#, mut meta)
+        waiting("toolu_3", "Bash", r#"{"command":"touch first-aaa.txt"}"#, mut meta)
+        assert open_ids(meta) == "toolu_2,toolu_3"
+        // A dialog shows paths from the folder Claude was in when it made the call.
+        match meta.open_calls {
+            .Some(calls) => { assert calls[1].cwd == .Some("/w".clone()) }
+            .None => { assert false }
+        }
+        // A subagent asks nothing in the main transcript: the dialog is the command's.
+        assert dialog(meta) == "toolu_3"
+        done("toolu_3", mut meta)
+        assert dialog(meta) == "-"
+        let _ = one(r#"{"type":"user","uuid":"u","message":{"role":"user","content":"やめて"}}"#, mut meta)
+        assert open_ids(meta) == "-"
+    }
+}
+
+priv fn send_call(id: str, input: str, cwd: str) -> str {
+    let extra = if cwd.is_empty() { "".clone() } else { ",\"cwd\":${q(cwd)}" }
+    r#"{"type":"assistant","uuid":"a-@ID","timestamp":"2026-11-15T09:00:00.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"@ID","name":"SendUserFile","input":@IN}]}@X}"#.replace("@ID", id).replace("@X", extra).replace("@IN", input)
+}
+
+/// Whether the first block is a tool call, and what it sent as JSON ("-" for nothing).
+priv fn sent_by(rec: str, mut meta: TranscriptMeta) -> str needs { std.sys.Clock } {
+    let r = v(rec)
+    match parse_record(r, mut meta) {
+        .Some(e) => match e.blocks[0] {
+            .ToolUse(u) => match u.sent {
+                .Some(s) => gasho.json.write(gasho.proto.SentFiles.write(s))
+                .None => "-".clone()
+            }
+            _ => "no call".clone()
+        }
+        .None => "no call".clone()
+    }
+}
+
+// Rust: tests::files_claude_asked_to_offer_as_files_are_marked_so_a_call_of_another_shape_is_only_a_tool_call
+test "files claude asked to offer as files are marked so a call of another shape is only a tool call" {
+    provide { std.sys.Clock.Live } {
+        // A call of SendUserFile as Claude Code 2.1.318 records it.
+        let here = "/home/rg/repos/Gasho"
+        let meta = TranscriptMeta.new()
+        let attach = sent_by(send_call("t1", r#"{"files":["/w/out.png"],"status":"normal","display":"attach"}"#, here), mut meta)
+        assert v(attach).same(v(r#"{"files":[{"path":"/w/out.png","kind":"image"}],"attach":true}"#))
+        let others: Vec<str> = [r#"{"files":[]}"#, r#"{"files":"/w/a.png"}"#, r#"{"files":[1]}"#, r#"{"path":"/w/a.png"}"#]
+        for input in others {
+            assert sent_by(send_call("t2", input, here), mut meta) == "-"
+        }
+        // A relative path without the folder it is from cannot be found: it is listed as given, never read.
+        let lost = sent_by(send_call("t3", r#"{"files":["shot.png"]}"#, ""), mut meta)
+        assert v(lost).same(v(r#"{"files":[{"path":"shot.png","kind":"file"}]}"#))
+        // Another tool of that name from a subagent's or the person's side is not Claude sending files to the person.
+        let other = sent_by(r#"{"type":"user","uuid":"u","message":{"content":[{"type":"tool_use","id":"t4","name":"SendUserFile","input":{"files":["/w/x.png"]}}]}}"#, mut meta)
+        assert other == "-"
+        assert set_list(meta.sent_files.clone()) == "/w/out.png"
+    }
+}
+
+priv fn bash(id: str, command: str) -> str {
+    call(id, "Bash", r#"{"command":@C,"run_in_background":true}"#.replace("@C", q(command)), CALLED)
+}
+
+// Rust: tests::a_background_shell_is_open_from_its_result_until_claude_codes_notice_that_it_ended
+test "a background shell is open from its result until claude codes notice that it ended" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let first: Vec<str> = [call("t1", "Bash", r#"{"command":"sleep 300","description":"first sleep","run_in_background":true}"#, CALLED)]
+        feed(first.view_of(), mut meta)
+        // Not started yet: only the call is known.
+        assert meta.background.started.is_empty()
+        let second: Vec<str> = [result("t1", "Command running in background with ID: bb5iuyc21. Output is being written to: /tmp/x", r#"{"stdout":"","backgroundTaskId":"bb5iuyc21"}"#, ANSWERED)]
+        feed(second.view_of(), mut meta)
+        let list = meta.background.list()
+        assert list.len() == 1
+        assert gasho.proto.BackgroundTask.write(list[0]).same(v(r#"{"id":"bb5iuyc21","kind":"shell","title":"first sleep","command":"sleep 300","startedAt":@T}"#.replace("@T", "${ms(CALLED)}")))
+        // Claude Code queues its notice first; that is enough.
+        let third: Vec<str> = [r#"{"type":"queue-operation","operation":"enqueue","content":@C}"#.replace("@C", q(notice("bb5iuyc21", "killed")))]
+        feed(third.view_of(), mut meta)
+        assert meta.background.started.is_empty()
+    }
+}
+
+// Rust: tests::subagents_monitors_and_workflows_a_monitors_events_do_not_end_it_but_its_expiry_does
+test "subagents monitors and workflows a monitors events do not end it but its expiry does" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let records: Vec<str> = [
+            call("a1", "Agent", r#"{"description":"license reader","prompt":"…","subagent_type":"general-purpose","run_in_background":true}"#, CALLED),
+            result("a1", "Async agent launched successfully.\nagentId: aa43377f5d165f814", r#"{"isAsync":true,"status":"async_launched","agentId":"aa43377f5d165f814"}"#, ANSWERED),
+            call("m1", "Monitor", r#"{"command":"tail -f app.log | grep --line-buffered ERROR","description":"errors in app.log","timeout_ms":30000}"#, CALLED),
+            result("m1", "Monitor started (task b1b4b0csk, expires in 30s …)", r#"{"taskId":"b1b4b0csk","timeoutMs":30000,"persistent":false}"#, ANSWERED),
+            call("w1", "Workflow", r#"{"script":"export const meta = { name: 'review-changes', description: '…' }"}"#, CALLED),
+            result("w1", "Workflow launched in background. Task ID: wf7", r#"{"taskId":"wf7"}"#, ANSWERED),
+            // A subagent that ran in the foreground started nothing.
+            call("a2", "Agent", r#"{"description":"quick look","prompt":"…"}"#, CALLED),
+            result("a2", "Done.", r#"{"status":"completed","agentId":"ab1"}"#, ANSWERED),
+        ]
+        feed(records.view_of(), mut meta)
+        let list = meta.background.list()
+        assert list.len() == 3
+        assert list[0].id == "aa43377f5d165f814" && list[0].kind == .Agent && list[0].title == "license reader"
+        assert list[1].id == "b1b4b0csk" && list[1].kind == .Monitor && list[1].title == "errors in app.log"
+        assert list[2].id == "wf7" && list[2].kind == .Workflow && list[2].title == "review-changes"
+        // Delivered as a message to Claude: a monitor's event, then the end of the subagent.
+        let delivered: Vec<str> = [
+            user_record("n1", notice("b1b4b0csk", "")),
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":@P}}"#.replace("@P", q(notice("aa43377f5d165f814", "completed"))),
+        ]
+        feed(delivered.view_of(), mut meta)
+        assert background_ids(meta) == "b1b4b0csk,wf7"
+        // A monitor that timed out says so in an event, without a status.
+        let expired = "<task-notification>\n<task-id>b1b4b0csk</task-id>\n<summary>Monitor event: \"errors in app.log\"</summary>\n<event>[Monitor expired after 30s with 1 event delivered. Re-arm it if you still need the watch.]</event>\n</task-notification>"
+        let last: Vec<str> = [r#"{"type":"user","uuid":"n2","origin":{"kind":"task-notification"},"message":{"role":"user","content":@C}}"#.replace("@C", q(expired))]
+        feed(last.view_of(), mut meta)
+        assert background_ids(meta) == "wf7"
+    }
+}
+
+// Rust: tests::what_ends_background_work_and_what_does_not
+test "what ends background work and what does not" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let started: Vec<str> = []
+        let pairs: Vec<(str, str)> = [("t1".clone(), "b1".clone()), ("t2".clone(), "b2".clone()), ("t3".clone(), "b3".clone())]
+        for p in pairs {
+            started.push(bash(p.0, "job ${p.1}"))
+            started.push(result(p.0, "Command running in background with ID: ${p.1}.", "{\"backgroundTaskId\":${q(p.1)}}", ANSWERED))
+        }
+        feed(started.view_of(), mut meta)
+        let records: Vec<str> = [
+            // A notice quoted in a tool's result (a file Claude read) is no notice.
+            result("read", notice("b1", "completed"), "", ANSWERED),
+            // Claude's TaskStop.
+            call("s1", "TaskStop", r#"{"task_id":"b2"}"#, CALLED),
+            result("s1", "Successfully stopped task: b2", r#"{"task_id":"b2"}"#, ANSWERED),
+            // A subagent's own work is not followed.
+            r#"{"type":"user","isSidechain":true,"uuid":"sc","message":{"role":"user","content":@C}}"#.replace("@C", q(notice("b3", "completed"))),
+        ]
+        feed(records.view_of(), mut meta)
+        assert background_ids(meta) == "b1,b3"
+        // A failed call starts nothing; an end recorded before the start keeps the work from being opened.
+        let failed = r#"{"type":"user","uuid":"u-t8","timestamp":"2026-11-14T16:13:42.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t8","content":"Permission denied","is_error":true}]}}"#
+        let more: Vec<str> = [
+            r#"{"type":"queue-operation","content":@C}"#.replace("@C", q(notice("b9", "completed"))),
+            bash("t9", "fast"),
+            result("t9", "Command running in background with ID: b9.", r#"{"backgroundTaskId":"b9"}"#, ANSWERED),
+            bash("t8", "nope"),
+            failed.clone(),
+        ]
+        feed(more.view_of(), mut meta)
+        assert background_ids(meta) == "b1,b3"
+    }
+}
+
+// Rust: tests::results_recorded_together_are_told_apart_by_their_text
+test "results recorded together are told apart by their text" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let records: Vec<str> = [
+            call("t1", "Bash", r#"{"command":"npm run dev","description":"dev server","run_in_background":true}"#, CALLED),
+            call("t2", "Bash", r#"{"command":"echo with ID: x1"}"#, CALLED),
+            r#"{"type":"user","uuid":"u","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Command running in background with ID: bdev1. Output is being written to: /tmp/x"},{"type":"tool_result","tool_use_id":"t2","content":"with ID: x1"}]},"toolUseResult":{"backgroundTaskId":"bdev1"}}"#.clone(),
+        ]
+        feed(records.view_of(), mut meta)
+        let list = meta.background.list()
+        assert list.len() == 1 && list[0].id == "bdev1" && list[0].title == "dev server"
+    }
+}
+
+// Rust: tests::a_subagent_whose_end_claude_code_did_not_record_is_forgotten_once_claude_code_says_no_subagent_runs
+test "a subagent whose end claude code did not record is forgotten once claude code says no subagent runs" {
+    provide { std.sys.Clock.Live } {
+        let meta = TranscriptMeta.new()
+        let records: Vec<str> = [
+            call("a1", "Agent", r#"{"description":"copyright reader 2","prompt":"…"}"#, "2026-11-14T16:23:04.000Z"),
+            result("a1", "Async agent launched successfully.", r#"{"status":"async_launched","agentId":"aeec7"}"#, "2026-11-14T16:23:04.500Z"),
+            call("t1", "Bash", r#"{"command":"sleep 900","run_in_background":true}"#, "2026-11-14T16:30:00.000Z"),
+            result("t1", "Command running in background with ID: b1.", r#"{"backgroundTaskId":"b1"}"#, "2026-11-14T16:30:00.500Z"),
+        ]
+        feed(records.view_of(), mut meta)
+        let claude = ClaudeState { status: .Some("shell".clone()), at: .Some(ms("2026-11-14T16:31:00.000Z").to_f64()) }
+        meta.background.settle({ x => may_run(x, claude, .None) })
+        assert background_ids(meta) == "b1"
+        // Another subagent later makes Claude Code say "busy": the one that ended does not come back.
+        let later: Vec<str> = [
+            call("a2", "Agent", r#"{"description":"copyright reader 5","prompt":"…"}"#, "2026-11-14T16:40:00.000Z"),
+            result("a2", "Async agent launched successfully.", r#"{"status":"async_launched","agentId":"a5"}"#, "2026-11-14T16:40:00.500Z"),
+        ]
+        feed(later.view_of(), mut meta)
+        let busy = ClaudeState { status: .Some("busy".clone()), at: .Some(ms("2026-11-14T16:40:01.000Z").to_f64()) }
+        let list = meta.background.list()
+        let still = running_tasks(list.view_of(), busy, .None)
+        assert ids(still.view_of()) == "b1,a5"
+    }
+}
+
+/// Claude Code's environment as 2.1.348 records it at the start of a process.
+priv fn environment(scratchpad: str) -> str {
+    r#"{"type":"attachment","attachment":{"type":"environment","snapshot":{"workingDirectory":"/w","isGitRepo":true,"platform":"linux","scratchpadDirectory":@S}},"uuid":"e1","timestamp":"2026-12-16T08:00:00.000Z"}"#.replace("@S", q(scratchpad))
+}
+
+const PAD1: str = "/c/claude-1000/s/123456789012/scratchpad"
+const PAD2: str = "/c/claude-1000/s/607163714066/scratchpad"
+
+// Rust: tests::every_scratchpad_the_environment_names_is_remembered_once_each_start_and_wake_adds_one
+test "every scratchpad the environment names is remembered once each start and wake adds one" {
+    provide { std.sys.Clock.Live } {
+        let records: Vec<str> = [
+            environment(PAD1),
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"scratchpadDirectory"}}"#.clone(),
+            environment(PAD2),
+            environment(PAD1),
+            // Another attachment, and an environment that names none.
+            r#"{"type":"attachment","attachment":{"type":"model","snapshot":{"scratchpadDirectory":"/x"}}}"#.clone(),
+            r#"{"type":"attachment","attachment":{"type":"environment","snapshot":{"scratchpadDirectory":""}}}"#.clone(),
+        ]
+        let got = parse(records.view_of())
+        assert std.text.join(got.meta.scratchpads.items(), ",") == "$PAD1,$PAD2"
+    }
+}
+
+// Rust: tests::the_scratchpads_of_a_transcript_not_followed_are_read_from_the_lines_that_name_one
+test "the scratchpads of a transcript not followed are read from the lines that name one" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("t.jsonl")?
+        let lines: Vec<str> = [
+            environment(PAD1),
+            "{not json \"scratchpadDirectory\"".clone(),
+            r#"{"type":"user","message":{"content":"\"scratchpadDirectory\": \"/elsewhere\""}}"#.clone(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#.clone(),
+            environment(PAD2),
+        ]
+        // The last line is not ended yet.
+        let joined = std.text.join(lines, "\n")
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(joined))?
+        assert std.text.join(scratchpads_in(file).items(), ",") == "$PAD1,$PAD2"
+        assert scratchpads_in(dir.join("none.jsonl")?).is_empty()
+        // As following it finds them, once the last line has ended.
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("$joined\n"))?
+        let followed = follow_transcript(file)
+        assert std.text.join(followed.meta.scratchpads.items(), ",") == "$PAD1,$PAD2"
+    }
+}
+
+// find_transcript: a link to the transcript counts only when there is no other (ask_copy/claude.rs makes one).
+test "a transcript is found in any project folder and a link to it only without another" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        std.sys.Fs.create_dir(dir.join("projects")?)?
+        std.sys.Fs.create_dir(dir.join("projects/a")?)?
+        std.sys.Fs.create_dir(dir.join("projects/b")?)?
+        assert find_transcript(dir.path(), "s1").is_none()
+        let real = dir.join("projects/b/s1.jsonl")?
+        std.sys.Fs.write_atomic(real, std.bytes.of_str("{}\n"))?
+        std.sys.Fs.symlink(real, dir.join("projects/a/s1.jsonl")?)?
+        assert find_transcript(dir.path(), "s1") == .Some(real.clone())
+        std.sys.Fs.remove(real)?
+        assert find_transcript(dir.path(), "s1").is_none()
+    }
+}

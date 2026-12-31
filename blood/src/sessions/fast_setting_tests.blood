@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.fast_setting
+
+priv fn put(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(file, std.bytes.of_str(text))?
+}
+
+priv fn settings(file: str) -> str needs { std.sys.Fs } {
+    gasho.json.write(gasho.json.parse(gasho.fsx.read_text(file) ?? "".clone()) catch { _ => { gasho.json.Value.Null } })
+}
+
+priv fn wrote(file: str, before: Remembered) -> Option<bool> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { put_back(file, before)? } {
+        .Ok(w) => .Some(w)
+        .Err(_) => .None
+    }
+}
+
+// Rust: fast_setting::a_fast_mode_claude_code_saved_is_put_back_and_the_other_keys_are_kept
+test "a fast mode Claude Code saved is put back, and the other keys are kept" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-fast-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/settings.json"
+        put(file, "{\"theme\": \"dark\", \"fastMode\": false, \"hooks\": {\"Stop\": []}}")?
+        let before = remember(file)?
+        // /fast on saves it.
+        put(file, "{\"theme\": \"dark\", \"fastMode\": true, \"hooks\": {\"Stop\": []}}")?
+        assert wrote(file, before) == .Some(true)
+        // The keys keep their order.
+        assert settings(file) == "{\"theme\":\"dark\",\"fastMode\":false,\"hooks\":{\"Stop\":[]}}"
+        assert (gasho.fsx.read_text(file) ?? "".clone()).starts_with("{\n  \"theme\": \"dark\",\n  \"fastMode\": false,")
+    }
+}
+
+// Rust: fast_setting::a_key_that_was_not_there_is_taken_away_again
+test "a key that was not there is taken away again" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-fast-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/settings.json"
+        put(file, "{\"theme\": \"dark\"}")?
+        let before = remember(file)?
+        assert before.value.is_none()
+        put(file, "{\"theme\": \"dark\", \"fastMode\": true}")?
+        assert wrote(file, before) == .Some(true)
+        assert settings(file) == "{\"theme\":\"dark\"}"
+    }
+}
+
+// Rust: fast_setting::a_file_claude_code_did_not_change_is_not_written
+test "a file Claude Code did not change is not written" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-fast-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/settings.json"
+        let text = "{\n    \"fastMode\": true,  \"theme\": \"dark\"\n}"
+        put(file, text)?
+        let before = remember(file)?
+        assert wrote(file, before) == .Some(false)
+        assert std.sys.Fs.read_text(file)? == text
+        // No file before or after: nothing is made.
+        let none = "${dir.path()}/none.json"
+        let before = remember(none)?
+        assert wrote(none, before) == .Some(false)
+        assert !std.sys.Fs.exists(none)?
+    }
+}
+
+// Rust: fast_setting::a_linked_settings_file_is_written_through_the_link
+test "a linked settings file is written through the link" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        // An account's folder links its settings to those of "home".
+        let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-fast-")?
+        defer dir.close() catch { _ => {} }
+        let real = "${dir.path()}/home-settings.json"
+        put(real, "{\"theme\": \"dark\"}")?
+        let link = "${dir.path()}/settings.json"
+        std.sys.Fs.symlink(real, link)?
+        let before = remember(link)?
+        put(real, "{\"theme\": \"dark\", \"fastMode\": true}")?
+        assert wrote(link, before) == .Some(true)
+        assert std.sys.Fs.lstat(link)?.kind == .Symlink
+        assert settings(real) == "{\"theme\":\"dark\"}"
+    }
+}
+
+// Rust: fast_setting::a_file_that_is_not_json_is_left_alone
+test "a file that is not JSON is left alone" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-fast-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/settings.json"
+        put(file, "{ not json")?
+        assert !(try remember(file)).is_ok()
+    }
+}

@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.tokens
+
+priv fn reply(id: str, at: str, usage: str, extra: str) -> str {
+    "{\"type\":\"assistant\",\"timestamp\":\"$at\",\"message\":{\"id\":\"$id\",\"model\":\"claude-opus-5-5\",\"usage\":$usage,\"content\":[{\"type\":\"text\",\"text\":\"はい$extra\"}]}}\n"
+}
+
+priv fn u(input: i64, output: i64, cache_write: i64, cache_read: i64) -> str {
+    "{\"input_tokens\":$input,\"output_tokens\":$output,\"cache_creation_input_tokens\":$cache_write,\"cache_read_input_tokens\":$cache_read}"
+}
+
+priv fn at(s: str) -> i64 needs { std.sys.Clock } {
+    gasho.js.date_parse(s) ?? -1
+}
+
+priv fn join(parts: Vec<str>) -> str {
+    std.text.join(parts, "")
+}
+
+priv fn write(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(file, std.slice.to_vec(std.bytes.of_str(text)))?
+}
+
+priv fn append(file: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+}
+
+// Rust: tokens::usage_of_a_line
+test "usage of a line" {
+    provide { std.sys.Clock.Live } {
+        let line = reply("m1", "2026-11-12T10:15:00Z", u(2, 738, 3101, 45541), "")
+        match usage_of_line(line.trim()) {
+            .Some(r) => {
+                assert r.id == "m1"
+                assert r.at == at("2026-11-12T10:15:00Z")
+                assert r.usage == Usage { input: 2, output: 738, cache_write: 3101, cache_read: 45541 }
+                assert !r.copied
+            }
+            .None => { assert false }
+        }
+        assert usage_of_line("{\"type\":\"user\",\"message\":{\"usage\":{}}}").is_none()
+        assert usage_of_line(r#"{"type":"assistant","usage": broken"#).is_none()
+    }
+}
+
+// Rust: tokens::once_per_reply_across_subagents_as_written
+test "once per reply across subagents as written" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-tokens-")?
+        defer dir.close() catch { _ => {} }
+        let transcript = gasho.util.join(dir.path(), "s1.jsonl")
+        let workflow = gasho.util.join(dir.path(), "s1/subagents/workflows/wf_1")
+        std.sys.Fs.make_dir_all(workflow)?
+        write(transcript, join([reply("m1", "2026-11-12T10:15:00Z", u(1, 10, 100, 1000), ""), reply("m1", "2026-11-12T10:15:01Z", u(1, 10, 100, 1000), "")]))?
+        write(gasho.util.join(dir.path(), "s1/subagents/agent-a.jsonl"), reply("a1", "2026-11-12T11:00:00Z", u(2, 20, 0, 0), ""))?
+        write(gasho.util.join(workflow, "agent-b.jsonl"), reply("b1", "2026-11-12T11:30:00Z", u(3, 30, 0, 300), ""))?
+        let c = TokenCounter.new(transcript, Option.None)
+        assert c.update()
+        assert c.totals() == Usage { input: 6, output: 60, cache_write: 100, cache_read: 1300 }
+        assert !c.update()
+        // A reply written in two pieces, split inside a character, counts once the line is whole.
+        let more = reply("m2", "2026-11-12T12:05:00Z", u(4, 40, 0, 0), "（続き）")
+        let cut = (more.find("続") ?? 0u64) + 1
+        let bytes = std.bytes.of_str(more)
+        append(transcript, bytes[0..cut])?
+        let _ = c.update()
+        assert c.totals().output == 60
+        append(transcript, bytes[cut..bytes.len()])?
+        assert c.update()
+        assert c.totals().output == 100
+        let hours = c.hours(at("2026-11-12T12:30:00Z"))
+        assert hours.len() == 3
+        assert gasho.time.iso(hours[0].0)[11..16] == "10:00"
+        assert hours[0].1.output == 10
+        assert gasho.time.iso(hours[1].0)[11..16] == "11:00"
+        assert hours[1].1.output == 50
+        assert gasho.time.iso(hours[2].0)[11..16] == "12:00"
+        assert hours[2].1.output == 40
+        assert c.hours(at("2026-11-15T00:00:00Z")).is_empty()
+    }
+}
+
+// Rust: tokens::counts_at_once_read_on_from_where_the_transcript_was_and_miss_none_of_what_is_written_after
+// The daemon holds a counter as a value and one thread reads it at a time, so the counts asked at once take turns.
+test "counts at once read on and miss none of what is written after" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-tokens-")?
+        defer dir.close() catch { _ => {} }
+        let transcript = gasho.util.join(dir.path(), "s1.jsonl")
+        write(transcript, reply("m1", "2026-11-18T02:00:00Z", "{\"output_tokens\":1}", ""))?
+        let c = TokenCounter.new(transcript, Option.None)
+        for _ in 0..10u64 {
+            let _ = c.update()
+        }
+        let long = ""
+        for _ in 0..1000u64 {
+            long.push("、")
+        }
+        append(transcript, std.bytes.of_str(join([reply("m2", "2026-11-18T02:01:00Z", "{\"output_tokens\":10}", long), reply("m3", "2026-11-18T02:02:00Z", "{\"output_tokens\":100}", "")])))?
+        let _ = c.update()
+        assert c.totals().output == 111
+    }
+}
+
+// Rust: tokens::a_fork_leaves_out_what_it_copied
+test "a fork leaves out what it copied" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-tokens-")?
+        defer dir.close() catch { _ => {} }
+        let transcript = gasho.util.join(dir.path(), "fork.jsonl")
+        let x = u(1, 10, 0, 100)
+        write(transcript, join([reply("m1", "2026-11-13T09:00:00Z", x, ""), reply("m2", "2026-11-13T09:30:00Z", x, ""), reply("m3", "2026-11-13T10:05:00Z", x, "")]))?
+        let fork = TokenCounter.new(transcript, .Some(at("2026-11-13T10:00:00Z")))
+        let _ = fork.update()
+        assert fork.totals() == Usage { input: 1, output: 10, cache_write: 0, cache_read: 100 }
+        let whole = TokenCounter.new(transcript, Option.None)
+        let _ = whole.update()
+        assert whole.totals().output == 30
+    }
+}
+
+// Rust: tokens::days_end_at_midnight_in_japan
+test "days end at midnight in japan" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-tokens-")?
+        defer dir.close() catch { _ => {} }
+        let transcript = gasho.util.join(dir.path(), "s1.jsonl")
+        write(transcript, join([reply("m1", "2026-11-17T14:59:59Z", u(10, 1, 2, 3), ""), reply("m2", "2026-11-17T15:00:00Z", u(20, 1, 2, 3), ""), reply("m2", "2026-11-17T15:00:00Z", u(20, 1, 2, 3), "")]))?
+        let c = TokenCounter.new(transcript, Option.None)
+        let _ = c.update()
+        let days = c.days()
+        assert days.len() == 2
+        assert days[0].0 == "2026-11-17" && days[0].1 == 16
+        assert days[1].0 == "2026-11-18" && days[1].1 == 26
+        assert c.complete()
+    }
+}
+
+// Rust: tokens::a_later_record_replaces
+test "a later record replaces" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-tokens-")?
+        defer dir.close() catch { _ => {} }
+        let transcript = gasho.util.join(dir.path(), "s1.jsonl")
+        write(transcript, reply("m1", "2026-11-18T01:00:00Z", "{\"input_tokens\":5}", ""))?
+        let c = TokenCounter.new(transcript, Option.None)
+        let _ = c.update()
+        append(transcript, std.bytes.of_str(reply("m1", "2026-11-18T01:00:00Z", "{\"input_tokens\":5,\"output_tokens\":7}", "")))?
+        let _ = c.update()
+        let days = c.days()
+        assert days.len() == 1
+        assert days[0].0 == "2026-11-18" && days[0].1 == 12
+    }
+}
+
+// Rust: tokens::a_forks_days_and_branch
+test "a forks days and branch" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-tokens-")?
+        defer dir.close() catch { _ => {} }
+        let transcript = gasho.util.join(dir.path(), "fork.jsonl")
+        write(transcript, join([reply("m1", "2026-11-16T01:00:00Z", "{\"input_tokens\":100}", ""), reply("m2", "2026-11-18T01:00:00Z", "{\"input_tokens\":3}", "")]))?
+        let c = TokenCounter.new(transcript, .Some(at("2026-11-17T00:00:00Z")))
+        let _ = c.update()
+        let days = c.days()
+        assert days.len() == 1
+        assert days[0].0 == "2026-11-18" && days[0].1 == 3
+
+        // After /branch, the days leave out the replies copied from before it.
+        let before = gasho.util.join(dir.path(), "before.jsonl")
+        let after = gasho.util.join(dir.path(), "after.jsonl")
+        let first = reply("m1", "2026-11-18T01:00:00Z", "{\"input_tokens\":1100}", "")
+        let trimmed = first.trim()
+        let copy = "${trimmed[0..(trimmed.len() - 1)]},\"forkedFrom\":{\"sessionId\":\"before\",\"messageUuid\":\"u1\"}}"
+        write(before, first)?
+        write(after, join(["$copy\n", reply("m2", "2026-11-18T01:05:00Z", "{\"input_tokens\":1100}", "")]))?
+        let a = TokenCounter.new(before, Option.None)
+        let b = TokenCounter.new(after, Option.None)
+        let _ = a.update()
+        let _ = b.update()
+        assert a.days().len() == 1 && a.days()[0].1 == 1100
+        assert b.days().len() == 1 && b.days()[0].1 == 1100
+        assert b.totals().input == 2200
+        let now = at("2026-11-18T03:00:00Z")
+        let d = gasho.sessions.token_days.TokenDays.new("/nonexistent/token-days.json")
+        d.record("before", a.days(), now)
+        d.record("after", b.days(), now)
+        let all = d.all(now)
+        assert all.len() == 1
+        assert all[0].0 == "2026-11-18" && all[0].1 == 2200
+    }
+}
