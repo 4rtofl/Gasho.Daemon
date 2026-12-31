@@ -38,6 +38,7 @@ SPDX-License-Identifier: MPL-2.0
 6. コンパイラの不具合に当たったら、最小の再現を `status/compiler-bugs/<番号>-<名前>/` に残して迂回する。本家には報告しない
 7. 同じ所で 3 回やり方を変えても進まなければ、`unported` にして `status/` に書き、次へ進む
 8. 性能のための凝った手直しは、この段階ではしない。素直に、その言語らしく書く
+9. 実装・設計・確かめは、すべて Claude Sonnet 5.6（effort medium）だけで行う（比べる条件）。advisor の道具や、ほかのモデルの Subagent を使わない。Subagent を使うなら `model: sonnet` にする
 
 ## この機械の使い方（8 スレッド・メモリ 23 GB を、ほかの作業と分け合う）
 
