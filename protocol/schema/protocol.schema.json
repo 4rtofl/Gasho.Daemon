@@ -2456,6 +2456,13 @@
         "queued": {
           "type": "boolean"
         },
+        "resolvedGitHubRefs": {
+          "description": "github.refs.resolve: the repository resolved for each bare `#number` asked (`repo` null when not an issue/PR or unknown).",
+          "items": {
+            "$ref": "#/definitions/ResolvedGitHubRef"
+          },
+          "type": "array"
+        },
         "scheduledId": {
           "description": "schedule.create: the message kept (ScheduledMessage.id).",
           "type": "string"
@@ -2945,6 +2952,10 @@
             },
             "canRemoveWorktree": {
               "description": "Answers worktree.remove.",
+              "type": "boolean"
+            },
+            "canResolveGitHubRefs": {
+              "description": "Answers github.refs.resolve.",
               "type": "boolean"
             },
             "canResume": {
@@ -4494,6 +4505,27 @@
       ],
       "type": "object"
     },
+    "GitHubRefContextTurn": {
+      "additionalProperties": false,
+      "description": "A preceding turn of conversation context for github.refs.resolve.",
+      "properties": {
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "type": "object"
+    },
     "GitHubRefItem": {
       "additionalProperties": false,
       "description": "An issue or a pull request, as its card shows it (github.refs).",
@@ -4657,6 +4689,23 @@
         "owner",
         "repo",
         "number"
+      ],
+      "type": "object"
+    },
+    "GitHubRefRepo": {
+      "additionalProperties": false,
+      "description": "A GitHub repository (`owner/repo`) for github.refs.resolve.",
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "repo"
       ],
       "type": "object"
     },
@@ -5483,6 +5532,57 @@
           "required": [
             "refs",
             "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "context": {
+              "items": {
+                "$ref": "#/definitions/GitHubRefContextTurn"
+              },
+              "type": "array"
+            },
+            "defaultRepo": {
+              "$ref": "#/definitions/GitHubRefRepo"
+            },
+            "messageKey": {
+              "type": "string"
+            },
+            "numbers": {
+              "items": {
+                "$ref": "#/definitions/Int"
+              },
+              "type": "array"
+            },
+            "repos": {
+              "items": {
+                "$ref": "#/definitions/GitHubRefRepo"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "github.refs.resolve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "messageKey",
+            "numbers",
+            "requestId",
+            "sessionId",
+            "text",
             "type"
           ],
           "type": "object"
@@ -13342,6 +13442,30 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "ResolvedGitHubRef": {
+      "additionalProperties": false,
+      "description": "What github.refs.resolve resolved for a bare `#number`: `repo` null when the number is not an issue/PR reference or its repository cannot be determined.",
+      "properties": {
+        "number": {
+          "$ref": "#/definitions/Int"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitHubRefRepo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "number",
+        "repo"
       ],
       "type": "object"
     },

@@ -49,6 +49,7 @@ mod g2;
 mod git;
 mod git_graph;
 mod github;
+mod github_ref_resolve;
 mod github_refs;
 mod hibernate;
 mod history;

@@ -656,6 +656,7 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         cloneable: None,
         github_error: None,
         github_refs: None,
+        resolved_git_hub_refs: None,
         conflict: None,
         ended: None,
         error,
