@@ -3,10 +3,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The tests the release runs (release.yml's job release, cargo test) are CI's: they need the tests' components that CI
-// builds first (ci.yml's step "the tests' components", GASHO_WASM_PROBE and GASHO_HUB_PROBE), built the same way, or
-// the tests of wasm_plugins.rs and of gasho-plugin-host fail in the release. node --test scripts/
+// builds first (ci.yml's step "the tests' components", GASHO_WASM_PROBE and GASHO_HUB_PROBE; scripts/probes.sh), built
+// the same way, or the tests of wasm_plugins.rs and of gasho-plugin-host fail in the release. So do those that Chusai
+// runs on what it resolved (.github/chusai.json). node --test scripts/
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { ROOT } from "./native.ts";
@@ -42,6 +45,25 @@ function run(step: string[]): string[] {
     body.push(line.trim());
   }
   return body;
+}
+
+/** Runs scripts/probes.sh with a cargo that builds nothing: the arguments of each cargo, and the lines it prints. */
+function probes(...command: string[]): { built: string[]; places: string[] } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "probes-"));
+  try {
+    const log = path.join(dir, "log");
+    fs.writeFileSync(path.join(dir, "cargo"), '#!/bin/sh\necho "$*" >>"$CARGO_LOG"\necho "NOT_A_PLACE=1"\n', { mode: 0o755 });
+    const out = execFileSync("sh", [path.join(ROOT, "scripts/probes.sh"), ...command], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      // One that it does not build, left from elsewhere.
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CARGO_LOG: log, GASHO_HUB_PROBE_2_0: "/old.wasm" },
+    });
+    const lines = (text: string) => text.trimEnd().split("\n");
+    return { built: lines(fs.readFileSync(log, "utf8")), places: lines(out) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 const COMPONENT = "name: the tests' components";
@@ -80,5 +102,33 @@ test("the release builds the tests' components when it runs the tests, and as CI
   const ci = read(".github/workflows/ci.yml");
   const theirs = [...steps(job(ci, "check")), ...steps(job(ci, "darwin"))].filter(isComponent);
   assert.equal(theirs.length, 2);
-  for (const step of theirs) assert.deepEqual(run(component), run(step));
+  for (const step of theirs) assert.ok(step.some((l) => l.trim() === 'run: sh scripts/probes.sh >>"$GITHUB_ENV"'));
+
+  // The release's step has the lines of the script and no other, which could have it build something else.
+  const { built, places } = probes();
+  const lines = component.map((l) => l.trim()).filter((l) => l !== "");
+  assert.deepEqual(lines, [
+    "- if: needs.plan.outputs.release == 'true'",
+    COMPONENT,
+    "run: |",
+    ...built.map((args) => `cargo ${args}`),
+    ...places.map((place) => `echo "${place.replace(ROOT, "$PWD")}" >>"$GITHUB_ENV"`),
+  ]);
+});
+
+test("probes.sh prints the places of what it built alone, or gives them to the command", () => {
+  const { built, places } = probes();
+  assert.equal(built.length, 5);
+  assert.deepEqual(
+    places.map((place) => place.split("=")[0]),
+    ["GASHO_WASM_PROBE", "GASHO_WASM_PROBE_2_0", "GASHO_WASM_PROBE_2_1", "GASHO_HUB_PROBE", "GASHO_HUB_PROBE_2_1"],
+  );
+  const given = probes("env").places;
+  for (const place of places) assert.ok(given.includes(place), place);
+});
+
+test("Chusai runs the tests with their components, in the one command", () => {
+  const { verify } = JSON.parse(read(".github/chusai.json")) as { verify: string[] };
+  const tests = verify.filter((c) => c.includes("cargo test"));
+  assert.deepEqual(tests, ["sh scripts/probes.sh cargo test --workspace --locked"]);
 });
