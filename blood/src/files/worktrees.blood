@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What worktree.remove needs of worktrees.rs and git.rs: which folders may be removed, what would be lost, and the
+// removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs. The worktrees made
+// for subtasks (daemon/orchestration) are not here. The calls block: they run on a flow's thread.
+
+namespace gasho.worktrees
+
+/// `git worktree remove` deletes the folder's files, node_modules included: it may take a while.
+const FILES_TIMEOUT_MS: u64 = 90000u64
+const QUICK_MS: u64 = 15000u64
+
+/// A worktree that may be removed.
+pub struct RemovableWorktree {
+    /// Its top folder, as git names it (a real path).
+    pub path: str
+    /// The folder of its repository's main worktree.
+    pub repo: str
+    pub branch: Option<str>
+}
+
+/// git as git.ts runs it: no optional locks, stable English output. Err: the standard error, or why it did not run.
+priv fn git(cwd: str, args: Vec<str>, timeout_ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let all: Vec<str> = ["-C", cwd.clone()]
+    for a in args { all.push(a.clone()) }
+    let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), ["GIT_OPTIONAL_LOCKS=0".clone(), "LC_ALL=C".clone()])
+    let o = gasho.proc.Run { timeout_ms: timeout_ms, max_buffer: 33554432u64, env: .Some(env) }
+    match try { gasho.proc.run("git", all, o)? } {
+        .Ok(ran) => .Ok(ran.stdout.clone())
+        .Err(e) => .Err(git_message(e.stderr, e.message))
+    }
+}
+
+/// The first three lines of what git said, 400 characters at most.
+priv fn git_message(stderr: str, message: str) -> str {
+    let text = if gasho.js.trim(stderr.clone()).is_empty() { message.clone() } else { stderr.clone() }
+    let lines = std.text.split(gasho.js.trim(text), "\n")
+    let first: Vec<str> = []
+    for i in 0..lines.len() {
+        if i < 3u64 { first.push(lines[i].clone()) }
+    }
+    head_chars(std.text.join(first, " "), 400u64)
+}
+
+priv fn head_chars(s: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for ch in s.chars() {
+        if n == max { break }
+        let u: u32 = ch
+        out.push(std.text.from_scalar(u))
+        n += 1
+    }
+    out
+}
+
+/// The real path of `path`, when it is there.
+priv fn real(path: str) -> Option<str> needs { std.sys.Fs } {
+    match try { std.sys.Fs.resolve(path)? } {
+        .Ok(p) => .Some(p)
+        .Err(_) => .None
+    }
+}
+
+/// git.rs worktree_of: the worktree that contains `cwd`, and the repository it belongs to; none outside a repository.
+pub fn worktree_of(cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out = match git(cwd, ["rev-parse".clone(), "--show-toplevel".clone(), "--git-common-dir".clone()], QUICK_MS) { .Ok(o) => move o, .Err(_) => { return .None } }
+    let lines = std.text.split(out, "\n")
+    if lines.len() < 2u64 || lines[0].is_empty() || lines[1].is_empty() { return .None }
+    // The common folder is given relative to `cwd` in the main worktree ("../.git") and may go through a symbolic link.
+    let shared = match real(gasho.util.resolve_in(cwd, lines[1])) { .Some(p) => move p, .None => { return .None } }
+    let branch: Option<str> = match git(cwd, ["symbolic-ref".clone(), "--quiet".clone(), "--short".clone(), "HEAD".clone()], QUICK_MS) {
+        .Ok(b) => {
+            let t = gasho.js.trim(b)
+            if t.is_empty() { .None } else { .Some(t) }
+        }
+        .Err(_) => .None
+    }
+    let repo = if shared.ends_with("/.git") { gasho.util.parent(shared) } else { shared.clone() }
+    .Some(gasho.proto.SessionWorktree { path: lines[0].clone(), repo: repo, branch: move branch })
+}
+
+/// The worktrees in `git worktree list --porcelain`, as git recorded their folders, with their branches. A bare
+/// repository and a prunable worktree are left out.
+pub fn parse_worktree_list(out: str) -> Vec<(str, Option<str>)> {
+    let found: Vec<(str, Option<str>)> = []
+    let top = ""
+    let branch: Option<str> = .None
+    let skipped = false
+    let lines = std.text.split(out, "\n")
+    lines.push("".clone())
+    for l in lines {
+        if l.is_empty() {
+            if !top.is_empty() && !skipped { found.push((top.clone(), branch.clone())) }
+            top = "".clone()
+            branch = .None
+            skipped = false
+            continue
+        }
+        if l.starts_with("worktree ") && top.is_empty() { top = l[9u64..l.len()].clone() }
+        if l == "bare" || l == "prunable" || l.starts_with("prunable ") { skipped = true }
+        if l.starts_with("branch refs/heads/") { branch = .Some(l[18u64..l.len()].clone()) }
+    }
+    found
+}
+
+/// Whether `top` is the main worktree of its repository: its git folder is the one that the repository's worktrees
+/// share.
+priv fn is_main_worktree(top: str) -> Option<bool> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out = match git(top, ["rev-parse".clone(), "--git-dir".clone(), "--git-common-dir".clone()], QUICK_MS) { .Ok(o) => move o, .Err(_) => { return .None } }
+    let lines = std.text.split(out, "\n")
+    if lines.len() < 2u64 { return .None }
+    let own = match real(gasho.util.resolve_in(top, lines[0])) { .Some(p) => move p, .None => { return .None } }
+    let shared = match real(gasho.util.resolve_in(top, lines[1])) { .Some(p) => move p, .None => { return .None } }
+    .Some(own == shared)
+}
+
+/// The worktree whose top folder is `dir`, when it may be removed: one that `git worktree list` lists, other than the
+/// repository's main worktree.
+pub fn removable_worktree(dir: str) -> Result<RemovableWorktree, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !dir.starts_with("/") { return .Err("フォルダーを絶対パスで指定してください。".clone()) }
+    let path = match real(dir) { .Some(p) => move p, .None => { return .Err("フォルダーがありません：$dir") } }
+    let own = match worktree_of(path) { .Some(w) => move w, .None => { return .Err("このフォルダーは git のリポジトリではありません。".clone()) } }
+    if own.path != path {
+        return .Err("worktree の中のフォルダーは削除できません。worktree のフォルダーそのものを指定してください。".clone())
+    }
+    match is_main_worktree(path) {
+        .Some(main) => if main { return .Err("リポジトリの main の worktree（リポジトリのフォルダーそのもの）は削除できません。".clone()) }
+        .None => { return .Err("このフォルダーの git の情報を読めませんでした。".clone()) }
+    }
+    let listed = match git(own.repo, ["worktree".clone(), "list".clone(), "--porcelain".clone()], QUICK_MS) {
+        .Ok(out) => parse_worktree_list(out)
+        .Err(_) => Vec.new()
+    }
+    for w in listed {
+        let at = real(w.0) ?? w.0.clone()
+        if at == path {
+            return .Ok(RemovableWorktree { path: path.clone(), repo: own.repo.clone(), branch: w.1.clone() })
+        }
+    }
+    .Err("このフォルダーは、リポジトリの worktree の一覧にありません。".clone())
+}
+
+priv fn is_sha(s: str) -> bool {
+    if s.len() < 7u64 || s.len() > 40u64 { return false }
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        let digit: u8 = '0'
+        let nine: u8 = '9'
+        let a: u8 = 'a'
+        let f: u8 = 'f'
+        let upper_a: u8 = 'A'
+        let upper_f: u8 = 'F'
+        if !((c >= digit && c <= nine) || (c >= a && c <= f) || (c >= upper_a && c <= upper_f)) { return false }
+    }
+    true
+}
+
+/// Whether the repository of the worktree `dir` is bare and has no remote branches.
+priv fn bare_without_remote_branches(dir: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match git(dir, ["for-each-ref".clone(), "--count=1".clone(), "refs/remotes".clone()], QUICK_MS) {
+        .Ok(refs) => if !gasho.js.trim(refs).is_empty() { return false }
+        .Err(_) => { return false }
+    }
+    let shared = match git(dir, ["rev-parse".clone(), "--git-common-dir".clone()], QUICK_MS) { .Ok(o) => move o, .Err(_) => { return false } }
+    // Asked there: in a worktree the answer is always "false".
+    let at = gasho.util.resolve_in(dir, gasho.js.trim_end(shared))
+    match git(at, ["rev-parse".clone(), "--is-bare-repository".clone()], QUICK_MS) {
+        .Ok(bare) => gasho.js.trim(bare) == "true"
+        .Err(_) => false
+    }
+}
+
+/// What removing the worktree would lose: uncommitted changes (untracked files included, ignored ones not), and the
+/// commits of its HEAD that no remote branch has. Commits given as `pushed` (and those before them) count as pushed.
+pub fn worktree_changes(dir: str, pushed: Vec<str>) -> Result<gasho.proto.WorktreeChanges, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let status = match git(dir, ["status".clone(), "--porcelain".clone(), "--untracked-files=all".clone()], QUICK_MS) { .Ok(o) => move o, .Err(e) => { return .Err(e.clone()) } }
+    let uncommitted: i64 = 0
+    for l in std.text.split(status, "\n") {
+        if !gasho.js.trim(l.clone()).is_empty() { uncommitted += 1 }
+    }
+    if git(dir, ["rev-parse".clone(), "--verify".clone(), "--quiet".clone(), "HEAD".clone()], QUICK_MS) is .Err(_) {
+        return .Ok(gasho.proto.WorktreeChanges { uncommitted: uncommitted, unpushed: 0i64 })
+    }
+    // A commit this clone does not have cannot be one of HEAD's.
+    let known: Vec<str> = []
+    let seen: Set<str> = std.Set.new()
+    for s in pushed {
+        if !is_sha(s) || seen.contains(s) { continue }
+        seen.insert(s.clone())
+        if git(dir, ["rev-parse".clone(), "--verify".clone(), "--quiet".clone(), "$s^{commit}"], QUICK_MS) is .Ok(out) {
+            let t = gasho.js.trim(out)
+            if !t.is_empty() { known.push(t) }
+        }
+    }
+    let others: Vec<str> = []
+    if bare_without_remote_branches(dir) {
+        // Not by the short name git gives, which is "heads/…" when a tag has the same one: --exclude would miss it.
+        if git(dir, ["symbolic-ref".clone(), "--quiet".clone(), "HEAD".clone()], QUICK_MS) is .Ok(head) {
+            let t = gasho.js.trim(head)
+            if t.starts_with("refs/heads/") { others.push("--exclude=${t[11u64..t.len()]}") }
+        }
+        others.push("--branches".clone())
+    }
+    let args: Vec<str> = ["rev-list".clone(), "--count".clone(), "HEAD".clone(), "--not".clone(), "--remotes".clone()]
+    for a in others { args.push(a.clone()) }
+    for a in known { args.push(a.clone()) }
+    // Without "--" git refuses "HEAD" in a folder that has something of that name.
+    args.push("--".clone())
+    let out = match git(dir, args, QUICK_MS) { .Ok(o) => move o, .Err(e) => { return .Err(e.clone()) } }
+    let n: Option<i64> = try std.num.parse_i64(gasho.js.trim(out))
+    .Ok(gasho.proto.WorktreeChanges { uncommitted: uncommitted, unpushed: n ?? 0i64 })
+}
+
+/// Says what keeps a worktree from being removed, or None when nothing would be lost.
+pub fn changes_problem(c: gasho.proto.WorktreeChanges) -> Option<str> {
+    let parts: Vec<str> = []
+    if c.uncommitted > 0i64 { parts.push("未コミットの変更が ${c.uncommitted} 件") }
+    if c.unpushed > 0i64 { parts.push("push していない commit が ${c.unpushed} 件") }
+    if parts.is_empty() { return .None }
+    .Some("この worktree には${std.text.join(parts, "、")}あるため、削除していません。")
+}
+
+/// Removes the worktree (with `force`, also with changes, and when locked), then, with `delete_branch`, its branch. A
+/// branch that cannot be deleted leaves a warning: the worktree is gone by then.
+pub fn remove_worktree(w: RemovableWorktree, force: bool, delete_branch: bool) -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let args: Vec<str> = ["worktree".clone(), "remove".clone()]
+    if force {
+        args.push("--force".clone())
+        args.push("--force".clone())
+    }
+    args.push(w.path.clone())
+    if git(w.repo, args, FILES_TIMEOUT_MS) is .Err(e) { return .Err("git worktree remove が失敗しました：$e") }
+    let branch = match w.branch { .Some(b) => b.clone(), .None => { return .Ok(.None) } }
+    if !delete_branch { return .Ok(.None) }
+    match git(w.repo, ["branch".clone(), "-D".clone(), branch.clone()], QUICK_MS) {
+        .Ok(_) => .Ok(.None)
+        .Err(e) => .Ok(.Some("worktree は削除しましたが、ブランチ $branch は削除できませんでした：$e"))
+    }
+}

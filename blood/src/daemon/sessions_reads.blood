@@ -130,16 +130,20 @@ priv fn answer_skills(mut d: gasho.daemon.Daemon, request_id: str, session_id: s
         }
     }
     let worktree: Option<gasho.proto.SessionWorktree> = match d.sessions.tracked[t].worktree { .Some(w) => .Some(w.clone()), .None => .None }
-    // unported: the claude.ai account of the session's account, and the plugin dir of the sessions Gasho starts.
+    // unported: the claude.ai account of the session's account.
+    // The sessions Gasho starts load its plugin (session_args.rs).
+    let plugin_dirs: Vec<str> = []
+    if managed_has(d, session_id) {
+        if d.sessions.launch.plugin_dir is .Some(p) { plugin_dirs.push(p.clone()) }
+    }
     let claude_json = gasho.util.join(gasho.util.home_dir(), ".claude.json")
     let places = gasho.sessions.skills.SkillPlaces {
         claude_dir: d.cfg.claude_dir.clone(),
         claude_json: move claude_json,
         cwd: d.sessions.tracked[t].cwd.clone(),
         worktree: move worktree,
-        plugin_dirs: Vec.new(),
+        plugin_dirs: move plugin_dirs,
     }
-    if managed_has(d, session_id) { note_unported(mut d, "the plugin folder of a session Gasho started, in session.skills") }
     let skills = gasho.sessions.skills.list_skills(places)
     let result = ok_result()
     result.skills = .Some(move skills)

@@ -1,0 +1,299 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// launch.rs remove_worktree(_if), name_worktree, control_remove_worktree, control_name_worktree, and the attachment
+// folders (attachment_dirs, prune_attachments). The flows run git, so they run on threads.
+
+namespace gasho.daemon.sessions
+
+/// How long the Gasho server may take to name a worktree (NAMING_WAIT).
+const NAMING_WAIT_MS: u64 = 10000u64
+const NAMING_STEP_MS: u64 = 20u64
+const STARTING: str = "この worktree でセッションを起動している途中です。"
+const NOT_CONNECTED: str = "Gasho サーバーにつながっていません。worktree の名前は Gasho サーバーに保存するので、つながってから試してください。"
+const NOT_ANSWERED: str = "Gasho サーバーが答えませんでした。worktree の名前を保存できない古い版かもしれません（Gasho の「端末」の画面から更新できます）。"
+
+/// A worktree.remove request (of the Gasho server, or of the control socket).
+pub struct RemoveWorktreeRequest {
+    pub path: str
+    pub branch: Option<str> = .None
+    pub force: bool = false
+    pub pushed: Vec<str> = Vec.new()
+    /// Only when nothing uses the worktree for this long (worktree_in_use).
+    pub unused_for_ms: Option<u64> = .None
+}
+
+priv fn refused_result(error: str) -> gasho.proto.CommandResult {
+    failed(error)
+}
+
+priv fn with_ended(move r: gasho.proto.CommandResult, ended: Vec<str>) -> gasho.proto.CommandResult {
+    let out = move r
+    out.ended = if ended.is_empty() { .None } else { .Some(ended.clone()) }
+    out
+}
+
+/// What a worktree that is removed only when unused is used by, if anything.
+priv fn used(top: str, unused_for_ms: Option<u64>) -> Option<str> needs { Main } {
+    match unused_for_ms {
+        .Some(ms) => text_of(Ask.WorktreeInUse { top: top.clone(), ms: ms })
+        .None => .None
+    }
+}
+
+/// What keeps the worktree from being removed, unless forced.
+priv fn checked(path: str, force: bool, pushed: Vec<str>) -> Option<gasho.proto.CommandResult> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if force { return .None }
+    match gasho.worktrees.worktree_changes(path, pushed) {
+        .Ok(changes) => match gasho.worktrees.changes_problem(changes) {
+            .Some(problem) => {
+                let r = refused_result(problem)
+                r.changes = .Some(move changes)
+                .Some(move r)
+            }
+            .None => .None
+        }
+        .Err(e) => .Some(refused_result(e))
+    }
+}
+
+/// launch.rs remove_worktree_if: removes the worktree with the sessions in it (their ends first). Err: with
+/// `unused_for_ms`, what uses the worktree; nothing is ended nor removed then.
+pub fn remove_worktree_flow(c: Ctx, move r: RemoveWorktreeRequest) -> Result<gasho.proto.CommandResult, str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let w = match gasho.worktrees.removable_worktree(r.path) { .Ok(w) => move w, .Err(e) => { return .Ok(refused_result(e)) } }
+    if used(w.path, r.unused_for_ms) is .Some(why) { return .Err(why.clone()) }
+    if r.branch is .Some(b) {
+        if w.branch != .Some(b.clone()) { return .Ok(refused_result("ブランチ $b は、この worktree が checkout しているブランチではありません。")) }
+    }
+    if checked(w.path, r.force, r.pushed) is .Some(no) { return .Ok(no.clone()) }
+    // Looked at again right before the sessions are ended: counting the changes took a while. One left out of the list
+    // meanwhile would be taken as ended below.
+    if r.unused_for_ms.is_some() { wait_refresh() }
+    if used(w.path, r.unused_for_ms) is .Some(why) { return .Err(why.clone()) }
+    let own = ask_texts(Ask.SessionsInside { top: w.path.clone(), outside: false })
+    let outside = ask_texts(Ask.SessionsInside { top: w.path.clone(), outside: true })
+    let ended: Vec<str> = []
+    if !outside.is_empty() {
+        let result = end_flow(c, outside)
+        if result.ended is .Some(list) {
+            for x in list { ended.push(x.clone()) }
+        }
+        if !result.ok || result.warning.is_some() {
+            let why = match result.error { .Some(e) => e.clone(), .None => match result.warning { .Some(w) => w.clone(), .None => "".clone() } }
+            return .Ok(with_ended(refused_result("$why worktree は削除していません。"), ended))
+        }
+    }
+    let kept: Vec<str> = []
+    for id in own {
+        if remove_flow(c, id).ok { ended.push(id.clone()) } else { kept.push(id.clone()) }
+    }
+    if !kept.is_empty() {
+        return .Ok(with_ended(refused_result("終了できないセッションがあるため、worktree は削除していません：${std.text.join(kept, "、")}"), ended))
+    }
+    if checked(w.path, r.force, r.pushed) is .Some(late) { return .Ok(with_ended(late.clone(), ended)) }
+    // One began to start while the others were ended.
+    if r.unused_for_ms.is_some() && yes(Ask.StartingInside(w.path.clone())) {
+        if ended.is_empty() { return .Err(STARTING.clone()) }
+        return .Ok(with_ended(refused_result("$STARTING worktree は削除していません。"), ended))
+    }
+    let warning = match gasho.worktrees.remove_worktree(w, r.force, r.branch.is_some()) {
+        .Ok(warning) => move warning
+        .Err(e) => { return .Ok(with_ended(refused_result(e), ended)) }
+    }
+    let branch_word = match r.branch {
+        .Some(b) => if warning.is_none() { " and branch $b" } else { "".clone() }
+        .None => "".clone()
+    }
+    let forced = if r.force { " (forced)" } else { "" }
+    let count = if ended.is_empty() { "".clone() } else { "; ended ${ended.len()} session(s)" }
+    say("removed worktree ${w.path}$branch_word$forced$count")
+    if warning is .Some(x) { say(x) }
+    // A worktree made later in the same folder is another one: it does not get this one's name.
+    done(Ask.WorktreeGone(w.path.clone()))
+    let out = gasho.proto.CommandResult { ok: true }
+    out.ended = .Some(ended.clone())
+    out.warning = warning
+    .Ok(move out)
+}
+
+/// launch.rs name_worktree: asks the Gasho server, which keeps the names of worktrees, to name the one whose top folder
+/// is `top` (or to take its name away).
+pub fn name_worktree_flow(top: str, name: Option<str>) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let id = match text_of(Ask.NamingStart { top: top.clone(), name: name.clone() }) {
+        .Some(id) => move id
+        .None => { return refused_result(NOT_CONNECTED) }
+    }
+    let waited: u64 = 0
+    while waited < NAMING_WAIT_MS {
+        if Main.ask(Ask.NamingTake(id.clone())) is .Result(r) {
+            if r is .Some(result) { return result.clone() }
+        }
+        Tty.sleep(NAMING_STEP_MS)
+        waited += NAMING_STEP_MS
+    }
+    done(Ask.NamingDrop(id))
+    refused_result(NOT_ANSWERED)
+}
+
+priv fn result_object(result: gasho.proto.CommandResult) -> gasho.json.Value {
+    gasho.proto.CommandResult.write(result.clone())
+}
+
+/// launch.rs control_remove_worktree: as from Gasho's screen (no branch deleted), and the answer also names the
+/// worktree's folder and branch, and the sessions that ended.
+pub fn control_remove_worktree_flow(c: Ctx, dir: str, force: bool) -> str needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let w = match gasho.worktrees.removable_worktree(dir) { .Ok(w) => move w, .Err(e) => { return gasho.control.failure(e) } }
+    // Their names as they are before they end: once ended, they are gone from the lists.
+    let names: Vec<(str, str)> = match Main.ask(Ask.SessionNames) { .Pairs(p) => move p, _ => Vec.new() }
+    let r = match remove_worktree_flow(c, RemoveWorktreeRequest { path: w.path.clone(), force: force }) {
+        .Ok(r) => move r
+        .Err(why) => refused_result(why)
+    }
+    let ended: Vec<gasho.json.Value> = []
+    if r.ended is .Some(list) {
+        for id in list {
+            let o = gasho.json.object_new()
+            o.set_str("sessionId", id)
+            for n in names {
+                if n.0 == id {
+                    o.set_str("name", n.1)
+                    break
+                }
+            }
+            ended.push(move o)
+        }
+    }
+    let v = result_object(r)
+    v.set_str("path", w.path)
+    if w.branch is .Some(b) { v.set_str("branch", b) }
+    if !ended.is_empty() { v.set("endedSessions", gasho.json.Value.Arr(move ended)) }
+    gasho.json.write(v)
+}
+
+/// launch.rs control_name_worktree: names the worktree `dir` is in, by its top folder as the sidebar knows it (a folder
+/// outside any repository by itself).
+pub fn control_name_worktree_flow(dir: str, name: Option<str>) -> str needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !dir.starts_with("/") { return gasho.control.failure("フォルダーを絶対パスで指定してください。") }
+    let real = match try std.sys.Fs.resolve(dir) {
+        .Ok(p) => p
+        .Err(_) => { return gasho.control.failure("フォルダーがありません：$dir") }
+    }
+    let top = match gasho.worktrees.worktree_of(real) { .Some(w) => w.path.clone(), .None => real.clone() }
+    let r = name_worktree_flow(top, name)
+    let ok = r.ok
+    let v = result_object(r)
+    v.set_str("path", top)
+    if ok {
+        if name is .Some(n) {
+            let t = gasho.js.trim(n.clone())
+            if !t.is_empty() { v.set_str("name", t) }
+        }
+    }
+    gasho.json.write(v)
+}
+
+// ---- the main thread's side --------------------------------------------------------------------------------------
+
+/// The sessions inside `top`: those Gasho started (`outside` false), or those tracked that it did not.
+pub fn sessions_inside(d: gasho.daemon.Daemon, top: str, outside: bool) -> Vec<str> {
+    // unported: the sessions of Codex and the agents over ACP (their sessions are not kept yet).
+    let own: Vec<str> = []
+    for m in d.sessions.managed.list {
+        if gasho.util.is_inside(m.cwd, top) { own.push(m.session_id.clone()) }
+    }
+    if !outside { return own }
+    let out: Vec<str> = []
+    for t in d.sessions.tracked {
+        if gasho.util.is_inside(t.cwd, top) && !own.contains(t.session_id) && !d.sessions.managed.has(t.session_id) { out.push(t.session_id.clone()) }
+    }
+    out
+}
+
+/// Their names now: those Gasho keeps, then those the sessions are sent with.
+pub fn session_names(d: gasho.daemon.Daemon) -> Vec<(str, str)> {
+    let names: Vec<(str, str)> = []
+    for t in d.sessions.tracked {
+        if t.name is .Some(n) {
+            if !n.is_empty() { names.push((t.session_id.clone(), n.clone())) }
+        }
+    }
+    for m in d.sessions.managed.list { names.push((m.session_id.clone(), m.name.clone())) }
+    names
+}
+
+/// A worktree was removed: what is kept of its folder is forgotten, its name taken away, and the folders read again.
+pub fn worktree_gone(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    forget_folder(mut d, path)
+    if d.hub.connected() { spawn_flow(mut d, mut l, Flow.NameWorktree { top: path.clone(), name: .None, to: .Nobody }) }
+    refresh_repos(mut d, true)
+    refresh_folders(mut d)
+}
+
+/// worktree.name is sent to the Gasho server, and waited for. None when it is not connected.
+pub fn naming_start(mut d: gasho.daemon.Daemon, top: str, name: Option<str>) -> Option<str> needs { std.sys.Random } {
+    if !d.hub.connected() { return .None }
+    let request_id = gasho.managed.random_uuid()
+    let _ = d.sessions.launch.namings.put(request_id.clone(), .None)
+    d.hub.send(gasho.proto.DaemonToHub.WorktreeName(gasho.proto.DaemonToHubWorktreeName { name: name.clone(), path: top.clone(), request_id: request_id.clone() }))
+    .Some(request_id)
+}
+
+/// The answer to a worktree.name that was waited for.
+pub fn naming_answered(mut d: gasho.daemon.Daemon, request_id: str, move result: gasho.proto.CommandResult) {
+    if d.sessions.launch.namings.contains(request_id.clone()) {
+        let _ = d.sessions.launch.namings.put(request_id.clone(), .Some(move result))
+    }
+}
+
+pub fn naming_take(mut d: gasho.daemon.Daemon, request_id: str) -> Option<gasho.proto.CommandResult> {
+    let answered = match d.sessions.launch.namings.get_cloned_str(request_id) {
+        .Some(r) => r.is_some()
+        .None => false
+    }
+    if !answered { return .None }
+    match d.sessions.launch.namings.remove(request_id.clone()) {
+        .Some(r) => r.clone()
+        .None => .None
+    }
+}
+
+// ---- attachments ---------------------------------------------------------------------------------------------------
+
+priv fn attachments_of(d: gasho.daemon.Daemon, session_id: str) -> str {
+    gasho.util.join(d.cfg.attachments_dir, session_id)
+}
+
+/// The attachment folders of a session started from Gasho: of its id, and of the ids it had before /clear.
+pub fn attachments_of_session(d: gasho.daemon.Daemon, m: gasho.managed.ManagedSession) -> Vec<str> {
+    let out: Vec<str> = [attachments_of(d, m.session_id)]
+    if m.previous_ids is .Some(p) {
+        for x in p { out.push(attachments_of(d, x)) }
+    }
+    out
+}
+
+/// launch.rs attachment_dirs: the folders whose files a session's conversation may show (media.get).
+pub fn attachment_dirs(d: gasho.daemon.Daemon, session_id: str) -> Vec<str> {
+    if d.sessions.managed.find(session_id) is .Some(k) { return attachments_of_session(d, d.sessions.managed.list[k]) }
+    if codex_has(d, session_id) || acp_has(d, session_id) { return [attachments_of(d, session_id)] }
+    Vec.new()
+}
+
+/// launch.rs prune_attachments: removes attachment folders of sessions no longer running from Gasho. unported: called at
+/// start only once the sessions of the other agents are loaded, as theirs would be taken as left behind.
+pub fn prune_attachments(d: gasho.daemon.Daemon) needs { std.sys.Fs } {
+    let entries = match try std.sys.Fs.list(d.cfg.attachments_dir) { .Ok(e) => e, .Err(_) => { return } }
+    let kept: Set<str> = std.Set.new()
+    for m in d.sessions.managed.list {
+        kept.insert(m.session_id.clone())
+        if m.previous_ids is .Some(p) {
+            for x in p { kept.insert(x.clone()) }
+        }
+    }
+    for e in entries {
+        if gasho.sessions.claude_tmp.is_session_id(e.name) && !kept.contains(e.name) {
+            let _ = try std.sys.Fs.remove_tree(gasho.util.join(d.cfg.attachments_dir, e.name))
+        }
+    }
+}

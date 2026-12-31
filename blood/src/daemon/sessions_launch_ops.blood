@@ -98,8 +98,7 @@ pub fn launch_flow(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResult n
 
 priv fn launch_claude(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let options = r.options.clone()
-    // unported: the tables and interactive cards of the session that launched it (has_tables, has_g2rusl) are read
-    // on the main thread from its record.
+    // The tables and interactive cards of the session that launched it (has_tables, has_g2rusl).
     if r.launched_by is .Some(by) {
         if record_of(by) is .Some(parent) {
             options.tables = options.tables || parent.tables
@@ -553,7 +552,7 @@ pub fn end_claude(c: Ctx, m: gasho.managed.ManagedSession, session_id: str) need
 
 /// Removes the temporary folder of a session just removed, once its Claude Code has ended. If it has not, or if the
 /// folder is still needed, it stays.
-priv fn remove_claude_tmp(c: Ctx, session_id: str, pid: i64) needs { Main, Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+pub fn remove_claude_tmp(c: Ctx, session_id: str, pid: i64) needs { Main, Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let waited: u64 = 0
     while waited < CLAUDE_END_WAIT_MS && gasho.managed.is_alive(pid) {
         Tty.sleep(100u64)

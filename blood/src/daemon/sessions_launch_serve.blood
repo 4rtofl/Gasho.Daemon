@@ -17,6 +17,12 @@ pub enum Flow {
     End { ids: Vec<str>, to: ReplyTo }
     Forget { ended: Vec<gasho.managed.ManagedSession> }
     PutBack { before: gasho.sessions.fast_setting.Remembered }
+    Screens { all: bool, ids: Set<str> }
+    Sweep
+    NameWorktree { top: str, name: Option<str>, to: ReplyTo }
+    RemoveWorktree { r: RemoveWorktreeRequest, to: ReplyTo }
+    ControlRemoveWorktree { dir: str, force: bool, id: u64 }
+    ControlNameWorktree { dir: str, name: Option<str>, id: u64 }
 }
 
 struct FlowJob {
@@ -52,6 +58,31 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
         }
         .Forget { ended } => forget_flow(c, move ended)
         .PutBack { before } => put_back_flow(c, before)
+        .Screens { all, ids } => {
+            screens_flow(c, Only { all: all, ids: move ids })
+            done(Ask.ScreensDone)
+        }
+        .Sweep => sweep_flow(c)
+        .NameWorktree { top, name, to } => {
+            let result = name_worktree_flow(top, name)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .RemoveWorktree { r, to } => {
+            // Removed though it is used, unless it was asked for only when unused.
+            let result = match remove_worktree_flow(c, move r) {
+                .Ok(x) => move x
+                .Err(why) => failed(why)
+            }
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .ControlRemoveWorktree { dir, force, id } => {
+            let line = control_remove_worktree_flow(c, dir, force)
+            done(Ask.ControlLine { id: id, line: line })
+        }
+        .ControlNameWorktree { dir, name, id } => {
+            let line = control_name_worktree_flow(dir, name)
+            done(Ask.ControlLine { id: id, line: line })
+        }
     }
 }
 
@@ -77,6 +108,10 @@ priv fn flow_lost(move job: FlowJob) {
 }
 
 pub fn spawn_flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move flow: Flow) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    if d.sessions.launch.manual {
+        d.sessions.launch.queued.push(move flow)
+        return
+    }
     let c = ctx_of(d)
     let job = FlowJob { post: gasho.rt.post(l), c: move c, flow: move flow }
     if !gasho.rt.spawn(mut l, move job, flow_work, flow_lost) { d.hub.notes.push("could not start a thread for a session") }
@@ -101,6 +136,19 @@ pub fn run_flushes(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
     if !d.sessions.launch.forget_wanted.is_empty() {
         let ended = std.mem.replace(mut d.sessions.launch.forget_wanted, [])
         spawn_flow(mut d, mut l, Flow.Forget { ended: move ended })
+    }
+    if d.sessions.launch.screens_wanted.is_some() && !d.sessions.launch.screens_running {
+        let wanted = std.mem.replace(mut d.sessions.launch.screens_wanted, .None)
+        if wanted is .Some(only) {
+            if screens_to_read(d, only) {
+                d.sessions.launch.screens_running = true
+                spawn_flow(mut d, mut l, Flow.Screens { all: only.all, ids: only.ids.clone() })
+            }
+        }
+    }
+    if d.sessions.launch.sweep_wanted {
+        d.sessions.launch.sweep_wanted = false
+        spawn_flow(mut d, mut l, Flow.Sweep)
     }
 }
 
@@ -517,6 +565,50 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
         .Unpin(id) => {
             d.sessions.pins.set(id, false)
             // unported: the browsers of the removed session.
+            .Unit
+        }
+        .ScreenTargets { all, ids } => .Targets(screen_targets(mut d, Only { all: all, ids: move ids }))
+        .ScreenSeen { id, terminal, screen, planned } => {
+            screen_seen(mut d, id, terminal, screen, planned)
+            .Unit
+        }
+        .ScreensDone => {
+            d.sessions.launch.screens_running = false
+            .Unit
+        }
+        .LatePicker { id, terminal, screen } => .Yes(late_picker_to_close(mut d, id, terminal, screen))
+        .ProbeAt(unanswered) => .Probe(probe_at(mut d, unanswered))
+        .ProbeDone { id, terminal, name, result } => {
+            probe_done(mut d, id, terminal, name, result)
+            .Unit
+        }
+        .SweepStart => {
+            let start = !d.sessions.launch.sweeping
+            d.sessions.launch.sweeping = true
+            .Yes(start)
+        }
+        .SweepKeeps => .Maybe(sweep_keeps(mut d))
+        .SweepDone => {
+            d.sessions.launch.sweeping = false
+            .Unit
+        }
+        // unported: worktree_in_use (daemon/plugin_work.rs): what is not known to be unused is taken as used.
+        .WorktreeInUse { top: _, ms: _ } => .Text(.Some("unported: worktree_in_use".clone()))
+        .SessionsInside { top, outside } => .Texts(sessions_inside(d, top, outside))
+        .SessionNames => .Pairs(session_names(d))
+        .StartingInside(top) => .Yes(d.sessions.launch.starting.inside(top))
+        .WorktreeGone(path) => {
+            worktree_gone(mut d, mut l, path)
+            .Unit
+        }
+        .NamingStart { top, name } => .Text(naming_start(mut d, top, name))
+        .NamingTake(id) => .Result(naming_take(mut d, id))
+        .NamingDrop(id) => {
+            let _ = d.sessions.launch.namings.remove(id.clone())
+            .Unit
+        }
+        .ControlLine { id, line } => {
+            d.answer_control(id, line)
             .Unit
         }
     }

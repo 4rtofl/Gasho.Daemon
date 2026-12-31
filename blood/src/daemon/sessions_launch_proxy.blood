@@ -56,6 +56,11 @@ pub struct Launch {
     pub sweep_wanted: bool
     pub forget_wanted: Vec<gasho.managed.ManagedSession>
     pub screens_wanted: Option<Only>
+    /// A read of the screens runs: what is asked for meanwhile is read once it has ended.
+    pub screens_running: bool
+    /// Tests run the flows themselves, on their own thread, with their own Tty: they are queued instead of started.
+    pub manual: bool
+    pub queued: Vec<Flow>
     pub probing: gasho.sessions.models.Probing
     /// `fastMode` as it was before /fast, per session.
     pub fast_before: Map<str, gasho.sessions.fast_setting.Remembered>
@@ -95,6 +100,9 @@ pub fn new_launch() -> Launch {
         sweep_wanted: false,
         forget_wanted: Vec.new(),
         screens_wanted: .None,
+        screens_running: false,
+        manual: false,
+        queued: Vec.new(),
         probing: gasho.sessions.models.Probing.new(),
         fast_before: Map.new(),
     }
@@ -236,6 +244,24 @@ pub enum Ask {
     Pending(str)
     PluginDataDir
     Unpin(str)
+    ScreenTargets { all: bool, ids: Set<str> }
+    ScreenSeen { id: str, terminal: str, screen: str, planned: Option<bool> }
+    ScreensDone
+    LatePicker { id: str, terminal: str, screen: str }
+    ProbeAt(Vec<str>)
+    ProbeDone { id: str, terminal: str, name: str, result: Result<gasho.sessions.models.Probe, str> }
+    SweepStart
+    SweepKeeps
+    SweepDone
+    WorktreeInUse { top: str, ms: u64 }
+    SessionsInside { top: str, outside: bool }
+    SessionNames
+    StartingInside(str)
+    WorktreeGone(str)
+    NamingStart { top: str, name: Option<str> }
+    NamingTake(str)
+    NamingDrop(str)
+    ControlLine { id: u64, line: str }
 }
 
 /// The answer to an Ask.
@@ -254,6 +280,11 @@ pub enum Answer {
     Commands(Option<gasho.session_args.SessionCommands>)
     Rows(Option<Vec<gasho.sessions.sessions.AgentRow>>)
     Parent(Option<gasho.proto.SessionParent>)
+    Targets(Vec<ScreenTarget>)
+    Probe(Option<ProbeAt>)
+    Maybe(Option<Vec<str>>)
+    Pairs(Vec<(str, str)>)
+    Result(Option<gasho.proto.CommandResult>)
 }
 
 /// The main thread, as a flow asks it.
@@ -264,6 +295,8 @@ pub service Main {
 /// The terminals of the sessions and the clock, as a flow drives them.
 pub service Tty {
     fn screen(terminal: str) -> Option<gasho.screen.Screen>
+    /// The screens of several terminals, read all at once: each is waited for REFRESH_SCREEN_WAIT_MS at most.
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>>
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str>
     fn paste(terminal: str, text: str) -> Result<(), str>
     fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str>
@@ -293,6 +326,14 @@ pub layer Tty.Real(terminals: gasho.terminals.SessionTerminals): Tty needs { std
             .Ok(s) => .Some(gasho.screen.read_screen(s))
             .Err(_) => .None
         }
+    }
+
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>> {
+        let out: Vec<Option<gasho.screen.Screen>> = []
+        for s in terminals.screens(names, REFRESH_SCREEN_WAIT_MS) {
+            out.push(match s { .Some(text) => .Some(gasho.screen.read_screen(text.clone())), .None => .None })
+        }
+        out
     }
 
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {

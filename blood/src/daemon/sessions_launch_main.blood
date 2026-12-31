@@ -93,7 +93,8 @@ pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessi
     let changed = false
     for i in 0..from.len() {
         if d.sessions.managed.has(to[i]) { continue }
-        // unported: read_left_behind: what a conversation left behind before gasho-daemon ran says.
+        // gasho-daemon was not running when it went on under a new id: what its earlier conversation says is read now.
+        if tracked_index(d, from[i]).is_none() { read_left_behind(mut d, from[i], names[i]) }
         if !d.sessions.managed.rekey(from[i], to[i]) { continue }
         d.sessions.pins.rekey(from[i], to[i])
         // unported: the browsers' and the scheduled inputs' rekey.
@@ -106,6 +107,40 @@ pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessi
         changed = true
     }
     if changed { save_managed(mut d) }
+}
+
+/// launch.rs read_left_behind (readLeftBehind): what the earlier conversation of a session says.
+pub fn read_left_behind(mut d: gasho.daemon.Daemon, from: str, name: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let found = match gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, from) { .Some(f) => move f, .None => { return } }
+    if !gasho.fsx.exists(found) {
+        d.hub.notes.push("$name: cannot read $found")
+        return
+    }
+    let meta = meta_of(found)
+    remember(mut d, from, meta.effort, meta.scheduled_at)
+}
+
+/// launch.rs default_model: the model a new session of `agent` starts with when none is chosen, when the person set one
+/// in Gasho.
+pub fn default_model(d: gasho.daemon.Daemon, agent: gasho.proto.AgentKind) -> Option<str> {
+    if agent is .Claude {
+        return match d.sessions.launch.default_model { .Some(m) => .Some(m.clone()), .None => .None }
+    }
+    match agent_default(d, agent) {
+        .Some(a) => match a.model { .Some(m) => .Some(m.clone()), .None => .None }
+        .None => .None
+    }
+}
+
+/// launch.rs agent_default: the default model and effort chosen in Gasho for the sessions of Codex, Antigravity or Qwen
+/// Code (agent.defaults).
+pub fn agent_default(d: gasho.daemon.Daemon, kind: gasho.proto.AgentKind) -> Option<gasho.proto.AgentDefault> {
+    let all = match d.sessions.launch.agent_defaults { .Some(a) => a.clone(), .None => { return .None } }
+    match kind {
+        .Codex => all.codex.clone()
+        .Qwen => all.qwen.clone()
+        _ => all.antigravity.clone()
+    }
 }
 
 pub fn following_new_ids(mut d: gasho.daemon.Daemon) -> bool {
@@ -356,6 +391,20 @@ pub fn on_hub_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
             d.sessions.launch.default_model = launch_model(q.model.clone())
             .None
         }
+        .WorktreeNameResult(q) => {
+            naming_answered(mut d, q.request_id, q.result.clone())
+            .None
+        }
+        .WorktreeRemove(q) => {
+            let request = RemoveWorktreeRequest {
+                path: q.path.clone(),
+                branch: q.branch.clone(),
+                force: q.force == .Some(true),
+                pushed: match q.pushed { .Some(p) => p.clone(), .None => Vec.new() },
+            }
+            spawn_flow(mut d, mut l, Flow.RemoveWorktree { r: move request, to: .Hub(q.request_id.clone()) })
+            .None
+        }
         .AgentDefaults(q) => {
             d.sessions.launch.agent_defaults = .Some(q.defaults.clone())
             .None
@@ -472,8 +521,20 @@ pub fn control_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
             spawn_flow(mut d, mut l, Flow.Remove { id: session_id, to: .Control(id) })
             .None
         }
+        "worktree.remove" => {
+            let path = req.str_at("path") ?? "".clone()
+            let force = request_flag(req, "force")
+            let forced = if force { " (forced)" } else { "" }
+            gasho.util.log("worktree.remove of $path$forced from the control socket")
+            spawn_flow(mut d, mut l, Flow.ControlRemoveWorktree { dir: path, force: force, id: id })
+            .None
+        }
+        "worktree.name" => {
+            spawn_flow(mut d, mut l, Flow.ControlNameWorktree { dir: req.str_at("path") ?? "".clone(), name: req.str_at("name"), id: id })
+            .None
+        }
         _ => {
-            // unported: session.fork (asleep.rs), schedule.* and worktree.*.
+            // unported: session.fork (asleep.rs) and schedule.*.
             note_unported(mut d, "control $op")
             .Some(gasho.control.failure("unported: $op"))
         }

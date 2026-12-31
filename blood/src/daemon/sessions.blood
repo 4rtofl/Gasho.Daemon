@@ -345,12 +345,15 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     load_managed(mut d)
     d.sessions.launch.mcp_program = .Some(gasho.terminals.this_release_program())
     d.sessions.launch.plugin_dir = gasho.session_args.plugin_dir()
+    if d.sessions.launch.plugin_dir.is_none() {
+        d.hub.notes.push("no claude-plugin beside gasho-daemon; sessions start without the skill to launch sessions in worktrees")
+    }
     d.sessions.launch.native_host = gasho.terminals.native_host()
     let chats = gasho.sessions.chat.load(gasho.util.join(d.cfg.state_dir, "chat-folders.json"))
     let gasho.sessions.chat.Loaded { folders, warning } = move chats
     if warning is .Some(w) { gasho.util.log(w) }
     d.sessions.launch.chat_folders = .Some(move folders)
-    note_unported(mut d, "start_scheduled, automations, hibernation, the browsers' sweep and the clean-up of the temporary folders of daemon.rs's run")
+    note_unported(mut d, "start_scheduled, automations, hibernation, the browsers' sweep and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
     refresh_folders(mut d)
     refresh_repos(mut d, true)
     refresh_claude(mut d, mut l)
@@ -360,6 +363,7 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     gasho.rt.after(mut l, "sessions.list", "", list_every, list_every)
     if list_every > poll { gasho.rt.after(mut l, "sessions.states_every", "", poll, poll) }
     gasho.rt.after(mut l, "sessions.tails", "", 1000u64, 1000u64)
+    gasho.rt.after(mut l, "sessions.sweep", "", gasho.sessions.claude_tmp.CLAUDE_TMP_SWEEP_MS, gasho.sessions.claude_tmp.CLAUDE_TMP_SWEEP_MS)
     gasho.rt.after(mut l, "sessions.folders", "", FOLDERS_REFRESH_MS, FOLDERS_REFRESH_MS)
     gasho.rt.after(mut l, "sessions.registered", "", REGISTERED_REFRESH_MS, REGISTERED_REFRESH_MS)
     gasho.rt.after(mut l, "sessions.claude", "", AGENTS_REFRESH_MS, AGENTS_REFRESH_MS)
@@ -391,6 +395,7 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         "sessions.registered" => refresh_repos(mut d, false)
         "sessions.claude" => refresh_claude(mut d, mut l)
         "sessions.memory" => emit_memory(mut d)
+        "sessions.sweep" => d.sessions.launch.sweep_wanted = true
         "sessions.tool_release" => release_timer(mut d, arg)
         _ => {}
     }

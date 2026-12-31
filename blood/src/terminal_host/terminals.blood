@@ -660,6 +660,21 @@ pub fn Terminals.screen_of(t: Terminals, name: str) -> str needs { gasho.c.C, st
     }
 }
 
+/// The screens of `names`, asked all at once and waited for `wait_ms` altogether; None where none came.
+pub fn Terminals.screens_within(t: Terminals, names: Vec<str>, wait_ms: u64) -> Vec<Option<str>> needs { gasho.c.C, std.sys.Clock } {
+    let all: Vec<Asked> = []
+    for name in names { all.push(begin(t.socket_of(name), op("screen"), wait_ms)) }
+    collect(mut all, wait_ms)
+    let out: Vec<Option<str>> = []
+    for i in 0..all.len() {
+        match outcome(all[i]) {
+            .Ok(v) => out.push(.Some(v.str_at("ansi") ?? "".clone()))
+            .Err(_) => out.push(.None)
+        }
+    }
+    out
+}
+
 priv fn asked(socket: str, req: gasho.json.Value, timeout_ms: u64) needs { gasho.c.C, std.sys.Clock } fails { Failed } {
     match try request(socket, req, timeout_ms) {
         .Ok(_) => {}
@@ -763,6 +778,26 @@ pub fn SessionTerminals.screen(s: SessionTerminals, name: str) -> str needs { ga
     } else {
         s.built_in.screen_of(name)?
     }
+}
+
+/// SessionTerminals.screen of each of `names`, read all at once, each for `wait_ms` at most (zellij's one after the
+/// other, as long as they take).
+pub fn SessionTerminals.screens(s: SessionTerminals, names: Vec<str>, wait_ms: u64) -> Vec<Option<str>> needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let own: Vec<str> = []
+    for name in names { if !s.is_zellij(name) { own.push(name.clone()) } }
+    let read = s.built_in.screens_within(own, wait_ms)
+    let out: Vec<Option<str>> = []
+    let next: u64 = 0u64
+    for name in names {
+        if s.is_zellij(name) {
+            let screen: Option<str> = try s.screen(name)
+            out.push(move screen)
+        } else {
+            out.push(match read[next] { .Some(x) => .Some(x.clone()), .None => .None })
+            next += 1u64
+        }
+    }
+    out
 }
 
 pub fn SessionTerminals.keys(s: SessionTerminals, name: str, keys: Vec<str>) needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failed } {

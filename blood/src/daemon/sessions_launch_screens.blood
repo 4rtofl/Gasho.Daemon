@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// launch.rs read_managed_screens(_of), models.rs close_probe_picker / probe_models_when_stale / probe_models_in, and
+// launch.rs sweep_claude_tmp. The terminals and `claude agents` are read on threads of their own; what they say is
+// applied to the daemon's state on the main thread (serve_ask).
+
+namespace gasho.daemon.sessions
+
+/// How long a terminal is waited for when the screens are read in passing.
+pub const REFRESH_SCREEN_WAIT_MS: u64 = 1000u64
+
+/// A session whose screen is read, and whether it showed plan mode before it was.
+pub struct ScreenTarget {
+    pub id: str
+    pub terminal: str
+    pub planned: Option<bool>
+}
+
+/// A session whose /model picker is opened to read the model names.
+pub struct ProbeAt {
+    pub id: str
+    pub terminal: str
+    pub pid: i64
+    pub name: str
+}
+
+/// What the clean-up of the temporary folders keeps, as the main thread knows it.
+pub struct SweepKeeps {
+    /// The sessions followed or kept here, and the conversations being opened.
+    pub ids: Vec<str>
+}
+
+/// launch.rs read_managed_screens_of: asked for; the screens are read after what is being handled (run_flushes).
+pub fn read_managed_screens(mut d: gasho.daemon.Daemon, only: Only) {
+    let was = std.mem.replace(mut d.sessions.launch.screens_wanted, .None)
+    d.sessions.launch.screens_wanted = ask_for(move was, .Some(Only { all: only.all, ids: only.ids.clone() }))
+}
+
+/// Whether any session would be read: without one, no thread is started.
+pub fn screens_to_read(d: gasho.daemon.Daemon, only: Only) -> bool {
+    // All of them: the model names are looked at again after, also with no session to read.
+    if only.all { return !d.sessions.managed.list.is_empty() }
+    for m in d.sessions.managed.list {
+        if (only.all || only.ids.contains(m.session_id)) && m.hibernated.is_none() { return true }
+    }
+    false
+}
+
+/// The sessions whose screen is read now: not hibernated, tracked, and not typed into.
+pub fn screen_targets(mut d: gasho.daemon.Daemon, only: Only) -> Vec<ScreenTarget> {
+    let out: Vec<ScreenTarget> = []
+    for m in d.sessions.managed.list {
+        if !only.all && !only.ids.contains(m.session_id) { continue }
+        if m.hibernated.is_some() || d.sessions.launch.flushing.contains(m.terminal) { continue }
+        let t = match tracked_index(d, m.session_id) { .Some(t) => t, .None => { continue } }
+        out.push(ScreenTarget { id: m.session_id.clone(), terminal: m.terminal.clone(), planned: d.sessions.tracked[t].plan })
+    }
+    out
+}
+
+/// What the screen of a session shows is taken. Whether the sessions sent may have changed.
+pub fn screen_seen(mut d: gasho.daemon.Daemon, id: str, terminal: str, screen: str, planned: Option<bool>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    note_dialog(mut d, id, gasho.dialogs.permission_dialog_text(screen), gasho.screen.question_dialog(screen))
+    let state = gasho.screen.status_line(screen)
+    let effort: Option<gasho.proto.EffortLevel> = match state { .Some(s) => .Some(s.0), .None => .None }
+    let ultracode_shown = match state { .Some(s) => s.1, .None => false }
+    let _ = screen_shows(
+        mut d,
+        id,
+        effort,
+        ultracode_shown,
+        gasho.screen.prompt_rule_ultracode(screen),
+        gasho.screen.prompt_fast(screen),
+        gasho.screen.banner_model(screen),
+    )
+    // Not when an input switches it since the screen was read.
+    let switching = d.sessions.launch.flushing.contains(terminal)
+    if gasho.screen.mode_shown(screen) is .Some(mode) {
+        if !switching {
+            if tracked_index(d, id) is .Some(t) {
+                if d.sessions.tracked[t].plan == planned {
+                    let before = mode_in_hooks(d, id)
+                    note_plan(mut d, id, mode, before)
+                }
+            }
+        }
+    }
+    if state is .Some(s) { remember_effort(mut d, id, s.0) }
+}
+
+/// models.rs close_probe_picker: whether the /model picker a look opened late is to be closed now; the terminal is then
+/// taken (the flow gives it back).
+pub fn late_picker_to_close(mut d: gasho.daemon.Daemon, id: str, terminal: str, screen: str) -> bool needs { std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let shown = !gasho.screen.model_picker_options(screen).is_empty() || gasho.screen.switch_question(screen).is_some()
+    if !d.sessions.launch.probing.late_picker_to_close(id, shown, gasho.time.now_ms()) { return false }
+    if d.sessions.launch.flushing.contains(terminal) { return false }
+    d.sessions.launch.flushing.insert(terminal.clone())
+    true
+}
+
+/// models.rs probe_models_when_stale: the session whose /model picker is read, if it is time; its terminal is taken.
+pub fn probe_at(mut d: gasho.daemon.Daemon, unanswered: Vec<str>) -> Option<ProbeAt> needs { std.sys.Clock } {
+    let now = gasho.time.now_ms()
+    let all: Vec<gasho.sessions.models.Candidate> = []
+    for m in d.sessions.managed.list {
+        let idle = match tracked_index(d, m.session_id) { .Some(t) => d.sessions.tracked[t].status is .Idle, .None => false }
+        all.push(gasho.sessions.models.Candidate {
+            session_id: m.session_id.clone(),
+            terminal: m.terminal.clone(),
+            pid: m.pid,
+            name: m.name.clone(),
+            launched_at: m.launched_at,
+            hibernated: m.hibernated.is_some(),
+            idle: idle,
+            pending: d.sessions.managed.pending(m.session_id),
+            flushing: d.sessions.launch.flushing.contains(m.terminal),
+            unanswered: unanswered.contains(m.terminal),
+            // unported: the API connections (accounts).
+            api: false,
+        })
+    }
+    let i = match gasho.sessions.models.probe_target(d.sessions.models.clone(), d.sessions.launch.probing, now, all) { .Some(i) => i, .None => { return .None } }
+    d.sessions.launch.flushing.insert(all[i].terminal.clone())
+    d.sessions.launch.probing.begin(now)
+    .Some(ProbeAt { id: all[i].session_id.clone(), terminal: all[i].terminal.clone(), pid: all[i].pid, name: all[i].name.clone() })
+}
+
+pub fn probe_done(mut d: gasho.daemon.Daemon, id: str, terminal: str, name: str, result: Result<gasho.sessions.models.Probe, str>) needs { std.sys.Clock, std.sys.Stdio } {
+    if d.sessions.launch.probing.finish(id, name, result, gasho.time.now_ms()) is .Some(line) { gasho.util.log(line) }
+    let _ = d.sessions.launch.flushing.remove(terminal)
+}
+
+layer Picker.Session(c: view Ctx, move terminal: str, pid: i64): gasho.sessions.models.Picker needs { Tty, Main, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    fn is_idle() -> bool {
+        current_status_of(c.claude_dir, c.claude_bin, pid) == .Some(gasho.proto.SessionStatus.Idle)
+    }
+
+    fn typed() -> Option<str> fails { gasho.terminals.Failed } {
+        match Tty.screen(terminal) {
+            .Some(s) => gasho.screen.typed_in_box(s)
+            .None => { fail gasho.terminals.Failed { message: "the screen cannot be read".clone() } }
+        }
+    }
+
+    fn type_model() -> gasho.sessions.models.TypeResult fails { gasho.terminals.Failed } {
+        match type_text(terminal, "/model", false, false, .None, false, c.enter_wait_ms) {
+            .Ok(r) => r
+            .Err(e) => { fail gasho.terminals.Failed { message: e.clone() } }
+        }
+    }
+
+    fn wait_picker(ms: u64, interval_ms: u64, or_question: bool) -> Option<str> {
+        match wait_screen_tty(terminal, |s: gasho.screen.Screen| !gasho.screen.model_picker_options(s.plain).is_empty() || (or_question && gasho.screen.switch_question(s.plain).is_some()), ms, interval_ms) {
+            .Some(s) => .Some(s.plain.clone())
+            .None => .None
+        }
+    }
+
+    fn remember(screen: str) -> bool {
+        yes(Ask.RememberModels(screen.clone()))
+    }
+
+    fn close_picker() fails { gasho.terminals.Failed } {
+        if close_model_picker(terminal) is .Err(e) { fail gasho.terminals.Failed { message: e.clone() } }
+    }
+}
+
+priv fn current_status_of(claude_dir: str, claude_bin: str, pid: i64) -> Option<gasho.proto.SessionStatus> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if gasho.managed.is_alive(pid) {
+        if gasho.sessions.sessions.read_registry(claude_dir, pid) is .Some(reg) {
+            let has = match reg.status { .Some(s) => !s.is_empty(), .None => false }
+            if has { return .Some(gasho.sessions.sessions.session_status(.None, .Some(reg.clone()))) }
+        }
+    }
+    let env: Vec<str> = []
+    let rows = match try gasho.sessions.sessions.list_agents(claude_bin, env) {
+        .Ok(r) => move r
+        .Err(_) => { return .None }
+    }
+    for row in rows {
+        if row.pid == .Some(pid) {
+            return .Some(gasho.sessions.sessions.session_status(.Some(row.clone()), gasho.sessions.sessions.read_registry(claude_dir, pid)))
+        }
+    }
+    .None
+}
+
+/// The screens of the sessions `only` names (all of them: the model names are looked at again after).
+pub fn screens_flow(c: Ctx, only: Only) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let targets: Vec<ScreenTarget> = match Main.ask(Ask.ScreenTargets { all: only.all, ids: only.ids.clone() }) {
+        .Targets(t) => move t
+        _ => Vec.new()
+    }
+    let unanswered: Vec<str> = []
+    // All at once, so a terminal that does not answer holds up no other session's screen.
+    let names: Vec<str> = []
+    for t in targets { names.push(t.terminal.clone()) }
+    let screens = Tty.screens(names)
+    for i in 0..targets.len() {
+        let t = targets[i].clone()
+        let screen = match screens[i] {
+            .Some(s) => s.plain.clone()
+            .None => {
+                unanswered.push(t.terminal.clone())
+                continue
+            }
+        }
+        done(Ask.ScreenSeen { id: t.id.clone(), terminal: t.terminal.clone(), screen: screen.clone(), planned: t.planned })
+        if yes(Ask.LatePicker { id: t.id.clone(), terminal: t.terminal.clone(), screen: screen }) {
+            if close_model_picker(t.terminal) is .Err(e) { say("could not close the /model picker in ${t.terminal} $e") }
+            done(Ask.Flushing { terminal: t.terminal.clone(), on: false })
+        }
+    }
+    if !targets.is_empty() { done(Ask.Emit) }
+    if !only.all { return }
+    let probe: Option<ProbeAt> = match Main.ask(Ask.ProbeAt(unanswered.clone())) { .Probe(p) => move p, _ => .None }
+    if probe is .Some(p) {
+        let result: Result<gasho.sessions.models.Probe, str> = .Err("".clone())
+        provide { Picker.Session(c, p.terminal.clone(), p.pid) } {
+            result = gasho.sessions.models.probe_models_in()
+        }
+        done(Ask.ProbeDone { id: p.id.clone(), terminal: p.terminal.clone(), name: p.name.clone(), result: move result })
+    }
+}
+
+// ---- the temporary folders -------------------------------------------------------------------------------------
+
+/// launch.rs sweep_claude_tmp: what the main thread keeps (None: a clean-up runs already).
+pub fn sweep_keeps(mut d: gasho.daemon.Daemon) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let ids: Vec<str> = []
+    for t in d.sessions.tracked { ids.push(t.session_id.clone()) }
+    for m in d.sessions.managed.list {
+        ids.push(m.session_id.clone())
+        if m.previous_ids is .Some(p) {
+            for x in p { ids.push(x.clone()) }
+        }
+        if m.fork_of is .Some(f) { ids.push(f.clone()) }
+        if m.released_ids is .Some(r) {
+            for x in r { ids.push(x.clone()) }
+        }
+    }
+    let now = gasho.time.now_ms().to_u64()
+    let opening: Vec<str> = []
+    for k in d.sessions.launch.claude_tmp_opening.keys_view() { opening.push(k.clone()) }
+    for k in opening {
+        if d.sessions.launch.claude_tmp_opening.get_cloned_str(k) is .Some(until) {
+            if until > now { ids.push(k.clone()) }
+        }
+    }
+    for id in tmp_shown_by_others(mut d, .None).items_view() { ids.push(id.clone()) }
+    for id in tmp_of_tracked_scratchpads(mut d).items_view() { ids.push(id.clone()) }
+    .Some(move ids)
+}
+
+/// Removes the temporary folders left behind by sessions that no longer run. Without the list of what runs, nothing is
+/// removed.
+pub fn sweep_flow(c: Ctx) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !yes(Ask.SweepStart) { return }
+    let env: Vec<str> = []
+    match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
+        .Ok(rows) => {
+            let started: Vec<Option<i64>> = []
+            let running: Set<str> = std.Set.new()
+            for r in 0..rows.len() {
+                started.push(rows[r].started_at)
+                if rows[r].session_id is .Some(s) { running.insert(s.clone()) }
+            }
+            // After the list, so that a session started meanwhile is kept.
+            let kept: Set<str> = std.Set.new()
+            if Main.ask(Ask.SweepKeeps) is .Maybe(ids) {
+                if ids is .Some(list) {
+                    for x in list { kept.insert(x.clone()) }
+                }
+            }
+            let uid = gasho.sessions.claude_tmp.uid()
+            let own = gasho.util.join(c.claude_tmp_dir, "claude-$uid")
+            let s = gasho.util.join(own, gasho.sessions.claude_tmp.PROCESS_TMP_DIR)
+            // A process's folder is kept while a Claude Code that may have made it runs.
+            match try std.sys.Fs.list(s) {
+                .Err(_) => {}
+                .Ok(entries) => for e in entries {
+                    if gasho.sessions.claude_tmp.is_process_tmp_name(e.name) && gasho.sessions.claude_tmp.made_for_running(gasho.util.join(s, e.name), started) {
+                        kept.insert("${gasho.sessions.claude_tmp.PROCESS_TMP_DIR}/${e.name}")
+                    }
+                }
+            }
+            let r = gasho.sessions.claude_tmp.sweep_claude_tmp(
+                c.claude_tmp_dir,
+                |id: str| running.contains(id) || kept.contains(id),
+                gasho.time.now_ms(),
+                gasho.sessions.claude_tmp.CLAUDE_TMP_MAX_AGE_MS,
+                uid,
+            )
+            if !r.removed.is_empty() {
+                say("removed ${r.removed.len()} temporary folder(s) of sessions that no longer run (${r.removed_bytes} bytes)")
+            }
+            for f in r.failed { say("could not remove the temporary folder ${f.dir} ${f.message}") }
+        }
+        .Err(e) => say("could not clean up the temporary folders of Claude Code ${e.message}")
+    }
+    done(Ask.SweepDone)
+}
