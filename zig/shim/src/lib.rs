@@ -5,6 +5,9 @@
 //! C ABI over the crates that the Rust gasho-daemon uses. No logic of Gasho's here.
 //! What is handed out as bytes is freed with `gs_free`.
 
+// The C functions of the WebAssembly glue (wasm-shim/include/gasho_wasm.h) are part of this library.
+extern crate gasho_wasm_shim;
+
 use std::os::raw::c_void;
 use std::time::Duration;
 

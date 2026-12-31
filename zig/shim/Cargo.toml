@@ -5,8 +5,7 @@
 # The glue for the crates that the Rust gasho-daemon relies on and Zig has no equivalent of: regular expressions,
 # the terminal screen, the guess at a text's encoding and Unicode's NFC. It holds no logic of Gasho's. A static
 # library with a C ABI (src/lib.rs, declared for Zig in ../src/base/shim.zig). Versions are those of the root
-# Cargo.lock. The WebAssembly glue (../../wasm-shim) is to be added here as a dependency, so that one static
-# library of Rust is linked.
+# Cargo.lock. The WebAssembly glue (../../wasm-shim) is a dependency, so that one static library of Rust is linked.
 [package]
 name = "gasho-zig-shim"
 version = "0.1.0"
@@ -22,16 +21,23 @@ chardetng = "=1.0.0"
 encoding_rs = "=0.8.44"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 unicode-normalization = "=0.1.26"
+gasho-wasm-shim = { path = "../../wasm-shim" }
 
 # A workspace of its own: the root Cargo.toml is the Rust version's and stays as it is.
 [workspace]
 
+# Unwinding: the WebAssembly glue catches panics at its boundary.
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true
 
+[profile.release.package.cranelift-codegen]
+opt-level = 2
+[profile.release.package.regalloc2]
+opt-level = 2
+
 [profile.dev]
-panic = "abort"
+panic = "unwind"
