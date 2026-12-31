@@ -1,0 +1,374 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the host reads from the terminal and types into it (terminal-host/src/screen.rs). The screen itself is
+// alacritty_terminal, behind gasho.tn.
+
+namespace gasho.screenread
+
+/// The flags of a cell (alacritty_terminal's).
+const INVERSE: u64 = 1
+const BOLD: u64 = 2
+const ITALIC: u64 = 4
+const UNDERLINE: u64 = 8
+const WRAPLINE: u64 = 16
+const WIDE_CHAR_SPACER: u64 = 64
+const DIM: u64 = 128
+const HIDDEN: u64 = 256
+const STRIKEOUT: u64 = 512
+const LEADING_WIDE_CHAR_SPACER: u64 = 1024
+const DOUBLE_UNDERLINE: u64 = 2048
+const UNDERCURL: u64 = 4096
+const DOTTED_UNDERLINE: u64 = 8192
+const DASHED_UNDERLINE: u64 = 16384
+/// BOLD | DIM | ITALIC | every underline | INVERSE | HIDDEN | STRIKEOUT.
+const STYLE: u64 = 1 | 2 | 4 | 8 | 128 | 256 | 512 | 2048 | 4096 | 8192 | 16384
+
+/// The bits of TermMode.
+pub const SHOW_CURSOR: u64 = 1
+pub const APP_CURSOR: u64 = 2
+pub const APP_KEYPAD: u64 = 4
+pub const MOUSE_REPORT_CLICK: u64 = 8
+pub const BRACKETED_PASTE: u64 = 16
+pub const SGR_MOUSE: u64 = 32
+pub const MOUSE_MOTION: u64 = 64
+pub const LINE_WRAP: u64 = 128
+pub const ORIGIN: u64 = 512
+pub const INSERT: u64 = 1024
+pub const FOCUS_IN_OUT: u64 = 2048
+pub const ALT_SCREEN: u64 = 4096
+pub const MOUSE_DRAG: u64 = 8192
+pub const UTF8_MOUSE: u64 = 16384
+
+/// NamedColor's numbers: 0 to 15, then the foreground and the background.
+const FOREGROUND: u64 = 256
+const BACKGROUND: u64 = 257
+const DIM_BLACK: u64 = 259
+const DIM_WHITE: u64 = 266
+
+/// A terminal's screen; `free` releases it.
+pub linear struct Term {
+    h: u64
+}
+
+pub struct Info {
+    pub mode: u64
+    pub cols: u64
+    pub rows: u64
+    /// Lines above the screen.
+    pub history: u64
+    pub cursor_line: u64
+    pub cursor_col: u64
+}
+
+pub fn open(cols: u64, rows: u64, scrollback: u64) -> Term needs { gasho.tn.T } {
+    Term { h: gasho.tn.T.term_new(cols, rows, scrollback) }
+}
+
+pub fn free(move t: Term) needs { gasho.tn.T } {
+    let Term { h } = move t
+    gasho.tn.T.term_free(h)
+}
+
+pub fn Term.feed(t: Term, data: [u8]) needs { gasho.tn.T } {
+    gasho.tn.T.term_feed(t.h, data)
+}
+
+pub fn Term.resize(t: Term, cols: u64, rows: u64) needs { gasho.tn.T } {
+    gasho.tn.T.term_resize(t.h, cols, rows)
+}
+
+priv fn u32_at(b: Vec<u8>, at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
+}
+
+priv fn u64_at(b: Vec<u8>, at: u64) -> u64 {
+    u32_at(b, at) | (u32_at(b, at + 4) << 32)
+}
+
+pub fn Term.info(t: Term) -> Info needs { gasho.tn.T } {
+    let b = gasho.tn.result(gasho.tn.T.term_info(t.h))
+    Info { mode: u64_at(b, 0), cols: u64_at(b, 8), rows: u64_at(b, 16), history: u64_at(b, 24), cursor_line: u64_at(b, 32), cursor_col: u64_at(b, 40) }
+}
+
+/// What the terminal answered the program since the last call, each as it was (answers are xterm.js's where Alacritty's
+/// differ: a program that tells terminals apart by them sees the same one on both hosts).
+pub fn Term.answers(t: Term) -> Vec<str> needs { gasho.tn.T } {
+    let out: Vec<str> = []
+    let len = gasho.tn.T.term_answers(t.h)
+    if len == 0 { return out }
+    let b = gasho.tn.result(len)
+    let at: u64 = 0
+    while at + 4 <= b.len() {
+        let n = u32_at(b, at)
+        at += 4
+        let text = std.text.from_utf8_lossy(b[at..(at + n)])
+        at += n
+        if text == "\x1b[?6c" {
+            out.push("\x1b[?1;2c".clone())
+        } else if text.starts_with("\x1b[>0;") && text.ends_with("c") {
+            out.push("\x1b[>0;276;0c".clone())
+        } else if text.starts_with("\x1b[8;") && text.ends_with("t") {
+            // The size of the text area, which xterm.js does not tell.
+        } else {
+            out.push(move text)
+        }
+    }
+    out
+}
+
+pub struct Cell {
+    pub c: u64
+    pub flags: u64
+    pub fg: u64
+    pub bg: u64
+    /// Where its zero width characters start in the row's bytes, and how many.
+    zw_at: u64
+    pub zw_count: u64
+}
+
+pub struct Row {
+    pub cells: Vec<Cell>
+    raw: Vec<u8>
+}
+
+/// Line `y` of the screen (negative: above it).
+pub fn Term.row(t: Term, y: i64) -> Row needs { gasho.tn.T } {
+    let raw = gasho.tn.result(gasho.tn.T.term_row(t.h, y))
+    let cells: Vec<Cell> = []
+    let at: u64 = 0
+    while at + 15 <= raw.len() {
+        let c = u32_at(raw, at)
+        let flags = raw[at + 4].to_u64() | (raw[at + 5].to_u64() << 8)
+        let fg = u32_at(raw, at + 6)
+        let bg = u32_at(raw, at + 10)
+        let n = raw[at + 14].to_u64()
+        at += 15
+        cells.push(Cell { c: c, flags: flags, fg: fg, bg: bg, zw_at: at, zw_count: n })
+        at += n * 4
+    }
+    Row { cells: cells, raw: raw }
+}
+
+priv fn push_scalar(mut s: std.bytes.Bytes, c: u64) {
+    s.push_str(std.text.from_scalar(c.to_u32()))
+}
+
+priv fn push_chars(mut s: std.bytes.Bytes, row: Row, x: u64) {
+    if row.cells[x].flags & LEADING_WIDE_CHAR_SPACER != 0 {
+        s.push_byte(' ')
+        return
+    }
+    push_scalar(mut s, row.cells[x].c)
+    for i in 0..row.cells[x].zw_count {
+        push_scalar(mut s, u32_at(row.raw, row.cells[x].zw_at + i * 4))
+    }
+}
+
+priv fn to_text(b: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// The screen with only dim and reverse video marked (dumpScreen in terminal.ts).
+pub fn dump(t: Term) -> str needs { gasho.tn.T } {
+    let rows = t.info().rows
+    let out = std.bytes.Bytes.new()
+    for y in 0..rows {
+        if y > 0 { out.push_byte('\n') }
+        let row = t.row(y.to_i64())
+        let dim = false
+        let inverse = false
+        for x in 0..row.cells.len() {
+            let flags = row.cells[x].flags
+            if flags & WIDE_CHAR_SPACER != 0 { continue }
+            let d = flags & DIM != 0
+            let i = flags & INVERSE != 0
+            if d != dim { out.push_str(if d { "\x1b[2m" } else { "\x1b[22m" }) }
+            if i != inverse { out.push_str(if i { "\x1b[7m" } else { "\x1b[27m" }) }
+            dim = d
+            inverse = i
+            push_chars(mut out, row, x)
+        }
+        if dim || inverse { out.push_str("\x1b[0m") }
+    }
+    to_text(out)
+}
+
+@derive(Copy, Eq)
+struct Pen {
+    fg: u64
+    bg: u64
+    flags: u64
+}
+
+priv fn plain() -> Pen {
+    Pen { fg: FOREGROUND, bg: BACKGROUND, flags: 0u64 }
+}
+
+priv fn pen_of(c: Cell) -> Pen {
+    Pen { fg: c.fg, bg: c.bg, flags: c.flags & STYLE }
+}
+
+/// The number of a named colour among the 8 and the 8 bright ones (a dim one is its plain one).
+priv fn named(i: u64) -> Option<u64> {
+    if i <= 15 { return .Some(i) }
+    if i >= DIM_BLACK && i <= DIM_WHITE { return .Some(i - DIM_BLACK) }
+    .None
+}
+
+priv fn push_color(mut s: std.bytes.Bytes, c: u64, base: u64, bright: u64, ext: u64) {
+    let kind = c >> 24
+    let v = c & 0xffffffu64
+    if kind == 0 {
+        if named(v) is .Some(i) {
+            s.push_byte(';')
+            s.push_u64(if i < 8 { base + i } else { bright + i - 8 })
+        }
+    } else if kind == 1 {
+        s.push_byte(';')
+        s.push_u64(ext)
+        s.push_str(";5;")
+        s.push_u64(v)
+    } else {
+        s.push_byte(';')
+        s.push_u64(ext)
+        s.push_str(";2;")
+        s.push_u64((v >> 16) & 255u64)
+        s.push_byte(';')
+        s.push_u64((v >> 8) & 255u64)
+        s.push_byte(';')
+        s.push_u64(v & 255u64)
+    }
+}
+
+priv fn push_pen(mut s: std.bytes.Bytes, p: Pen) {
+    s.push_str("\x1b[0")
+    let flags: Vec<u64> = [BOLD, DIM, ITALIC, UNDERLINE, DOUBLE_UNDERLINE, UNDERCURL, DOTTED_UNDERLINE, DASHED_UNDERLINE, INVERSE, HIDDEN, STRIKEOUT]
+    let codes: Vec<str> = ["1", "2", "3", "4", "4:2", "4:3", "4:4", "4:5", "7", "8", "9"]
+    for i in 0..flags.len() {
+        if p.flags & flags[i] != 0 {
+            s.push_byte(';')
+            s.push_str(codes[i])
+        }
+    }
+    push_color(mut s, p.fg, 30, 90, 38)
+    push_color(mut s, p.bg, 40, 100, 48)
+    s.push_byte('m')
+}
+
+priv fn blank(c: Cell) -> bool {
+    c.c == 32 && c.zw_count == 0 && pen_of(c) == plain()
+}
+
+/// What draws the terminal again in another one of the same size (`attach`): up to `scrollback` lines above the
+/// screen, the screen with its colors and styles, the cursor and the modes that change what keys and the mouse send.
+/// It is what xterm.js's SerializeAddon gave the Node.js host.
+pub fn serialize(t: Term, scrollback: u64) -> str needs { gasho.tn.T } {
+    let info = t.info()
+    let mode = info.mode
+    let s = std.bytes.Bytes.new()
+    // The other screen's lines are not kept: what a program draws there, it draws again.
+    let alt = mode & ALT_SCREEN != 0
+    if alt { s.push_str("\x1b[?1049h\x1b[H\x1b[2J") }
+    let above = if alt { 0u64 } else if info.history < scrollback { info.history } else { scrollback }
+    let cols = info.cols
+    let last = info.rows.to_i64() - 1
+    let pen = plain()
+    let y = 0i64 - above.to_i64()
+    while y <= last {
+        let row = t.row(y)
+        let wraps = row.cells[cols - 1].flags & WRAPLINE != 0
+        let end = cols
+        if !wraps {
+            end = 0
+            let x = cols
+            while x > 0 {
+                x -= 1
+                if !blank(row.cells[x]) {
+                    end = x + 1
+                    break
+                }
+            }
+        }
+        for x in 0..end {
+            if row.cells[x].flags & WIDE_CHAR_SPACER != 0 { continue }
+            let p = pen_of(row.cells[x])
+            if p != pen {
+                push_pen(mut s, p)
+                pen = p
+            }
+            push_chars(mut s, row, x)
+        }
+        if y != last && !wraps {
+            // A line break with a background color would paint the new line with it.
+            if pen != plain() {
+                s.push_str("\x1b[0m")
+                pen = plain()
+            }
+            s.push_str("\r\n")
+        }
+        y += 1
+    }
+    if pen != plain() { s.push_str("\x1b[0m") }
+    let modes: Vec<u64> = [APP_CURSOR, APP_KEYPAD, INSERT, ORIGIN, MOUSE_REPORT_CLICK, MOUSE_DRAG, MOUSE_MOTION, FOCUS_IN_OUT, UTF8_MOUSE, SGR_MOUSE, BRACKETED_PASTE]
+    let on: Vec<str> = ["\x1b[?1h", "\x1b=", "\x1b[4h", "\x1b[?6h", "\x1b[?1000h", "\x1b[?1002h", "\x1b[?1003h", "\x1b[?1004h", "\x1b[?1005h", "\x1b[?1006h", "\x1b[?2004h"]
+    for i in 0..modes.len() {
+        if mode & modes[i] != 0 { s.push_str(on[i]) }
+    }
+    if mode & LINE_WRAP == 0 { s.push_str("\x1b[?7l") }
+    s.push_str("\x1b[")
+    s.push_u64(info.cursor_line + 1)
+    s.push_byte(';')
+    s.push_u64(info.cursor_col + 1)
+    s.push_byte('H')
+    if mode & SHOW_CURSOR == 0 { s.push_str("\x1b[?25l") }
+    to_text(s)
+}
+
+pub struct BadKey {
+    pub message: str
+}
+
+/// The one scalar of `s`, when it has exactly one.
+priv fn only_scalar(s: str) -> Option<u32> {
+    if s.is_empty() { return .None }
+    let d = std.text.decode_char(s, 0)
+    if d.len != s.len() { return .None }
+    let c: u32 = d.c
+    .Some(c)
+}
+
+/// The bytes of a key, by the names gasho-daemon uses (keyBytes in terminal.ts).
+pub fn key_bytes(key: str, app_cursor: bool) -> str fails { BadKey } {
+    if key == "Enter" { return "\r".clone() }
+    if key == "Esc" { return "\x1b".clone() }
+    if key == "Backspace" { return "\x7f".clone() }
+    if key == "Tab" { return "\t".clone() }
+    if key == "Shift Tab" { return "\x1b[Z".clone() }
+    if key == "Space" { return " ".clone() }
+    let arrow = if key == "Up" { "A" } else if key == "Down" { "B" } else if key == "Right" { "C" } else if key == "Left" { "D" } else { "" }
+    if arrow != "" {
+        let lead = if app_cursor { "O" } else { "[" }
+        return "\x1b$lead$arrow"
+    }
+    let b = std.bytes.of_str(key)
+    if b.len() == 6 {
+        let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(b[0..5]))
+        let c = b[5]
+        if head == "ctrl " && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+            let lower = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+            return std.text.from_scalar((lower - 96).to_u32())
+        }
+    }
+    if only_scalar(key) is .Some(c) {
+        if !(c <= 0x1fu32 || (c >= 0x7fu32 && c <= 0x9fu32)) { return key.clone() }
+    }
+    fail BadKey { message: "unknown key: ${gasho.json.write(gasho.json.Value.Str(key.clone()))}" }
+}
+
+/// The bytes that paste `text` (pasteBytes in terminal.ts).
+pub fn paste_bytes(text: str, bracketed: bool) -> str {
+    let clean = text.replace("\x1b", "")
+    if bracketed { "\x1b[200~$clean\x1b[201~" } else { clean }
+}

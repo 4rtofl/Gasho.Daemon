@@ -14,8 +14,10 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
 chardetng = "=1.0.0"
 encoding_rs = "=0.8.44"
+libc = "0.2"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 regress = "=0.10.5"
 rustls = { version = "=0.23.46", default-features = false, features = ["logging", "std", "tls12", "ring"] }

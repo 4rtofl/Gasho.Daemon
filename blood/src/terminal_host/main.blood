@@ -2,12 +2,46 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// gasho-terminal-host. Owned by the task "端末ホスト".
+// gasho-terminal-host: the terminal of one session that gasho-daemon started (terminal-host/src/main.rs), and the status
+// line command and the hooks of those sessions. Run by gasho-daemon only: `gasho-terminal-host <config.json>`. It goes on
+// while gasho-daemon is updated or restarted, and is reached by the socket protocol alone.
 
 namespace gasho.terminalhost
 
-pub fn main() needs { std.sys.Stdio, std.sys.Process } {
-    // unported: gasho-terminal-host
-    std.sys.Stdio.eprintln("unported: gasho-terminal-host")
-    std.sys.Process.exit(1u8)
+const VERSION: str = "0.1.0"
+const USAGE: str = "usage: gasho-terminal-host <config.json> | statusline-relay | worktree-guard-hook | question-hook <socket> | prompt-hook <socket> | chat-read-hook <attachments>"
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    provide { gasho.tn.T, gasho.c.C, std.mem.Arena } {
+        command()
+    }
+}
+
+priv fn command() needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, gasho.tn.T, gasho.c.C, std.mem.Arena } {
+    let args = std.os.args()
+    let arg = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    let second = if args.len() > 1 { args[1].clone() } else { "".clone() }
+    if arg == "--version" {
+        say_line("gasho-terminal-host $VERSION (protocol $PROTOCOL)")
+    } else if arg == "statusline-relay" {
+        std.sys.Process.exit(statusline_relay())
+    } else if arg == "worktree-guard-hook" {
+        worktree_guard()
+    } else if arg == "question-hook" {
+        question_hook(second)
+    } else if arg == "prompt-hook" {
+        prompt_hook(second)
+    } else if arg == "chat-read-hook" {
+        chat_read_hook(second)
+    } else if arg == "" {
+        std.sys.Stdio.eprintln(USAGE)
+        std.sys.Process.exit(2u8)
+    } else {
+        run_terminal(arg)
+    }
+}
+
+pub fn say_line(line: str) needs { std.sys.Stdio } {
+    let text = "$line\n"
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
 }

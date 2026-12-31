@@ -6,6 +6,9 @@
 //! NFC, behind a C ABI. Handles are pointers passed as u64; 0 is failure. Strings come as (ptr, len) of UTF-8. A result
 //! too long for the caller's buffer is kept in the handle's (or thread's) buffer: `gn_result_*` reads it.
 
+mod pty;
+mod term;
+
 use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -14,7 +17,7 @@ thread_local! {
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-fn set_result(v: Vec<u8>) -> u64 {
+pub(crate) fn set_result(v: Vec<u8>) -> u64 {
     let n = v.len() as u64;
     RESULT.with(|r| *r.borrow_mut() = v);
     n
@@ -36,11 +39,11 @@ pub unsafe extern "C" fn gn_result_copy(out: *mut u8, cap: usize) -> u64 {
     })
 }
 
-unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
+pub(crate) unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
     if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n) } }
 }
 
-unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
+pub(crate) unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
     std::str::from_utf8(unsafe { bytes(p, n) }).unwrap_or("")
 }
 

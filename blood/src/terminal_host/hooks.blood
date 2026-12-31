@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The commands of the sessions' hooks: statusline_relay.rs, worktree_guard.rs, question_hook.rs, prompt_hook.rs and
+// chat_read.rs.
+
+namespace gasho.terminalhost
+
+/// The variables meant for the relay alone, not for the user's command (OWN in statusline-relay.ts). An older
+/// gasho-daemon gave its sessions the URL.
+const OWN: [str; 5] = ["GASHO_HOOK_SOCKET", "GASHO_STATUSLINE_URL", "GASHO_STATUSLINE_SECRET", "GASHO_STATUSLINE_COMMAND", "GASHO_STATUSLINE_SEND_MS"]
+/// How long the update may take to reach gasho-daemon; the tests set a longer one in GASHO_STATUSLINE_SEND_MS.
+const SEND_MS: f64 = 2000.0
+/// How long a message waits for the answer of the prompt hook, which gasho-daemon gives at once. Shorter than the
+/// hook's own timeout (prompt_hooks in daemon/src/session_args.rs).
+const PROMPT_WAIT_MS: u64 = 5000
+
+const MAX_INPUT: u64 = 67108864
+
+priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } {
+    match try std.sys.Stdio.read_all_bytes(MAX_INPUT) { .Ok(b) => b, .Err(_) => std.bytes.Bytes.new() }
+}
+
+priv fn write_out(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(s))
+}
+
+priv fn parse_json(b: [u8]) -> Option<gasho.json.Value> {
+    match try gasho.json.parse_bytes(b) { .Ok(v) => .Some(move v), .Err(_) => .None }
+}
+
+priv fn secret() -> Option<str> needs { gasho.c.C } {
+    gasho.c.env_non_empty("GASHO_STATUSLINE_SECRET")
+}
+
+/// The milliseconds left until `deadline` (nanoseconds of Clock.now); None once it has passed.
+priv fn left(deadline: u64) -> Option<u64> needs { std.sys.Clock } {
+    let n = std.sys.Clock.now()
+    if n >= deadline { return .None }
+    let ms = (deadline - n) / 1000000u64
+    .Some(if ms == 0 { 1u64 } else { ms })
+}
+
+/// Connects to the hook server on `socket` and sends `body` as a JSON POST to `path` with its secret; the connection to
+/// read the answer from. With a `deadline`, connecting, writing and reading time out then.
+priv fn send_request(socket: str, path: str, body: str, secret: Option<str>, deadline: Option<u64>) -> Option<i32> needs { gasho.tn.T, std.sys.Clock } {
+    // A relative one would be looked for in the session's folder.
+    if !socket.starts_with("/") { return .None }
+    if secret is .Some(s) {
+        for c in s.chars() {
+            let u: u32 = c
+            if u < 32u32 || (u >= 0x7fu32 && u <= 0x9fu32) { return .None }
+        }
+    }
+    let wait: u64 = 0
+    if deadline is .Some(d) {
+        match left(d) {
+            .Some(ms) => wait = ms
+            .None => { return .None }
+        }
+    }
+    let fd = gasho.tn.T.unix_connect(std.bytes.of_str(socket), wait)
+    if fd < 0 { return .None }
+    let fd32 = fd.to_i32()
+    let header = match secret { .Some(s) => "X-Gasho-Secret: $s\r\n", .None => "".clone() }
+    let request = "POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n${header}Connection: close\r\n\r\n$body"
+    gasho.tn.T.fd_nonblock(fd32, 1u8)
+    let data = std.bytes.of_str(request)
+    let at: u64 = 0
+    while at < data.len() {
+        let n = gasho.tn.T.fd_write(fd32, data[at..data.len()])
+        if n > 0 {
+            at += n.to_u64()
+        } else if n < 0 && gasho.tn.is_would_block(n) && wait_for(fd32, gasho.tn.WRITE, deadline) {
+            continue
+        } else {
+            gasho.tn.T.fd_close(fd32)
+            return .None
+        }
+    }
+    .Some(fd32)
+}
+
+/// Whether `fd` became ready before `deadline`.
+priv fn wait_for(fd: i32, what: i32, deadline: Option<u64>) -> bool needs { gasho.tn.T, std.sys.Clock } {
+    let timeout: i64 = -1
+    if deadline is .Some(d) {
+        match left(d) {
+            .Some(ms) => timeout = ms.to_i64()
+            .None => { return false }
+        }
+    }
+    let fds: Vec<i32> = [fd]
+    let events: Vec<i32> = [what]
+    gasho.tn.T.poll(fds, mut events, timeout) > 0
+}
+
+/// Reads until the end; false when it was not reached before `deadline`.
+priv fn read_all(fd: i32, deadline: Option<u64>, mut into: std.bytes.Bytes) -> bool needs { gasho.tn.T, std.sys.Clock } {
+    let buf = Vec.filled<u8>(65536, 0)
+    loop {
+        if !wait_for(fd, gasho.tn.READ, deadline) { return false }
+        let n = gasho.tn.T.fd_read(fd, mut buf)
+        if n == 0 { return true }
+        if n < 0 {
+            if gasho.tn.is_would_block(n) { continue }
+            return false
+        }
+        into.push_bytes(buf[0..n.to_u64()])
+    }
+}
+
+/// The body of the hook server's answer to `body` at `path` when it is a 200, else None. With no `deadline`, it waits
+/// until Claude Code ends the hook at its timeout.
+priv fn ask(socket: str, path: str, body: str, secret: Option<str>, deadline: Option<u64>) -> Option<str> needs { gasho.tn.T, std.sys.Clock } {
+    let fd = match send_request(socket, path, body, secret, deadline) { .Some(f) => f, .None => { return .None } }
+    let answer = std.bytes.Bytes.new()
+    let whole = read_all(fd, deadline, mut answer)
+    gasho.tn.T.fd_close(fd)
+    if !whole { return .None }
+    body_of(answer.view_of())
+}
+
+priv fn body_of(answer: [u8]) -> Option<str> {
+    let end = std.bytes.find(answer, 0, answer.len(), std.bytes.of_str("\r\n\r\n"))
+    if end == answer.len() { return .None }
+    let head = std.text.from_utf8_lossy(answer[0..end])
+    let lines = head.split("\r\n")
+    if lines.len() == 0 { return .None }
+    let parts = lines[0].split(" ")
+    if parts.len() < 2 || parts[1] != "200" { return .None }
+    let body = answer[(end + 4)..answer.len()]
+    let length: Option<u64> = .None
+    for i in 1..lines.len() {
+        if length is .Some(_) { break }
+        let line = lines[i].clone()
+        let found: Option<u64> = try line.find(":")
+        if found is .Some(colon) {
+            let k = gasho.js.trim(line[0..colon].clone())
+            if std.text.eq_ignore_ascii_case(k, "content-length") {
+                let v = gasho.js.trim(line[(colon + 1)..line.len()].clone())
+                let n: Option<u64> = try std.num.parse_u64(v)
+                length = n
+            }
+        }
+    }
+    let take = match length { .Some(n) => if n < body.len() { n } else { body.len() }, .None => body.len() }
+    .Some(std.text.from_utf8_lossy(body[0..take]))
+}
+
+// ---- The status line ---------------------------------------------------------------------------------------------------
+
+/// The status line command of the sessions (`statusline-relay`, with what Claude Code reports as JSON on stdin). It
+/// sends the session's id, its context window and the plan's usage limits to gasho-daemon, and runs the status line
+/// command the user set up (if any) with the same JSON, passing on what that prints and its exit code. It never fails
+/// the status line: gasho-daemon being away only means that nothing is sent.
+pub fn statusline_relay() -> u8 needs { std.sys.Stdio, std.sys.Clock, gasho.tn.T, gasho.c.C } {
+    let input = read_stdin()
+    let user = gasho.c.env_non_empty("GASHO_STATUSLINE_COMMAND")
+    // Ignores SIGPIPE: a command that reads none of the input ends the pipe, which is no failure.
+    let _ = gasho.tn.T.signal_pipe(0u64)
+    let child: Option<i32> = match user { .Some(c) => start_user_command(c, input.view_of()), .None => .None }
+    send_update(input.view_of())
+    match child {
+        .Some(pid) => {
+            let status = gasho.tn.T.waitpid(pid, 1u8)
+            if status < 0 || status >= 65536 { 1u8 } else { status.to_u8() }
+        }
+        .None => 0u8
+    }
+}
+
+/// Runs the user's status line command as Claude Code would (bash, else sh), with the JSON on its stdin and the relay's
+/// stdout and stderr. None when it could not be started.
+priv fn start_user_command(command: str, input: [u8]) -> Option<i32> needs { gasho.tn.T, gasho.c.C } {
+    let env: Vec<str> = []
+    for e in gasho.c.environment() {
+        let keep = true
+        for k in OWN {
+            if e.starts_with("$k=") { keep = false }
+        }
+        if keep { env.push(e.clone()) }
+    }
+    for shell in ["bash", "/bin/sh"] {
+        let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates(shell, env), args: [shell.clone(), "-c".clone(), command.clone()], env: env.clone() }
+        let bytes = match try spec.encode() { .Ok(b) => b, .Err(_) => { return .None } }
+        let ends = gasho.tn.T.pipe()
+        if ends < 0 { return .None }
+        let rd = (ends & 0xffffffff).to_i32()
+        let wr = (ends >> 32).to_i32()
+        let pid = gasho.tn.T.spawn(bytes, rd, -2i32, -2i32, 0u8)
+        gasho.tn.T.fd_close(rd)
+        if pid < 0 {
+            gasho.tn.T.fd_close(wr)
+            // ENOENT: bash is not there.
+            if pid == -2 && shell == "bash" { continue }
+            return .None
+        }
+        let _ = gasho.tn.write_all(wr, input)
+        gasho.tn.T.fd_close(wr)
+        return .Some(pid.to_i32())
+    }
+    .None
+}
+
+priv fn send_update(input: [u8]) needs { gasho.tn.T, gasho.c.C, std.sys.Clock } {
+    let socket = match gasho.c.env("GASHO_HOOK_SOCKET") { .Some(s) => s, .None => { return } }
+    let p = match parse_json(input) { .Some(v) => v, .None => { return } }
+    if !gasho.json.is_object(p) { return }
+    let body = gasho.json.object_new()
+    for k in ["session_id", "context_window", "rate_limits"] {
+        if p.get(k) is .Some(v) { body.set(k, v.clone()) }
+    }
+    let ms = SEND_MS
+    if gasho.c.env("GASHO_STATUSLINE_SEND_MS") is .Some(s) {
+        let parsed: Option<f64> = try std.num.parse_f64(gasho.js.trim(s.clone()))
+        if parsed is .Some(x) {
+            if x.is_finite() && x > 0.0 { ms = x }
+        }
+    }
+    let deadline = std.sys.Clock.now() + (ms * 1000000.0).to_u64()
+    // gasho-daemon is not running, or is restarting.
+    let fd = match send_request(socket, "/statusline", gasho.json.write(body), secret(), .Some(deadline)) { .Some(f) => f, .None => { return } }
+    // The hook server answers once it has read the whole update.
+    if wait_for(fd, gasho.tn.READ, .Some(deadline)) {
+        let buf = Vec.filled<u8>(256, 0)
+        let _ = gasho.tn.T.fd_read(fd, mut buf)
+    }
+    gasho.tn.T.fd_close(fd)
+}
+
+// ---- The worktree guard ------------------------------------------------------------------------------------------------
+
+const INSTEAD: str = "worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。手順はスキル gasho:launch-gasho-session にある（git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る）。"
+
+/// What the PreToolUse hook of the sessions answers: a denial for a subagent in a worktree and for EnterWorktree, None
+/// for the rest (a payload it cannot read is let through). The words are those of guardReply in agent-worktrees.ts.
+pub fn guard_reply(input: [u8]) -> Option<str> {
+    let p = match parse_json(input) { .Some(v) => v, .None => { return .None } }
+    let tool = match p.str_at("tool_name") { .Some(t) => t, .None => { return .None } }
+    let what = ""
+    if tool == "EnterWorktree" {
+        what = tool.clone()
+    } else if tool == "Agent" || tool == "Task" {
+        let isolated = match p.get("tool_input") { .Some(i) => i.str_at("isolation") == .Some("worktree".clone()), .None => false }
+        if !isolated { return .None }
+        what = "$tool の isolation: \"worktree\""
+    } else {
+        return .None
+    }
+    let out = gasho.json.object_new()
+    out.set("hookEventName", gasho.json.text("PreToolUse"))
+    out.set("permissionDecision", gasho.json.text("deny"))
+    out.set("permissionDecisionReason", gasho.json.text("Gasho のセッションでは $what を使わない（worktree の中にセッションができず、Gasho の画面から作業を見守れないため）。代わりに、${INSTEAD}worktree を使わない Subagent はそのまま使ってよい。"))
+    let reply = gasho.json.object_new()
+    reply.set("hookSpecificOutput", move out)
+    .Some(gasho.json.write(reply))
+}
+
+pub fn worktree_guard() needs { std.sys.Stdio } {
+    let input = read_stdin()
+    if guard_reply(input.view_of()) is .Some(reply) { write_out("$reply\n") }
+}
+
+// ---- Claude's questions ------------------------------------------------------------------------------------------------
+
+/// The PermissionRequest hook for Claude's questions: it passes the question to gasho-daemon's hook server on `socket`,
+/// waits until it is answered in Gasho, and prints the answer to that question, and nothing else of the reply. It
+/// prints nothing when gasho-daemon is away or gives no decision: Claude Code's own dialog then stays.
+pub fn question_hook(socket: str) needs { std.sys.Stdio, std.sys.Clock, gasho.tn.T, gasho.c.C } {
+    let input = read_stdin()
+    let question = match parse_json(input.view_of()) { .Some(v) => v, .None => { return } }
+    let body = std.text.from_utf8_lossy(input.view_of())
+    let reply = match ask(socket, "/hooks", body, secret(), .None) { .Some(r) => r, .None => { return } }
+    if answer_to(question, reply) is .Some(answer) { write_out(answer) }
+}
+
+/// What Claude Code is given of `reply` to `question` (the hook's payload): the answers to its questions with the input
+/// it was sent with, or the refusal with its message. None when the reply is neither.
+pub fn answer_to(question: gasho.json.Value, reply: str) -> Option<str> {
+    let reply = match parse_json(std.bytes.of_str(reply)) { .Some(v) => v, .None => { return .None } }
+    let output = match reply.get("hookSpecificOutput") { .Some(o) => o, .None => { return .None } }
+    if output.str_at("hookEventName") != .Some("PermissionRequest".clone()) { return .None }
+    let decision = match output.get("decision") { .Some(d) => d, .None => { return .None } }
+    let behavior = match decision.str_at("behavior") { .Some(b) => b, .None => { return .None } }
+    let out = gasho.json.object_new()
+    if behavior == "allow" {
+        let sent = match question.get("tool_input") { .Some(i) => i, .None => { return .None } }
+        if !gasho.json.is_object(sent) { return .None }
+        sent.remove_key("answers")
+        let updated = match decision.get("updatedInput") { .Some(u) => u, .None => { return .None } }
+        if !gasho.json.is_object(updated) { return .None }
+        let answers = match updated.get("answers") { .Some(a) => a, .None => { return .None } }
+        updated.remove_key("answers")
+        if !updated.same(sent) || !answers_fit(sent, answers) { return .None }
+        sent.set("answers", move answers)
+        out.set("behavior", gasho.json.text("allow"))
+        out.set("updatedInput", move sent)
+    } else if behavior == "deny" {
+        out.set("behavior", gasho.json.text("deny"))
+        if decision.str_at("message") is .Some(m) { out.set("message", gasho.json.text(m)) }
+        if decision.bool_at("interrupt") is .Some(i) { out.set("interrupt", gasho.json.Value.Bool(i)) }
+    } else {
+        return .None
+    }
+    let inner = gasho.json.object_new()
+    inner.set("hookEventName", gasho.json.text("PermissionRequest"))
+    inner.set("decision", move out)
+    let whole = gasho.json.object_new()
+    whole.set("hookSpecificOutput", move inner)
+    .Some(gasho.json.write(whole))
+}
+
+/// Whether `answers` are a text for some of the questions of `input`, each by its question.
+priv fn answers_fit(input: gasho.json.Value, answers: gasho.json.Value) -> bool {
+    let questions = match input.get("questions") {
+        .Some(q) => match q { .Arr(items) => items.clone(), _ => { return false } }
+        .None => { return false }
+    }
+    match answers {
+        .Obj(m) => {
+            if m.is_empty() { return false }
+            let keys = m.keys_view()
+            let values = m.values_view()
+            for i in 0..keys.len() {
+                if values[i].as_str() is .None { return false }
+                let asked = false
+                for q in questions {
+                    if q.str_at("question") == .Some(keys[i].clone()) { asked = true }
+                }
+                if !asked { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+// ---- What is told with a message ---------------------------------------------------------------------------------------
+
+/// The UserPromptSubmit hook: asks gasho-daemon's hook server on `socket` what is to be told to Claude with the message,
+/// and prints that, and nothing else of the reply: Claude Code tells Claude whatever this hook prints, and a decision to
+/// block would keep the message from it.
+pub fn prompt_hook(socket: str) needs { std.sys.Stdio, std.sys.Clock, gasho.tn.T, gasho.c.C } {
+    let input = read_stdin()
+    let body = std.text.from_utf8_lossy(input.view_of())
+    let until = std.sys.Clock.now() + PROMPT_WAIT_MS * 1000000u64
+    if ask(socket, "/prompt", body, secret(), .Some(until)) is .Some(reply) {
+        if told_in(reply) is .Some(told) { write_out(told) }
+    }
+}
+
+/// What Claude Code is given of `reply`: the text to tell Claude with the message. None when the reply has none.
+pub fn told_in(reply: str) -> Option<str> {
+    let reply = match parse_json(std.bytes.of_str(reply)) { .Some(v) => v, .None => { return .None } }
+    let output = match reply.get("hookSpecificOutput") { .Some(o) => o, .None => { return .None } }
+    if output.str_at("hookEventName") != .Some("UserPromptSubmit".clone()) { return .None }
+    let text = match output.str_at("additionalContext") { .Some(t) => t, .None => { return .None } }
+    let inner = gasho.json.object_new()
+    inner.set("hookEventName", gasho.json.text("UserPromptSubmit"))
+    inner.set("additionalContext", gasho.json.text(text))
+    let whole = gasho.json.object_new()
+    whole.set("hookSpecificOutput", move inner)
+    .Some(gasho.json.write(whole))
+}
+
+// ---- Read in a chat ----------------------------------------------------------------------------------------------------
+
+const ONLY_ATTACHED: str = "Gasho: このチャットで読めるのは、このチャットに添付されたファイルだけです。"
+
+pub fn chat_read_hook(attachments: str) needs { std.sys.Stdio, std.sys.Fs } {
+    let input = read_stdin()
+    let reply = chat_reply(input.view_of(), attachments)
+    write_out("$reply\n")
+}
+
+pub fn chat_reply(input: [u8], attachments: str) -> str needs { std.sys.Fs } {
+    let allowed = match parse_json(input) { .Some(call) => attached(call, attachments), .None => false }
+    let out = gasho.json.object_new()
+    out.set("hookEventName", gasho.json.text("PreToolUse"))
+    out.set("permissionDecision", gasho.json.text(if allowed { "allow" } else { "deny" }))
+    if !allowed { out.set("permissionDecisionReason", gasho.json.text(ONLY_ATTACHED)) }
+    let whole = gasho.json.object_new()
+    whole.set("hookSpecificOutput", move out)
+    gasho.json.write(whole)
+}
+
+priv fn resolved(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) catch { _ => { false } }) { return .None }
+    let r: Option<str> = try std.sys.Fs.resolve(path)
+    r
+}
+
+/// Whether the call reads a file attached to its own chat: a plain file right in the chat's folder once the symbolic
+/// links are followed. A path with ".." is never one: gasho-daemon writes none, and Claude Code could take it for
+/// another file than the one found here.
+priv fn attached(call: gasho.json.Value, attachments: str) -> bool needs { std.sys.Fs } {
+    if call.str_at("tool_name") != .Some("Read".clone()) { return false }
+    let session = match call.str_at("session_id") { .Some(s) => s, .None => { return false } }
+    let file = match call.get("tool_input") {
+        .Some(i) => match i.str_at("file_path") { .Some(f) => f, .None => { return false } }
+        .None => { return false }
+    }
+    if session.is_empty() || !file.starts_with("/") { return false }
+    for b in std.bytes.of_str(session) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    for part in file.split("/") {
+        if part == ".." { return false }
+    }
+    let dir = match resolved(gasho.util.join(attachments, session)) { .Some(d) => d, .None => { return false } }
+    let real = match resolved(file) { .Some(r) => r, .None => { return false } }
+    if gasho.util.parent(real) != dir { return false }
+    match try { std.sys.Fs.lstat(real)? } {
+        .Ok(st) => st.kind == .File
+        .Err(_) => false
+    }
+}

@@ -1,0 +1,831 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The terminals of the sessions that gasho-daemon starts (daemon/src/terminal.rs). Each gets a small process of its own,
+// gasho-terminal-host (or, for sessions that the TypeScript gasho-daemon started, its Node.js terminal-host.ts), that
+// runs the program in a pseudo-terminal and keeps its screen; both answer HOST_PROTOCOL 1 on a Unix socket in the state
+// folder's terminals/. It outlives restarts of the daemon; where systemd runs for the user, it also gets a systemd scope
+// of its own. The sessions that gasho-daemon 0.10 and before started run in zellij until they end.
+//
+// Every function here waits, and may be run on any thread: a `Terminals` is a value that each thread has its own copy of
+// (what it finds out once is shared between the copies).
+
+namespace gasho.terminals
+
+/// The size of a terminal while nobody is attached: that of zellij's background sessions, which the screen readers know.
+pub const TERMINAL_COLS: u64 = 50
+pub const TERMINAL_ROWS: u64 = 50
+/// Between two keys (the host waits this long after each).
+const KEY_GAP_MS: u64 = 25
+/// How long a new terminal may take to answer.
+const HOST_START_MS: u64 = 10000
+/// How long a host that did not answer in HOST_START may take to end (it gives its program 3 s).
+const HOST_END_MS: u64 = 5000
+/// How long a request may take (the keys of one request take KEY_GAP each on top).
+const REQUEST_MS: u64 = 15000
+/// The pane that `zellij attach --create-background … -- <command>` creates.
+const PANE: str = "terminal_0"
+/// systemd 254 and later expand "$VAR" in the command that systemd-run runs, also with --scope: this runs the command as
+/// it is given. Older versions lack the switch, and expand nothing.
+pub const NO_EXPANSION: str = "--expand-environment=no"
+
+const SIGKILL: i32 = 9
+const SIGTERM: i32 = 15
+
+pub struct Failed {
+    pub message: str
+}
+
+/// What starts a session's terminal.
+pub struct TerminalStart {
+    pub name: str
+    pub cwd: str
+    pub file: str
+    pub args: Vec<str>
+    /// "NAME=value" each.
+    pub env: Vec<str>
+}
+
+/// What a terminal host says about itself.
+pub struct HostHello {
+    pub name: str
+    /// The program's PID (Claude Code's).
+    pub pid: i64
+    pub cwd: str
+    pub started_at: f64
+    /// Set once the program has exited; the host keeps its last screen for a while.
+    pub exited: Option<gasho.json.Value>
+    /// How many have the terminal open (`gasho-daemon attach`). Absent from a host started by an older gasho-daemon.
+    pub viewers: Option<i64>
+}
+
+/// Why a request to a terminal host failed: `gone` tells a socket nobody listens on (its host died) from a slow host.
+pub struct RequestError {
+    pub gone: bool
+    pub message: str
+}
+
+/// Environment for the terminals and the Claude Code they start (clean_env of managed.rs). Nothing else is inherited: the
+/// daemon may itself run inside Claude Code or zellij, which would confuse both. XDG_RUNTIME_DIR lets systemd-run reach
+/// the user's systemd.
+pub fn clean_env(env: Vec<str>) -> Vec<str> {
+    let names: Vec<str> = ["TERM", "COLORTERM", "LANG"]
+    let values: Vec<str> = ["xterm-256color", "truecolor", "C.UTF-8"]
+    for k in ["HOME", "USER", "LOGNAME", "PATH", "SHELL", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "TMPDIR"] {
+        let found: Option<str> = .None
+        let prefix = "$k="
+        for e in env {
+            if found is .None && e.starts_with(prefix) && e.len() > prefix.len() { found = .Some(e[prefix.len()..e.len()].clone()) }
+        }
+        if found is .Some(v) {
+            match names.find_index(|n| n == k) {
+                .Some(i) => values[i] = v.clone()
+                .None => {
+                    names.push(k.clone())
+                    values.push(v.clone())
+                }
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..names.len() {
+        out.push("${names[i]}=${values[i]}")
+    }
+    out
+}
+
+/// `clean_env` of this process's environment.
+pub fn own_clean_env() -> Vec<str> needs { gasho.c.C } {
+    clean_env(gasho.c.environment())
+}
+
+/// Where the terminals keep their sockets, settings and logs: beside the daemon's registration.
+pub fn terminals_dir(state_dir: str) -> str {
+    gasho.util.join(state_dir, "terminals")
+}
+
+priv fn env_value(name: str) -> str needs { gasho.c.C } {
+    gasho.c.env_non_empty(name) ?? "".clone()
+}
+
+/// The folder of gasho-daemon's versions and the copy of it that the service runs (layout_of of install.rs).
+priv fn daemon_home() -> str needs { gasho.c.C, std.mem.Arena } {
+    let root = env_value("GASHO_DAEMON_HOME")
+    if !root.is_empty() { return root }
+    let data = env_value("XDG_DATA_HOME")
+    let base = if !data.is_empty() { data } else { gasho.util.join(gasho.util.join(gasho.util.home_dir(), ".local"), "share") }
+    gasho.util.join(gasho.util.join(base, "gasho"), "daemon")
+}
+
+/// The gasho-daemon whose folder has this program's gasho-terminal-host and claude-plugin/: this program's real path, or
+/// for the service's copy (macOS), which has nothing beside it, its version's in `versions`.
+pub fn this_release_program() -> str needs { gasho.tn.T, gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    let program = gasho.tn.result_text(gasho.tn.T.current_exe())
+    let copy = gasho.util.join(daemon_home(), "gasho-daemon")
+    let resolved: Option<str> = try std.sys.Fs.resolve(copy)
+    let is_copy = program == copy || (resolved.is_some() && resolved == .Some(program.clone()))
+    if !is_copy { return program }
+    let binary = gasho.util.join(gasho.util.join(gasho.util.join(daemon_home(), "versions"), gasho.daemon.DAEMON_VERSION), "gasho-daemon")
+    let real: Option<str> = try std.sys.Fs.resolve(binary)
+    real ?? binary
+}
+
+/// The terminal host beside this program. From this program's real path: through the service's `current`, a terminal
+/// would run from the version `current` links to later, and the version that started it could be removed while it runs.
+pub fn native_host() -> str needs { gasho.tn.T, gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    let program = this_release_program()
+    if program.is_empty() { return "gasho-terminal-host".clone() }
+    gasho.util.join(gasho.util.parent(program), "gasho-terminal-host")
+}
+
+// ---- Requests ----------------------------------------------------------------------------------------------------------
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000u64
+}
+
+priv fn sleep_ms(ms: u64) needs { gasho.tn.T } {
+    let fds: Vec<i32> = []
+    let events: Vec<i32> = []
+    let _ = gasho.tn.T.poll(fds, mut events, ms.to_i64())
+}
+
+priv struct Asked {
+    /// -1 when nothing is open.
+    fd: i32
+    socket: str
+    got: std.bytes.Bytes
+    answer: Option<Result<gasho.json.Value, RequestError>>
+}
+
+priv fn failed(socket: str, code: i64) -> RequestError needs { gasho.tn.T } {
+    RequestError { gone: gasho.tn.is_gone(code), message: "$socket: ${gasho.tn.os_error(code)}" }
+}
+
+/// Connects and sends `req` as one line.
+priv fn begin(socket: str, req: gasho.json.Value, timeout_ms: u64) -> Asked needs { gasho.tn.T } {
+    let fd = gasho.tn.T.unix_connect(std.bytes.of_str(socket), timeout_ms)
+    if fd < 0 {
+        let why = if gasho.tn.is_timed_out(fd) { RequestError { gone: false, message: "no answer from $socket" } } else { failed(socket, fd) }
+        return Asked { fd: -1i32, socket: socket.clone(), got: std.bytes.Bytes.new(), answer: .Some(.Err(why)) }
+    }
+    let fd32 = fd.to_i32()
+    let line = "${gasho.json.write(req)}\n"
+    let answer: Option<Result<gasho.json.Value, RequestError>> = .None
+    if !gasho.tn.write_all(fd32, std.bytes.of_str(line)) {
+        gasho.tn.T.fd_close(fd32)
+        answer = .Some(.Err(RequestError { gone: false, message: "$socket: the request could not be written" }))
+        fd32 = -1
+    }
+    Asked { fd: fd32, socket: socket.clone(), got: std.bytes.Bytes.new(), answer: move answer }
+}
+
+priv fn answered(line: [u8], socket: str) -> Result<gasho.json.Value, RequestError> {
+    let v = match try gasho.json.parse_bytes(line) {
+        .Ok(v) => v
+        .Err(_) => { return .Err(RequestError { gone: false, message: "a bad answer from $socket" }) }
+    }
+    if v.bool_at("ok") == .Some(true) { return .Ok(move v) }
+    let message = v.str_at("error") ?? "$socket refused the request"
+    .Err(RequestError { gone: false, message: message })
+}
+
+priv fn take(mut a: Asked) needs { gasho.tn.T } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = gasho.tn.T.fd_read(a.fd, mut buf)
+    if n < 0 && gasho.tn.is_would_block(n) { return }
+    if n < 0 {
+        a.answer = .Some(.Err(RequestError { gone: false, message: gasho.tn.os_error(n) }))
+    } else if n == 0 {
+        a.answer = .Some(.Err(RequestError { gone: false, message: "${a.socket} closed the connection" }))
+    } else {
+        let got = n.to_u64()
+        a.got.push_bytes(buf[0..got])
+        let view = a.got.view_of()
+        let end = std.bytes.find_byte(view, 0, view.len(), '\n')
+        if end == view.len() { return }
+        let answer = answered(view[0..end], a.socket)
+        a.answer = .Some(move answer)
+    }
+    gasho.tn.T.fd_close(a.fd)
+    a.fd = -1
+}
+
+/// Waits for the answers of all, for `timeout_ms` altogether.
+priv fn collect(mut all: Vec<Asked>, timeout_ms: u64) needs { gasho.tn.T, std.sys.Clock } {
+    let deadline = now_ms() + timeout_ms
+    loop {
+        let fds: Vec<i32> = []
+        let events: Vec<i32> = []
+        let open = false
+        for i in 0..all.len() {
+            fds.push(all[i].fd)
+            events.push(gasho.tn.READ)
+            if all[i].fd >= 0 { open = true }
+        }
+        if !open { break }
+        let now = now_ms()
+        if now >= deadline { break }
+        let _ = gasho.tn.T.poll(fds, mut events, (deadline - now).to_i64())
+        for i in 0..all.len() {
+            if events[i] != 0 && all[i].fd >= 0 { take(mut all[i]) }
+        }
+    }
+    for i in 0..all.len() {
+        if all[i].fd >= 0 {
+            gasho.tn.T.fd_close(all[i].fd)
+            all[i].fd = -1
+            let message = "no answer from ${all[i].socket}"
+            all[i].answer = .Some(.Err(RequestError { gone: false, message: message }))
+        }
+    }
+}
+
+priv fn outcome(a: Asked) -> Result<gasho.json.Value, RequestError> {
+    match a.answer {
+        .Some(r) => r.clone()
+        .None => .Err(RequestError { gone: false, message: "no answer from ${a.socket}" })
+    }
+}
+
+/// A request to a terminal host (or the daemon's control socket), answered with one line of JSON.
+pub fn request(socket: str, req: gasho.json.Value, timeout_ms: u64) -> gasho.json.Value needs { gasho.tn.T, std.sys.Clock } fails { RequestError } {
+    let all: Vec<Asked> = [begin(socket, req, timeout_ms)]
+    collect(mut all, timeout_ms)
+    match outcome(all[0]) {
+        .Ok(v) => v
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn op(name: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("op", gasho.json.text(name))
+    o
+}
+
+priv fn hello_of(v: gasho.json.Value) -> Result<HostHello, RequestError> {
+    let name = v.str_at("name")
+    let pid = v.i64_at("pid")
+    let cwd = v.str_at("cwd")
+    let started: Option<f64> = match v.get("startedAt") { .Some(x) => x.as_f64(), .None => .None }
+    match (name, pid, cwd, started) {
+        (.Some(n), .Some(p), .Some(c), .Some(s)) => {
+            let exited: Option<gasho.json.Value> = match v.get("exited") {
+                .Some(x) => if x.is_null() { .None } else { .Some(x.clone()) }
+                .None => .None
+            }
+            .Ok(HostHello { name: n.clone(), pid: p, cwd: c.clone(), started_at: s, exited: move exited, viewers: v.i64_at("viewers") })
+        }
+        _ => .Err(RequestError { gone: false, message: "a field of the hello is missing".clone() })
+    }
+}
+
+// ---- The terminals of a folder -----------------------------------------------------------------------------------------
+
+/// The terminals of this machine, by name (Terminals of terminal.ts). Every call names the terminal.
+pub struct Terminals {
+    pub dir: str
+    /// What the hosts run with, "NAME=value" each.
+    env: Vec<str>
+    host: str
+    /// What systemd-run needs to start user scopes here (checked once): 0 not yet, 1 it cannot, 2 with NO_EXPANSION,
+    /// 3 without it.
+    scopes: u64
+    /// Whether the terminal host runs here (checked once): 0 not yet, 1 yes, 2 no.
+    host_runs: u64
+    checking: u64
+}
+
+/// Terminals whose sockets are in `dir`: the shells of the folders are kept apart from the sessions'. `scopes: false`
+/// never puts them in a systemd scope (for tests).
+pub fn Terminals.in_dir(dir: str, env: Vec<str>, host: str, scopes: bool) -> Terminals needs { gasho.tn.T } {
+    Terminals {
+        dir: dir.clone()
+        env: env.clone()
+        host: host.clone()
+        scopes: gasho.tn.T.counter_new(if scopes { 0u64 } else { 1u64 })
+        host_runs: gasho.tn.T.counter_new(0u64)
+        checking: gasho.tn.T.lock_new()
+    }
+}
+
+/// `env` is what the hosts run with.
+pub fn Terminals.new(state_dir: str, env: Vec<str>, host: str, scopes: bool) -> Terminals needs { gasho.tn.T } {
+    Terminals.in_dir(terminals_dir(state_dir), env, host, scopes)
+}
+
+pub fn Terminals.socket_of(t: Terminals, name: str) -> str {
+    gasho.util.join(t.dir, "$name.sock")
+}
+
+/// Starts `file args…` in `cwd` in a new terminal named `name`, in a systemd scope of its own where the user's systemd
+/// runs. Gives the program's PID once the terminal answers; fails (with the end of its log) if it does not. A terminal of
+/// that name that runs is left as it is, and the start refused.
+pub fn Terminals.start_terminal(t: Terminals, o: TerminalStart) -> i64 needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } fails { Failed } {
+    t.start_sized(o, TERMINAL_COLS, TERMINAL_ROWS)?
+}
+
+priv fn io_message(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        _ => "the folder of the terminals cannot be made".clone()
+    }
+}
+
+priv fn open_for(path: str, append: bool) -> i32 needs { gasho.tn.T } fails { Failed } {
+    let fd = gasho.tn.T.open_write(std.bytes.of_str(path), if append { 1u8 } else { 0u8 }, 0o600u32)
+    if fd < 0 { fail Failed { message: gasho.tn.os_error(fd) } }
+    fd.to_i32()
+}
+
+/// Writes a file only its owner can read (0600), replacing what was there.
+pub fn write_private(file: str, text: str) needs { gasho.tn.T } fails { Failed } {
+    let fd = open_for(file, false)?
+    let ok = gasho.tn.write_all(fd, std.bytes.of_str(text))
+    gasho.tn.T.fd_close(fd)
+    if !ok { fail Failed { message: "$file could not be written".clone() } }
+}
+
+/// Writes `text` to `file` (0600) through `<file>.tmp` renamed over it, so that a write that fails and a crash leave the
+/// file as it was. The caller makes one call at a time for a file.
+pub fn replace_private(file: str, text: str) needs { gasho.tn.T, std.sys.Fs } fails { Failed } {
+    let tmp = "$file.tmp"
+    write_private(tmp, text)?
+    match try { std.sys.Fs.rename(tmp, file)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed { message: io_message(e) } }
+    }
+}
+
+priv fn remove(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { _ => {} }
+}
+
+/// The file of the program `name` as a command of `env` runs it: from its PATH.
+priv fn found_in(name: str, env: Vec<str>) -> str needs { std.sys.Fs } {
+    for p in gasho.tn.candidates(name, env) {
+        if std.sys.Fs.exists(p) catch { _ => { false } } { return p.clone() }
+    }
+    name.clone()
+}
+
+pub fn scope_args(unit: str, extra: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["--user", "--scope", "--quiet", "--collect"]
+    for e in extra {
+        args.push(e.clone())
+    }
+    args.push("--unit=$unit")
+    args.push("--".clone())
+    args
+}
+
+/// Whether the terminal host runs here: it prints its version.
+priv fn host_runs(t: Terminals) -> bool needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    gasho.tn.T.lock(t.checking)
+    let known = gasho.tn.T.counter_get(t.host_runs)
+    if known == 0 {
+        match try gasho.proc.run(t.host, ["--version"], gasho.proc.Run { timeout_ms: 10000u64 }) {
+            .Ok(_) => known = 1
+            .Err(e) => {
+                gasho.util.log("the terminal host ${t.host} does not run here (${e.message})")
+                known = 2
+            }
+        }
+        gasho.tn.T.counter_set(t.host_runs, known)
+    }
+    gasho.tn.T.unlock(t.checking)
+    known == 1
+}
+
+/// How systemd-run starts a user scope here that runs its command as it is given, "$" included: each way is tried on a
+/// command that prints "$$", with --expand-environment=no first, then without it (systemd older than 254). None when
+/// neither prints it unchanged, or when there is no user manager (macOS): terminals then start without a scope.
+priv fn scope_flags(t: Terminals) -> Option<Vec<str>> needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    gasho.tn.T.lock(t.checking)
+    let known = gasho.tn.T.counter_get(t.scopes)
+    if known == 0 {
+        known = 1
+        let program = found_in("systemd-run", t.env)
+        for way in [2u64, 3u64] {
+            let args: Vec<str> = ["--user", "--scope", "--quiet", "--collect"]
+            if way == 2 { args.push(NO_EXPANSION.clone()) }
+            for a in ["--", "echo", "$$"] {
+                args.push(a.clone())
+            }
+            let how = gasho.proc.Run { timeout_ms: 15000u64, env: .Some(t.env.clone()) }
+            match try gasho.proc.run(program, args, how) {
+                .Ok(out) => {
+                    if gasho.js.trim(out.stdout.clone()) == "$$" {
+                        known = way
+                        break
+                    }
+                }
+                .Err(_) => {}
+            }
+        }
+        gasho.tn.T.counter_set(t.scopes, known)
+    }
+    gasho.tn.T.unlock(t.checking)
+    if known == 2 { return .Some([NO_EXPANSION.clone()]) }
+    if known == 3 { return .Some(Vec.new()) }
+    .None
+}
+
+/// `command` in a systemd user scope of its own (`<name>.scope`) where the terminals get one (inOwnScope of terminal.ts).
+pub fn Terminals.in_own_scope(t: Terminals, name: str, command: Vec<str>) -> Vec<str> needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    match scope_flags(t) {
+        .Some(extra) => {
+            let out: Vec<str> = ["systemd-run".clone()]
+            for a in scope_args(name, extra) {
+                out.push(a.clone())
+            }
+            for c in command {
+                out.push(c.clone())
+            }
+            out
+        }
+        .None => command.clone()
+    }
+}
+
+/// The last five lines of a host's log.
+priv fn tail_of(log_file: str) -> str needs { std.sys.Fs } {
+    let text = gasho.js.trim(gasho.fsx.read_text(log_file) ?? "".clone())
+    let lines = text.split("\n")
+    let from = if lines.len() > 5 { lines.len() - 5 } else { 0u64 }
+    let out: Vec<str> = []
+    for i in from..lines.len() {
+        out.push(lines[i].clone())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn exit_words(status: i64) -> str {
+    let e = gasho.tn.exit_of_status(status)
+    if e.signal != 0 { "it exited (signal ${e.signal})" } else { "it exited (code ${e.code})" }
+}
+
+/// Starts the host, detached: a session of its own, so that it outlives the daemon. Its PID, or why it could not.
+priv fn spawn_host(t: Terminals, command: Vec<str>, log: i32) -> Result<i32, str> needs { gasho.tn.T } {
+    let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates(command[0], t.env), args: command.clone(), env: t.env.clone() }
+    let bytes = match try spec.encode() {
+        .Ok(b) => b
+        .Err(e) => { return .Err(e.message) }
+    }
+    let pid = gasho.tn.T.spawn(bytes, -1i32, log, log, 1u8)
+    if pid < 0 { return .Err(gasho.tn.os_error(pid)) }
+    .Ok(pid.to_i32())
+}
+
+/// `start_terminal` with the size the terminal has while nobody is attached.
+pub fn Terminals.start_sized(t: Terminals, o: TerminalStart, cols: u64, rows: u64) -> i64 needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } fails { Failed } {
+    match try { gasho.fsx.make_dirs(t.dir, 0o700u32)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed { message: io_message(e) } }
+    }
+    let socket = t.socket_of(o.name)
+    // Unix sockets take a path of about 100 bytes at most (104 on macOS).
+    if socket.len() > 100 { fail Failed { message: "the path of the terminal's socket is too long: $socket" } }
+    // Before any of the files is written: they are that terminal's.
+    let fd = gasho.tn.T.unix_connect(std.bytes.of_str(socket), 0u64)
+    if !gasho.tn.is_gone(fd) {
+        if fd >= 0 { gasho.tn.T.fd_close(fd.to_i32()) }
+        fail Failed { message: "the terminal ${o.name} runs already" }
+    }
+    let env = gasho.json.object_new()
+    for e in o.env {
+        let cut = e.find("=") ?? e.len()
+        if cut == e.len() { continue }
+        env.set(e[0..cut].clone(), gasho.json.text(e[(cut + 1)..e.len()].clone()))
+    }
+    let config = gasho.json.object_new()
+    config.set("name", gasho.json.text(o.name))
+    config.set("cwd", gasho.json.text(o.cwd))
+    config.set("file", gasho.json.text(o.file))
+    let args: Vec<gasho.json.Value> = []
+    for a in o.args {
+        args.push(gasho.json.text(a))
+    }
+    config.set("args", gasho.json.Value.Arr(move args))
+    config.set("env", move env)
+    config.set("socket", gasho.json.text(socket))
+    config.set("cols", gasho.json.Value.UInt(cols))
+    config.set("rows", gasho.json.Value.UInt(rows))
+    let config_file = gasho.util.join(t.dir, "${o.name}.json")
+    write_private(config_file, "${gasho.json.write(config)}\n")?
+    let log_file = gasho.util.join(t.dir, "${o.name}.log")
+    let log = open_for(log_file, true)?
+    if !host_runs(t) {
+        gasho.tn.T.fd_close(log)
+        fail Failed { message: "the terminal host ${t.host} does not run here" }
+    }
+    let host: Vec<str> = [t.host.clone(), config_file.clone()]
+    let command = t.in_own_scope(o.name, host)
+    let why: Option<str> = .None
+    let child: Option<i32> = .None
+    match spawn_host(t, command, log) {
+        .Ok(pid) => child = .Some(pid)
+        .Err(e) => why = .Some(e.clone())
+    }
+    gasho.tn.T.fd_close(log)
+    let deadline = now_ms() + HOST_START_MS
+    while why is .None && now_ms() < deadline {
+        match try t.hello(o.name) {
+            .Ok(h) => {
+                // Not waited for: the host runs on, and is reaped when it ends.
+                if child is .Some(pid) { gasho.tn.T.reap_later(pid) }
+                return h.pid
+            }
+            .Err(_) => {}
+        }
+        if child is .Some(pid) {
+            let status = gasho.tn.T.waitpid(pid, 0u8)
+            if status >= 0 {
+                why = .Some(exit_words(status))
+                child = .None
+                break
+            }
+        }
+        sleep_ms(50)
+    }
+    // The end of its log tells why (read before closing it: a host that closes removes its log).
+    let tail = tail_of(log_file)
+    // The host started here, by its process: what answers under its name may be another.
+    if child is .Some(pid) {
+        if why is .None {
+            let _ = gasho.tn.T.kill(pid, SIGTERM)
+            let end = now_ms() + HOST_END_MS
+            let ended = false
+            while !ended && now_ms() < end {
+                if gasho.tn.T.waitpid(pid, 0u8) != -2 {
+                    ended = true
+                } else {
+                    sleep_ms(10)
+                }
+            }
+            if !ended {
+                let _ = gasho.tn.T.kill(pid, SIGKILL)
+                let _ = gasho.tn.T.waitpid(pid, 1u8)
+            }
+        }
+    }
+    for f in [socket.clone(), config_file.clone(), log_file.clone()] {
+        remove(f)
+    }
+    let because = match why { .Some(w) => " ($w)", .None => "".clone() }
+    let said = if tail.is_empty() { "".clone() } else { ":\n$tail" }
+    fail Failed { message: "the terminal ${o.name} did not start$because$said" }
+}
+
+pub fn Terminals.hello(t: Terminals, name: str) -> HostHello needs { gasho.tn.T, std.sys.Clock } fails { RequestError } {
+    let v = request(t.socket_of(name), op("hello"), 5000u64)?
+    match hello_of(v) {
+        .Ok(h) => h
+        .Err(e) => { fail e }
+    }
+}
+
+/// The names of the sockets there are, in order.
+priv fn names(t: Terminals) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match try { std.sys.Fs.list(t.dir)? } {
+        .Ok(entries) => {
+            for e in entries {
+                if e.name.ends_with(".sock") { out.push(e.name[0..(e.name.len() - 5)].clone()) }
+            }
+        }
+        .Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+/// Removes what the host `name`, which died, left behind (its log tells why).
+priv fn remove_left(t: Terminals, name: str) needs { std.sys.Fs } {
+    for ext in ["sock", "json"] {
+        remove(gasho.util.join(t.dir, "$name.$ext"))
+    }
+}
+
+/// The terminals that answer, with what each says about itself, under the name of its socket. A socket that nobody listens
+/// on any more (its host died) is removed; one whose host is only slow to answer is kept.
+pub fn Terminals.live(t: Terminals) -> Vec<(str, HostHello)> needs { gasho.tn.T, std.sys.Clock, std.sys.Fs } {
+    let out: Vec<(str, HostHello)> = []
+    for name in names(t) {
+        match try t.hello(name) {
+            .Ok(h) => out.push((name.clone(), move h))
+            .Err(e) => if e.gone { remove_left(t, name) }
+        }
+    }
+    out
+}
+
+/// How many terminals run their program: one whose host is slow to answer is counted, one whose program has exited is
+/// not. All are asked at once, so that several slow ones take no longer than one. The files of the hosts that died are
+/// removed, as `live` does.
+pub fn Terminals.running(t: Terminals) -> u64 needs { gasho.tn.T, std.sys.Clock, std.sys.Fs } {
+    let all_names = names(t)
+    let all: Vec<Asked> = []
+    for name in all_names {
+        all.push(begin(t.socket_of(name), op("hello"), 5000u64))
+    }
+    collect(mut all, 5000u64)
+    let running: u64 = 0
+    for i in 0..all.len() {
+        match outcome(all[i]) {
+            .Ok(v) => match hello_of(v) {
+                .Ok(h) => if h.exited is .None { running += 1 },
+                .Err(_) => running += 1,
+            }
+            .Err(e) => {
+                if e.gone {
+                    remove_left(t, all_names[i])
+                } else {
+                    running += 1
+                }
+            }
+        }
+    }
+    running
+}
+
+/// The screen with dim and reverse video marked (what gasho.screen's readers take).
+pub fn Terminals.screen_of(t: Terminals, name: str) -> str needs { gasho.tn.T, std.sys.Clock } fails { Failed } {
+    match try request(t.socket_of(name), op("screen"), REQUEST_MS) {
+        .Ok(v) => v.str_at("ansi") ?? "".clone()
+        .Err(e) => { fail Failed { message: e.message } }
+    }
+}
+
+priv fn asked(socket: str, req: gasho.json.Value, timeout_ms: u64) needs { gasho.tn.T, std.sys.Clock } fails { Failed } {
+    match try request(socket, req, timeout_ms) {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed { message: e.message } }
+    }
+}
+
+pub fn Terminals.keys_to(t: Terminals, name: str, keys: Vec<str>) needs { gasho.tn.T, std.sys.Clock } fails { Failed } {
+    let list: Vec<gasho.json.Value> = []
+    for k in keys {
+        list.push(gasho.json.text(k))
+    }
+    let req = op("keys")
+    req.set("keys", gasho.json.Value.Arr(move list))
+    asked(t.socket_of(name), req, REQUEST_MS + KEY_GAP_MS * keys.len())?
+}
+
+pub fn Terminals.paste_to(t: Terminals, name: str, text: str) needs { gasho.tn.T, std.sys.Clock } fails { Failed } {
+    let req = op("paste")
+    req.set("text", gasho.json.text(text))
+    asked(t.socket_of(name), req, REQUEST_MS)?
+}
+
+pub fn Terminals.kill_terminal(t: Terminals, name: str) needs { gasho.tn.T, std.sys.Clock } {
+    let _ = try request(t.socket_of(name), op("kill"), 5000u64)
+}
+
+// ---- zellij ------------------------------------------------------------------------------------------------------------
+
+/// Thin wrapper over the zellij CLI, for the sessions that gasho-daemon 0.10 and before started in zellij, until they
+/// end. Every call names the session explicitly.
+pub struct Zellij {
+    env: Vec<str>
+}
+
+pub fn Zellij.new(env: Vec<str>) -> Zellij {
+    Zellij { env: env.clone() }
+}
+
+priv fn zellij(z: Zellij, args: Vec<str>) -> str needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failed } {
+    let how = gasho.proc.Run { timeout_ms: 15000u64, max_buffer: 4194304u64, env: .Some(z.env.clone()) }
+    match try gasho.proc.run(found_in("zellij", z.env), args, how) {
+        .Ok(out) => out.stdout.clone()
+        .Err(e) => { fail Failed { message: e.message } }
+    }
+}
+
+pub fn Zellij.available(z: Zellij) -> bool needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let ran = try zellij(z, ["--version"])
+    ran.is_ok()
+}
+
+/// Names of sessions that are running (not the resurrectable, exited ones).
+pub fn Zellij.live_sessions(z: Zellij) -> Vec<str> needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let out = match try zellij(z, ["list-sessions", "--no-formatting"]) { .Ok(o) => o, .Err(_) => "".clone() }
+    let names: Vec<str> = []
+    for line in out.split("\n") {
+        if line.contains("EXITED") { continue }
+        for word in gasho.js.trim(line.clone()).replace("\t", " ").split(" ") {
+            if !word.is_empty() {
+                names.push(word.clone())
+                break
+            }
+        }
+    }
+    names
+}
+
+// ---- The terminals of the sessions -------------------------------------------------------------------------------------
+
+/// The terminals of the sessions Gasho started: the built-in ones, and zellij for the sessions that gasho-daemon 0.10 and
+/// before started, until they end (`use_zellij` marks them when the daemon starts). A clone for a thread knows the zellij
+/// sessions of the moment it was made.
+pub struct SessionTerminals {
+    pub built_in: Terminals
+    pub zellij: Zellij
+    in_zellij: Vec<str>
+}
+
+pub fn SessionTerminals.new(move built_in: Terminals, move zellij: Zellij) -> SessionTerminals {
+    SessionTerminals { built_in: built_in, zellij: zellij, in_zellij: Vec.new() }
+}
+
+pub fn SessionTerminals.is_zellij(s: SessionTerminals, name: str) -> bool {
+    s.in_zellij.find_index(|n| n == name).is_some()
+}
+
+/// The terminal `name` is a zellij session of gasho-daemon 0.10 or before.
+pub fn SessionTerminals.use_zellij(mut s: SessionTerminals, name: str) {
+    if !s.is_zellij(name) { s.in_zellij.push(name.clone()) }
+}
+
+pub fn SessionTerminals.start(s: SessionTerminals, o: TerminalStart) -> i64 needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } fails { Failed } {
+    s.built_in.start_terminal(o)?
+}
+
+/// The screen as ANSI text (see Terminals.screen_of).
+pub fn SessionTerminals.screen(s: SessionTerminals, name: str) -> str needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failed } {
+    if s.is_zellij(name) {
+        zellij(s.zellij, ["--session".clone(), name.clone(), "action".clone(), "dump-screen".clone(), "-p".clone(), PANE.clone(), "--ansi".clone()])?
+    } else {
+        s.built_in.screen_of(name)?
+    }
+}
+
+pub fn SessionTerminals.keys(s: SessionTerminals, name: str, keys: Vec<str>) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failed } {
+    if s.is_zellij(name) {
+        let args: Vec<str> = ["--session".clone(), name.clone(), "action".clone(), "send-keys".clone(), "-p".clone(), PANE.clone()]
+        for k in keys {
+            args.push(k.clone())
+        }
+        let _ = zellij(s.zellij, args)?
+    } else {
+        s.built_in.keys_to(name, keys)?
+    }
+}
+
+pub fn SessionTerminals.paste(s: SessionTerminals, name: str, text: str) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failed } {
+    if s.is_zellij(name) {
+        let _ = zellij(s.zellij, ["--session".clone(), name.clone(), "action".clone(), "paste".clone(), "-p".clone(), PANE.clone(), text.clone()])?
+    } else {
+        s.built_in.paste_to(name, text)?
+    }
+}
+
+/// Closes the terminal: its program gets SIGHUP (then SIGKILL), and the host ends. Nothing happens if it is gone. Call
+/// `forget` after it.
+pub fn SessionTerminals.kill(s: SessionTerminals, name: str) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if s.is_zellij(name) {
+        let _ = try zellij(s.zellij, ["kill-session".clone(), name.clone()])
+        let _ = try zellij(s.zellij, ["delete-session".clone(), name.clone()])
+    } else {
+        s.built_in.kill_terminal(name)
+    }
+}
+
+/// The terminal `name` was closed.
+pub fn SessionTerminals.forget(mut s: SessionTerminals, name: str) {
+    let i: u64 = 0
+    while i < s.in_zellij.len() {
+        if s.in_zellij[i] == name {
+            let _ = try s.in_zellij.swap_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// The built-in terminals that answer, with what each says about itself.
+pub fn SessionTerminals.live(s: SessionTerminals) -> Vec<(str, HostHello)> needs { gasho.tn.T, std.sys.Clock, std.sys.Fs } {
+    s.built_in.live()
+}
+
+/// What the built-in terminal `name` says about itself, if it answers.
+pub fn SessionTerminals.hello(s: SessionTerminals, name: str) -> Option<HostHello> needs { gasho.tn.T, std.sys.Clock } {
+    match try s.built_in.hello(name) {
+        .Ok(h) => .Some(move h)
+        .Err(_) => .None
+    }
+}
+
+/// The zellij sessions that run (none when zellij is not there).
+pub fn SessionTerminals.zellij_sessions(s: SessionTerminals) -> Vec<str> needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if s.zellij.available() { s.zellij.live_sessions() } else { Vec.new() }
+}
+
+pub fn SessionTerminals.in_own_scope(s: SessionTerminals, name: str, command: Vec<str>) -> Vec<str> needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    s.built_in.in_own_scope(name, command)
+}

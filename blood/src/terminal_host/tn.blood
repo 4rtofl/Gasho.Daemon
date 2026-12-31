@@ -1,0 +1,172 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The glue over libc and alacritty_terminal that the terminals need (../../native/src/{pty,term}.rs): pseudo-terminals,
+/// programs, signals, raw descriptors and the cells of a screen. Shared by gasho-terminal-host and the daemon's side.
+namespace gasho.tn
+
+pub shareable extern service T {
+    fn term_new(cols: u64, rows: u64, scrollback: u64) -> u64 = "gn_term_new"
+    fn term_free(h: u64) = "gn_term_free"
+    fn term_feed(h: u64, data: [u8]) = "gn_term_feed"
+    fn term_resize(h: u64, cols: u64, rows: u64) = "gn_term_resize"
+    fn term_info(h: u64) -> u64 = "gn_term_info"
+    fn term_row(h: u64, y: i64) -> u64 = "gn_term_row"
+    fn term_answers(h: u64) -> u64 = "gn_term_answers"
+    fn pty_spawn(spec: [u8], cols: u64, rows: u64, mut pid: i32) -> i64 = "gn_pty_spawn"
+    fn pty_resize(fd: i32, cols: u64, rows: u64) = "gn_pty_resize"
+    fn spawn(spec: [u8], stdin: i32, stdout: i32, stderr: i32, session: u8) -> i64 = "gn_spawn"
+    fn waitpid(pid: i32, hang: u8) -> i64 = "gn_waitpid"
+    fn reap_later(pid: i32) = "gn_reap_later"
+    fn signal_pipe(mask: u64) -> i64 = "gn_signal_pipe"
+    fn signal_number(name: [u8]) -> i32 = "gn_signal_number"
+    fn kill(pid: i32, sig: i32) -> i32 = "kill"
+    fn strerror(code: i32) -> u64 = "gn_strerror"
+    fn fd_nonblock(fd: i32, on: u8) = "gn_fd_nonblock"
+    fn fd_read(fd: i32, mut out: [u8]) -> i64 = "gn_fd_read"
+    fn fd_write(fd: i32, data: [u8]) -> i64 = "gn_fd_write"
+    fn fd_close(fd: i32) = "gn_fd_close"
+    fn pipe() -> i64 = "gn_pipe"
+    fn shutdown_write(fd: i32) = "gn_shutdown_write"
+    fn open_write(path: [u8], append: u8, mode: u32) -> i64 = "gn_open_write"
+    fn current_exe() -> u64 = "gn_current_exe"
+    fn poll(fds: [i32], mut events: [i32], timeout_ms: i64) -> i64 = "gn_poll"
+    fn unix_listen(path: [u8]) -> i64 = "gn_unix_listen"
+    fn unix_accept(fd: i32) -> i64 = "gn_unix_accept"
+    fn unix_connect(path: [u8], timeout_ms: u64) -> i64 = "gn_unix_connect"
+    fn raw_on(fd: i32) -> u64 = "gn_raw_on"
+    fn raw_off(fd: i32, saved: u64) = "gn_raw_off"
+    fn winsize(fd: i32) -> u64 = "gn_winsize"
+    fn login_shell() -> u64 = "gn_login_shell"
+    fn lock_new() -> u64 = "gn_lock_new"
+    fn lock(h: u64) = "gn_lock"
+    fn unlock(h: u64) = "gn_unlock"
+    fn counter_new(value: u64) -> u64 = "gn_counter_new"
+    fn counter_set(h: u64, value: u64) = "gn_counter_set"
+    fn counter_get(h: u64) -> u64 = "gn_counter_get"
+    fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
+}
+
+pub const READ: i32 = 1
+pub const WRITE: i32 = 2
+pub const HUP: i32 = 4
+
+/// The last result of this thread (`len` bytes).
+pub fn result(len: u64) -> Vec<u8> needs { gasho.tn.T } {
+    let v = Vec.filled<u8>(len, 0)
+    let _ = T.result_copy(mut v)
+    v
+}
+
+pub fn result_text(len: u64) -> str needs { gasho.tn.T } {
+    std.text.from_utf8_lossy(result(len))
+}
+
+/// The text of an errno as Rust writes an io::Error: "No such file or directory (os error 2)".
+pub fn os_error(negative: i64) -> str needs { gasho.tn.T } {
+    let code = (0i64 - negative).to_i32()
+    result_text(T.strerror(code))
+}
+
+/// errno of a negative result, for the two that mean nothing listens on a socket.
+pub fn is_gone(negative: i64) -> bool {
+    // ENOENT, ECONNREFUSED (Linux and macOS).
+    negative == -2 || negative == -111 || negative == -61
+}
+
+pub fn is_would_block(negative: i64) -> bool {
+    // EAGAIN (Linux 11, macOS 35).
+    negative == -11 || negative == -35
+}
+
+pub fn is_timed_out(negative: i64) -> bool {
+    negative == -110 || negative == -60
+}
+
+/// Writes all of `data` to a blocking descriptor; false when it could not.
+pub fn write_all(fd: i32, data: [u8]) -> bool needs { gasho.tn.T } {
+    let at: u64 = 0
+    while at < data.len() {
+        let n = T.fd_write(fd, data[at..data.len()])
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+pub struct Spec {
+    pub cwd: str
+    /// Written to stderr when the program cannot be run.
+    pub failed: str
+    pub paths: Vec<str>
+    pub args: Vec<str>
+    /// "NAME=value" each.
+    pub env: Vec<str>
+}
+
+pub struct Bad {
+    pub message: str
+}
+
+priv fn put(mut out: std.bytes.Bytes, s: str) fails { Bad } {
+    let b = std.bytes.of_str(s)
+    if std.bytes.find_byte(b, 0, b.len(), 0u8) < b.len() {
+        fail Bad { message: "a NUL byte in ${gasho.json.write(gasho.json.Value.Str(s.clone()))}" }
+    }
+    out.push_str(s)
+    out.push_byte(0)
+}
+
+/// The bytes gn_spawn and gn_pty_spawn read.
+pub fn Spec.encode(s: Spec) -> Vec<u8> fails { Bad } {
+    let out = std.bytes.Bytes.new()
+    put(mut out, s.cwd)?
+    put(mut out, s.failed)?
+    for list in [s.paths.clone(), s.args.clone(), s.env.clone()] {
+        put(mut out, "${list.len()}")?
+        for x in list {
+            put(mut out, x)?
+        }
+    }
+    std.slice.to_vec(out.view_of())
+}
+
+
+/// The value of `name` in `env` ("NAME=value" each); the last one, as execvp's environment has it.
+pub fn env_get(env: Vec<str>, name: str) -> Option<str> {
+    let prefix = "$name="
+    let found: Option<str> = .None
+    for e in env {
+        if e.starts_with(prefix) { found = .Some(e[prefix.len()..e.len()].clone()) }
+    }
+    found
+}
+
+/// Where a program is looked for: as it is when it has a "/", else in the PATH of the environment it gets.
+pub fn candidates(file: str, env: Vec<str>) -> Vec<str> {
+    if file.contains("/") { return [file.clone()] }
+    let path = env_get(env, "PATH") ?? "/usr/bin:/bin".clone()
+    let out: Vec<str> = []
+    for dir in path.split(":") {
+        let d = if dir.is_empty() { ".".clone() } else { dir.clone() }
+        out.push("$d/$file")
+    }
+    out
+}
+
+/// Waits for `pid` (or looks, with `hang` false): None while it runs.
+@derive(Copy)
+pub struct Exit {
+    pub code: i64
+    /// 0 when no signal ended it.
+    pub signal: i64
+}
+
+pub fn exit_of_status(status: i64) -> Exit {
+    if status >= 65536 {
+        Exit { code: 0i64, signal: status - 65536 }
+    } else {
+        Exit { code: status, signal: 0i64 }
+    }
+}

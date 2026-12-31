@@ -1,0 +1,846 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The terminal of one session (terminal-host/src/main.rs): the program in a pseudo-terminal, its screen, the viewers and
+// the socket protocol (HOST_PROTOCOL 1). One thread serves it all with poll(2), so that nothing is held while another
+// thing waits and an idle host sleeps: the program's end comes by SIGCHLD.
+
+namespace gasho.terminalhost
+
+pub const PROTOCOL: u64 = 1
+/// How long the last screen of a program that exited stays readable (the daemon logs the end of a failed launch).
+const EXITED_KEEP_MS: u64 = 60000
+/// How long the program has to end after SIGHUP before it is killed.
+const HANGUP_WAIT_MS: u64 = 3000
+/// Lines before the screen that `attach` shows too.
+const ATTACH_SCROLLBACK: u64 = 1000
+const SCROLLBACK: u64 = 5000
+/// Between two keys (KEY_GAP_MS in terminal.ts).
+const KEY_GAP_MS: u64 = 25
+/// How long the last output of a program that exited may take to be read, before the viewers are told of the end.
+const LAST_OUTPUT_WAIT_MS: u64 = 500
+/// A moment for the last answers to leave.
+const LAST_ANSWERS_MS: u64 = 100
+const MIN_COLS: u64 = 2
+const MIN_ROWS: u64 = 1
+const SIGHUP: i32 = 1
+const SIGKILL: i32 = 9
+
+pub struct Config {
+    pub name: str
+    pub socket: str
+    pub file: str
+    pub args: Vec<str>
+    pub cwd: str
+    /// "NAME=value" each, in the order of the file.
+    pub env: Vec<str>
+    pub cols: u64
+    pub rows: u64
+}
+
+pub struct Bad {
+    pub message: str
+}
+
+priv fn text_of(v: gasho.json.Value, file: str, key: str) -> str fails { Bad } {
+    match v.str_at(key) {
+        .Some(s) => s
+        .None => { fail Bad { message: "$file has no $key" } }
+    }
+}
+
+priv fn size_of(v: gasho.json.Value, file: str, key: str) -> u64 fails { Bad } {
+    if v.get(key) is .Some(x) {
+        if x.as_u64() is .Some(n) {
+            if n <= 65535 { return n }
+        }
+    }
+    fail Bad { message: "$file has no $key" }
+}
+
+pub fn read_config(file: str) -> Config needs { std.sys.Fs } fails { Bad } {
+    let text = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { kind, .. } => { fail Bad { message: "cannot read $file: ${io_text(kind)}" } }
+        std.Malformed { .. } => { fail Bad { message: "cannot read $file: stream did not contain valid UTF-8" } }
+    }
+    let v = try { gasho.json.parse(text)? } catch {
+        gasho.json.Bad { message } => { fail Bad { message: "$file is not JSON: $message" } }
+    }
+    let name = text_of(v, file, "name")?
+    let socket = text_of(v, file, "socket")?
+    let program = text_of(v, file, "file")?
+    let args: Vec<str> = []
+    if v.get("args") is .Some(a) {
+        match a {
+            .Arr(items) => {
+                for x in items {
+                    if x.as_str() is .Some(s) { args.push(s.clone()) }
+                }
+            }
+            _ => {}
+        }
+    }
+    let cwd = text_of(v, file, "cwd")?
+    let env: Vec<str> = []
+    if v.get("env") is .Some(o) {
+        match o {
+            .Obj(m) => {
+                let keys = m.keys_view()
+                let values = m.values_view()
+                for i in 0..keys.len() {
+                    if values[i].as_str() is .Some(x) { env.push("${keys[i]}=$x") }
+                }
+            }
+            _ => {}
+        }
+    }
+    let cols = size_of(v, file, "cols")?
+    let rows = size_of(v, file, "rows")?
+    Config { name: name, socket: socket, file: program, args: args, cwd: cwd, env: env, cols: cols, rows: rows }
+}
+
+priv fn io_text(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        _ => "cannot be read".clone()
+    }
+}
+
+struct Conn {
+    fd: i32
+    /// What it sent and is not yet taken as a line.
+    inbuf: std.bytes.Bytes
+    out: std.bytes.Bytes
+    sent: u64
+    /// Nonzero once it is a viewer (`attach`): the newest is the highest.
+    viewer: u64
+    cols: u64
+    rows: u64
+    /// Nothing more comes from it.
+    eof: bool
+    /// It takes nothing more.
+    broken: bool
+    /// Its writing side is closed once everything has gone.
+    last: bool
+    shut: bool
+    /// The keys of a `keys` request still to be pressed, the next last.
+    keys: Vec<str>
+    keys_due: u64
+    typing: bool
+}
+
+struct Host {
+    cfg: Config
+    config_file: str
+    started_at: i64
+    pid: i32
+    master: i32
+    /// -1 when there is none.
+    listener: i32
+    signals: i32
+    /// What is typed into the program and not yet written to it.
+    typed: std.bytes.Bytes
+    typed_sent: u64
+    exited: Option<gasho.tn.Exit>
+    /// The program's side of the terminal is closed, and everything it wrote has been read.
+    drained: bool
+    /// UTF-8 cut by a read, waiting for the rest.
+    carry: std.bytes.Bytes
+    conns: Vec<Conn>
+    next_viewer: u64
+    closing: bool
+    /// The times (std.sys.Clock.now) of what is to happen; 0 for none.
+    end_at: u64
+    kill_at: u64
+    announce_at: u64
+    keep_at: u64
+}
+
+priv fn now() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+priv fn after(ms: u64) -> u64 needs { std.sys.Clock } {
+    now() + ms * 1000000u64
+}
+
+/// A line of the host's log, on stdout. One that cannot be written (the log is on a full disk) is dropped.
+priv fn say(h: Host, what: str) needs { gasho.tn.T, std.sys.Clock } {
+    let line = "${gasho.time.iso(gasho.time.now_ms())} [terminal ${h.cfg.name}] $what\n"
+    let _ = gasho.tn.T.fd_write(1i32, std.bytes.of_str(line))
+}
+
+priv fn viewers(h: Host) -> u64 {
+    let n: u64 = 0
+    for c in h.conns {
+        if c.viewer != 0 { n += 1 }
+    }
+    n
+}
+
+priv fn line_of(v: gasho.json.Value) -> str {
+    "${gasho.json.write(v)}\n"
+}
+
+priv fn push_line(mut c: Conn, line: str) {
+    if !c.broken && !c.shut { c.out.push_str(line) }
+}
+
+priv fn exit_json(e: gasho.tn.Exit) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("code", gasho.json.Value.Int(e.code))
+    if e.signal != 0 { o.set("signal", gasho.json.Value.Int(e.signal)) }
+    o
+}
+
+priv fn ok_reply() -> str {
+    let o = gasho.json.object_new()
+    o.set("ok", gasho.json.Value.Bool(true))
+    line_of(o)
+}
+
+priv fn refused(error: str) -> str {
+    let o = gasho.json.object_new()
+    o.set("ok", gasho.json.Value.Bool(false))
+    o.set("error", gasho.json.text(error))
+    line_of(o)
+}
+
+priv fn hello(h: Host) -> gasho.json.Value needs { gasho.c.C } {
+    let o = gasho.json.object_new()
+    o.set("ok", gasho.json.Value.Bool(true))
+    o.set("version", gasho.json.Value.UInt(PROTOCOL))
+    o.set("name", gasho.json.text(h.cfg.name))
+    o.set("pid", gasho.json.Value.Int(h.pid.to_i64()))
+    o.set("hostPid", gasho.json.Value.Int(gasho.c.C.getpid().to_i64()))
+    o.set("cwd", gasho.json.text(h.cfg.cwd))
+    o.set("startedAt", gasho.json.Value.Int(h.started_at))
+    o.set("viewers", gasho.json.Value.UInt(viewers(h)))
+    if h.exited is .Some(e) { o.set("exited", exit_json(e)) }
+    o
+}
+
+/// The size of the newest viewer, or the terminal's own when nobody is attached.
+priv fn resize_to_viewers(h: Host, t: gasho.screenread.Term) needs { gasho.tn.T } {
+    let cols = h.cfg.cols
+    let rows = h.cfg.rows
+    let newest: u64 = 0
+    for c in h.conns {
+        if c.viewer > newest {
+            newest = c.viewer
+            cols = c.cols
+            rows = c.rows
+        }
+    }
+    let info = t.info()
+    if cols == info.cols && rows == info.rows { return }
+    t.resize(cols, rows)
+    if h.exited is .None { gasho.tn.T.pty_resize(h.master, cols, rows) }
+}
+
+/// A size from a viewer: a whole number from `min` to 1000, or `fallback`. The least that Alacritty takes: 2 columns,
+/// 1 row (a terminal of a browser's panel may be that small; gasho-daemon attach and the TypeScript host took 10).
+priv fn size_from(v: Option<gasho.json.Value>, min: u64, fallback: u64) -> u64 {
+    if v is .Some(x) {
+        if x.as_f64() is .Some(n) {
+            if n >= min.to_f64() && n <= 1000.0 {
+                let whole = n.to_u64()
+                if whole.to_f64() == n { return whole }
+            }
+        }
+    }
+    fallback
+}
+
+/// What is on the screen now, with the lines above it and the modes the program set, drawn from a cleared screen.
+priv fn screen_line(t: gasho.screenread.Term, reset: bool) -> str needs { gasho.tn.T } {
+    let screen = "\x1b[H\x1b[2J${gasho.screenread.serialize(t, ATTACH_SCROLLBACK)}"
+    let o = gasho.json.object_new()
+    o.set("out", gasho.json.text(screen))
+    if reset { o.set("reset", gasho.json.Value.Bool(true)) }
+    line_of(o)
+}
+
+/// What JavaScript's String() makes of a value read from a request.
+priv fn js_string(v: Option<gasho.json.Value>) -> str {
+    match v {
+        .None => "undefined".clone()
+        .Some(x) => match x {
+            .Str(s) => s.clone()
+            _ => gasho.json.write(x)
+        }
+    }
+}
+
+priv fn type_in(mut h: Host, bytes: str) {
+    h.typed.push_str(bytes)
+}
+
+priv fn exit_line(h: Host) -> str {
+    let o = gasho.json.object_new()
+    let e = match h.exited {
+        .Some(e) => exit_json(e)
+        .None => {
+            let x = gasho.json.object_new()
+            x.set("code", gasho.json.Value.Int(-1i64))
+            x
+        }
+    }
+    o.set("exit", move e)
+    line_of(o)
+}
+
+/// Tells every viewer the end; their connections then close their writing side.
+priv fn end_viewers(mut h: Host, line: str) {
+    for i in 0..h.conns.len() {
+        if h.conns[i].viewer != 0 {
+            push_line(mut h.conns[i], line)
+            h.conns[i].last = true
+        }
+    }
+}
+
+/// Ends the program (SIGHUP, then SIGKILL) and the host, and removes the socket, the settings and the log.
+priv fn shutdown(mut h: Host, reason: str) needs { gasho.tn.T, std.sys.Clock, std.sys.Fs } {
+    if h.closing { return }
+    h.closing = true
+    say(h, "closing: $reason")
+    let line = exit_line(h)
+    end_viewers(mut h, line)
+    // The log is kept only when the host dies without closing (its end tells why).
+    let log = gasho.util.join(gasho.util.parent(h.config_file), "${h.cfg.name}.log")
+    for f in [h.cfg.socket.clone(), h.config_file.clone(), move log] {
+        std.sys.Fs.remove(f) catch { _ => {} }
+    }
+    if h.exited is .Some(_) {
+        h.end_at = after(LAST_ANSWERS_MS)
+        return
+    }
+    let _ = gasho.tn.T.kill(h.pid, SIGHUP)
+    h.kill_at = after(HANGUP_WAIT_MS)
+}
+
+/// The program exited.
+priv fn exited(mut h: Host, e: gasho.tn.Exit) needs { gasho.tn.T, std.sys.Clock } {
+    h.exited = .Some(e)
+    h.typed.clear()
+    h.typed_sent = 0
+    if h.closing {
+        h.kill_at = 0
+        h.end_at = after(LAST_ANSWERS_MS)
+    }
+    if e.signal != 0 {
+        say(h, "the program exited (signal ${e.signal})")
+    } else {
+        say(h, "the program exited (code ${e.code})")
+    }
+    h.announce_at = after(LAST_OUTPUT_WAIT_MS)
+}
+
+/// Its last output reaches the viewers first.
+priv fn announce(mut h: Host) needs { std.sys.Clock } {
+    h.announce_at = 0
+    let line = exit_line(h)
+    end_viewers(mut h, line)
+    h.keep_at = after(EXITED_KEEP_MS)
+}
+
+priv fn reap(mut h: Host) needs { gasho.tn.T, std.sys.Clock } {
+    if h.exited is .Some(_) { return }
+    let status = gasho.tn.T.waitpid(h.pid, 0u8)
+    if status >= 0 { exited(mut h, gasho.tn.exit_of_status(status)) }
+}
+
+priv fn take_signals(mut h: Host) needs { gasho.tn.T, std.sys.Clock, std.sys.Fs } {
+    let buf = Vec.filled<u8>(64, 0)
+    let n = gasho.tn.T.fd_read(h.signals, mut buf)
+    if n <= 0 { return }
+    let term = false
+    for i in 0..n.to_u64() {
+        // SIGTERM ends the session; SIGHUP does nothing (the host has no terminal of its own).
+        if buf[i] == 15 { term = true }
+    }
+    reap(mut h)
+    if term { shutdown(mut h, "SIGTERM") }
+}
+
+/// UTF-8 for the viewers, from bytes that may end inside a character (kept in `carry` for the next read).
+pub fn decode(mut carry: std.bytes.Bytes, bytes: [u8]) -> str {
+    carry.push_bytes(bytes)
+    let all = std.slice.to_vec(carry.view_of())
+    let n = all.len()
+    let keep = n
+    // A character cut at the end waits for the rest.
+    let i = n
+    let back: u64 = 0
+    while i > 0 && back < 4 {
+        i -= 1
+        back += 1
+        let b = all[i]
+        if (b & 0xc0u8) != 0x80u8 {
+            let need: u64 = if b >= 0xf0u8 { 4 } else if b >= 0xe0u8 { 3 } else if b >= 0xc0u8 { 2 } else { 1 }
+            if need > back && (b >= 0xc2u8 && b <= 0xf4u8) { keep = i }
+            break
+        }
+    }
+    let out = std.text.from_utf8_lossy(all[0..keep])
+    carry.clear()
+    carry.push_bytes(all[keep..n])
+    out
+}
+
+priv fn read_program(mut h: Host, t: gasho.screenread.Term, mut buf: Vec<u8>) needs { gasho.tn.T, std.sys.Clock } {
+    let n = gasho.tn.T.fd_read(h.master, mut buf)
+    if n < 0 && gasho.tn.is_would_block(n) { return }
+    // 0 or EIO: the program's side is closed.
+    if n <= 0 {
+        h.drained = true
+        return
+    }
+    let got = n.to_u64()
+    let text = decode(mut h.carry, buf[0..got])
+    t.feed(buf[0..got])
+    for a in t.answers() {
+        type_in(mut h, a)
+    }
+    if !text.is_empty() {
+        let o = gasho.json.object_new()
+        o.set("out", gasho.json.text(text))
+        let line = line_of(o)
+        for i in 0..h.conns.len() {
+            if h.conns[i].viewer != 0 && !h.conns[i].last { push_line(mut h.conns[i], line) }
+        }
+    }
+}
+
+priv fn write_program(mut h: Host) needs { gasho.tn.T } {
+    let view = h.typed.view_of()
+    let n = gasho.tn.T.fd_write(h.master, view[h.typed_sent..view.len()])
+    if n < 0 {
+        if !gasho.tn.is_would_block(n) {
+            h.typed.clear()
+            h.typed_sent = 0
+        }
+        return
+    }
+    h.typed_sent += n.to_u64()
+    if h.typed_sent >= h.typed.len() {
+        h.typed.clear()
+        h.typed_sent = 0
+    }
+}
+
+priv fn attach(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.tn.T } {
+    h.next_viewer += 1
+    h.conns[i].viewer = h.next_viewer
+    h.conns[i].cols = size_from(m.get("cols"), MIN_COLS, h.cfg.cols)
+    h.conns[i].rows = size_from(m.get("rows"), MIN_ROWS, h.cfg.rows)
+    resize_to_viewers(h, t)
+    push_line(mut h.conns[i], ok_reply())
+    // The screen now; the program redraws its part on the resize too.
+    let screen = screen_line(t, false)
+    push_line(mut h.conns[i], screen)
+    if h.exited is .Some(_) {
+        let line = exit_line(h)
+        push_line(mut h.conns[i], line)
+        h.conns[i].last = true
+    }
+}
+
+priv fn viewer_input(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.tn.T } {
+    // The viewer dropped output it could not pass on (gasho-daemon, for a slow browser): the screen again, marked
+    // `reset`, after what was sent before it. Its size stays where it is among the viewers, unlike attaching again.
+    if m.bool_at("redraw") == .Some(true) {
+        let line = screen_line(t, true)
+        push_line(mut h.conns[i], line)
+    }
+    if m.str_at("in") is .Some(text) {
+        if h.exited is .None { type_in(mut h, text) }
+    }
+    if m.get("resize") is .Some(r) {
+        match r {
+            .Arr(items) => {
+                let first: Option<gasho.json.Value> = if items.len() > 0 { .Some(items[0].clone()) } else { .None }
+                let second: Option<gasho.json.Value> = if items.len() > 1 { .Some(items[1].clone()) } else { .None }
+                h.conns[i].cols = size_from(first, MIN_COLS, h.cfg.cols)
+                h.conns[i].rows = size_from(second, MIN_ROWS, h.cfg.rows)
+                resize_to_viewers(h, t)
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn keys_of(m: gasho.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.get("keys") is .Some(k) {
+        match k {
+            .Arr(items) => {
+                for x in items {
+                    out.push(js_string(.Some(x.clone())))
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One request of a connection that is no viewer.
+priv fn handle(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs } {
+    let op = m.str_at("op") ?? "".clone()
+    let has_op = m.str_at("op").is_some()
+    if has_op && op == "hello" {
+        let line = line_of(hello(h))
+        push_line(mut h.conns[i], line)
+    } else if has_op && op == "screen" {
+        let o = gasho.json.object_new()
+        o.set("ok", gasho.json.Value.Bool(true))
+        o.set("ansi", gasho.json.text(gasho.screenread.dump(t)))
+        let line = line_of(o)
+        push_line(mut h.conns[i], line)
+    } else if has_op && (op == "keys" || op == "paste") {
+        if h.exited is .Some(_) {
+            let line = refused("the program has exited")
+            push_line(mut h.conns[i], line)
+            return
+        }
+        if op == "keys" {
+            let keys = keys_of(m)
+            // Every name is checked before the first key is pressed: no half of a request is typed.
+            for k in keys {
+                match try gasho.screenread.key_bytes(k, false) {
+                    .Ok(_) => {}
+                    .Err(e) => {
+                        let line = refused(e.message)
+                        push_line(mut h.conns[i], line)
+                        return
+                    }
+                }
+            }
+            let reversed: Vec<str> = []
+            let n = keys.len()
+            for j in 0..n {
+                reversed.push(keys[n - 1 - j].clone())
+            }
+            h.conns[i].keys = move reversed
+            h.conns[i].typing = true
+            h.conns[i].keys_due = now()
+        } else {
+            let text = match m.get("text") {
+                .None => "".clone()
+                .Some(v) => if v.is_null() { "".clone() } else { js_string(.Some(v)) }
+            }
+            let bracketed = t.info().mode & gasho.screenread.BRACKETED_PASTE != 0
+            type_in(mut h, gasho.screenread.paste_bytes(text, bracketed))
+            push_line(mut h.conns[i], ok_reply())
+        }
+    } else if has_op && op == "kill" {
+        push_line(mut h.conns[i], ok_reply())
+        h.conns[i].last = true
+        shutdown(mut h, "asked to")
+    } else {
+        let line = refused("unknown request: ${js_string(m.get("op"))}")
+        push_line(mut h.conns[i], line)
+    }
+}
+
+/// The next line of what connection `i` sent, the last one also without its end.
+priv fn take_line(mut c: Conn) -> Option<str> {
+    let view = c.inbuf.view_of()
+    if view.len() == 0 { return .None }
+    let found = std.bytes.find_byte(view, 0, view.len(), '\n')
+    let at: Option<u64> = if found == view.len() { .None } else { .Some(found) }
+    if at is .None && !c.eof { return .None }
+    let end = at ?? view.len()
+    let text = std.text.from_utf8_lossy(view[0..end])
+    let from = if at is .Some(n) { n + 1 } else { view.len() }
+    let rest = std.slice.to_vec(view[from..view.len()])
+    c.inbuf.clear()
+    c.inbuf.push_bytes(rest)
+    .Some(move text)
+}
+
+/// One request at a time per connection, in order.
+priv fn process(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs } {
+    while !h.conns[i].typing {
+        let text = match take_line(mut h.conns[i]) { .Some(l) => l, .None => { return } }
+        if gasho.js.trim(text.clone()).is_empty() { continue }
+        match try gasho.json.parse(text) {
+            .Err(_) => {
+                let line = refused("not JSON")
+                push_line(mut h.conns[i], line)
+            }
+            .Ok(m) => {
+                if h.conns[i].viewer != 0 {
+                    viewer_input(mut h, i, t, m)
+                } else if m.str_at("op") == .Some("attach".clone()) {
+                    attach(mut h, i, t, m)
+                } else {
+                    handle(mut h, i, t, m)
+                }
+            }
+        }
+    }
+}
+
+/// Presses the key that is due of connection `i`.
+priv fn press(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.tn.T, std.sys.Clock } {
+    if !h.conns[i].typing || h.conns[i].keys_due > now() { return }
+    match try h.conns[i].keys.pop() {
+        .Ok(k) => {
+            let app = t.info().mode & gasho.screenread.APP_CURSOR != 0
+            match try gasho.screenread.key_bytes(k, app) {
+                .Ok(b) => if h.exited is .None { type_in(mut h, b) },
+                .Err(_) => {}
+            }
+            h.conns[i].keys_due = after(KEY_GAP_MS)
+        }
+        .Err(_) => {
+            h.conns[i].typing = false
+            push_line(mut h.conns[i], ok_reply())
+        }
+    }
+}
+
+priv fn flush_conn(mut c: Conn) needs { gasho.tn.T } {
+    loop {
+        if c.broken || c.sent >= c.out.len() { break }
+        let view = c.out.view_of()
+        let n = gasho.tn.T.fd_write(c.fd, view[c.sent..view.len()])
+        if n < 0 {
+            if !gasho.tn.is_would_block(n) { c.broken = true }
+            break
+        }
+        c.sent += n.to_u64()
+    }
+    if c.broken || c.sent >= c.out.len() {
+        c.out.clear()
+        c.sent = 0
+        if c.last && !c.shut && !c.broken {
+            gasho.tn.T.shutdown_write(c.fd)
+            c.shut = true
+        }
+    }
+}
+
+priv fn read_conn(mut c: Conn) needs { gasho.tn.T } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = gasho.tn.T.fd_read(c.fd, mut buf)
+    if n < 0 {
+        if !gasho.tn.is_would_block(n) { c.eof = true }
+        return
+    }
+    if n == 0 {
+        c.eof = true
+        return
+    }
+    c.inbuf.push_bytes(buf[0..n.to_u64()])
+}
+
+priv fn accept(mut h: Host) needs { gasho.tn.T } {
+    let fd = gasho.tn.T.unix_accept(h.listener)
+    if fd < 0 { return }
+    let fd32 = fd.to_i32()
+    gasho.tn.T.fd_nonblock(fd32, 1u8)
+    h.conns.push(Conn { fd: fd32, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0u64, viewer: 0u64, cols: 0u64, rows: 0u64, eof: false, broken: false, last: false, shut: false, keys: Vec.new(), keys_due: 0u64, typing: false })
+}
+
+/// Closes what has ended: once everything it was owed has gone.
+priv fn sweep(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T } {
+    let i: u64 = 0
+    while i < h.conns.len() {
+        if h.conns[i].eof && h.conns[i].viewer != 0 {
+            h.conns[i].viewer = 0
+            resize_to_viewers(h, t)
+        }
+        let done = h.conns[i].eof && !h.conns[i].typing && h.conns[i].inbuf.is_empty() && (h.conns[i].broken || h.conns[i].out.is_empty())
+        if done {
+            gasho.tn.T.fd_close(h.conns[i].fd)
+            let _ = try h.conns.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn listen(mut h: Host) needs { gasho.tn.T, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    // A socket left behind by a host that died: gasho-daemon starts no terminal under a name that a host listens on.
+    std.sys.Fs.remove(h.cfg.socket) catch { _ => {} }
+    let fd = gasho.tn.T.unix_listen(std.bytes.of_str(h.cfg.socket))
+    if fd < 0 {
+        say(h, "cannot listen: ${gasho.tn.os_error(fd)}")
+        shutdown(mut h, "cannot listen")
+        return
+    }
+    let _ = gasho.c.C.chmod(std.ffi.CStr.from_str(h.cfg.socket) catch { _ => { return } }, 0o600u32)
+    h.listener = fd.to_i32()
+    say(h, "listening on ${h.cfg.socket}")
+}
+
+/// Runs until the host ends.
+priv fn run_loop(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let buf = Vec.filled<u8>(65536, 0)
+    loop {
+        sweep(mut h, t)
+        for i in 0..h.conns.len() {
+            flush_conn(mut h.conns[i])
+        }
+        let fds: Vec<i32> = []
+        let events: Vec<i32> = []
+        fds.push(h.signals)
+        events.push(gasho.tn.READ)
+        fds.push(h.listener)
+        events.push(gasho.tn.READ)
+        let master_events: i32 = if h.drained { 0i32 } else { gasho.tn.READ }
+        if h.typed.len() > h.typed_sent && h.exited is .None { master_events = master_events | gasho.tn.WRITE }
+        fds.push(if master_events == 0 { -1i32 } else { h.master })
+        events.push(master_events)
+        for c in h.conns {
+            let want: i32 = 0i32
+            if !c.eof && !c.typing { want = want | gasho.tn.READ }
+            if !c.broken && c.sent < c.out.len() { want = want | gasho.tn.WRITE }
+            fds.push(if want == 0 { -1i32 } else { c.fd })
+            events.push(want)
+        }
+        let deadline: u64 = std.u64.MAX
+        for d in [h.end_at, h.kill_at, h.announce_at, h.keep_at] {
+            if d != 0 && d < deadline { deadline = d }
+        }
+        for c in h.conns {
+            if c.typing && c.keys_due < deadline { deadline = c.keys_due }
+        }
+        if h.announce_at != 0 && h.drained { deadline = 0 }
+        let timeout: i64 = -1
+        if deadline != std.u64.MAX {
+            let n = now()
+            timeout = if deadline <= n { 0i64 } else { ((deadline - n + 999999u64) / 1000000u64).to_i64() }
+        }
+        let _ = gasho.tn.T.poll(fds, mut events, timeout)
+
+        // The viewers' order of fds does not change while the events are handled.
+        let count = h.conns.len()
+        if events[0] != 0 { take_signals(mut h) }
+        if events[1] != 0 { accept(mut h) }
+        if events[2] & (gasho.tn.READ | gasho.tn.HUP) != 0 && !h.drained { read_program(mut h, t, mut buf) }
+        if events[2] & gasho.tn.WRITE != 0 && h.exited is .None && h.typed.len() > h.typed_sent { write_program(mut h) }
+        for i in 0..count {
+            let got = events[3 + i]
+            if got & (gasho.tn.READ | gasho.tn.HUP) != 0 && !h.conns[i].eof {
+                read_conn(mut h.conns[i])
+            }
+            if got & gasho.tn.HUP != 0 && h.conns[i].eof && !h.conns[i].typing {
+                // Nothing more can be sent to a side that is gone.
+                if h.conns[i].viewer != 0 { h.conns[i].broken = true }
+            }
+        }
+        for i in 0..h.conns.len() {
+            press(mut h, i, t)
+            process(mut h, i, t)
+        }
+        let at = now()
+        if h.kill_at != 0 && at >= h.kill_at {
+            let _ = gasho.tn.T.kill(h.pid, SIGKILL)
+            for i in 0..h.conns.len() {
+                flush_conn(mut h.conns[i])
+            }
+            std.sys.Process.exit(0u8)
+        }
+        if h.end_at != 0 && at >= h.end_at {
+            for i in 0..h.conns.len() {
+                flush_conn(mut h.conns[i])
+            }
+            std.sys.Process.exit(0u8)
+        }
+        if h.announce_at != 0 && (h.drained || at >= h.announce_at) { announce(mut h) }
+        if h.keep_at != 0 && at >= h.keep_at {
+            h.keep_at = 0
+            shutdown(mut h, "the program exited a while ago")
+        }
+        // Never true: the loop ends with the process.
+        if h.pid == 0 { break }
+    }
+}
+
+/// Told on stderr, and exit code 1.
+priv fn fail_with(message: str) needs { std.sys.Stdio, std.sys.Process } {
+    std.sys.Stdio.eprintln(message)
+    std.sys.Process.exit(1u8)
+}
+
+/// `gasho-terminal-host <config.json>`: runs the program of the settings and serves its terminal.
+pub fn run_terminal(config_file: str) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+    let cfg = match try read_config(config_file) {
+        .Ok(c) => c
+        .Err(e) => {
+            fail_with(e.message)
+            return
+        }
+    }
+    let started_at = gasho.time.now_ms()
+    // Before the program starts, so that its end is not missed. SIGTERM, SIGHUP, SIGCHLD.
+    let signals = gasho.tn.T.signal_pipe((1u64 << 15) | (1u64 << 1) | (1u64 << 17))
+    let env: Vec<str> = []
+    for e in cfg.env {
+        if !e.starts_with("PWD=") && !e.starts_with("TERM=") { env.push(e.clone()) }
+    }
+    env.push("PWD=${cfg.cwd}")
+    env.push("TERM=xterm-256color".clone())
+    let args: Vec<str> = []
+    args.push(cfg.file.clone())
+    for a in cfg.args {
+        args.push(a.clone())
+    }
+    let spec = gasho.tn.Spec {
+        cwd: cfg.cwd.clone()
+        failed: "gasho-terminal-host: cannot run ${cfg.file}\r\n"
+        paths: gasho.tn.candidates(cfg.file, env)
+        args: args
+        env: env.clone()
+    }
+    let bytes = match try spec.encode() {
+        .Ok(b) => b
+        .Err(e) => {
+            fail_with("cannot start ${cfg.file}: ${e.message}")
+            return
+        }
+    }
+    let pid: i32 = 0i32
+    let master = gasho.tn.T.pty_spawn(bytes, cfg.cols, cfg.rows, mut pid)
+    if master < 0 {
+        fail_with("cannot start ${cfg.file}: ${gasho.tn.os_error(master)}")
+        return
+    }
+    let master32 = master.to_i32()
+    gasho.tn.T.fd_nonblock(master32, 1u8)
+    let t = gasho.screenread.open(cfg.cols, cfg.rows, SCROLLBACK)
+    let h = Host {
+        config_file: config_file.clone()
+        started_at: started_at
+        pid: pid
+        master: master32
+        listener: -1i32
+        signals: signals.to_i32()
+        typed: std.bytes.Bytes.new()
+        typed_sent: 0u64
+        exited: .None
+        drained: false
+        carry: std.bytes.Bytes.new()
+        conns: Vec.new()
+        next_viewer: 0u64
+        closing: false
+        end_at: 0u64
+        kill_at: 0u64
+        announce_at: 0u64
+        keep_at: 0u64
+        cfg: move cfg
+    }
+    say(h, "started ${h.cfg.file} ${std.text.join(h.cfg.args, " ")} (pid $pid) in ${h.cfg.cwd}")
+    listen(mut h)
+    // A program that exited before the signal was watched.
+    reap(mut h)
+    run_loop(mut h, t)
+    gasho.screenread.free(move t)
+}
