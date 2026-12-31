@@ -215,12 +215,18 @@ fn control_answer(request: &Value) -> Value {
                 .iter()
                 .map(|&a| {
                     let (id, name) = model_of(Some(a));
+                    let fast = !without_fast(&name);
                     let (name, description) = match a {
                         "default" => ("Default (recommended)".into(), format!("{name} · モックのモデル")),
                         _ => (name, "モックのモデル".into()),
                     };
-                    json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
-                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] })
+                    let mut model = json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
+                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] });
+                    // Claude Code leaves it out of a model without fast mode.
+                    if fast {
+                        model["supportsFastMode"] = json!(true);
+                    }
+                    model
                 })
                 .collect();
             json!({ "commands": [], "models": models })
@@ -268,6 +274,8 @@ fn print_mode(args: &[String]) -> i32 {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
     pub resume: Option<String>,
+    /// The id of the new session.
+    pub session_id: Option<String>,
     pub fork: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -294,6 +302,7 @@ impl Args {
             };
             match flag {
                 "--resume" | "-r" => a.resume = value(),
+                "--session-id" => a.session_id = value(),
                 "--fork-session" => a.fork = true,
                 "--model" => a.model = value(),
                 "--effort" => a.effort = value(),
@@ -966,8 +975,10 @@ struct Tui {
     /// Fast mode is on: its `↯` by the prompt (the footer under the box here; Claude Code's documentation says only
     /// "next to the prompt").
     fast: bool,
-    /// What --permission-mode said; None when it was not given.
+    /// The permission mode, by the name --permission-mode takes; None (when that was not given) is the manual mode.
     permission_mode: Option<String>,
+    /// The mode it was in before plan mode, which it goes back to as it leaves that by itself.
+    before_plan: Option<String>,
 }
 
 /// The line under the prompt box that says the permission mode, as Claude Code 2.1.327 draws it (the forms
@@ -986,6 +997,29 @@ fn mode_line(mode: Option<&str>) -> Option<&'static str> {
 }
 
 impl Tui {
+    /// Puts it in plan mode, or back in the mode it was in.
+    fn plan(&mut self, on: bool) {
+        if on == (self.permission_mode.as_deref() == Some("plan")) {
+            return;
+        }
+        if on {
+            self.before_plan = self.permission_mode.replace("plan".into());
+        } else {
+            self.permission_mode = self.before_plan.take();
+        }
+    }
+
+    /// Shift+Tab: the next permission mode, as Claude Code 2.1.358 goes round them.
+    fn next_mode(&mut self) {
+        let next = match self.permission_mode.as_deref().unwrap_or("manual") {
+            "manual" | "default" => "acceptEdits",
+            "acceptEdits" => "plan",
+            "plan" => "auto",
+            _ => "manual",
+        };
+        self.permission_mode = Some(next.into());
+    }
+
     /// The screen's lines, `w` columns by `h` rows; the placeholder is drawn dim.
     fn render(&self, w: usize, h: usize) -> Vec<String> {
         let rule = "─".repeat(w.saturating_sub(1).max(8));
@@ -1168,6 +1202,7 @@ pub enum Key {
     ClearLine,
     Up,
     Down,
+    ShiftTab,
     Other,
 }
 
@@ -1197,6 +1232,8 @@ pub fn keys_of(bytes: &[u8]) -> (Vec<Key>, Vec<u8>) {
                     (Key::Down, 3)
                 } else if seq(b"\x1b[C") || seq(b"\x1b[D") || seq(b"\x1bOC") || seq(b"\x1bOD") {
                     (Key::Other, 3)
+                } else if seq(b"\x1b[Z") {
+                    (Key::ShiftTab, 3)
                 } else if rest.len() >= 2 && rest[1] == b'[' {
                     // Another sequence: up to its final byte.
                     let end = rest[2..]
@@ -1290,6 +1327,8 @@ struct Session {
     ending: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// What gasho-daemon gave it for the screen tools (--mcp-config), when it did.
     screen: Option<super::screen::ScreenEnv>,
+    /// The goal /goal gave it last.
+    goal: Mutex<Option<String>>,
 }
 
 /// Work that a turn left running in the background: a command, or a subagent.
@@ -1425,7 +1464,10 @@ impl Session {
                 .into(),
         );
         m.insert("cwd".into(), self.cwd.clone().into());
-        m.insert("permission_mode".into(), "default".into());
+        // Its hooks call the manual mode "default".
+        let mode = self.ui.tui.lock().unwrap().permission_mode.clone();
+        let mode = mode.filter(|m| m != "manual").unwrap_or_else(|| "default".into());
+        m.insert("permission_mode".into(), mode.into());
         m.insert("hook_event_name".into(), event.into());
         m
     }
@@ -1468,6 +1510,17 @@ impl Session {
             t.lines.push(format!("❯ /{name} {args}"));
             t.lines.push(format!("  ⎿  {printed}"));
         });
+    }
+
+    /// What is switched on in the session.
+    fn switches(&self) -> scenario::Switches {
+        let tui = self.ui.tui.lock().unwrap();
+        scenario::Switches {
+            plan: tui.permission_mode.as_deref() == Some("plan"),
+            fast: Some(tui.fast),
+            goal: self.goal.lock().unwrap().clone(),
+            orchestration: self.screen.as_ref().is_some_and(|e| e.orchestration),
+        }
     }
 
     /// Runs the status line of --settings, as Claude Code does after a turn.
@@ -1537,6 +1590,7 @@ impl Session {
             match step {
                 Step::Text(text) => {
                     let text = giving.told(&scenario::answered(&text, answer.as_deref()));
+                    let text = self.switches().told(&text);
                     self.ui.say("⏺ ");
                     for piece in scenario::pieces(&text) {
                         self.ui.add(&piece);
@@ -1772,6 +1826,7 @@ impl Session {
                         now_ms(),
                     );
                     self.ui.say("  ⎿  計画が承認されました");
+                    self.ui.with(|t| t.plan(false));
                     // Claude Code's PostToolUse of ExitPlanMode carries no input (permissions.rs, call_key).
                     self.hook(
                         "PostToolUse",
@@ -1999,6 +2054,7 @@ impl Session {
                         started.push(left);
                     }
                 }
+                Step::PlanMode(on) => self.ui.with(|t| t.plan(on)),
                 Step::Limit(l) => {
                     let limit = limits::Claude::of(&self.transcript.lock().unwrap().model);
                     let home = self.home.as_deref();
@@ -2271,7 +2327,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
             }
         }
         None => {
-            let id = random_uuid();
+            let id = args.session_id.clone().unwrap_or_else(random_uuid);
             (id.clone(), transcript_file(dir, &cwd, &id))
         }
     };
@@ -2320,6 +2376,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
             ultracode: false,
             fast: false,
             permission_mode: args.permission_mode.clone(),
+            before_plan: None,
         }),
     });
     let _raw = Raw::on();
@@ -2358,6 +2415,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         turn: Mutex::default(),
         ending: Mutex::default(),
         screen: args.screen.clone(),
+        goal: Mutex::default(),
     });
     session.report_status();
 
@@ -2459,6 +2517,7 @@ fn on_key(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
             tui.input.pop();
         }
         Key::ClearLine => tui.input.clear(),
+        Key::ShiftTab => tui.next_mode(),
         Key::Esc => {
             if tui.busy {
                 session.cancel.store(true, Ordering::SeqCst);
@@ -2505,6 +2564,15 @@ fn submit(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
                 r.set(&status, None);
                 drop(r);
                 session.ui.say(format!("  ⎿  Session renamed to: {title}"));
+            }
+            "plan" if arg.trim().is_empty() => {
+                session.switch(|t| t.plan(true), "plan", "", "Enabled plan mode");
+            }
+            // The turn that starts on the goal is its message.
+            "goal" if !arg.trim().is_empty() => {
+                *session.goal.lock().unwrap() = scenario::goal_of(text);
+                queue.lock().unwrap().push_back(text.to_string());
+                let _ = work.send(());
             }
             "effort" if matches!(words(arg).as_slice(), ["ultracode", "on" | "off"]) => {
                 let on = words(arg)[1] == "on";
@@ -2614,6 +2682,7 @@ pub(crate) fn footer_for_tests(permission_mode: Option<&str>) -> String {
         ultracode: false,
         fast: false,
         permission_mode: permission_mode.map(String::from),
+        before_plan: None,
     };
     tui.render(50, 50).pop().unwrap_or_default()
 }
@@ -2635,6 +2704,7 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
                 ultracode: false,
                 fast: false,
                 permission_mode: None,
+                before_plan: None,
             }),
         }),
         registry: Mutex::new(Registry {
@@ -2660,6 +2730,7 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
         turn: Mutex::default(),
         ending: Mutex::default(),
         screen: None,
+        goal: Mutex::default(),
     });
     s.run_turn(prompt);
     s.finish();
@@ -2701,6 +2772,12 @@ mod tests {
             assert_eq!(model_of(Some(&m.value)).1, m.display_name);
             assert!(m.effort_levels.is_some());
         }
+        // An input's `fast` goes by it (busy.rs, model_without_fast).
+        let fast = catalog.iter().filter(|m| m.fast == Some(true));
+        assert_eq!(
+            fast.map(|m| m.value.as_str()).collect::<Vec<_>>(),
+            ["default", "opus", "fable"]
+        );
     }
 
     #[test]
@@ -2773,6 +2850,7 @@ mod tests {
             ultracode: false,
             fast: false,
             permission_mode: None,
+            before_plan: None,
         }
     }
 
@@ -2877,7 +2955,7 @@ mod tests {
 
     #[test]
     fn keys_are_read_as_the_terminal_host_sends_them() {
-        let (keys, rest) = keys_of("あ\x1b[200~a\rb\x1b[201~\r\x1b\x1b[A\x7f\x15".as_bytes());
+        let (keys, rest) = keys_of("あ\x1b[200~a\rb\x1b[201~\r\x1b\x1b[A\x1b[Z\x7f\x15".as_bytes());
         assert_eq!(
             keys,
             vec![
@@ -2886,6 +2964,7 @@ mod tests {
                 Key::Enter,
                 Key::Esc,
                 Key::Up,
+                Key::ShiftTab,
                 Key::Backspace,
                 Key::ClearLine
             ]
@@ -2915,6 +2994,8 @@ mod tests {
         assert_eq!(a.permission_mode.as_deref(), Some("manual"));
         assert_eq!(a.settings.unwrap()["statusLine"]["command"], "s");
         assert_eq!(model_of(Some("sonnet")).0, "claude-sonnet-5-5");
+        let new = Args::of(&["--session-id".into(), "abc".into()]);
+        assert_eq!((new.session_id.as_deref(), new.resume), (Some("abc"), None));
     }
 
     #[test]
@@ -3043,14 +3124,23 @@ mod tests {
                 "error.md",
                 "figures.md",
                 "files.md",
+                "g2-choose.md",
+                "g2-draw.md",
+                "g2-live.md",
+                "g2-move.md",
+                "g2-solid.md",
+                "g2-sound.md",
+                "g2-wrong.md",
                 "handoff.md",
                 "images.md",
+                "leave-plan.md",
                 "limit-near.md",
                 "limit.md",
                 "long.md",
                 "older-page-error.md",
                 "orchestrate-ask.md",
                 "orchestrate-limit.md",
+                "orchestrate-mixed.md",
                 "orchestrate-near.md",
                 "orchestrate-read.md",
                 "orchestrate-stop.md",
@@ -3064,6 +3154,7 @@ mod tests {
                 "screen.md",
                 "steps.md",
                 "subagent.md",
+                "switches.md",
                 "turn-ask.md",
                 "turn-done.md",
                 "wait.md"
@@ -3111,6 +3202,7 @@ mod tests {
             turn: Mutex::default(),
             ending: Mutex::default(),
             screen: None,
+            goal: Mutex::default(),
         })
     }
 
@@ -3173,6 +3265,80 @@ mod tests {
     }
 
     /// The transcript's records.
+    // 4rtofl/Gasho.Daemon#585
+    #[test]
+    fn plan_and_a_goal_are_switched_as_claude_codes_and_told_and_plan_is_left_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let hooked = dir.path().join("prompts.jsonl");
+        let hook = json!({ "type": "command", "command": format!("cat >> '{0}'; echo >> '{0}'", hooked.display()) });
+        let mut session = Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap();
+        session
+            .settings
+            .push(json!({ "hooks": { "UserPromptSubmit": [{ "hooks": [hook] }] } }));
+        let s = Arc::new(session);
+        let (queue, (work, _rx)) = (Mutex::new(VecDeque::new()), mpsc::channel());
+        let send = |text: &str| {
+            assert!(!submit(&s, &queue, &work, text));
+            let next = queue.lock().unwrap().pop_front();
+            if let Some(prompt) = next {
+                s.run_turn(&prompt);
+            }
+            said(dir.path()).last().cloned().unwrap_or_default()
+        };
+        let shown = || permission_mode_shown(&screen_of(&s.ui.tui.lock().unwrap()).plain);
+
+        let first = send("/mock:switches");
+        assert!(
+            first.contains("- Plan：オフ\n- Fast：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし"),
+            "{first}"
+        );
+        // Shift+Tab goes round the modes, and /plan goes to plan mode from any.
+        let round: Vec<_> = (0..4)
+            .map(|_| {
+                on_key(&s, &queue, &work, Key::ShiftTab);
+                shown().unwrap()
+            })
+            .collect();
+        assert_eq!(round, ["acceptEdits", "plan", "auto", "manual"]);
+        on_key(&s, &queue, &work, Key::ShiftTab);
+        send("/plan");
+        assert_eq!(shown(), Some("plan"));
+        send("/goal 試験をすべて通す");
+        let then = send("/mock:switches");
+        assert!(
+            then.contains("- Plan：オン\n- Fast：オフ\n- ゴール：試験をすべて通す"),
+            "{then}"
+        );
+        // Back in the mode it was in before.
+        let left = send("/mock:leave-plan");
+        assert!(left.contains("- Plan：オフ"), "{left}");
+        assert_eq!(shown(), Some("acceptEdits"));
+        send("/mock:switches");
+
+        // Its hooks say the mode, which is how gasho-daemon hears of it without the screen.
+        let text = std::fs::read_to_string(&hooked).unwrap();
+        let heard: Vec<(String, String)> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|v| {
+                let s = |k: &str| v[k].as_str().unwrap().to_string();
+                (s("prompt"), s("permission_mode"))
+            })
+            .collect();
+        let of = |prompt: &str, mode: &str| (prompt.to_string(), mode.to_string());
+        assert_eq!(
+            heard,
+            [
+                of("/mock:switches", "default"),
+                of("/goal 試験をすべて通す", "plan"),
+                of("/mock:switches", "plan"),
+                of("/mock:leave-plan", "plan"),
+                of("/mock:switches", "acceptEdits"),
+            ]
+        );
+    }
+
     fn records(dir: &Path) -> Vec<Value> {
         std::fs::read_to_string(dir.join("t.jsonl"))
             .unwrap()
@@ -3650,7 +3816,7 @@ mod tests {
             .iter()
             .filter(|e| e.role == gasho_protocol::TranscriptEntryRole::System)
             .filter_map(|e| match e.blocks.first() {
-                Some(gasho_protocol::TranscriptBlock::Text { text }) => Some(text.clone()),
+                Some(gasho_protocol::TranscriptBlock::Text { text, .. }) => Some(text.clone()),
                 _ => None,
             })
             .collect();

@@ -150,7 +150,7 @@ struct Handlers {
 
 impl Handlers {
     fn load<T>(store: &mut Store<T>, instance: &Instance) -> Result<Self> {
-        let name = format!("gasho:plugin/ui-2@{}.0", crate::API);
+        let name = format!("gasho:plugin/ui-2@{}", crate::WIT);
         let ui = instance.get_export_index(&mut *store, None, &name);
         let mut index = |f: &str| {
             let i = ui

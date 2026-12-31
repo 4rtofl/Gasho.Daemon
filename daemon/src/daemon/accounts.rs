@@ -18,9 +18,10 @@
 // (antigravity.rs keeps it), and the Gasho server may add an API connection (account.api.add), its key passed on from
 // the screen without being kept or logged on the way.
 //
-// The person may say which accounts of Claude Code are in the Cyber Verification Program (account.cvp.set,
-// 4rtofl/Gasho.Epic#1069): the sessions Gasho started with them show it (SessionInfo.cvp, see session_cvp). Reading
-// the program's status from a refusal of the API in the transcript is left to 4rtofl/Gasho.Epic#1080.
+// Which accounts of Claude Code are in the Cyber Verification Program is judged by the models it offers them
+// (Accounts::refresh_catalogs, 4rtofl/Gasho.Epic#1442): the sessions Gasho started with them show it (SessionInfo.cvp,
+// see session_cvp). Reading the program's status from a refusal of the API in the transcript is left to
+// 4rtofl/Gasho.Epic#1080.
 use std::sync::Arc;
 
 use gasho_protocol::{AgentKind, CommandResult, CvpSource, DaemonToHub, HubToDaemon, Int, SessionCvp};
@@ -37,7 +38,6 @@ const NO_AGENT: &str = "この種類のエージェントのアカウントは�
 const NO_PICK_HERE: &str = "このエージェントのセッションでは、アカウントを選べません。";
 const UNKNOWN_ACCOUNT: &str = "そのアカウントは、この working server に保存されていません。";
 const IN_USE: &str = "このアカウントを使っているセッションがあります。";
-const NO_CVP: &str = "この種類のエージェントのアカウントでは、CVP を扱えません。";
 
 impl Daemon {
     /// Answers account.*; gives back the rest.
@@ -108,6 +108,8 @@ impl Daemon {
                     Some(Agent::Antigravity) => d.log_agy_out(&account).await,
                     Some(agent) => match d.accounts.logout(agent, &account).await {
                         Ok(default_changed) => {
+                            // Its sessions no longer show the Cyber Verification Program.
+                            d.emit_sessions();
                             let stopped = d.default_changed(agent, default_changed).await;
                             if !default_changed {
                                 d.after_login(agent);
@@ -139,28 +141,6 @@ impl Daemon {
                         }
                         Err(e) => error(e),
                     },
-                };
-                reply(&d, request_id, r);
-            }),
-            H::AccountCvpSet {
-                request_id,
-                agent,
-                account,
-                enabled,
-            } => spawn(self, move |d| async move {
-                let r = if agent != AgentKind::Claude {
-                    error(NO_CVP)
-                } else {
-                    match d.accounts.set_cvp(&account, enabled).await {
-                        Ok(changed) => {
-                            // Its sessions show the setting at once.
-                            if changed {
-                                d.emit_sessions();
-                            }
-                            result(true)
-                        }
-                        Err(e) => error(e),
-                    }
                 };
                 reply(&d, request_id, r);
             }),
@@ -199,9 +179,9 @@ impl Daemon {
         None
     }
 
-    /// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): the setting of the
-    /// account it runs with (`account`; none for a session started outside Gasho). Absent unless the setting says it
-    /// is in the program; the tier and the status read from a refusal (source "refusal") come with
+    /// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): that of the
+    /// account it runs with (`account`; none for a session started outside Gasho), as last judged by the models it is
+    /// offered (Accounts::cvp). Absent unless it is in the program; the tier and the status read from a refusal (source "refusal") come with
     /// 4rtofl/Gasho.Epic#1080.
     pub(crate) fn session_cvp(&self, account: Option<&str>) -> Option<SessionCvp> {
         account.filter(|a| self.accounts.cvp(a)).map(|_| SessionCvp {

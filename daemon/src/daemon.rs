@@ -58,7 +58,7 @@ use crate::git::{github_repo_of, nested_repos, worktree_of};
 use crate::github::GitHubProxy;
 use crate::hook_relay::HookRelay;
 use crate::hooks::{
-    OnReceived, Received, SocketError, hook_socket_of, start_hook_port, start_hook_socket, summarize_hook,
+    Hold, OnReceived, Received, SocketError, hook_socket_of, start_hook_port, start_hook_socket, summarize_hook,
 };
 use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
@@ -130,14 +130,18 @@ const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// "not found".
 pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-const INPUT_FEATURES: [InputFeature; 5] = [
+const INPUT_FEATURES: [InputFeature; 9] = [
     InputFeature::Model,
     InputFeature::Effort,
     InputFeature::Ultracode,
     InputFeature::Fast,
     InputFeature::Files,
+    InputFeature::Simplify,
+    InputFeature::Plan,
+    InputFeature::Goal,
+    InputFeature::Orchestration,
 ];
-const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
+const CLAUDE_OPERATIONS: [AgentOperation; 13] = [
     AgentOperation::Model,
     AgentOperation::Effort,
     AgentOperation::Ultracode,
@@ -147,19 +151,28 @@ const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Background,
     AgentOperation::Skills,
     AgentOperation::Shell,
+    AgentOperation::Simplify,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
+    AgentOperation::Orchestration,
 ];
 /// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
-/// runs a command, it can be forked, and the work it runs in the background is shown.
-const CODEX_OPERATIONS: [AgentOperation; 5] = [
+/// runs a command, it can be forked, the work it runs in the background is shown, and it can be told to simplify its
+/// replies, put in Plan, given a goal and given the orchestration tools.
+const CODEX_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Fork,
     AgentOperation::Background,
+    AgentOperation::Simplify,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
+    AgentOperation::Orchestration,
 ];
 
-/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
-/// its models.
+/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model, the effort level and Fast, once Codex has
+/// listed its models.
 fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let models = models.unwrap_or_default();
     let mut ops = CODEX_OPERATIONS.to_vec();
@@ -168,6 +181,9 @@ fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     }
     if models.iter().any(|m| !m.efforts.is_empty()) {
         ops.push(AgentOperation::Effort);
+    }
+    if models.iter().any(|m| m.fast == Some(true)) {
+        ops.push(AgentOperation::Fast);
     }
     ops
 }
@@ -312,6 +328,8 @@ pub struct Daemon {
     limits: orchestration::limits::KnownLimits,
     /// What the orchestration tools go by (orchestration/profiles.rs).
     guide: Mutex<Arc<Guide>>,
+    /// Itself, for what starts work of its own from a borrow of it (orchestration/mark.rs).
+    me: Arc<std::sync::OnceLock<std::sync::Weak<Daemon>>>,
 }
 
 /// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
@@ -370,19 +388,23 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         managed: None,
         model: None,
         name: None,
+        orchestration: None,
         pending_inputs: None,
         permission_requests: None,
         queued_inputs: None,
         pid: None,
+        plan: None,
         pr_links: Vec::new(),
         previous_session_ids: None,
         profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
         rerouted: None,
+        subtask: None,
         handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
+        simplify: None,
         started_at: None,
         status: SessionStatus::Unknown,
         title: None,
@@ -562,6 +584,7 @@ impl Daemon {
             handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
             limits: orchestration::limits::KnownLimits::default(),
             guide: Mutex::default(),
+            me: me.clone(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -734,6 +757,7 @@ impl Daemon {
                     d.apply_status_line(&p);
                     None
                 }
+                Received::Prompt(p) => d.told_with_prompt(&p).map(Hold::answered),
             })
         };
         let another = |file: &Path| format!("another gasho-daemon answers on {}", file.display());
@@ -1470,6 +1494,7 @@ impl Daemon {
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
         self.with_rerouted(&mut sessions);
+        self.with_subtasks(&mut sessions);
         self.with_handoff(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
@@ -1506,6 +1531,7 @@ impl Daemon {
             return;
         }
         let mut sessions = self.sessions_view(tracked);
+        self.see_subtasks(&sessions);
         if let Some(w) = self.plugins.components() {
             w.sessions_now(|| {
                 let json = sessions.iter().filter_map(|i| serde_json::to_value(i).ok());
@@ -1632,11 +1658,12 @@ impl Daemon {
         self.refresh_model_catalogs().await;
     }
 
-    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they
-    /// changed.
+    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they,
+    /// or the accounts taken to be in the Cyber Verification Program by them, changed: also its sessions, which show it.
     pub(crate) async fn refresh_model_catalogs(self: &Arc<Self>) {
         if self.accounts.refresh_catalogs(now_ms()).await {
             self.emit_capabilities();
+            self.emit_sessions();
         }
     }
 
@@ -1711,6 +1738,15 @@ impl Daemon {
             None => log!("Codex is not installed"),
         }
         self.emit_capabilities();
+        // Not waited for: the capabilities are sent again once they are read. Not at each refresh, which would start
+        // the app-server of a Codex that does not say them again and again.
+        if self.codex_available() {
+            spawn(self, |d| async move {
+                if let Err(e) = d.read_codex_models().await {
+                    log!("could not read the models of Codex {e}");
+                }
+            });
+        }
     }
 
     /// The models Codex offers. While its sessions start over codex-acp, they are codex-acp's, named as the app-server
@@ -1783,7 +1819,6 @@ impl Daemon {
             can_manage_accounts: Some(true),
             can_manage_antigravity_accounts: Some(true),
             can_add_api_account: Some(true),
-            can_set_account_cvp: Some(true),
             can_read_account_usage: Some(true),
             can_read_antigravity_usage: agy_usage,
             can_pick_account: Some(true),
@@ -1798,6 +1833,7 @@ impl Daemon {
             can_switch_account: Some(true),
             can_browser: Some(true),
             can_launch_tables: Some(true),
+            can_launch_g2rusl: Some(true),
             can_launch_agent_model: Some(true),
             can_launch_orchestration: Some(true),
             orchestration_defaults: Some(crate::orchestration::profiles::defaults()),
@@ -1807,6 +1843,7 @@ impl Daemon {
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
             can_read_git_hub_refs: Some(true),
+            can_read_file_encodings: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
@@ -1988,7 +2025,6 @@ impl Daemon {
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
             | H::AccountDefaultSet { .. }
-            | H::AccountCvpSet { .. }
             | H::AccountApiAdd { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. }

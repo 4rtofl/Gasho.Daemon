@@ -14,6 +14,7 @@ use gasho_protocol::{
 use serde_json::{Map, Value, json};
 
 use crate::js::{self, string_of, stringify};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_on_subtasks};
 use crate::skills::one_line;
 use crate::util::{clip, input_summary, iso_time, js_len};
 
@@ -152,7 +153,12 @@ pub struct CodexModel {
     pub default_effort: Option<String>,
     /// The one Codex uses when the person's config names none.
     pub is_default: bool,
+    /// It has the service tier FAST_TIER, which Codex names Fast.
+    pub fast: bool,
 }
+
+/// What thread/settings/update takes, and Codex tells, as the `serviceTier` of a thread with Fast on.
+pub const FAST_TIER: &str = "priority";
 
 impl CodexModel {
     /// The model as Gasho lists it to switch to.
@@ -162,6 +168,7 @@ impl CodexModel {
             name: self.name.clone(),
             efforts: self.efforts.clone(),
             default_effort: self.default_effort.clone(),
+            fast: self.fast.then_some(true),
         }
     }
 }
@@ -194,6 +201,11 @@ pub fn models_of(page: &Value) -> Vec<CodexModel> {
                     .collect(),
                 default_effort: text(m, "defaultReasoningEffort"),
                 is_default: m.get("isDefault").and_then(Value::as_bool) == Some(true),
+                fast: m.get("serviceTiers").and_then(Value::as_array).is_some_and(|tiers| {
+                    tiers
+                        .iter()
+                        .any(|t| t.get("id").and_then(Value::as_str) == Some(FAST_TIER))
+                }),
                 id,
             })
         })
@@ -230,7 +242,7 @@ fn entry(uuid: String, ts: Option<String>, role: TranscriptEntryRole, blocks: Ve
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { text }
+    TranscriptBlock::Text { cards: None, text }
 }
 
 fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) -> TranscriptEntry {
@@ -248,7 +260,7 @@ fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) 
     )
 }
 
-fn tool_result(item: &Value, content: &str, is_error: bool) -> TranscriptEntry {
+fn tool_result(item: &Value, content: String, is_error: bool) -> TranscriptEntry {
     let ms = match item.get("completedAtMs") {
         None | Some(Value::Null) => item.get("startedAtMs"),
         at => at,
@@ -258,7 +270,7 @@ fn tool_result(item: &Value, content: &str, is_error: bool) -> TranscriptEntry {
         ts_of(ms),
         TranscriptEntryRole::User,
         vec![TranscriptBlock::ToolResult {
-            content: clip(content, MAX_TOOL),
+            content,
             is_error,
             tool_use_id: item.get("id").map(string_of),
         }],
@@ -587,12 +599,17 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
         if started && !call.shown_at_start {
             return Vec::new();
         }
+        let most = if is_on_subtasks(&call.name) {
+            MAX_ANSWER_SHOWN
+        } else {
+            MAX_TOOL
+        };
         let use_ = tool_use(item, call.name, &call.input, Some(clip(&call.summary, MAX_SUMMARY)));
         if in_progress {
             return vec![use_];
         }
         let (content, is_error) = result_of(item);
-        return vec![use_, tool_result(item, &content, is_error)];
+        return vec![use_, tool_result(item, clip(&content, most), is_error)];
     }
     match item.get("type").and_then(Value::as_str) {
         Some("contextCompaction") => {
@@ -637,7 +654,8 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
             }
             vec![entry(item_id(item), ts, TranscriptEntryRole::User, blocks)]
         }
-        Some("agentMessage") => match item.get("text").and_then(Value::as_str) {
+        // The plan a turn in Plan ends with: Codex asks nothing about it.
+        Some("agentMessage" | "plan") => match item.get("text").and_then(Value::as_str) {
             Some(text) if !started && !text.is_empty() => vec![entry(
                 item_id(item),
                 ts,
@@ -665,6 +683,20 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
     }
 }
 
+/// What the id of the entry with the error that a turn ended with ends in, which tells it from what else gasho-daemon
+/// says in a conversation.
+pub const TURN_ERROR: &str = ":error";
+
+/// The error that a turn ended with, when the entry is that.
+pub fn turn_error(e: &TranscriptEntry) -> Option<&str> {
+    match e.blocks.first()? {
+        TranscriptBlock::Text { text, .. } if e.role == TranscriptEntryRole::System && e.uuid.ends_with(TURN_ERROR) => {
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
 /// What a turn's end adds to the conversation: the mark of an interrupted turn, the error of a failed one.
 pub fn entries_of_turn_end(turn: &Value) -> Vec<TranscriptEntry> {
     let ts = turn
@@ -684,7 +716,7 @@ pub fn entries_of_turn_end(turn: &Value) -> Vec<TranscriptEntry> {
         }],
         Some("failed") => match error_message(turn) {
             Some(message) => vec![entry(
-                format!("{id}:error"),
+                format!("{id}{TURN_ERROR}"),
                 ts,
                 TranscriptEntryRole::System,
                 vec![text_block(clip(message, MAX_TEXT))],
@@ -730,19 +762,21 @@ pub fn whole_text(item: &Value) -> Option<String> {
             let content = item.get("content").and_then(Value::as_array)?;
             Some(texts_of(content))
         }
-        "agentMessage" => item.get("text").and_then(Value::as_str).map(String::from),
+        "agentMessage" | "plan" => item.get("text").and_then(Value::as_str).map(String::from),
         _ => None,
     }
 }
 
-/// The texts of a userMessage's content.
+/// The texts of a userMessage's content, as the person wrote them: one of a thread that ran over codex-acp has what was
+/// told with the message in it.
 fn texts_of(content: &[Value]) -> String {
-    content
+    let texts = content
         .iter()
         .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|c| c.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    crate::g2::simplify::without_note(&texts).into_owned()
 }
 
 /// The last thing the agent said in a turn.
@@ -750,7 +784,7 @@ pub fn last_agent_text(items: Option<&Value>) -> Option<String> {
     items?
         .as_array()?
         .iter()
-        .filter(|i| i.get("type").and_then(Value::as_str) == Some("agentMessage"))
+        .filter(|i| matches!(i.get("type").and_then(Value::as_str), Some("agentMessage" | "plan")))
         .filter_map(|i| i.get("text").and_then(Value::as_str))
         .rfind(|t| !t.is_empty())
         .map(String::from)

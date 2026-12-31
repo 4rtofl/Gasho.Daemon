@@ -1,0 +1,15 @@
+live pr = github("4rtofl/Gasho.GPUI#636")
+
+<Card title="GPUI#636 の今">
+  <Stack direction="row" align="center">
+    <Badge tone={pr.state == "merged" ? "success" : pr.draft ? "neutral" : "accent"}>
+      {pr.state == "merged" ? "マージ済み" : pr.draft ? "Draft" : "レビュー中"}
+    </Badge>
+    <Text>{pr.title}</Text>
+  </Stack>
+  <Progress label={`CI ${pr.checksDone} / ${pr.checksTotal}`} value={pr.checksDone / pr.checksTotal} />
+  <If test={pr.checks == "failure"}>
+    <Callout tone="danger" title="CI が落ちました">落ちたジョブを読んで直すよう頼めます。</Callout>
+    <Send text="GPUI#636 の落ちた CI を読んで、直してください。" starts>直すよう頼む</Send>
+  </If>
+</Card>

@@ -4,6 +4,9 @@
 
 // What several parts use: the log, time, text clipped as TypeScript counts it, paths, and running a command (util.ts,
 // exec.ts and the execFile calls of 4rtofl/Gasho.Legacy's apps/daemon/src).
+//
+// Nearly every module uses this one, js.rs and env_file.rs, so these three use no other module of gasho-daemon (their
+// tests aside): what needs to know of sessions, agents or accounts goes to the module that has them.
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

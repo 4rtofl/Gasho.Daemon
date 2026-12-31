@@ -1,0 +1,35 @@
+state left = 12
+state right = 24
+state moving = true
+live turn = clock(moving ? 120 : 0)
+let unit = 2.2
+let r1 = left * unit
+let r2 = right * unit
+let x1 = 200 - r2
+let x2 = 200 + r1
+let radius = (k, R) => k % 4 == 1 || k % 4 == 2 ? R + 4 : R - 4
+let gear = (n, R) => "M " + join(range(0, n * 4).map(k => `${round(cos(k * 90 / n) * radius(k, R), 2)} ${round(sin(k * 90 / n) * radius(k, R), 2)}`), " L ") + " Z"
+let rpm = round(20 * left / right, 1)
+
+<Card title="歯車の比と速さ">
+  <Canvas width={400} height={200} label={`左の歯 ${left} 枚と右の歯 ${right} 枚の歯車。右は 1 分に ${rpm} 回回る`}>
+    <Group x={x1} y={100} rotate={turn - 135 / left}>
+      <Path d={gear(left, r1)} fill="accent" />
+      <Line x1={0} y1={0} x2={r1 - 8} y2={0} stroke="bg" width={3} />
+      <Circle x={0} y={0} r={5} fill="bg" />
+    </Group>
+    <Group x={x2} y={100} rotate={180 - 315 / right - turn * left / right}>
+      <Path d={gear(right, r2)} fill="c2" />
+      <Line x1={0} y1={0} x2={r2 - 8} y2={0} stroke="bg" width={3} />
+      <Circle x={0} y={0} r={5} fill="bg" />
+    </Group>
+  </Canvas>
+  <Slider bind={left} label="左の歯の数" min={8} max={40} step={1} unit="枚" />
+  <Slider bind={right} label="右の歯の数" min={8} max={40} step={1} unit="枚" />
+  <Stack direction="row">
+    <Value label="左の回転" value={20} format={{ unit: "回/分" }} />
+    <Value label="右の回転" value={rpm} format={{ unit: "回/分" }} tone="accent" />
+  </Stack>
+  <Text style="small">右の回転 = 20 × 左の歯の数 ÷ 右の歯の数（小数第 1 位に丸める）</Text>
+  <Play bind={moving} label="動かす" />
+</Card>

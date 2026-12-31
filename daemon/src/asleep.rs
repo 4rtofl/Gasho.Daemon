@@ -35,7 +35,7 @@ use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
 };
-use crate::screen::{permission_mode_shown, resume_question_shown, typed_in_box};
+use crate::screen::{PLAN, permission_mode_shown, resume_question_shown, typed_in_box};
 use crate::sessions::AgentRow;
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
@@ -81,6 +81,9 @@ pub struct Asleep {
     /// Terminals found still bringing a session back after a restart of gasho-daemon, to be taken over (see
     /// settle_hibernated): the terminal and its Claude Code's PID.
     interrupted: Mutex<HashMap<String, (String, i64)>>,
+    /// The sessions being given the orchestration tools (orchestrate.rs): what is typed once they are back is typed by
+    /// the look at their inputs that gives them.
+    pub(crate) reopening: Mutex<HashSet<String>>,
     sweeping_idle: AtomicBool,
     /// No look at the /model picker just for the model names before this time (ms; models.rs).
     pub(crate) next_models_probe: Mutex<i64>,
@@ -371,6 +374,7 @@ impl Daemon {
         if let Some(f) = h.fast {
             info.fast = Some(f);
         }
+        info.plan = (h.permission_mode.as_deref() == Some(PLAN)).then_some(true);
         info.hibernation = Some(if self.is_waking(id) {
             SessionInfoHibernation::Resuming
         } else {
@@ -693,13 +697,24 @@ impl Daemon {
     /// saved first. Its temporary folder and attachments stay, for when it comes back. If that cannot be saved, it is
     /// not hibernated: nothing would remember what it needs to come back, and its Claude Code has not been touched yet.
     pub(crate) async fn hibernate(self: &Arc<Self>, id: &str, permission_mode: &str) {
+        self.hibernate_with(id, permission_mode, |_| ()).await;
+    }
+
+    /// `given`: what else it comes back with, set as it is hibernated: an input can wake it from then on, while its
+    /// Claude Code still ends.
+    pub(crate) async fn hibernate_with(
+        self: &Arc<Self>,
+        id: &str,
+        permission_mode: &str,
+        given: impl FnOnce(&mut ManagedSession) + Send,
+    ) {
         let Some(info) = self.tracked_info(id) else { return };
         let c = self.conversation_state(id).await;
         let named = c.as_ref().and_then(|c| c.named_model.clone());
         let banner = c.as_ref().and_then(|c| c.banner_model.clone());
         // From here on inputs wait for it to come back, and nothing is typed into it.
         let model = resume_model(info.model.as_deref(), &[named.as_deref(), banner.as_deref()]);
-        let h = {
+        let hibernated = {
             let mut mg = self.managed();
             let Some(m) = mg.get_mut(id) else { return };
             let effort = info
@@ -707,7 +722,7 @@ impl Daemon {
                 .filter(|e| *e != EffortLevel::Unrecognized)
                 .and_then(|e| word(&e))
                 .or_else(|| m.effort().map(String::from));
-            let h = Hibernated {
+            m.hibernated = Some(Hibernated {
                 at: Int(now_ms()),
                 model,
                 effort,
@@ -715,10 +730,11 @@ impl Daemon {
                 fast: (info.fast == Some(true)).then_some(true),
                 permission_mode: Some(permission_mode.into()),
                 ..Hibernated::default()
-            };
-            m.hibernated = Some(h.clone());
-            h
+            });
+            given(m);
+            m.hibernated.clone()
         };
+        let Some(h) = hibernated else { return };
         let d = self.clone();
         let id_owned = id.to_string();
         let ended: BoxFuture<'static, ()> = Box::pin(async move {
@@ -936,13 +952,11 @@ impl Daemon {
                 effort: h.effort.clone(),
                 permission_mode: h.permission_mode.clone(),
             };
-            self.start_claude(
-                &m.cwd,
-                &m.name,
-                start(resume_args(session_id, &state)),
-                Some(resuming_in),
-            )
-            .await
+            let mut args = resume_args(session_id, &state);
+            if h.unused == Some(true) {
+                args[0] = "--session-id".into();
+            }
+            self.start_claude(&m.cwd, &m.name, start(args), Some(resuming_in)).await
         };
         let started = match started {
             Ok(s) => s,
@@ -1001,6 +1015,7 @@ impl Daemon {
                 s.pid = Int(pid);
                 s.launched_at = Int(now_ms());
                 s.reads_attachments = started.reads_attachments;
+                s.prompt_hook = true;
                 // What was scheduled ended with the Claude Code before this one.
                 s.set_scheduled_at(None);
                 s.hibernated = None;
@@ -1228,6 +1243,7 @@ impl Daemon {
             copy.reads_attachments = started.reads_attachments;
             copy.account = Some(account);
             copy.set_start_options(source.start_options());
+            copy.switched = source.switched;
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {
@@ -1434,6 +1450,7 @@ fn still_runs(pid: i64, id: &str, rows: &[AgentRow]) -> bool {
             .any(|r| r.pid == Some(Int(pid)) && r.session_id.as_deref() == Some(id))
 }
 
+mod orchestrate;
 mod switch;
 #[cfg(test)]
 mod tests;

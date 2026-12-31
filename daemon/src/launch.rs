@@ -40,15 +40,16 @@ use crate::managed::{
     rename_command, safe_file_name, session_name, shell_input_problem, signal, terminal_name,
 };
 use crate::mcp::StartOptions;
+use crate::orchestration::not_given;
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    home_trust_question, idle_resume_question, mcp_question_open, model_picker_options, notice_key,
+    home_trust_question, idle_resume_question, mcp_question_open, mode_shown, model_picker_options, notice_key,
     permission_prompt_re, prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds,
     prompt_in_shell_mode, prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown,
     screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
-    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
+    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, prompt_hooks, question_hooks, session_commands,
     status_line_launch, user_status_line,
 };
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
@@ -118,6 +119,8 @@ fn resume_waiting_for(terminal: &str) -> String {
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
 pub(crate) const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
+/// 「回答を簡略化」 asked of a session whose Claude Code an older gasho-daemon started (ManagedSession::prompt_hook).
+const NOT_TOLD: &str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。";
 /// Said when Claude Code asked about a folder's new MCP servers while starting, and was answered "not now".
 pub(crate) const MCP_DECLINED: &str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。";
 const CODEX_NO_CHROME: &str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。";
@@ -268,6 +271,36 @@ pub fn error(e: impl Into<String>) -> CommandResult {
     }
 }
 
+/// What an input asked to switch that was not, each with why.
+pub type Left = Vec<(SwitchField, String)>;
+
+/// `r`, of an input that went without the switches `left`.
+pub fn without(mut r: CommandResult, left: Left) -> CommandResult {
+    for (field, why) in left {
+        r.unapplied.get_or_insert_default().push(field);
+        r.warning = Some(match r.warning {
+            Some(w) => format!("{w} {why}"),
+            None => why,
+        });
+    }
+    r
+}
+
+/// The most characters an agent takes as a goal: Codex's `thread/goal/set` and Claude Code's /goal, which takes a longer
+/// one for no message either.
+const MAX_GOAL: usize = 4000;
+
+/// Why `body` is sent as it is and not made the session's goal, if it is not.
+fn no_goal(body: &str) -> Option<&'static str> {
+    if body.is_empty() {
+        Some("文が無いため、ゴールにしませんでした。")
+    } else if body.starts_with(['/', '!']) {
+        Some("コマンドはゴールにできないため、そのまま送りました。")
+    } else {
+        (js_len(body) > MAX_GOAL).then_some("ゴールは 4,000 文字までのため、メッセージとして送りました。")
+    }
+}
+
 /// The parent a session remembers, by the id it has now (a parent Gasho started gets a new one at /clear).
 pub fn parent_now(mg: &ManagedSessions, lb: &SessionParent) -> SessionParent {
     SessionParent {
@@ -290,7 +323,7 @@ fn other_question_open(screen: &str) -> bool {
 
 const UNKNOWN_PROFILE: &str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。";
 const HANDED_ON: &str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。";
-const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
+pub(crate) const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
 
 /// Antigravity's, or Qwen Code's.
 fn flavor_of(kind: AgentKind) -> &'static crate::antigravity::Flavor {
@@ -318,6 +351,8 @@ pub struct InputOutcome {
     pub id: Option<String>,
     pub warnings: Vec<String>,
     pub unapplied: Vec<SwitchField>,
+    /// Nothing was typed: the next input asks for the orchestration tools, which the session does not have.
+    pub(crate) asks_for_tools: bool,
 }
 
 /// See type_input.
@@ -632,11 +667,13 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                g2rusl,
                 orchestration,
             } => {
                 let d = self.clone();
                 let options = StartOptions {
                     tables: tables == Some(true),
+                    g2rusl: g2rusl == Some(true),
                     orchestration: orchestration == Some(true),
                     ..StartOptions::default()
                 };
@@ -696,6 +733,10 @@ impl Daemon {
                 agent_model,
                 agent_effort,
                 files,
+                simplify,
+                plan,
+                goal,
+                orchestration,
                 ..
             } => {
                 let d = self.clone();
@@ -707,6 +748,10 @@ impl Daemon {
                     fast,
                     agent_model,
                     agent_effort,
+                    simplify,
+                    plan,
+                    goal: goal == Some(true),
+                    orchestration,
                 };
                 (
                     request_id,
@@ -888,6 +933,7 @@ impl Daemon {
         }
         let _starting = self.l().starting.begin(cwd);
         options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        options.g2rusl |= launched_by.is_some_and(|id| self.has_g2rusl(id));
         let account = match self.account_to_start(Some(kind), account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -938,9 +984,9 @@ impl Daemon {
     /// agent's by the id it lists it under: with one it does not list, nothing starts.
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
-    /// `options`: what else it is given, kept with the session. One launched from a session with the tables of a reply
-    /// (`launched_by`) has them too; the orchestration tools are only given when asked for, not to a chat, and not to
-    /// Qwen Code, whose sessions are given no tool that gasho-daemon answers.
+    /// `options`: what else it is given, kept with the session. One launched from a session with the tables or the
+    /// interactive cards of a reply (`launched_by`) has them too; the orchestration tools are only given when asked for,
+    /// not to a chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -990,6 +1036,7 @@ impl Daemon {
         }
         let _starting = self.l().starting.begin(cwd);
         options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        options.g2rusl |= launched_by.is_some_and(|id| self.has_g2rusl(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -1102,6 +1149,14 @@ impl Daemon {
             || self.qwen.has_tables(id)
     }
 
+    /// Whether it was started with the interactive cards of a reply, as has_tables.
+    fn has_g2rusl(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.g2rusl)
+            || self.codex.has_g2rusl(id)
+            || self.antigravity.has_g2rusl(id)
+            || self.qwen.has_g2rusl(id)
+    }
+
     /// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to: one
     /// that goes on with its work starts with the same.
     pub(crate) fn start_options_of(&self, id: &str) -> StartOptions {
@@ -1111,13 +1166,14 @@ impl Daemon {
                 || self.codex.has_no_screen(id)
                 || acp.is_some_and(|a| a.has_no_screen(id)),
             tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
+            g2rusl: self.has_g2rusl(id) || acp.is_some_and(|a| a.has_g2rusl(id)),
             ..StartOptions::default()
         }
     }
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply nor the orchestration tools: only a start
-    /// that asks for them gives them (Tools::asked).
+    /// tools while there is a Senju (screen_ready). Never the tables nor the interactive cards of a reply, nor the
+    /// orchestration tools: only a start that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1245,6 +1301,7 @@ impl Daemon {
         };
         let hook_socket = self.hook_socket();
         hooks.extend(question_hooks(&commands.question, &hook_socket));
+        hooks.extend(prompt_hooks(&commands.prompt, &hook_socket));
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
@@ -1715,6 +1772,35 @@ impl Daemon {
         if from != InputFrom::Screen && self.handed_to(session_id).is_some() {
             return error(HANDED_ON);
         }
+        let mut switches = switches;
+        let mut left = Left::new();
+        if switches.goal
+            && let Some(why) = no_goal(crate::js::trim(text))
+        {
+            switches.goal = false;
+            left.push((SwitchField::Goal, why.into()));
+        }
+        if switches.orchestration == Some(true)
+            && let Some(why) = self.orchestration_refused(session_id)
+        {
+            switches.orchestration = None;
+            left.push((SwitchField::Orchestration, not_given(why)));
+        }
+        let r = self
+            .send_input(request_id, session_id, text, switches, files, from)
+            .await;
+        if r.ok { without(r, left) } else { r }
+    }
+
+    async fn send_input(
+        self: &Arc<Self>,
+        request_id: &str,
+        session_id: &str,
+        text: &str,
+        switches: Switches,
+        files: Vec<InputFile>,
+        from: InputFrom,
+    ) -> CommandResult {
         if self.codex.has(session_id) {
             return self
                 .input_to_codex(request_id, session_id, text, &switches, &files, from)
@@ -1727,13 +1813,14 @@ impl Daemon {
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
-        let Some((id, terminal, hibernated, chat, reads)) = self.managed().find(session_id).map(|m| {
+        let Some((id, terminal, hibernated, chat, reads, hooked)) = self.managed().find(session_id).map(|m| {
             (
                 m.session_id.clone(),
                 m.terminal.clone(),
                 m.hibernated.is_some(),
                 m.is_chat(),
                 m.reads_attachments,
+                m.prompt_hook,
             )
         }) else {
             return error(
@@ -1765,7 +1852,9 @@ impl Daemon {
         if chat && !files.is_empty() && !reads {
             return error(crate::chat::CANNOT_READ_FILES);
         }
-        let body = if message_only {
+        let body = if switches.goal {
+            format!("/goal {body}")
+        } else if message_only {
             crate::chat::claude_chat_text(body)
         } else {
             body.to_string()
@@ -1791,8 +1880,11 @@ impl Daemon {
             // it.
             message.push(' ');
         }
+        let orchestration = switches
+            .orchestration
+            .is_some_and(|on| self.switch_orchestration(&id, on));
         // A text, with files or not, may be typed while Claude works; a switch or a command waits for the turn to end.
-        let plain = switches.fields().is_empty() && !message.starts_with(['/', '!']);
+        let plain = switches.fields().is_empty() && !orchestration && !message.starts_with(['/', '!']);
         self.managed().enqueue(
             &id,
             QueuedInput {
@@ -1802,6 +1894,9 @@ impl Daemon {
                 effort: switches.effort.as_ref().and_then(word),
                 ultracode: switches.ultracode,
                 fast: switches.fast,
+                simplify: switches.simplify,
+                plan: switches.plan,
+                orchestration,
                 while_busy: plain,
                 as_message: automation,
                 ..QueuedInput::default()
@@ -1810,6 +1905,8 @@ impl Daemon {
         // Saved before it is typed, which can wait long: gasho-daemon may be restarted meanwhile.
         self.save_managed().await;
         let expired = self.expired_warning(&id);
+        // One that comes back is started with the hook.
+        let untold = (switches.simplify == Some(true) && !hibernated && !hooked).then(|| NOT_TOLD.to_string());
         if hibernated {
             // Typed once it is back; the screen shows that it is coming back.
             drop(self.wake(&id));
@@ -1848,6 +1945,7 @@ impl Daemon {
         let (mut warnings, switched) = outcome.map(|o| (o.warnings, o.unapplied)).unwrap_or_default();
         warnings.extend(failed);
         warnings.extend(expired);
+        warnings.extend(untold);
         // Each once, in the order first met.
         let mut unapplied: Vec<SwitchField> = Vec::new();
         for f in switched {
@@ -1861,6 +1959,58 @@ impl Daemon {
             unapplied: (!unapplied.is_empty()).then_some(unapplied),
             ..result(true)
         }
+    }
+
+    /// Switches the orchestration tools that the session has, at once: only what their calls answer changes, also while
+    /// it works. One without them that sleeps wakes with them; else, whether it is to be given them before the input is
+    /// typed.
+    fn switch_orchestration(&self, id: &str, on: bool) -> bool {
+        let mut mg = self.managed();
+        let Some(m) = mg.get_mut(id) else { return false };
+        if m.orchestration {
+            m.switched.set(on);
+        } else if !on {
+            mg.ask_no_orchestration(id);
+        } else if m.hibernated.is_some() && !self.is_waking(id) {
+            m.give_orchestration();
+        } else {
+            return true;
+        }
+        false
+    }
+
+    /// What Claude is told with a message that reaches it (Received::Prompt): the hook's answer, once with what the
+    /// person switched the orchestration tools to, and while they want simpler replies.
+    pub(crate) fn told_with_prompt(self: &Arc<Self>, payload: &Value) -> Option<Value> {
+        let text = |key| payload.get(key).and_then(Value::as_str);
+        let mut told = Vec::new();
+        {
+            let mut mg = self.managed();
+            let id = mg.find(text("session_id")?)?.session_id.clone();
+            let m = mg.get_mut(&id)?;
+            // Not with the /plan that Gasho types before the message: it does not reach Claude.
+            if text("prompt").is_none_or(|p| p.trim() != "/plan")
+                && let Some(due) = m.switched.due()
+            {
+                m.switched.tell = None;
+                told.push(due.text());
+            }
+            if !told.is_empty() {
+                let d = self.clone();
+                tokio::spawn(async move { d.save_managed().await });
+            }
+            if m.simplify {
+                told.push(crate::g2::simplify::TOLD.to_string());
+            }
+        }
+        (!told.is_empty()).then(|| {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": told.join("\n\n"),
+                }
+            })
+        })
     }
 
     /// What the screen is told, once, of the inputs dropped as too old when gasho-daemon started (see
@@ -1948,7 +2098,7 @@ impl Daemon {
             .map(|m| (m.session_id.clone(), m.name.clone()))
             .collect();
         for (id, name) in ids {
-            if self.managed().pending(&id) == 0 {
+            if self.managed().pending(&id) == 0 || self.l().asleep.reopening.lock().unwrap().contains(&id) {
                 continue;
             }
             // A failure leaves the input on the queue for the next try.
@@ -1963,8 +2113,30 @@ impl Daemon {
 
     /// Types the next waiting input if the session is idle and no dialog is open. One message per idle period. Returns
     /// what happened (None when nothing was tried). Fails when a /model picker cannot be closed, or the terminal cannot
-    /// be used; the input is then back on the queue.
+    /// be used; the input is then back on the queue. A session without the orchestration tools that the input asks for
+    /// is given them first.
     pub async fn flush_input(self: &Arc<Self>, session_id: &str) -> Result<Option<InputOutcome>, String> {
+        let r = self.flush_next(session_id).await;
+        if !matches!(&r, Ok(Some(o)) if o.asks_for_tools) {
+            return r;
+        }
+        let reopening = &self.l().asleep.reopening;
+        if !reopening.lock().unwrap().insert(session_id.to_string()) {
+            return Ok(None);
+        }
+        let given = self.give_orchestration(session_id).await;
+        reopening.lock().unwrap().remove(session_id);
+        // In the terminal it runs in now, if it runs.
+        let typed = self.flush_next(session_id).await?;
+        let Err(why) = given else { return Ok(typed) };
+        let mut out = typed.or(r?).unwrap_or_default();
+        out.asks_for_tools = false;
+        out.unapplied.push(SwitchField::Orchestration);
+        out.warnings.push(not_given(&why));
+        Ok(Some(out))
+    }
+
+    async fn flush_next(self: &Arc<Self>, session_id: &str) -> Result<Option<InputOutcome>, String> {
         let Some(terminal) = self.managed().get(session_id).map(|m| m.terminal.clone()) else {
             return Ok(None);
         };
@@ -2185,6 +2357,18 @@ impl Daemon {
         } else if dialog_open(&screen) || (busy && notice_key(&screen) == Some("Esc")) {
             return Ok(None);
         }
+        if !busy {
+            let mg = self.managed();
+            if let Some(next) = mg.waiting(id).first().filter(|i| i.orchestration)
+                && mg.get(id).is_some_and(|m| !m.orchestration)
+            {
+                return Ok(Some(InputOutcome {
+                    id: next.id.clone(),
+                    asks_for_tools: true,
+                    ..InputOutcome::default()
+                }));
+            }
+        }
         let Some(mut item) = self.managed().next(id, busy) else {
             return Ok(None);
         };
@@ -2249,6 +2433,11 @@ impl Daemon {
         let typed: Result<TypeResult, SwitchError> = async {
             if !item.entered {
                 let needed = self.switches_needed(id, &item);
+                if let Some(on) = item.simplify
+                    && let Some(m) = self.managed().get_mut(id)
+                {
+                    m.simplify = on;
+                }
                 if needed.model.is_some() || needed.effort.is_some() {
                     self.switch_model(terminal, id, needed.model.clone(), needed.effort, &mut out)
                         .await?;
@@ -2260,6 +2449,10 @@ impl Daemon {
                 if let Some(on) = needed.fast {
                     let switched = needed.model.filter(|_| !out.unapplied.contains(&SwitchField::Model));
                     self.set_fast(terminal, id, on, switched, &mut out).await?;
+                }
+                // Last: turning fast mode on can leave the permission mode it was in.
+                if let Some(on) = item.plan {
+                    self.set_plan(terminal, id, on, &mut out).await?;
                 }
             }
             Ok(self
@@ -2299,8 +2492,8 @@ impl Daemon {
                 return Ok(Some(out));
             }
         };
-        // Kept on a retry: the item and its Enter stay as they were. Model, effort, ultracode and fast mode are switched
-        // already; only the text waits for the next try.
+        // Kept on a retry: the item and its Enter stay as they were. What it asked to switch is switched already; only
+        // the text waits for the next try.
         let base = QueuedInput {
             id: item.id.clone(),
             text: item.text.clone(),
@@ -3196,10 +3389,11 @@ impl Daemon {
                 .map(|m| (m.session_id.clone(), m.terminal.clone()))
                 .collect()
         };
-        {
+        let planning: Vec<Option<bool>> = {
             let s = self.state.lock().unwrap();
             sessions.retain(|(id, _)| s.tracked.contains_key(id));
-        }
+            sessions.iter().map(|(id, _)| s.tracked[id].plan).collect()
+        };
         let terminals = &self.l().terminals;
         let screens = futures_util::future::join_all(sessions.iter().map(|(_, terminal)| async move {
             tokio::time::timeout(REFRESH_SCREEN_WAIT, terminals.screen(terminal))
@@ -3209,7 +3403,7 @@ impl Daemon {
         }))
         .await;
         let mut unanswered = HashSet::new();
-        for ((id, terminal), screen) in sessions.into_iter().zip(screens) {
+        for (((id, terminal), planned), screen) in sessions.into_iter().zip(planning).zip(screens) {
             let Some(screen) = screen.map(|s| s.plain) else {
                 unanswered.insert(terminal);
                 continue;
@@ -3228,6 +3422,13 @@ impl Daemon {
                 banner_model(&screen),
             )
             .await;
+            // Not when an input switches it since the screen was read.
+            let switching = self.l().flushing.lock().unwrap().contains(&terminal);
+            if let Some(mode) = mode_shown(&screen).filter(|_| !switching)
+                && self.tracked_info(&id).is_some_and(|i| i.plan == planned)
+            {
+                self.note_plan(&id, mode, self.mode_in_hooks(&id).as_deref());
+            }
             if let Some((effort, _)) = state {
                 self.remember_effort(&id, effort).await;
             }
@@ -3325,6 +3526,8 @@ impl Daemon {
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
+                i.simplify = m.simplify.then_some(true);
+                i.orchestration = (m.orchestration && !m.switched.off).then_some(true);
                 i.account.clone_from(&m.account);
                 i.cvp = self.session_cvp(m.account.as_deref());
                 // A Reaction's conversation (reactions.rs): known by its folder.
@@ -3605,6 +3808,7 @@ impl Daemon {
                         StartOptions {
                             no_screen: flag("noScreen"),
                             tables: flag("tables"),
+                            g2rusl: flag("g2rusl"),
                             ..StartOptions::default()
                         },
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
@@ -3932,6 +4136,13 @@ impl Daemon {
     fn control_sessions_with(&self, files: &HashMap<String, FileSays>) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
         let tracked = self.state.lock().unwrap().tracked.clone();
+        let now = tracked.values().cloned().map(|mut i| {
+            if let Some(status) = files.get(&i.session_id).and_then(|f| f.status) {
+                i.status = status;
+            }
+            i
+        });
+        let mut asked = self.requests_in(now.collect());
         let mg = self.managed();
         mg.all()
             .map(|m| {
@@ -3987,6 +4198,10 @@ impl Daemon {
                 if let Some(a) = self.awaiting_of(&m.session_id) {
                     o.insert("awaiting".into(), json!(a));
                 }
+                let requests = asked.remove(&m.session_id).unwrap_or_default();
+                if let Some(a) = self.listed_asks(&m.session_id, &requests) {
+                    o.insert("asks".into(), json!(a));
+                }
                 Value::Object(o)
             })
             .chain(
@@ -4032,6 +4247,13 @@ impl Daemon {
                         if let Some(a) = self.awaiting_of(&s.session_id) {
                             o.insert("awaiting".into(), json!(a));
                         }
+                        let requests = match self.acp_of(&s.session_id) {
+                            Some(a) => a.asked(&s.session_id),
+                            None => s.permission_requests.unwrap_or_default(),
+                        };
+                        if let Some(a) = self.listed_asks(&s.session_id, &requests) {
+                            o.insert("asks".into(), json!(a));
+                        }
                         Value::Object(o)
                     }),
             )
@@ -4068,6 +4290,14 @@ pub struct Switches {
     pub fast: Option<bool>,
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
+    /// 「回答を簡略化」 (session.input's `simplify`), for any agent: nothing to switch, only what it is told from this
+    /// message on.
+    pub simplify: Option<bool>,
+    /// Plan, the text as the session's goal, and whether the orchestration tools answer (session.input's `plan`, `goal`
+    /// and `orchestration`), for any agent that has them.
+    pub plan: Option<bool>,
+    pub goal: bool,
+    pub orchestration: Option<bool>,
 }
 
 /// An input waiting as the screen lists it (session-paging), if it is one of the person's that can be cancelled: one
@@ -4109,7 +4339,7 @@ pub(crate) fn attachment_name(path: &str) -> String {
 pub(crate) const WAITING_TEXT: usize = 500;
 
 impl Switches {
-    /// The fields asked for.
+    /// The fields asked for that Claude Code is switched to by commands and keys of their own.
     fn fields(&self) -> Vec<SwitchField> {
         let mut f = Vec::new();
         if self.model.is_some() {
@@ -4123,6 +4353,9 @@ impl Switches {
         }
         if self.fast.is_some() {
             f.push(SwitchField::Fast);
+        }
+        if self.plan.is_some() {
+            f.push(SwitchField::Plan);
         }
         f
     }

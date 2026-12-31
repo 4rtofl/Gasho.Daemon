@@ -12,6 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefault, AgentDefaults, AgentInfo, AgentKind, AgentStatus, HubToDaemon, PermissionDecision, SessionStatus,
+    SwitchField,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -24,10 +25,15 @@ use crate::daemon::Daemon;
 use crate::launch::{InputFrom, Launched, Switches};
 use crate::mcp::StartOptions;
 use crate::orchestration::access::Access;
+use crate::orchestration::tests::{went, went_without};
 use crate::screen::Screen;
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 
+mod carried;
+mod elsewhere;
+mod failed;
 mod handoff;
+mod subtask;
 
 /// No terminal: a session of Antigravity has none.
 struct NoTerminals;
@@ -277,6 +283,100 @@ async fn gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_
     assert_eq!(d.parent_at(&id).map(|p| p.cwd), Some(f.folder.clone()));
 }
 
+/// What `gasho-daemon session list --json` says the only session waits for.
+fn listed_asks(d: &Arc<Daemon>) -> Option<Value> {
+    d.control_sessions()[0].get("asks").cloned()
+}
+
+// 4rtofl/Gasho.Epic#2066
+#[tokio::test]
+async fn session_list_has_what_a_session_of_antigravity_asks_and_session_answer_says_it_is_for_claude_code_only() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let id = f.launch(&d).await;
+    assert_eq!(listed_asks(&d), None);
+    f.send(&d, &id, "質問がある").await;
+    until(|| listed_asks(&d).is_some()).await;
+    let question =
+        json!({ "question": "A と B のどちらで進めますか？", "options": [{ "label": "A" }, { "label": "B" }] });
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "question", "summary": "The agent has a question.", "questions": [question] }]))
+    );
+    let r = d.on_control(json!({ "op": "session.answer", "sessionId": id })).await;
+    assert_eq!(r["ok"], json!(false));
+    let why = r["error"].as_str().unwrap();
+    assert!(why.contains("Claude Code のセッションだけ"), "{why}");
+    assert!(why.contains("gasho-daemon session list --json"), "{why}");
+    let asked = d.antigravity.sessions()[0].permission_requests.clone().unwrap();
+    assert_eq!(
+        d.antigravity.answer(&id, &asked[0].id, PermissionDecision::Deny, None),
+        None
+    );
+    assert_eq!(listed_asks(&d), None);
+
+    until(|| d.antigravity.sessions()[0].status == SessionStatus::Idle).await;
+    f.send(&d, &id, "権限が要ること").await;
+    until(|| listed_asks(&d).is_some()).await;
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "permission", "summary": "touch x.txt", "toolName": "run_command" }]))
+    );
+}
+
+/// Qwen Code asks its questions as the permission to use its tool for them (0.30.0): on the screens it is one.
+#[tokio::test]
+async fn session_list_has_a_question_of_qwen_code_as_a_question_and_a_permission_as_a_permission() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "qwen" }))
+        .await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let id = r["sessionId"].as_str().unwrap();
+    assert_eq!(listed_asks(&d), None);
+    let ask = |call: &str, title: &str, input: Value, meta: Value| {
+        let options = json!([
+            { "optionId": "proceed_once", "name": "Submit", "kind": "allow_once" },
+            { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" },
+        ]);
+        let call_of = json!({ "toolCallId": call, "status": "pending", "title": title, "kind": "other", "content": [],
+            "locations": [], "rawInput": input, "_meta": meta });
+        let params = json!({ "sessionId": id, "toolCall": call_of, "options": options });
+        f.agy.ask(call, "session/request_permission", params);
+    };
+    let questions = json!([{ "question": "どの案で進めますか？", "header": "案",
+        "options": [{ "label": "A 案", "description": "速い" }, { "label": "B 案", "description": "確か" }] }]);
+    ask(
+        "question",
+        "Ask user 1 question",
+        json!({ "questions": questions }),
+        json!({ "toolName": "ask_user_question", "qwenInteractionKind": "user_question", "qwenQuestions": questions }),
+    );
+    until(|| listed_asks(&d).is_some()).await;
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "question", "summary": "Ask user 1 question", "questions": questions }]))
+    );
+    let asked = d.qwen.sessions()[0].permission_requests.clone().unwrap();
+    assert_eq!(d.qwen.answer(id, &asked[0].id, PermissionDecision::Deny, None), None);
+    assert_eq!(listed_asks(&d), None);
+
+    // Another tool's input may have questions too.
+    ask(
+        "permission",
+        "survey (forms MCP Server)",
+        json!({ "questions": questions }),
+        json!({ "toolName": "mcp__forms__survey" }),
+    );
+    until(|| listed_asks(&d).is_some()).await;
+    let name = "survey (forms MCP Server)";
+    assert_eq!(
+        listed_asks(&d),
+        Some(json!([{ "kind": "permission", "summary": name, "toolName": name }]))
+    );
+}
+
 #[tokio::test]
 async fn what_was_said_with_antigravity_is_read_whole_without_thinking_and_commands() {
     let f = Fixture::new();
@@ -347,7 +447,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     if let Some(c) = caps {
         assert_eq!(
             c["agents"]["antigravity"],
-            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "chat"] })
+            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "plan", "goal", "orchestration", "chat"] })
         );
     }
     let r = ask(
@@ -365,6 +465,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             profile: None,
             account: None,
             tables: None,
+            g2rusl: None,
             orchestration: None,
         },
     )
@@ -645,7 +746,20 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     })
     .await;
     let agy = antigravity_told(&seen).unwrap();
-    assert_eq!(agy["operations"], json!(["model", "effort", "files", "skills", "chat"]));
+    assert_eq!(
+        agy["operations"],
+        json!([
+            "model",
+            "effort",
+            "files",
+            "skills",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration",
+            "chat"
+        ])
+    );
     let models = agy["models"].as_array().unwrap();
     assert_eq!(models.len(), 8);
     assert_eq!(
@@ -668,6 +782,10 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         agent_effort: effort.map(String::from),
         files: None,
         via: None,
+        simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
     let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
     assert_eq!(
@@ -797,7 +915,16 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
     sent_now(&mut sent, &mut seen);
     assert_eq!(
         antigravity_told(&seen).unwrap()["operations"],
-        json!(["effort", "files", "skills", "chat"])
+        json!([
+            "effort",
+            "files",
+            "skills",
+            "simplify",
+            "plan",
+            "goal",
+            "orchestration",
+            "chat"
+        ])
     );
     let r = ask(&d, &mut sent, &mut seen, chat_launch("on", &f.folder)).await;
     assert_eq!(r["ok"], json!(true), "{r}");
@@ -836,6 +963,10 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
             data: base64::engine::general_purpose::STANDARD.encode(data),
         }]),
         via: None,
+        simplify: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
     let attached = f.tmp.path().join("attachments").join(&id);
     let r = ask(&d, &mut sent, &mut seen, attach("pdf", "a.pdf", b"%PDF-1.4")).await;
@@ -932,6 +1063,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             profile: None,
             account: account.map(String::from),
             tables: None,
+            g2rusl: None,
             orchestration: None,
         },
     )
@@ -1277,36 +1409,32 @@ async fn a_subtask_starts_at_the_level_the_person_fixed_else_at_the_one_asked_fo
     }
 }
 
-/// Makes the fixture's folder a git repository with one commit.
-fn repository(f: &Fixture) {
-    for args in [
-        &["init", "--quiet", "--initial-branch=main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            "first",
-        ],
-    ] {
-        let ok = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&f.folder)
-            .status()
-            .unwrap();
-        assert!(ok.success(), "{args:?}");
-    }
+/// git in `folder`, as someone who can commit.
+fn commit_in(folder: &str, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .status()
+        .unwrap();
+    assert!(ok.success(), "{args:?}");
 }
 
-/// The folders of the worktrees of the fixture's repository, itself first.
-fn worktrees(f: &Fixture) -> Vec<String> {
+/// Makes `folder` a git repository with one commit.
+fn repository_in(folder: &str) {
+    commit_in(folder, &["init", "--quiet", "--initial-branch=main"]);
+    commit_in(folder, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+}
+
+fn repository(f: &Fixture) {
+    repository_in(&f.folder);
+}
+
+/// The folders of the worktrees of the repository `folder`, itself first.
+fn worktrees_in(folder: &str) -> Vec<String> {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(&f.folder)
+        .current_dir(folder)
         .output()
         .unwrap();
     String::from_utf8(out.stdout)
@@ -1314,6 +1442,10 @@ fn worktrees(f: &Fixture) -> Vec<String> {
         .lines()
         .filter_map(|l| l.strip_prefix("worktree ").map(String::from))
         .collect()
+}
+
+fn worktrees(f: &Fixture) -> Vec<String> {
+    worktrees_in(&f.folder)
 }
 
 // 4rtofl/Gasho.Daemon#500
@@ -1411,6 +1543,79 @@ async fn each_subtask_that_changes_files_has_a_worktree_and_a_branch_of_its_own(
         assert!(said.contains("コミットはしないでください"), "{said}");
     }
     assert_ne!(started[0]["folder"], started[1]["folder"]);
+}
+
+/// What a subtask is told with of the uncommitted changes that are not in its worktree: the warning, and the changes.
+fn not_included(told: &Value) -> (Option<&str>, Option<&Value>) {
+    assert_eq!(told["status"], "started", "{told}");
+    (told.get("warning").and_then(Value::as_str), told.get("notIncluded"))
+}
+
+// 4rtofl/Gasho.Daemon#569
+#[tokio::test]
+async fn a_subtask_in_a_worktree_is_told_with_the_uncommitted_changes_that_are_not_in_it() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    let work = Path::new(&f.folder);
+    std::fs::write(work.join("a.txt"), "a\n").unwrap();
+    commit_in(&f.folder, &["add", "a.txt"]);
+    commit_in(&f.folder, &["commit", "--quiet", "-m", "a"]);
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let give = async |isolation: &str| {
+        let task = json!([{ "prompt": "直す", "isolation": isolation, "role": "実装" }]);
+        delegated(&d, &key, task).await.remove(0)
+    };
+    // Nothing is uncommitted.
+    assert_eq!(not_included(&give("worktree").await), (None, None));
+
+    std::fs::write(work.join("a.txt"), "b\n").unwrap();
+    std::fs::create_dir(work.join("新しい")).unwrap();
+    std::fs::write(work.join("新しい/b.txt"), "b\n").unwrap();
+    let told = give("worktree").await;
+    let (warning, files) = not_included(&told);
+    assert!(warning.is_some_and(|w| w.contains("入っていません")), "{told}");
+    assert_eq!(files, Some(&json!([" M a.txt", "?? 新しい/b.txt"])));
+    let made = Path::new(told["folder"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(made.join("a.txt")).unwrap(), "a\n");
+    assert!(!made.join("新しい").exists());
+
+    // In the folder itself, it has them.
+    assert_eq!(not_included(&give("read").await), (None, None));
+}
+
+#[tokio::test]
+async fn only_the_first_of_many_uncommitted_changes_are_told_with_how_many_more_there_are() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    for i in 0..25 {
+        std::fs::write(Path::new(&f.folder).join(format!("{i:02}.txt")), "").unwrap();
+    }
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "直す", "isolation": "worktree", "role": "実装" }]);
+    let told = delegated(&d, &key, task).await.remove(0);
+    let mut listed: Vec<String> = (0..20).map(|i| format!("?? {i:02}.txt")).collect();
+    listed.push("… ほか 5 件".into());
+    assert_eq!(not_included(&told).1, Some(&json!(listed)));
+}
+
+#[tokio::test]
+async fn a_subtask_starts_also_when_the_uncommitted_changes_cannot_be_read_and_is_told_with_that() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    repository(&f);
+    // `git status` fails with it, and `git worktree add` does not read it.
+    std::fs::write(Path::new(&f.folder).join(".git/index"), "broken").unwrap();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "直す", "isolation": "worktree", "role": "実装" }]);
+    let told = delegated(&d, &key, task).await.remove(0);
+    let (warning, files) = not_included(&told);
+    assert!(warning.is_some_and(|w| w.contains("調べられませんでした")), "{told}");
+    assert_eq!(files, None);
 }
 
 #[tokio::test]
@@ -1584,7 +1789,25 @@ async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_wo
 
 /// Waits until the subtask `id` has begun to write its reply ("区切り" and "長く" have it stay there).
 async fn writing(d: &Arc<Daemon>, id: &str) {
-    until(|| d.antigravity.being_written(id).as_deref() == Some("書きはじめ。")).await;
+    let writes = || d.acp_of(id).unwrap().being_written(id);
+    until(|| writes().as_deref() == Some("書きはじめ。")).await;
+}
+
+/// The session `id` as the screens are told it.
+fn told_of(d: &Arc<Daemon>, id: &str) -> gasho_protocol::SessionInfo {
+    let mut all = d.plugin_sessions();
+    all.retain(|s| s.session_id == id);
+    all.remove(0)
+}
+
+/// Its SessionInfo.subtask; null without one.
+fn mark(d: &Arc<Daemon>, id: &str) -> Value {
+    serde_json::to_value(told_of(d, id)).unwrap()["subtask"].clone()
+}
+
+/// Waits until the session `id` is marked as a subtask whose turn ended so.
+async fn ended(d: &Arc<Daemon>, id: &str, outcome: &str) {
+    until(|| mark(d, id)["outcome"] == outcome).await;
 }
 
 /// The only subtask of the session of `key`, as orchestration_collect tells it once it has ended.
@@ -1729,6 +1952,27 @@ async fn a_subtask_that_answers_after_the_person_refused_what_it_asked_for_is_do
         (&json!("done"), &json!("やめておきます。")),
         "{done}"
     );
+}
+
+// 4rtofl/Gasho.Daemon#571: what it had said on the way was told with it.
+#[tokio::test]
+async fn the_reply_of_a_subtask_is_what_it_said_last_without_what_it_said_before_it_used_a_tool() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    d.refresh_qwen().await;
+    let key = claude_giver(&f, &d);
+    for agent in ["antigravity", "qwen"] {
+        let task = json!([{ "prompt": "区切り：工程を書いてから答える", "isolation": "read", "agent": agent, "model": CARBON }]);
+        let started = delegated(&d, &key, task).await;
+        assert_eq!(started[0]["status"], "started", "{}", started[0]);
+        let id = started[0]["session"].as_str().unwrap();
+        writing(&d, id).await;
+        f.agy.release();
+        let r = collected(&d, &key, json!({ "sessions": [id] })).await.unwrap();
+        let t = &r["subtasks"][0];
+        assert_eq!(t["status"], "done", "{t}");
+        assert!(t["reply"].as_str().unwrap().starts_with("応答："), "{agent}: {t}");
+    }
 }
 
 // ---- the usage limits (4rtofl/Gasho.Daemon#511) ----
@@ -2311,6 +2555,34 @@ async fn the_mock_says_that_a_subtask_waits_for_the_person_and_it_goes_on_once_a
     .expect("it goes on");
 }
 
+// 4rtofl/Gasho.Daemon#554: what the screens show of subtasks, all at once.
+#[tokio::test]
+async fn the_mock_gives_work_that_asks_the_person_that_fails_and_that_is_done() {
+    let mut f = Fixture::new();
+    let (d, mut sent, parent) = mocked(&mut f, true).await;
+    let last = said_to_mock(&d, &mut sent, &parent, "/mock:orchestrate-mixed").await;
+    assert!(
+        last.contains("- 許可の要る作業（antigravity・gemini-4-mock）：確認待ち（"),
+        "{last}"
+    );
+    let given = started_by(&d, &parent);
+    assert_eq!(given.len(), 4);
+    let of = |name: &str| {
+        let s = given.iter().find(|s| s.name.as_deref() == Some(name));
+        s.unwrap().session_id.as_str()
+    };
+    for (name, outcome) in [
+        ("図をかく", "done"),
+        ("構成を調べる", "done"),
+        ("上限で止まる作業", "failed"),
+    ] {
+        ended(&d, of(name), outcome).await;
+    }
+    let asks = of("許可の要る作業");
+    assert!(told_of(&d, asks).permission_requests.is_some());
+    assert_eq!(mark(&d, asks), json!({ "firstSessionId": asks }));
+}
+
 // 4rtofl/Gasho.Daemon#511
 #[tokio::test]
 async fn the_mock_gives_work_that_stops_at_a_usage_limit_and_says_when_no_other_model_can_take_it() {
@@ -2364,6 +2636,7 @@ async fn the_mock_started_without_the_orchestration_tools_starts_no_session() {
         "orchestrate-read",
         "orchestrate-worktree",
         "orchestrate-ask",
+        "orchestrate-mixed",
         "orchestrate-limit",
         "orchestrate-near",
         "orchestrate-stop",
@@ -2555,4 +2828,66 @@ async fn a_turn_found_cut_before_the_first_connection_is_told_in_the_conversatio
     let row = place(&|m| m["type"] == "transcript.append");
     assert!(place(&|m| m["type"] == "sessions") < row);
     assert!(row < place(&|m| m["event"]["event"] == "StopFailure"));
+}
+
+// ---- Plan, a goal and the orchestration tools with an input (4rtofl/Gasho.Daemon#585) ----
+
+#[tokio::test]
+async fn an_input_puts_antigravity_and_qwen_code_in_plan_gives_them_a_goal_and_qwen_code_no_orchestration_tools() {
+    let f = Fixture::with_qwen();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let switches = |plan: Option<bool>, goal: bool, orchestration: Option<bool>| Switches {
+        plan,
+        goal,
+        orchestration,
+        ..Switches::default()
+    };
+    for agent in ["antigravity", "qwen"] {
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": agent }))
+            .await;
+        let id = r["sessionId"].as_str().unwrap().to_string();
+        let said = |text: &str| {
+            let c = f.agy.conversation(&id).unwrap();
+            c.said.iter().any(|(r, t)| *r == "user" && t == text)
+        };
+        let send = async |text: &str, s: Switches| {
+            let r = d.input(text, &id, text, s, Vec::new()).await;
+            until(|| {
+                f.agy
+                    .received("session/prompt")
+                    .iter()
+                    .any(|m| m["params"]["sessionId"] == json!(id))
+            })
+            .await;
+            r
+        };
+        went(&send("試験が通るまで直す", switches(Some(true), true, None)).await);
+        until(|| said("/goal 試験が通るまで直す")).await;
+        assert_eq!(f.agy.conversation(&id).unwrap().mode, "plan");
+        // The goal is that input's alone.
+        went(&send("ありがとう", switches(None, false, None)).await);
+        until(|| said("ありがとう")).await;
+        let r = send("/compact", switches(None, true, None)).await;
+        went_without(&r, SwitchField::Goal, "コマンド");
+        until(|| said("/compact")).await;
+
+        let r = send("任せて", switches(None, false, Some(true))).await;
+        until(|| said("任せて")).await;
+        assert_eq!(d.orchestrates(&id), agent == "antigravity");
+        if agent == "qwen" {
+            went_without(&r, SwitchField::Orchestration, "Qwen Code");
+        } else {
+            went(&r);
+        }
+    }
+}
+
+#[test]
+fn qwen_codes_operations_have_plan_and_a_goal_but_no_orchestration() {
+    use gasho_protocol::AgentOperation::{Effort, Files, Goal, Plan, Simplify, Skills};
+    assert_eq!(
+        super::qwen_operations(None),
+        [Effort, Files, Skills, Simplify, Plan, Goal]
+    );
 }

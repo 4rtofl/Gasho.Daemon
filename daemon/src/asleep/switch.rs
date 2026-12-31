@@ -13,7 +13,7 @@ use gasho_protocol::CommandResult;
 use super::asleep_result;
 use crate::accounts::Agent;
 use crate::daemon::Daemon;
-use crate::hibernate::{SWITCH_IN_TURN, SWITCH_NO_MODE, switch_refused};
+use crate::hibernate::{HibernateFacts, SWITCH_IN_TURN, SWITCH_NO_MODE, switch_refused};
 use crate::launch::{NO_TERMINAL, error};
 use crate::log;
 use crate::screen::permission_mode_shown;
@@ -69,7 +69,7 @@ impl Daemon {
             );
             return asleep_result(&id);
         }
-        let mode = match self.ready_to_switch(&id).await {
+        let mode = match self.ready_to_switch(&id, switch_refused).await {
             Ok(mode) => mode,
             Err(why) => return error(why),
         };
@@ -102,14 +102,19 @@ impl Daemon {
         ))
     }
 
-    /// The permission mode to bring the session back in, or why it cannot be hibernated now (switch_refused).
-    async fn ready_to_switch(&self, id: &str) -> Result<&'static str, &'static str> {
+    /// The permission mode to bring the session back in, or why it cannot be hibernated now (`refused`: switch_refused,
+    /// or as it says).
+    pub(super) async fn ready_to_switch(
+        &self,
+        id: &str,
+        refused: impl Fn(&HibernateFacts) -> Option<&'static str>,
+    ) -> Result<&'static str, &'static str> {
         if !self.state.lock().unwrap().can_launch {
             return Err(NO_TERMINAL);
         }
         let b = self.facts_base(id).await.ok_or(SWITCH_IN_TURN)?;
         // Checked before the terminal is asked, with a mode that passes: the terminal says the session's own.
-        if let Some(why) = switch_refused(&self.hibernate_facts(id, &b, None, false, Some("auto"))) {
+        if let Some(why) = refused(&self.hibernate_facts(id, &b, None, false, Some("auto"))) {
             return Err(why);
         }
         if self.current_status(b.pid).await != Some(gasho_protocol::SessionStatus::Idle) {
@@ -123,7 +128,7 @@ impl Daemon {
             .map_err(|_| SWITCH_IN_TURN)?;
         // Read again: an input may have come in meanwhile.
         let mode = permission_mode_shown(&screen.plain);
-        match switch_refused(&self.hibernate_facts(id, &b, None, false, mode)) {
+        match refused(&self.hibernate_facts(id, &b, None, false, mode)) {
             Some(why) => Err(why),
             None => mode.ok_or(SWITCH_NO_MODE),
         }

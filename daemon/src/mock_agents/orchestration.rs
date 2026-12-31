@@ -16,7 +16,7 @@ use crate::orchestration::{COLLECT, Collect, DELEGATE, Delegate, NAMES, ROSTER};
 pub const SUBTASKS: &str = "{subtasks}";
 
 /// What the mock says when its session has no orchestration tools, and the turn ends.
-pub const NO_TOOLS_TEXT: &str = "このセッションには、オーケストレーションの道具がありません。オーケストレーションを On にして新しいセッションを起動してから、もう一度選んでください。ここで止めます。";
+pub const NO_TOOLS_TEXT: &str = "このセッションには、オーケストレーションの道具がありません。オーケストレーションを On にして、もう一度送ってください（入力から切り替えられない画面では、On にして新しいセッションを起動します）。ここで止めます。";
 
 /// What the mock says when a call was refused as a whole, and the turn ends.
 pub const REFUSED_TEXT: &str = "オーケストレーションの道具が断ったので、ここで止めます。";

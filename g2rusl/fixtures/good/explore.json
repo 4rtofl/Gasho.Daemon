@@ -1,0 +1,40 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "遅い試験",
+      "遅いと見る秒数：10 秒（仮）",
+      "10 秒を超えるのは 3 本、合わせて 58.1 秒です。",
+      "data-table",
+      "  accounts::codex_login｜Gasho.Daemon｜31.2",
+      "  relay::reconnect｜Gasho.Hub｜14.8",
+      "  antigravity::timeout｜Gasho.Daemon｜12.1",
+      "出どころ：見本の数"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"slider","val":{"name":"limit","label":"遅いと見る秒数","min":1,"max":30,"step":1,"unit":"秒","value":10,"assumed":true}},"key":"limit"},
+      {"part":{"tag":"text","val":{"text":"10 秒を超えるのは 3 本、合わせて 58.1 秒です。","style":"normal","tone":"neutral"}}},
+      {"part":{"tag":"figure","val":{"v":1,"component":"data-table","columns":[{"key":"name","label":"試験","type":"text","primary":true},{"key":"repo","label":"リポジトリ","type":"text"},{"key":"sec","label":"秒","type":"number"}],"rows":[{"name":"accounts::codex_login","repo":"Gasho.Daemon","sec":31.2},{"name":"relay::reconnect","repo":"Gasho.Hub","sec":14.8},{"name":"antigravity::timeout","repo":"Gasho.Daemon","sec":12.1}]}}},
+      {"part":{"tag":"card","val":{"title":"遅い試験","source":"見本の数","children":[0,1,2]}}}
+    ]}
+  },
+  {
+    "state": {"limit":15},
+    "now": {},
+    "text": [
+      "遅い試験",
+      "遅いと見る秒数：15 秒",
+      "15 秒を超えるのは 1 本、合わせて 31.2 秒です。",
+      "data-table",
+      "  accounts::codex_login｜Gasho.Daemon｜31.2",
+      "出どころ：見本の数"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"slider","val":{"name":"limit","label":"遅いと見る秒数","min":1,"max":30,"step":1,"unit":"秒","value":15,"assumed":false}},"key":"limit"},
+      {"part":{"tag":"text","val":{"text":"15 秒を超えるのは 1 本、合わせて 31.2 秒です。","style":"normal","tone":"neutral"}}},
+      {"part":{"tag":"figure","val":{"v":1,"component":"data-table","columns":[{"key":"name","label":"試験","type":"text","primary":true},{"key":"repo","label":"リポジトリ","type":"text"},{"key":"sec","label":"秒","type":"number"}],"rows":[{"name":"accounts::codex_login","repo":"Gasho.Daemon","sec":31.2}]}}},
+      {"part":{"tag":"card","val":{"title":"遅い試験","source":"見本の数","children":[0,1,2]}}}
+    ]}
+  }
+]

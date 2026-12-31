@@ -1,0 +1,19 @@
+{
+  "id": "g2-choose",
+  "name": "動くカード：選ぶ",
+  "description": "選んで送り返す、G2RUSL の動くカードを置く",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 41,
+  "steps": [
+    {
+      "card": "g2-choose.g2"
+    },
+    {
+      "text": "案を 3 つに分けました。どれも戻せるので、早さで選ぶなら A です。\n\n{card}\n\n決まったら、カードの「この案で進める」で送ってください（モックなので、案は作り物です）。"
+    }
+  ]
+}

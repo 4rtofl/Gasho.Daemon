@@ -59,7 +59,7 @@
           "type": "object"
         },
         "cvp": {
-          "description": "Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.",
+          "description": "Claude Code's accounts but API connections: whether gasho-daemon takes the account to be in the Cyber Verification Program, by whether the models Claude Code offers it (modelCatalog) have Claude Mythos (4rtofl/Gasho.Epic#1442). Its sessions show it (SessionInfo.cvp). Kept on the working server as last judged, which is told until the models are read, and while they cannot be. Absent for the other accounts. A gasho-daemon before 4rtofl/Gasho.Epic#1442 tells what the person set.",
           "type": "boolean"
         },
         "default": {
@@ -208,6 +208,10 @@
           },
           "type": "array"
         },
+        "fast": {
+          "description": "Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known.",
+          "type": "boolean"
+        },
         "id": {
           "description": "What the agent is given to switch to it.",
           "type": "string"
@@ -225,12 +229,16 @@
       "type": "object"
     },
     "AgentOperation": {
-      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
       "enum": [
         "model",
         "effort",
         "ultracode",
         "fast",
+        "simplify",
+        "plan",
+        "goal",
+        "orchestration",
         "files",
         "fork",
         "background",
@@ -2524,7 +2532,7 @@
       "type": "object"
     },
     "CvpSource": {
-      "description": "Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
+      "description": "Where a session's Cyber Verification Program status comes from. account: that of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the account's for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
       "enum": [
         "account",
         "refusal"
@@ -2866,6 +2874,10 @@
               "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
               "type": "boolean"
             },
+            "canLaunchG2rusl": {
+              "description": "Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.",
+              "type": "boolean"
+            },
             "canLaunchOrchestration": {
               "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
               "type": "boolean"
@@ -2919,6 +2931,10 @@
               "description": "Answers usage.get with agent antigravity: agy is found.",
               "type": "boolean"
             },
+            "canReadFileEncodings": {
+              "description": "Takes file.get's `encoding`.",
+              "type": "boolean"
+            },
             "canReadGitHubRefs": {
               "description": "Answers github.refs.",
               "type": "boolean"
@@ -2941,10 +2957,6 @@
             },
             "canSenju": {
               "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
-              "type": "boolean"
-            },
-            "canSetAccountCvp": {
-              "description": "Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.",
               "type": "boolean"
             },
             "canSwitchAccount": {
@@ -3970,10 +3982,14 @@
     },
     "FileContent": {
       "additionalProperties": false,
-      "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+      "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.",
       "properties": {
         "binary": {
           "type": "boolean"
+        },
+        "encoding": {
+          "description": "The encoding `text` was read in (\"Shift_JIS\"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.",
+          "type": "string"
         },
         "hash": {
           "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
@@ -4030,7 +4046,7 @@
           "type": "boolean"
         },
         "writable": {
-          "description": "gasho-daemon may write it (the file's permissions).",
+          "description": "gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).",
           "type": "boolean"
         }
       },
@@ -4502,6 +4518,32 @@
         },
         "changedFiles": {
           "$ref": "#/definitions/Int"
+        },
+        "checks": {
+          "additionalProperties": false,
+          "description": "A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.",
+          "properties": {
+            "done": {
+              "$ref": "#/definitions/Int"
+            },
+            "state": {
+              "enum": [
+                "pending",
+                "success",
+                "failure"
+              ],
+              "type": "string"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "state",
+            "done",
+            "total"
+          ],
+          "type": "object"
         },
         "closedAt": {
           "type": "string"
@@ -5150,6 +5192,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "encoding": {
+              "type": "string"
+            },
             "path": {
               "type": "string"
             },
@@ -5269,6 +5314,9 @@
             },
             "effort": {
               "$ref": "#/definitions/EffortLevel"
+            },
+            "g2rusl": {
+              "type": "boolean"
             },
             "model": {
               "$ref": "#/definitions/SessionModel"
@@ -5460,14 +5508,26 @@
               },
               "type": "array"
             },
+            "goal": {
+              "type": "boolean"
+            },
             "model": {
               "$ref": "#/definitions/SessionModel"
+            },
+            "orchestration": {
+              "type": "boolean"
+            },
+            "plan": {
+              "type": "boolean"
             },
             "requestId": {
               "type": "string"
             },
             "sessionId": {
               "type": "string"
+            },
+            "simplify": {
+              "type": "boolean"
             },
             "text": {
               "type": "string"
@@ -6078,35 +6138,6 @@
           "required": [
             "account",
             "agent",
-            "requestId",
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "account": {
-              "type": "string"
-            },
-            "agent": {
-              "$ref": "#/definitions/AgentKind"
-            },
-            "enabled": {
-              "type": "boolean"
-            },
-            "requestId": {
-              "type": "string"
-            },
-            "type": {
-              "const": "account.cvp.set",
-              "type": "string"
-            }
-          },
-          "required": [
-            "account",
-            "agent",
-            "enabled",
             "requestId",
             "type"
           ],
@@ -7377,6 +7408,27 @@
             "command"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "update",
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "version"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7388,9 +7440,13 @@
         {
           "const": "files",
           "type": "string"
+        },
+        {
+          "const": "simplify",
+          "type": "string"
         }
       ],
-      "description": "What gasho-daemon can do with an input besides typing it: switch these, and carry files."
+      "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`)."
     },
     "InputFile": {
       "additionalProperties": false,
@@ -13248,6 +13304,30 @@
       ],
       "type": "object"
     },
+    "ReplyCard": {
+      "additionalProperties": false,
+      "description": "A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).",
+      "properties": {
+        "source": {
+          "description": "The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check.",
+          "type": "string"
+        },
+        "ticket": {
+          "description": "The 6 letters and digits of the ticket (\"6tqf2d\"), without its brackets.",
+          "type": "string"
+        },
+        "words": {
+          "description": "What the card shows with its first values, in words: 4000 characters at most, a longer one cut with \"… (+N chars)\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "source",
+        "words"
+      ],
+      "type": "object"
+    },
     "RepoWorktree": {
       "additionalProperties": false,
       "properties": {
@@ -13818,6 +13898,10 @@
           "description": "Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.",
           "type": "boolean"
         },
+        "update": {
+          "$ref": "#/definitions/SenjuUpdateInfo",
+          "description": "Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon, which drops a message with a field it does not know and has no use for it."
+        },
         "version": {
           "description": "Its version (x.y.z), and the desktop it runs on, as it told them when it connected.",
           "type": "string"
@@ -13942,6 +14026,9 @@
             "type": {
               "const": "status",
               "type": "string"
+            },
+            "update": {
+              "$ref": "#/definitions/SenjuUpdateInfo"
             }
           },
           "required": [
@@ -13971,8 +14058,124 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "update.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "ok"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "SenjuUpdateInfo": {
+      "additionalProperties": false,
+      "description": "Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.",
+      "properties": {
+        "canUpdate": {
+          "description": "Whether senju.update can be sent.",
+          "type": "boolean"
+        },
+        "failed": {
+          "additionalProperties": false,
+          "description": "The last update, when it failed before the switch; nothing was changed.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "error",
+            "at"
+          ],
+          "type": "object"
+        },
+        "progress": {
+          "additionalProperties": false,
+          "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch).",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "step": {
+              "$ref": "#/definitions/SenjuUpdateStep"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "step",
+            "at"
+          ],
+          "type": "object"
+        },
+        "reason": {
+          "description": "Why it cannot (the way it was installed cannot be updated from Gasho), for people.",
+          "type": "string"
+        },
+        "rolledBack": {
+          "additionalProperties": false,
+          "description": "The last update that went back by itself: the version that did not start, and why.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "at"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "canUpdate"
+      ],
+      "type": "object"
+    },
+    "SenjuUpdateStep": {
+      "description": "A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking that it is what was published), and restarting as it.",
+      "enum": [
+        "install",
+        "restart"
+      ],
+      "type": "string"
     },
     "SentFile": {
       "additionalProperties": false,
@@ -14069,7 +14272,7 @@
       "description": "A session's Cyber Verification Program status (SessionInfo.cvp).",
       "properties": {
         "enabled": {
-          "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.",
+          "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's, whatever the model.",
           "type": "boolean"
         },
         "source": {
@@ -14163,7 +14366,7 @@
         },
         "cvp": {
           "$ref": "#/definitions/SessionCvp",
-          "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080."
+          "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account is in it (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added. Sent again when the account's changes. The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080."
         },
         "cwd": {
           "type": "string"
@@ -14173,7 +14376,7 @@
           "description": "Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt."
         },
         "fast": {
-          "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+          "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service tier is the fast one, absent otherwise.",
           "type": "boolean"
         },
         "gitBranch": {
@@ -14219,6 +14422,10 @@
         "name": {
           "type": "string"
         },
+        "orchestration": {
+          "description": "Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not, and from a gasho-daemon whose `features` do not have `orchestration`.",
+          "type": "boolean"
+        },
         "pendingInputs": {
           "$ref": "#/definitions/Int",
           "description": "Inputs waiting until the session is idle."
@@ -14235,6 +14442,10 @@
         },
         "pinned": {
           "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.",
+          "type": "boolean"
+        },
+        "plan": {
+          "description": "Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.",
           "type": "boolean"
         },
         "prLinks": {
@@ -14297,11 +14508,19 @@
           "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
           "type": "string"
         },
+        "simplify": {
+          "description": "Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`). Absent while it is not, and from an older gasho-daemon.",
+          "type": "boolean"
+        },
         "startedAt": {
           "$ref": "#/definitions/Int"
         },
         "status": {
           "$ref": "#/definitions/SessionStatus"
+        },
+        "subtask": {
+          "$ref": "#/definitions/SessionSubtask",
+          "description": "The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added."
         },
         "terminal": {
           "description": "The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.",
@@ -14443,6 +14662,32 @@
       ],
       "type": "string"
     },
+    "SessionSubtask": {
+      "additionalProperties": false,
+      "description": "What a session is as that of a subtask (SessionInfo.subtask).",
+      "properties": {
+        "firstSessionId": {
+          "description": "The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+          "enum": [
+            "done",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "replacedBy": {
+          "description": "The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "firstSessionId"
+      ],
+      "type": "object"
+    },
     "SessionWire": {
       "additionalProperties": false,
       "description": "The session a call is about, as gasho-daemon tracks it.",
@@ -14563,12 +14808,15 @@
       "type": "object"
     },
     "SwitchField": {
-      "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
+      "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.",
       "enum": [
         "model",
         "effort",
         "ultracode",
-        "fast"
+        "fast",
+        "plan",
+        "goal",
+        "orchestration"
       ],
       "type": "string"
     },
@@ -14890,6 +15138,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "cards": {
+              "items": {
+                "$ref": "#/definitions/ReplyCard"
+              },
+              "type": "array"
+            },
             "text": {
               "type": "string"
             },

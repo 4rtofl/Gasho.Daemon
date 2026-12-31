@@ -1,0 +1,16 @@
+state every = "毎日"
+state keep = 14
+let days = every == "1時間ごと" ? keep / 24 : every == "毎日" ? keep : keep * 7
+let ok = keep >= 3 && keep <= 60
+
+<Card title="バックアップの間隔" theme="ocean">
+  <Segment bind={every} label="間隔">
+    <Option value="1時間ごと" />
+    <Option value="毎日" />
+    <Option value="毎週" />
+  </Segment>
+  <Slider bind={keep} label="残す数" min={3} max={60} step={1} unit="本" />
+  <Value label="さかのぼれる日数" value={round(days, 1)} format={{ unit: "日" }} note={`${every}に取り、${keep} 本残すとき`} />
+  <Text style="small">日数 = 残す数 ÷ 24（1時間ごと）、残す数（毎日）、残す数 × 7（毎週）</Text>
+  <Send text={`バックアップは ${every} に取り、${keep} 本残してください。`} when={ok}>この組み合わせで進める</Send>
+</Card>

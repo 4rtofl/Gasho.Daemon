@@ -8,8 +8,14 @@
 // of xterm.js. Run by gasho-daemon only: `gasho-terminal-host <config.json>`. The same binary is the status line
 // command and the PreToolUse hook of the sessions gasho-daemon starts (`gasho-terminal-host statusline-relay` and `…
 // worktree-guard-hook`; see statusline.ts), their PermissionRequest hook for Claude's questions (`… question-hook
-// <socket>`; see question-hook.ts), and the hook of Read in a chat (`… chat-read-hook <attachments>`; chat_read.rs).
+// <socket>`; see question-hook.ts), their UserPromptSubmit hook (`… prompt-hook <socket>`; prompt_hook.rs), and the hook
+// of Read in a chat (`… chat-read-hook <attachments>`; chat_read.rs).
+//
+// One runs for each session, and goes on while gasho-daemon is updated or restarted. So it uses neither gasho-daemon's
+// code nor gasho-protocol, and is reached by the socket protocol alone: with them, a terminal would answer only the
+// version of gasho-daemon that started it.
 mod chat_read;
+mod prompt_hook;
 mod pty;
 mod question_hook;
 mod screen;
@@ -710,10 +716,11 @@ fn main() {
         "statusline-relay" => std::process::exit(statusline_relay::run()),
         "worktree-guard-hook" => return worktree_guard::run(),
         "question-hook" => return question_hook::run(std::env::args().nth(2).unwrap_or_default()),
+        "prompt-hook" => return prompt_hook::run(std::env::args().nth(2).unwrap_or_default()),
         "chat-read-hook" => return chat_read::run(&std::env::args().nth(2).unwrap_or_default()),
         "" => {
             eprintln!(
-                "usage: gasho-terminal-host <config.json> | statusline-relay | worktree-guard-hook | question-hook <socket> | chat-read-hook <attachments>"
+                "usage: gasho-terminal-host <config.json> | statusline-relay | worktree-guard-hook | question-hook <socket> | prompt-hook <socket> | chat-read-hook <attachments>"
             );
             std::process::exit(2);
         }
@@ -832,6 +839,7 @@ mod tests {
         assert_eq!(normal("Enter").unwrap(), "\r");
         assert_eq!(normal("Esc").unwrap(), "\x1b");
         assert_eq!(normal("Backspace").unwrap(), "\x7f");
+        assert_eq!(normal("Shift Tab").unwrap(), "\x1b[Z");
         assert_eq!(normal("Ctrl u").unwrap(), "\x15");
         assert_eq!(normal("Ctrl c").unwrap(), "\x03");
         assert_eq!(normal("Down").unwrap(), "\x1b[B");

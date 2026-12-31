@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation,
-    SessionStatus, TranscriptEntry, TranscriptTurn,
+    SessionStatus, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptTurn,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
 use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::tests::{went, went_without};
 use crate::session_args::Tools;
 use crate::util::now_ms;
 
@@ -1498,7 +1499,7 @@ async fn a_message_the_conversation_has_cut_is_read_again_whole() {
     let entries = t.sessions.page(THREAD, None, 10).await.0;
     let cut: Vec<String> = entries
         .iter()
-        .filter(|e| matches!(&e.blocks[0], gasho_protocol::TranscriptBlock::Text { text } if crate::codex_map::was_cut(text)))
+        .filter(|e| matches!(&e.blocks[0], gasho_protocol::TranscriptBlock::Text { text, .. } if crate::codex_map::was_cut(text)))
         .map(|e| e.uuid.clone())
         .collect();
     assert_eq!(cut, ["u1", "m1"]);
@@ -1506,6 +1507,25 @@ async fn a_message_the_conversation_has_cut_is_read_again_whole() {
     assert_eq!(whole.len(), 2);
     assert_eq!(whole["u1"], format!("{long}\nb"));
     assert_eq!(whole["m1"], said);
+}
+
+// 4rtofl/Gasho.Daemon#410: a thread that ran over codex-acp has what was told with a message in it.
+#[tokio::test]
+async fn a_message_read_again_whole_is_without_the_note_told_with_it() {
+    let t = Setup::new();
+    t.launch().await;
+    let long = "あ".repeat(50_000);
+    let sent = format!("{long}終わり\n\n{}", crate::g2::simplify::note());
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "t1", "status": "completed" }], "nextCursor": null }))
+    });
+    t.server.handle("thread/items/list", move |_, _| {
+        Ok(json!({ "data": [
+            { "turnId": "t1", "item": { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": sent }] } }
+        ], "nextCursor": null }))
+    });
+    let whole = t.sessions.whole_texts(THREAD, &["u1".to_string()]).await.unwrap();
+    assert_eq!(whole["u1"], format!("{long}終わり"));
 }
 
 #[tokio::test]
@@ -3963,6 +3983,193 @@ async fn a_chat_has_set_steps_and_its_paragraph_alone() {
     assert_eq!(t.server.called("thread/start")[0], expected);
 }
 
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+/// A finished call of g2_check on `server`, as the app-server lists it.
+fn checked(id: &str, server: &str, source: &str) -> Value {
+    json!({ "type": "mcpToolCall", "id": id, "server": server, "tool": "g2_check", "status": "completed",
+        "arguments": { "source": source },
+        "result": { "content": [{ "type": "text", "text": crate::g2::check::answer(source).0 }] } })
+}
+
+fn said_with_card(id: &str, source: &str) -> Value {
+    json!({ "type": "agentMessage", "id": id, "text": crate::g2::tests::reply(source) })
+}
+
+/// The texts of the cards of the entry `uuid`.
+fn sources_of(entries: &[TranscriptEntry], uuid: &str) -> Vec<String> {
+    let e = entries.iter().find(|e| e.uuid == uuid).expect(uuid);
+    crate::g2::tests::cards_of(e).into_iter().map(|c| c.0).collect()
+}
+
+#[tokio::test]
+async fn the_cards_of_a_thread_are_read_from_its_items_live_and_opened_again_and_in_its_forks() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    let t = Setup::new();
+    t.launch().await;
+    let page = async |s: &Arc<CodexSessions>, id: &str| {
+        let (entries, _, _, error) = s.page(id, None, 100).await;
+        assert_eq!(error, None);
+        entries
+    };
+    page(&t.sessions, THREAD).await;
+    // As they come. Another server's g2_check gives no card.
+    for item in [
+        checked("i1", "gasho", BIKE),
+        checked("i2", "other", CHOOSE),
+        said_with_card("m1", BIKE),
+        said_with_card("m2", CHOOSE),
+    ] {
+        t.server.notify("item/completed", json!({ "item": item }));
+    }
+    until("the replies", 5000, || t.appended().contains(&"m2".to_string())).await;
+    let told = t.appended.lock().unwrap().clone();
+    assert_eq!(sources_of(&told, "m1"), [BIKE]);
+    assert_eq!(sources_of(&told, "m2"), Vec::<String>::new());
+    assert_eq!(sources_of(&page(&t.sessions, THREAD).await, "m1"), [BIKE]);
+
+    // Read again from Codex: after a restart, and in a fork.
+    t.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "t1", "status": "completed" }], "nextCursor": null }))
+    });
+    t.server.handle("thread/items/list", |_, _| {
+        let items = [
+            checked("i1", "gasho", BIKE),
+            said_with_card("m1", BIKE),
+            said_with_card("m2", CHOOSE),
+        ];
+        let data: Vec<Value> = items.iter().map(|i| json!({ "turnId": "t1", "item": i })).collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || !again.sessions().is_empty()).await;
+    let entries = page(&again, THREAD).await;
+    assert_eq!(sources_of(&entries, "m1"), [BIKE]);
+    assert_eq!(sources_of(&entries, "m2"), Vec::<String>::new());
+    assert_eq!(again.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
+    assert_eq!(sources_of(&page(&again, "fork-1").await, "m1"), [BIKE]);
+}
+
+/// No page is read here: the reply is read with its turn alone, as gasho-daemon starts again.
+#[tokio::test]
+async fn a_reply_codex_wrote_while_gasho_daemon_was_away_has_its_cards() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    let t = Setup::new();
+    working(&t).await;
+    the_turn_is(&t, "completed");
+    t.server.handle("thread/items/list", |_, _| {
+        let items = [
+            checked("i1", "gasho", BIKE),
+            said_with_card("m2", BIKE),
+            said_with_card("m3", CHOOSE),
+        ];
+        let data: Vec<Value> = items.iter().map(|i| json!({ "turnId": "turn-1", "item": i })).collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+    started_again(&t, &t.sessions).await;
+    until("the replies", 5000, || t.appended().contains(&"m3".to_string())).await;
+    let told = t.appended.lock().unwrap().clone();
+    assert_eq!(sources_of(&told, "m2"), [BIKE]);
+    assert_eq!(sources_of(&told, "m3"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_thread_whose_start_asked_for_the_cards_has_their_tools_and_keeps_them() {
+    let t = Setup::new();
+    t.visuals.store(true, Ordering::SeqCst);
+    let options = StartOptions {
+        g2rusl: true,
+        ..StartOptions::default()
+    };
+    t.sessions
+        .launch("/work", None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        t.server.called("thread/start")[0],
+        with_gasho_tools(
+            json!({ "cwd": "/work", "developerInstructions": "RULE+VISUALS" }),
+            "visuals,g2rusl"
+        )
+    );
+    assert_eq!(kept(&t)[0]["g2rusl"], true);
+    assert!(t.sessions.has_g2rusl(THREAD) && !t.sessions.has_tables(THREAD));
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = t.make();
+    again.load().await;
+    again.input(THREAD, said("続き")).await;
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "visuals,g2rusl")
+    );
+}
+
+// ---- 「回答を簡略化」 ----
+
+#[tokio::test]
+async fn while_replies_are_to_be_simple_codex_is_told_so_before_each_message_and_the_message_is_as_typed() {
+    let t = Setup::new();
+    t.launch().await;
+    let simply = |text: &str, on: Option<bool>| CodexInput {
+        simplify: on,
+        ..said(text)
+    };
+    let told = || t.server.called("thread/inject_items");
+    t.sessions.input(THREAD, simply("一つめ", Some(true))).await;
+    assert_eq!(told().len(), 1);
+    assert_eq!(told()[0]["threadId"], THREAD);
+    assert_eq!(told()[0]["items"][0]["role"], "developer");
+    assert_eq!(told()[0]["items"][0]["content"][0]["text"], crate::g2::simplify::TOLD);
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "一つめ");
+    assert_eq!(t.info().simplify, Some(true));
+    assert_eq!(kept(&t)[0]["simplify"], true);
+    finish_turn(&t, "turn-1").await;
+    // On until it is turned off.
+    t.sessions.input(THREAD, simply("二つめ", None)).await;
+    assert_eq!(told().len(), 2);
+    finish_turn(&t, "turn-2").await;
+    t.sessions.input(THREAD, simply("三つめ", Some(false))).await;
+    assert_eq!((told().len(), t.server.called("turn/start").len()), (2, 3));
+    assert_eq!(t.info().simplify, None);
+    finish_turn(&t, "turn-3").await;
+    // A Codex that cannot be told: the message goes, and it does not show as on.
+    t.server
+        .handle("thread/inject_items", |_, _| Err("unknown method".into()));
+    assert!(t.sessions.input(THREAD, simply("四つめ", Some(true))).await.ok);
+    assert_eq!(t.server.called("turn/start").len(), 4);
+    assert_eq!(t.info().simplify, None);
+}
+
+/// 4rtofl/Gasho.Daemon#410: what was said while the connection was gone is read beside what comes on the new one.
+#[tokio::test]
+async fn what_a_thread_appends_waits_for_what_it_appended_before() {
+    let t = Setup::new();
+    t.launch().await;
+    let serial = t.sessions.lock().threads[THREAD].serial;
+    // One before it, whose cards are being checked.
+    let before = t.sessions.lock().threads.get_mut(THREAD).unwrap().order.place();
+    let entry = crate::g2::cards::assistant_for_tests(vec![TranscriptBlock::Text {
+        text: "あとの文".into(),
+        cards: None,
+    }]);
+    let sent = || {
+        let all = t.appended.lock().unwrap();
+        all.iter().filter(|e| e.uuid == "a").count()
+    };
+    let sessions = t.sessions.clone();
+    let appending = std::thread::spawn(move || sessions.appended(THREAD, serial, vec![entry]));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(sent(), 0);
+    drop(before);
+    appending.join().unwrap();
+    assert_eq!(sent(), 1);
+}
+
 // ---- the orchestration tools (orchestration.rs) ----
 
 // 4rtofl/Gasho.Daemon#500
@@ -3976,7 +4183,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
         json!({ "cwd": "/work", "developerInstructions": "RULE" })
     );
     assert!(kept(&off)[0].get("orchestration").is_none());
-    assert!(!off.sessions.orchestrates(THREAD));
+    assert_eq!(off.sessions.orchestration(THREAD), None);
 
     let mut t = Setup::new();
     let keys = Arc::new(crate::session_args::tests::OneKey::default());
@@ -4003,7 +4210,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
     assert_eq!(start["developerInstructions"], "RULE+ORCHESTRATION");
     assert_eq!(start["config"]["mcp_servers.gasho"], server);
     assert_eq!(kept(&t)[0]["orchestration"], true);
-    assert!(t.sessions.orchestrates(THREAD));
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
     assert_eq!(keys.bound(), [THREAD]);
 
     t.sessions.input(THREAD, said("最初の発言")).await;
@@ -4012,7 +4219,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
     t.server.drop_clients();
     let again = keyed(&t);
     again.load().await;
-    assert!(again.orchestrates(THREAD));
+    assert_eq!(again.orchestration(THREAD), Some(true));
     again.input(THREAD, said("続き")).await;
     until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
     assert_eq!(
@@ -4021,7 +4228,7 @@ async fn a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when
     );
     assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
     assert_eq!(t.server.called("thread/fork")[0]["config"]["mcp_servers.gasho"], server);
-    assert!(again.orchestrates("fork-1"));
+    assert_eq!(again.orchestration("fork-1"), Some(true));
 }
 
 #[tokio::test]
@@ -4035,6 +4242,7 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
             access: Access::Edit,
             isolation: Isolation::Worktree,
             foreign: true,
+            elsewhere: true,
             base: None,
             commander: false,
         }),
@@ -4052,6 +4260,9 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
         );
         assert_eq!(params["config"]["mcp_servers.github.enabled"], false);
         assert_eq!(params["config"]["sandbox_workspace_write.network_access"], false);
+        // 4rtofl/Gasho.Daemon#551
+        let trust = &params["config"]["projects"]["/work"]["trust_level"];
+        assert_eq!(trust, "untrusted", "{params}");
     };
     kept(&t.server.called("thread/start")[0]);
 
@@ -4088,6 +4299,7 @@ async fn a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_t
             access: Access::Auto,
             isolation: Isolation::Worktree,
             foreign: false,
+            elsewhere: false,
             base: None,
             commander: false,
         }),
@@ -4133,6 +4345,7 @@ async fn a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_withou
             access: Access::Read,
             isolation: Isolation::Read,
             foreign: true,
+            elsewhere: false,
             base: None,
             commander: false,
         }),
@@ -4163,4 +4376,529 @@ async fn how_far_a_thread_goes_is_what_codex_says_of_its_sandbox_now() {
         t.server.notify("thread/settings/updated", settings(sandbox));
         until("the settings", 5000, || t.sessions.access(THREAD) == access).await;
     }
+}
+
+// ---- what an input switches: Fast, Plan, a goal and the orchestration tools (4rtofl/Gasho.Daemon#585) ----
+
+const SETTINGS: &str = "thread/settings/update";
+
+/// Codex's list of models, of which only "gpt-a" has Fast (as model/list of 0.180.0 tells it), and threads that start
+/// on it.
+fn list_fast_models(t: &Setup) {
+    t.server.handle("model/list", |_, _| {
+        Ok(json!({ "data": [
+            { "id": "gpt-a", "model": "gpt-a", "displayName": "GPT-A",
+              "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }],
+              "serviceTiers": [{ "id": "priority", "name": "Fast", "description": "1.5x speed" }] },
+            { "id": "gpt-b", "model": "gpt-b", "displayName": "GPT-B",
+              "supportedReasoningEfforts": [{ "reasoningEffort": "high" }], "serviceTiers": [] },
+        ], "nextCursor": null }))
+    });
+    t.server.handle("thread/start", |p, _| {
+        let thread = json!({ "id": THREAD, "cwd": p["cwd"], "status": { "type": "idle" }, "name": null });
+        Ok(json!({ "thread": thread, "model": "gpt-a", "reasoningEffort": "high" }))
+    });
+}
+
+/// A thread on "gpt-a", with the models read.
+async fn on_a_fast_model() -> Setup {
+    let t = Setup::new();
+    list_fast_models(&t);
+    t.launch().await;
+    until("the models", 5000, || t.sessions.models().is_some()).await;
+    t
+}
+
+fn fast(text: &str, on: bool) -> CodexInput {
+    CodexInput {
+        fast: Some(on),
+        ..said(text)
+    }
+}
+
+fn plan(text: &str, on: bool) -> CodexInput {
+    CodexInput {
+        plan: Some(on),
+        ..said(text)
+    }
+}
+
+fn goal(text: &str) -> CodexInput {
+    CodexInput {
+        goal: true,
+        ..said(text)
+    }
+}
+
+fn orchestration(text: &str, on: bool) -> CodexInput {
+    CodexInput {
+        orchestration: Some(on),
+        ..said(text)
+    }
+}
+
+#[tokio::test]
+async fn an_input_switches_the_thread_to_fast_and_back_and_it_shows() {
+    let t = on_a_fast_model().await;
+    let of_models: Vec<_> = t.sessions.models().unwrap().iter().map(|m| m.fast).collect();
+    assert_eq!(of_models, [Some(true), None]);
+    assert_eq!(t.info().fast, None);
+
+    went(&t.sessions.input(THREAD, fast("一つめ", true)).await);
+    assert_eq!(
+        t.server.called(SETTINGS),
+        [json!({ "threadId": THREAD, "serviceTier": "priority" })]
+    );
+    assert_eq!(t.server.order(&[SETTINGS, "turn/start"]), [SETTINGS, "turn/start"]);
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "一つめ");
+    assert_eq!((t.info().fast, &kept(&t)[0]["fast"]), (Some(true), &json!(true)));
+    finish_turn(&t, "turn-1").await;
+
+    // It stays until it is switched back.
+    went(&t.sessions.input(THREAD, said("二つめ")).await);
+    assert_eq!((t.server.called(SETTINGS).len(), t.info().fast), (1, Some(true)));
+    finish_turn(&t, "turn-2").await;
+    went(&t.sessions.input(THREAD, fast("三つめ", false)).await);
+    assert_eq!(
+        t.server.called(SETTINGS)[1],
+        json!({ "threadId": THREAD, "serviceTier": null })
+    );
+    assert_eq!((t.info().fast, kept(&t)[0].get("fast")), (None, None));
+
+    // What Codex says of it, switched elsewhere, shows too.
+    for (tier, shown) in [("priority", Some(true)), ("default", None)] {
+        t.server.notify(
+            "thread/settings/updated",
+            json!({ "threadSettings": { "serviceTier": tier } }),
+        );
+        until("the tier", 5000, || t.info().fast == shown).await;
+    }
+}
+
+#[tokio::test]
+async fn fast_asked_for_on_a_model_without_it_is_left_and_the_text_goes() {
+    let t = on_a_fast_model().await;
+    let r = t
+        .sessions
+        .input(
+            THREAD,
+            CodexInput {
+                model: Some("gpt-b".into()),
+                ..fast("一つめ", true)
+            },
+        )
+        .await;
+    went_without(&r, SwitchField::Fast, "GPT-B");
+    finish_turn(&t, "turn-1").await;
+    // The thread runs on it now.
+    let r = t.sessions.input(THREAD, fast("二つめ", true)).await;
+    went_without(&r, SwitchField::Fast, "GPT-B");
+    assert!(t.server.called(SETTINGS).is_empty());
+    assert_eq!(t.server.called("turn/start").len(), 2);
+    assert_eq!(t.info().fast, None);
+}
+
+#[tokio::test]
+async fn an_input_switches_the_thread_to_plan_and_back_and_what_codex_leaves_by_itself_shows() {
+    let t = on_a_fast_model().await;
+    let mode = |mode: &str, model: &str| {
+        json!({ "threadId": THREAD, "collaborationMode": { "mode": mode,
+            "settings": { "model": model, "reasoning_effort": "high", "developer_instructions": null } } })
+    };
+    went(&t.sessions.input(THREAD, plan("計画して", true)).await);
+    assert_eq!(t.server.called(SETTINGS), [mode("plan", "gpt-a")]);
+    assert_eq!(t.server.order(&[SETTINGS, "turn/start"]), [SETTINGS, "turn/start"]);
+    assert_eq!((t.info().plan, &kept(&t)[0]["plan"]), (Some(true), &json!(true)));
+    finish_turn(&t, "turn-1").await;
+    went(&t.sessions.input(THREAD, said("続けて")).await);
+    assert_eq!((t.server.called(SETTINGS).len(), t.info().plan), (1, Some(true)));
+    finish_turn(&t, "turn-2").await;
+
+    let to_b = CodexInput {
+        model: Some("gpt-b".into()),
+        ..plan("進めて", false)
+    };
+    went(&t.sessions.input(THREAD, to_b).await);
+    assert_eq!(t.server.called(SETTINGS)[1], mode("default", "gpt-b"));
+    assert_eq!((t.info().plan, kept(&t)[0].get("plan")), (None, None));
+
+    // Codex goes into it, and leaves it, by itself.
+    for (mode, shown) in [("plan", Some(true)), ("default", None)] {
+        t.server.notify(
+            "thread/settings/updated",
+            json!({ "threadSettings": { "collaborationMode": { "mode": mode } } }),
+        );
+        until("the mode", 5000, || t.info().plan == shown).await;
+    }
+}
+
+#[tokio::test]
+async fn what_codex_does_not_switch_is_left_with_why_and_the_text_goes() {
+    let t = on_a_fast_model().await;
+    t.server.handle(SETTINGS, |p, _| {
+        if p.get("collaborationMode").is_some() {
+            Err("requires experimentalApi".into())
+        } else {
+            Ok(json!({}))
+        }
+    });
+    let both = CodexInput {
+        fast: Some(true),
+        ..plan("計画して", true)
+    };
+    let r = t.sessions.input(THREAD, both).await;
+    went_without(&r, SwitchField::Plan, "requires experimentalApi");
+    assert_eq!((t.info().fast, t.info().plan), (Some(true), None));
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "計画して");
+    assert!(kept(&t)[0].get("inputs").is_none());
+}
+
+#[tokio::test]
+async fn fast_and_plan_show_again_after_gasho_daemon_and_the_thread_come_back() {
+    let t = on_a_fast_model().await;
+    let both = CodexInput {
+        fast: Some(true),
+        ..plan("計画して", true)
+    };
+    went(&t.sessions.input(THREAD, both).await);
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = t.make();
+    again.load().await;
+    let shown = |s: &CodexSessions| (Setup::info_of(s).fast, Setup::info_of(s).plan);
+    assert_eq!(shown(&again), (Some(true), Some(true)));
+    // What Codex says of the thread once it is loaded again goes before what was kept.
+    t.server.handle("thread/resume", |p, _| {
+        Ok(
+            json!({ "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" } }, "model": "gpt-a",
+            "serviceTier": "priority", "collaborationMode": { "mode": "default" } }),
+        )
+    });
+    again.wake(THREAD);
+    until("loaded again", 5000, || Setup::info_of(&again).hibernation.is_none()).await;
+    assert_eq!(shown(&again), (Some(true), None));
+}
+
+#[tokio::test]
+async fn a_text_sent_as_a_goal_becomes_the_threads_goal_and_the_next_one_is_a_message() {
+    let t = Setup::new();
+    t.launch().await;
+    went(&t.sessions.input(THREAD, goal("試験が通るまで直す")).await);
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "試験が通るまで直す");
+    assert_eq!(
+        t.server.called("thread/goal/set"),
+        [json!({ "threadId": THREAD, "objective": "試験が通るまで直す", "status": "active" })]
+    );
+    assert_eq!(
+        t.server.order(&["turn/start", "thread/goal/set"]),
+        ["turn/start", "thread/goal/set"]
+    );
+    finish_turn(&t, "turn-1").await;
+    went(&t.sessions.input(THREAD, said("ありがとう")).await);
+    assert_eq!(t.server.called("turn/start").len(), 2);
+    assert_eq!(t.server.called("thread/goal/set").len(), 1);
+}
+
+#[tokio::test]
+async fn a_goal_is_set_when_its_turn_ended_first_and_one_codex_refuses_leaves_the_message_sent_once() {
+    let t = Setup::new();
+    t.launch().await;
+    // The turn ends before turn/start is answered.
+    t.server.handle("turn/start", |_, s| {
+        let id = format!("turn-{}", s.called("turn/start").len());
+        s.notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        s.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({ "turn": { "id": id, "status": "completed" } }))
+    });
+    went(&t.sessions.input(THREAD, goal("一つめ")).await);
+    assert_eq!(t.server.called("thread/goal/set").len(), 1);
+
+    t.server
+        .handle("thread/goal/set", |_, _| Err("goals are disabled".into()));
+    let r = t.sessions.input(THREAD, goal("二つめ")).await;
+    went_without(&r, SwitchField::Goal, "goals are disabled");
+    assert_eq!(r.queued, Some(false));
+    assert_eq!(t.server.called("turn/start").len(), 2);
+    assert!(kept(&t)[0].get("inputs").is_none());
+}
+
+/// The sessions of `t` with a key for the tools that gasho-daemon answers.
+fn keyed(t: &Setup) -> Arc<CodexSessions> {
+    let mut o = t.options();
+    o.screen_keys = Some(Arc::new(crate::session_args::tests::OneKey::default()));
+    CodexSessions::new(o)
+}
+
+/// What the thread was told as the developer's.
+fn rules_told(t: &Setup) -> Vec<String> {
+    let all = t.server.called("thread/inject_items");
+    all.iter()
+        .map(|c| c["items"][0]["content"][0]["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The words of the tools the thread was loaded with, each time it was loaded again.
+fn loaded_with(t: &Setup) -> Vec<Value> {
+    let all = t.server.called("thread/resume");
+    all.iter()
+        .map(|c| c["config"]["mcp_servers.gasho"]["args"][2].clone())
+        .collect()
+}
+
+const SWITCHING: [&str; 5] = [
+    "thread/start",
+    "thread/unsubscribe",
+    "thread/resume",
+    "thread/inject_items",
+    "turn/start",
+];
+
+#[tokio::test]
+async fn a_thread_started_without_the_orchestration_tools_has_them_and_the_rule_before_the_message_that_asks() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    t.launch().await;
+    went(&t.sessions.input(THREAD, said("一つめ")).await);
+    finish_turn(&t, "turn-1").await;
+    assert_eq!((t.sessions.orchestration(THREAD), t.info().orchestration), (None, None));
+
+    went(&t.sessions.input(THREAD, orchestration("任せて", true)).await);
+    // The same thread, loaded again with them: Codex takes a thread's MCP servers only then.
+    assert_eq!(
+        t.server.order(&SWITCHING)[2..],
+        [
+            "thread/unsubscribe",
+            "thread/resume",
+            "thread/inject_items",
+            "turn/start"
+        ]
+    );
+    assert_eq!(t.server.called("thread/resume")[0]["threadId"], THREAD);
+    assert_eq!(loaded_with(&t), ["orchestration"]);
+    assert!(rules_told(&t).len() == 1 && rules_told(&t)[0].ends_with(crate::orchestration::RULE_TEXT));
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "任せて");
+    assert_eq!(
+        (t.sessions.orchestration(THREAD), t.info().orchestration),
+        (Some(true), Some(true))
+    );
+    finish_turn(&t, "turn-2").await;
+    // Told once.
+    went(&t.sessions.input(THREAD, orchestration("続けて", true)).await);
+    assert_eq!((rules_told(&t).len(), t.server.called("thread/resume").len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_thread_nothing_was_said_in_is_told_the_rule_first_for_codex_to_have_one_to_load_again() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    t.launch().await;
+    went(&t.sessions.input(THREAD, orchestration("任せて", true)).await);
+    assert_eq!(
+        t.server.order(&SWITCHING),
+        [
+            "thread/start",
+            "thread/inject_items",
+            "thread/unsubscribe",
+            "thread/resume",
+            "turn/start"
+        ]
+    );
+    assert_eq!(rules_told(&t).len(), 1);
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
+}
+
+#[tokio::test]
+async fn orchestration_switched_off_and_on_again_stays_so_over_hibernation_a_restart_and_a_fork() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    let options = StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    };
+    t.sessions
+        .launch("/work", None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(t.info().orchestration, Some(true));
+    // It has them, and the rule, since its start: nothing to do.
+    went(&t.sessions.input(THREAD, orchestration("一つめ", true)).await);
+    finish_turn(&t, "turn-1").await;
+    went(&t.sessions.input(THREAD, orchestration("二つめ", false)).await);
+    finish_turn(&t, "turn-2").await;
+    let off = |s: &CodexSessions| s.orchestration(THREAD) == Some(false) && Setup::info_of(s).orchestration.is_none();
+    assert!(off(&t.sessions));
+    assert!(rules_told(&t).is_empty() && t.server.called("thread/resume").is_empty());
+
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = keyed(&t);
+    again.load().await;
+    assert!(off(&again));
+    went(&again.input(THREAD, said("続き")).await);
+    until("the message", 5000, || t.server.called("turn/start").len() == 3).await;
+    assert!(off(&again));
+    // It still has the tools, which refuse: only a call tells the model so.
+    assert_eq!(loaded_with(&t), ["orchestration"]);
+    assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
+    assert_eq!(again.orchestration("fork-1"), Some(false));
+
+    finish_turn(&t, "turn-3").await;
+    until("idle", 5000, || {
+        let all = again.sessions();
+        all.iter()
+            .any(|s| s.session_id == THREAD && s.status == SessionStatus::Idle)
+    })
+    .await;
+    went(&again.input(THREAD, orchestration("また任せて", true)).await);
+    assert_eq!(again.orchestration(THREAD), Some(true));
+    // It has the rule already: only that they answer again is told.
+    let told = rules_told(&t);
+    assert!(
+        told.len() == 1 && !told[0].contains(crate::orchestration::RULE_TEXT),
+        "{told:?}"
+    );
+    assert_eq!(t.server.called("thread/resume").len(), 1);
+}
+
+#[tokio::test]
+async fn a_hibernated_thread_is_loaded_again_with_the_orchestration_tools_an_input_asks_for() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    t.launch().await;
+    went(&t.sessions.input(THREAD, said("一つめ")).await);
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    let r = t.sessions.input(THREAD, orchestration("任せて", true)).await;
+    assert!(r.ok && r.queued == Some(true), "{r:?}");
+    until("the message", 5000, || t.server.called("turn/start").len() == 2).await;
+    // First as it was, as any input wakes it: what then keeps the tools from it is told as for one that was not asleep.
+    assert_eq!(loaded_with(&t), [Value::Null, json!("orchestration")]);
+    assert_eq!(rules_told(&t).len(), 1);
+    assert_eq!(
+        t.server.order(&SWITCHING)[4..],
+        [
+            "thread/unsubscribe",
+            "thread/resume",
+            "thread/inject_items",
+            "turn/start"
+        ]
+    );
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
+}
+
+#[tokio::test]
+async fn a_thread_that_cannot_be_loaded_again_with_the_orchestration_tools_goes_on_without_them() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    t.launch().await;
+    went(&t.sessions.input(THREAD, said("一つめ")).await);
+    finish_turn(&t, "turn-1").await;
+    t.server.handle("thread/resume", |p, _| {
+        if p.pointer("/config/mcp_servers.gasho").is_some() {
+            return Err("cannot start the server".into());
+        }
+        Ok(json!({ "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" } }, "model": "gpt-test" }))
+    });
+    let r = t.sessions.input(THREAD, orchestration("任せて", true)).await;
+    went_without(&r, SwitchField::Orchestration, "cannot start the server");
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "任せて");
+    assert_eq!(
+        (
+            t.sessions.orchestration(THREAD),
+            t.info().orchestration,
+            rules_told(&t).len()
+        ),
+        (None, None, 0)
+    );
+    finish_turn(&t, "turn-2").await;
+
+    // Not even without them: the message waits, and the session says why.
+    t.server.handle("thread/resume", |_, _| Err("no rollout found".into()));
+    let r = t.sessions.input(THREAD, orchestration("もう一度", true)).await;
+    went_without(&r, SwitchField::Orchestration, "no rollout found");
+    assert_eq!(r.queued, Some(true));
+    let s = t.info();
+    assert_eq!(s.hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert!(s.resume_error.is_some_and(|e| e.contains("no rollout found")));
+    assert_eq!(kept(&t)[0]["inputs"][0]["text"], "もう一度");
+    assert_eq!(t.server.called("turn/start").len(), 2);
+}
+
+// Loading a thread again ends what runs in its background (seen of 0.180.0).
+#[tokio::test]
+async fn a_thread_with_work_in_the_background_is_not_loaded_again_for_the_orchestration_tools() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    t.launch().await;
+    went(&t.sessions.input(THREAD, said("一つめ")).await);
+    t.server.notify(
+        "item/started",
+        json!({ "turnId": "turn-1", "item": { "type": "commandExecution", "id": "c1", "command": "npm run dev", "status": "inProgress" } }),
+    );
+    finish_turn(&t, "turn-1").await;
+    until("the work", 5000, || t.info().background.is_some_and(|b| b.len() == 1)).await;
+    let r = t.sessions.input(THREAD, orchestration("任せて", true)).await;
+    went_without(&r, SwitchField::Orchestration, "バックグラウンド");
+    assert!(t.server.called("thread/unsubscribe").is_empty());
+    assert_eq!(t.server.called("turn/start").len(), 2);
+}
+
+// The screen asks for them with each input until the session says it has them.
+#[tokio::test]
+async fn inputs_that_waited_are_given_the_orchestration_tools_once_and_do_not_undo_switching_them_off() {
+    for off in [false, true] {
+        let mut t = Setup::new();
+        t.sessions = keyed(&t);
+        t.launch().await;
+        went(&t.sessions.input(THREAD, said("一つめ")).await);
+        for text in ["任せて", "続けて"] {
+            let r = t.sessions.input(THREAD, orchestration(text, true)).await;
+            assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+        }
+        let idle = || {
+            t.server
+                .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        };
+        idle();
+        until("one left", 5000, || t.info().pending_inputs.map(|p| p.0) == Some(1)).await;
+        if off {
+            went(&t.sessions.input(THREAD, orchestration("やめて", false)).await);
+        }
+        idle();
+        until("the second", 5000, || t.server.called("turn/start").len() == 3).await;
+        let turns = t.server.called("turn/start");
+        assert_eq!(
+            [text_of_input(&turns[1]), text_of_input(&turns[2])],
+            ["任せて", "続けて"]
+        );
+        assert_eq!(t.server.called("thread/unsubscribe").len(), 1);
+        assert_eq!((loaded_with(&t).len(), rules_told(&t).len()), (1, 1));
+        assert_eq!(t.sessions.orchestration(THREAD), Some(!off));
+    }
+}
+
+#[tokio::test]
+async fn an_input_that_waited_is_not_said_to_go_without_the_orchestration_tools_the_thread_has() {
+    let mut t = Setup::new();
+    t.sessions = keyed(&t);
+    t.launch().await;
+    went(&t.sessions.input(THREAD, orchestration("任せて", true)).await);
+    t.server.notify(
+        "item/started",
+        json!({ "turnId": "turn-1", "item": { "type": "commandExecution", "id": "c1", "command": "npm run dev", "status": "inProgress" } }),
+    );
+    finish_turn(&t, "turn-1").await;
+    until("the work", 5000, || t.info().background.is_some_and(|b| b.len() == 1)).await;
+    let serial = {
+        let mut inner = t.sessions.lock();
+        let thread = inner.threads.get_mut(THREAD).unwrap();
+        thread.queue.push_back(orchestration("続けて", true));
+        thread.serial
+    };
+    let sent = t.sessions.flush(THREAD.into(), serial).await;
+    assert!(sent.refused.is_none() && sent.left.is_empty(), "{:?}", sent.left);
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "続けて");
+    assert_eq!(t.server.called("thread/unsubscribe").len(), 1);
+    assert_eq!(t.sessions.orchestration(THREAD), Some(true));
 }

@@ -8,7 +8,7 @@ SPDX-License-Identifier: MPL-2.0
 
 Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju のあいだのメッセージ）の Rust の型です。4rtofl/Gasho.Hub#1 で決めた形で、TypeScript の protocol から JSON Schema を作り、`protogen`（`../protogen/`）で Rust の型にします。
 
-**仮の置き場です。** `protogen` とこの crate の置き場は、まだ決まっていません。4rtofl/Gasho.Hub#2（protocol を Gasho.Hub に移す）が終わったら、`protogen` と一緒に Gasho.Hub に移し、ここからは消します。
+**仮の置き場です。** `protogen` とこの crate の置き場は、まだ決まっていません。4rtofl/Gasho.Hub#2（protocol を Gasho.Hub に移す）が終わったら、`protogen` と一緒に Gasho.Hub に移し、ここからは消します。そのときに切り離せるように、この crate は、gasho-daemon・gasho-terminal-host・protogen のどれにも依りません。
 
 ## 中身
 
@@ -29,6 +29,21 @@ Gasho.Hub#1 で決めた、受ける側の 3 つの決まりを守ります（`t
 3. 整数は、有限の小数なら四捨五入して読み（`2.5` は `3`）、整数で書き出す。外部の値（`claude agents --json` の pid など）は `Int::from_json` で読み、数でなければ捨てる
 
 型に無い項目があるメッセージは、読めずに落とします。先に新しくなった相手が項目を足しても残りを使いたい型には、`protocol.ts` で `@additionalProperties true` の印を付けます。知らない項目だけを読み飛ばし、残りを読みます。印は、中に持つ型には及ばないので、それぞれに付けます。いまは、オーケストレーションの設定（`OrchestrationSettings` と、その中の型）に付けています（4rtofl/Gasho.Epic#1736）。
+
+## Senju の更新
+
+gasho-senju を Gasho から更新する通信（4rtofl/Gasho.Epic#1979）は、次の形です。
+
+| 向き | 通信 |
+|---|---|
+| アプリ → Gasho サーバー（`ClientToHub`） | `{ type: "senju.update", requestId, device, version }`。答えは `server.result` |
+| Gasho サーバー → gasho-senju（`HubToSenju`） | `{ type: "update", requestId, version }` |
+| gasho-senju → Gasho サーバー（`SenjuToHub`） | `{ type: "update.result", requestId, ok, error? }` と、`status` の `update`（`SenjuUpdateInfo`） |
+| Gasho サーバー → アプリ（`HubToClient`） | `SenjuInfo.update`（`SenjuUpdateInfo`）と、`LatestVersions.senju` |
+
+- Gasho サーバーは、gasho-daemon に送る `senju` の `devices` に `update` を付けません。gasho-daemon は、知らない項目のある通信を捨てるからです。gasho-daemon は、Senju の更新の状態を使いません
+- Gasho サーバーは、`update` を、`status` に `update` を付けた gasho-senju にだけ送ります。それより前の gasho-senju は、知らない `type` として読み、答えません
+- アプリとのあいだの型（`ClientToHub`・`HubToClient`）は、Rust の型にしていません（`schema/roots.ts`）。`senju.update` と `LatestVersions.senju` は、`protocol.ts` にだけあります
 
 ## 作り直し方
 

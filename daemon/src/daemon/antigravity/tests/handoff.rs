@@ -214,6 +214,28 @@ async fn the_new_session_is_told_that_a_subtask_was_cut_until_it_goes_on() {
     assert!(first.contains(&done), "{done} is not in {first}");
 }
 
+// 4rtofl/Gasho.Daemon#563
+#[tokio::test]
+async fn the_new_session_is_told_that_a_subtask_stopped_with_an_error_and_with_which() {
+    let mut f = Fixture::new();
+    let (d, mut sent, old, key) = commander(&mut f).await;
+    let error = json!({ "code": -32603, "message": "the model crashed" });
+    f.agy.world.lock().unwrap().fails.insert(CARBON, error);
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "name": "調査", "role": "実装" }]);
+    let given = delegated(&d, &key, task).await;
+    let id = given[0]["session"].as_str().unwrap();
+    super::ended(&d, id, "failed").await;
+    f.agy.world.lock().unwrap().fails.clear();
+    agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+    let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+    let (_, first) = handed_on(&f, &d, &mut sent, &old, &h).await;
+    let line = first.lines().find(|l| l.contains(id)).unwrap();
+    assert!(
+        line.contains("エラーで止まっている") && line.contains("the model crashed"),
+        "{line}"
+    );
+}
+
 // 4rtofl/Gasho.Daemon#546: it was told as one that had answered.
 #[tokio::test]
 async fn the_new_session_is_told_that_a_subtask_stopped_as_the_person_refused_what_it_asked_for_unless_it_answered() {
@@ -265,6 +287,7 @@ async fn the_work_goes_on_in_a_new_session_which_is_told_of_it_and_has_its_subta
         collected(&d, &key, ended).await.unwrap()["subtasks"][0]["status"],
         "done"
     );
+    super::ended(&d, given[0]["session"].as_str().unwrap(), "done").await;
     agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
     let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
     let before = f.agy.conversation(&old).unwrap().said;
@@ -295,6 +318,9 @@ async fn the_work_goes_on_in_a_new_session_which_is_told_of_it_and_has_its_subta
     let of_new = HashSet::from([0, 1].map(|i: usize| given[i]["session"].as_str().unwrap().to_string()));
     assert_eq!(ids(&started_by(&d, &new)), of_new);
     assert!(started_by(&d, &old).is_empty());
+    let first = given[0]["session"].as_str().unwrap();
+    assert_eq!(mark(&d, first), json!({ "firstSessionId": first, "outcome": "done" }));
+    assert_eq!(mark(&d, session), json!({ "firstSessionId": session }));
     let r = collected(&d, &new_key, json!({ "waitSeconds": 1 })).await.unwrap();
     let status = |r: &Value, i: usize| {
         let all = r["subtasks"].as_array().unwrap();
@@ -354,6 +380,43 @@ async fn a_subtask_that_is_being_started_and_one_that_was_rerouted_are_the_new_s
     assert_eq!(given[0]["status"], "started", "{}", given[0]);
     until(|| started_by(&d, &new).len() == 3).await;
     assert!(started_by(&d, &old).is_empty());
+}
+
+// 4rtofl/Gasho.Daemon#410: what the replies of a session may hold is kept by what it gives and by what goes on with it.
+#[tokio::test]
+async fn a_subtask_and_the_session_the_work_is_handed_on_to_have_the_tables_and_the_cards_of_the_one_before() {
+    for (parts, words) in [
+        (json!({ "g2rusl": true }), "visuals,steps,g2rusl"),
+        (json!({ "g2rusl": true, "tables": true }), "visuals,steps,table,g2rusl"),
+        (json!({}), "visuals,steps"),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        let mut launch = json!({ "type": "session.launch", "requestId": "giver", "cwd": f.folder, "agent": "antigravity", "orchestration": true });
+        launch
+            .as_object_mut()
+            .unwrap()
+            .extend(parts.as_object().unwrap().clone());
+        let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let old = r["sessionId"].as_str().unwrap().to_string();
+        let last = || f.agy.received("session/new").last().unwrap()["params"]["mcpServers"][0].clone();
+        let of_commander = json!(["mcp", "--tools", format!("{words},orchestration")]);
+        assert_eq!(last()["args"], of_commander);
+
+        let key = last()["env"][0]["value"].clone();
+        let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "実装" }]);
+        let given = delegated(&d, &key, task).await;
+        assert_eq!(given[0]["status"], "started", "{}", given[0]);
+        assert_eq!(last()["args"], json!(["mcp", "--tools", words]));
+        super::ended(&d, given[0]["session"].as_str().unwrap(), "done").await;
+
+        agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+        let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+        handed_on(&f, &d, &mut sent, &old, &h).await;
+        assert_eq!(last()["args"], of_commander);
+    }
 }
 
 #[tokio::test]
@@ -455,6 +518,7 @@ async fn the_work_of_claude_code_goes_on_in_another_agent_that_is_kept_to_what_i
         access: Access::Read,
         isolation: Isolation::Worktree,
         foreign: true,
+        elsewhere: false,
         base: None,
         commander: true,
     };

@@ -14,10 +14,13 @@ use serde_json::Value;
 
 use super::Daemon;
 use crate::antigravity::said_by_person;
-use crate::codex_map::was_cut;
+use crate::codex_map::{turn_error, was_cut};
 use crate::orchestration::handoff::last_steps;
+use crate::orchestration::limits::claude_error;
 use crate::wasm_plugins::NO_SESSION;
-use crate::wasm_plugins::messages::{TAIL_BYTES, joined, of_transcript, read_head, read_tail, time_of};
+use crate::wasm_plugins::messages::{
+    TAIL_BYTES, each_of_transcript, joined, of_transcript, read_head, read_tail, time_of,
+};
 
 /// How many entries of a conversation are looked at at a time.
 const PAGE: i64 = 200;
@@ -43,7 +46,7 @@ fn message_of(e: &TranscriptEntry) -> Option<Message> {
         .blocks
         .iter()
         .filter_map(|b| match b {
-            TranscriptBlock::Text { text } => Some(text.as_str()),
+            TranscriptBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -62,6 +65,14 @@ fn ends_cut(entries: &[TranscriptEntry]) -> bool {
     last.is_some_and(is_mark)
 }
 
+/// The error that a conversation ends with: that of its last turn, with nothing said since.
+fn ends_with_error(entries: &[TranscriptEntry]) -> Option<&str> {
+    let last = entries
+        .iter()
+        .rfind(|e| turn_error(e).is_some() || message_of(e).is_some())?;
+    turn_error(last)
+}
+
 impl Daemon {
     /// Whether the last turn of the session `id` was cut: the person stopped it, or its agent stopped with gasho-daemon.
     /// Not told of Claude Code's sessions.
@@ -73,8 +84,31 @@ impl Daemon {
         ends_cut(&entries)
     }
 
+    /// The error that the last turn of the session `id` ended with, in words.
+    pub(super) async fn turn_error(self: &Arc<Self>, id: &str) -> Option<String> {
+        if self.codex.has(id) || self.acp_has(id) {
+            let (entries, _) = self.page_before(id, None).await.ok()?;
+            return ends_with_error(&entries).map(String::from);
+        }
+        let error = self.claude_error(id).await?;
+        let text = error.pointer("/message/content/0/text").and_then(Value::as_str);
+        text.map(String::from)
+    }
+
+    /// The error that the transcript of the session `id` of Claude Code ends with (claude_error).
+    pub(super) async fn claude_error(self: &Arc<Self>, id: &str) -> Option<Value> {
+        let file = self.transcript_file(id).await?;
+        let tail = tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES)).await;
+        claude_error(&tail.ok()?.ok()?)
+    }
+
     /// The end of what was said in a session, the oldest first: `max` messages, or more, or all there are.
     pub(crate) async fn said_in(self: &Arc<Self>, id: &str, max: usize) -> Result<Vec<Message>, String> {
+        self.each_said_in(id, max).await.map(joined)
+    }
+
+    /// The same, with each message as it was said: not joined to what the same side said before it.
+    pub(super) async fn each_said_in(self: &Arc<Self>, id: &str, max: usize) -> Result<Vec<Message>, String> {
         if self.codex.has(id) || self.acp_has(id) {
             return self.said_in_pages(id, max).await;
         }
@@ -85,7 +119,7 @@ impl Daemon {
         let Some(file) = self.transcript_file(id).await else {
             return Ok(Vec::new());
         };
-        tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES).map(|t| of_transcript(&t)))
+        tokio::task::spawn_blocking(move || read_tail(&file, TAIL_BYTES).map(|t| each_of_transcript(&t)))
             .await
             .map_err(not_read)?
             .map_err(not_read)
@@ -165,7 +199,7 @@ impl Daemon {
                 }
             }
         }
-        Ok(joined(said))
+        Ok(said)
     }
 }
 

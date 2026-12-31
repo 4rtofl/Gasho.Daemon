@@ -127,14 +127,15 @@ const CODEX_LAUNCH_ONLY: &str = "Codex のサンドボックスの中からは g
 const CODEX_SANDBOX_BROKEN: &str = "コマンドの中身によらず `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` のような `bwrap:` のエラーで失敗するときは、サンドボックスそのものが起動できていない。gasho-daemon 以外のコマンドは、要るものだけを、サンドボックスの外で実行する承認を求めてやり直す（worktree を作る、指示文のファイルを書く、なども同じ）。承認なしにサンドボックスを外そうとしない。利用者には、原因がコマンドではなく、このマシンで Codex のサンドボックス（bwrap）が起動できないことにあると、エラーの文と一緒に伝える。承認を求められない設定のときも、そう伝える。";
 
 /// The commands, as words, that Claude Code runs in the sessions Gasho starts: the status line's (the relay), the
-/// PreToolUse hook's, the question hook's (which takes the hook server's URL after these words), and the hook's of Read
-/// in a chat (which takes the attachments' folder after them). Claude Code starts them at every update and every call of
-/// those tools.
+/// PreToolUse hook's, the question hook's and the message's (which take the hook socket after these words), and the
+/// hook's of Read in a chat (which takes the attachments' folder after them). Claude Code starts them at every update,
+/// every message and every call of those tools.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionCommands {
     pub status_line: Vec<String>,
     pub guard: Vec<String>,
     pub question: Vec<String>,
+    pub prompt: Vec<String>,
     pub chat_read: Vec<String>,
 }
 
@@ -158,6 +159,7 @@ pub async fn session_commands(native: &Path) -> SessionCommands {
         status_line: vec![host.clone(), "statusline-relay".into()],
         guard: vec![host.clone(), "worktree-guard-hook".into()],
         question: vec![host.clone(), "question-hook".into()],
+        prompt: vec![host.clone(), "prompt-hook".into()],
         chat_read: vec![host, "chat-read-hook".into()],
     }
 }
@@ -304,6 +306,20 @@ pub fn question_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     hooks.insert(
         "PermissionRequest".into(),
         json!([{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": command_of(&words), "timeout": PERMISSION_TIMEOUT_S }] }]),
+    );
+    hooks
+}
+
+/// The UserPromptSubmit hook to put in the `--settings` of the sessions Gasho starts: `command` (its words)
+/// with the hook socket, whose server answers with what is told to Claude with the message (Daemon::told_with_prompt).
+/// Its additionalContext is not in the message as the person wrote it.
+pub fn prompt_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
+    let mut words = command.to_vec();
+    words.push(socket.to_string_lossy().into_owned());
+    let mut hooks = Map::new();
+    hooks.insert(
+        "UserPromptSubmit".into(),
+        json!([{ "hooks": [{ "type": "command", "command": command_of(&words), "timeout": 10 }] }]),
     );
     hooks
 }
@@ -944,6 +960,42 @@ pub(crate) mod tests {
         let without = base.for_start(on, None, None).unwrap();
         assert_eq!(without.tools, Tools::ALL);
         assert!(without.key().is_none());
+    }
+
+    // 4rtofl/Gasho.Daemon#550: the rule on the orchestration tools is a section of its own after the rest, for every agent
+    // and in the MCP server's instructions. It starts with the three things a session does before it takes up work.
+    // Without the tools there is nothing of it.
+    #[test]
+    fn the_rule_on_the_orchestration_tools_starts_with_what_a_session_does_before_it_takes_up_work() {
+        let on = Tools {
+            orchestration: true,
+            ..Tools::ALL
+        };
+        let rules = |t: Tools| {
+            [
+                system_prompt(t),
+                codex_instructions(None, t),
+                antigravity_instructions(None, t),
+                t.rule(),
+            ]
+        };
+        for (with, without) in rules(on).iter().zip(rules(Tools::ALL)) {
+            assert!(!without.contains("orchestration") && !without.contains("オーケストレーション"));
+            let section = with.strip_prefix(&without).unwrap();
+            assert!(section.starts_with("\n\n# オーケストレーション"), "{section}");
+            let mut lines = section.lines().filter(|l| !l.is_empty()).skip(1);
+            let asked = lines.next().unwrap();
+            assert!(asked.contains("取りかかる前に、必ず"), "{asked}");
+            for said in [
+                ["1. ", "orchestration_roster", "呼"],
+                ["2. ", "任せるか", "利用者に短く示す"],
+                ["3. ", "任せないなら", "理由"],
+            ] {
+                let line = lines.next().unwrap();
+                assert!(line.starts_with(said[0]), "{line}");
+                assert!(said.iter().all(|w| line.contains(w)), "{line}");
+            }
+        }
     }
 
     // The screen tools of the Senjus: none of the three agents asks for their calls, as gasho-daemon asks

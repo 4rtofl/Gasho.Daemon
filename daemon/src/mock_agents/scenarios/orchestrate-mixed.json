@@ -1,0 +1,55 @@
+{
+  "id": "orchestrate-mixed",
+  "name": "任せた先のいろいろな様子",
+  "description": "サブタスクを 4 つ任せ、作業中・確認待ち・失敗・完了を同時に見せる（オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 191,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。使えるエージェントとモデルを見て、終わり方の違う作業を 4 つ任せます。"
+    },
+    {
+      "orchestration": "orchestration_roster"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "図をかく",
+            "prompt": "このフォルダーの構成を図にして、返してください。",
+            "isolation": "read"
+          },
+          {
+            "name": "許可の要る作業",
+            "prompt": "許可の要るコマンドを 1 つ実行して、結果を返してください。",
+            "isolation": "read"
+          },
+          {
+            "name": "上限で止まる作業",
+            "prompt": "利用枠の上限で止まるところまで進めてください。",
+            "isolation": "read"
+          },
+          {
+            "name": "構成を調べる",
+            "prompt": "このフォルダーの構成を調べて、要点を返してください。",
+            "isolation": "read"
+          }
+        ]
+      }
+    },
+    {
+      "text": "任せました。終わるのを待ちます。\n\n{subtasks}"
+    },
+    {
+      "orchestration": "orchestration_collect"
+    },
+    {
+      "text": "任せた作業の、いまの様子です。\n\n{subtasks}\n\n確認待ちの作業は、そのセッションを開いて確認に答えると、続きます（モック）。"
+    }
+  ]
+}

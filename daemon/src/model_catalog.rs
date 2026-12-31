@@ -138,6 +138,15 @@ pub fn catalog_of(stdout: &str) -> Option<Vec<CatalogModel>> {
     None
 }
 
+/// Whether an account offered `models` is taken to be in the Cyber Verification Program (4rtofl/Gasho.Epic#1442): it is
+/// offered a model of Claude Mythos, which every tier of the program includes and other accounts are not offered.
+pub fn has_mythos(models: &[CatalogModel]) -> bool {
+    let mythos = |id: &str| id.starts_with("claude-mythos");
+    models
+        .iter()
+        .any(|m| mythos(&m.value) || m.resolved_model.as_deref().is_some_and(mythos))
+}
+
 /// Makes the empty folder an agent is asked in for the models it offers.
 pub fn make_folder(dir: &Path) -> Result<(), String> {
     std::fs::DirBuilder::new()

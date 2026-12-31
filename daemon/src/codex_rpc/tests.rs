@@ -189,6 +189,16 @@ impl Fake {
             .collect()
     }
 
+    /// Which of `methods` were called, in the order they were.
+    pub fn order(&self, methods: &[&str]) -> Vec<String> {
+        let s = self.state.lock().unwrap();
+        s.calls
+            .iter()
+            .map(|(m, _)| m.clone())
+            .filter(|m| methods.contains(&m.as_str()))
+            .collect()
+    }
+
     pub fn answers(&self) -> Vec<Value> {
         self.state.lock().unwrap().answers.clone()
     }
@@ -274,7 +284,7 @@ async fn it_introduces_itself_then_asks_and_gets_the_answer_or_the_error() {
     assert_eq!(
         server.called("initialize"),
         [
-            json!({ "clientInfo": { "name": "gasho_daemon", "title": "Gasho", "version": "0.0.0" }, "capabilities": null })
+            json!({ "clientInfo": { "name": "gasho_daemon", "title": "Gasho", "version": "0.0.0" }, "capabilities": { "experimentalApi": true } })
         ]
     );
     until("initialized", 2000, || server.called("initialized").len() == 1).await;
@@ -287,7 +297,8 @@ async fn it_introduces_itself_then_asks_and_gets_the_answer_or_the_error() {
         rpc.request("thread/resume", json!({})).await,
         Err(RpcError::Failed {
             message: "no rollout found for thread id x".into(),
-            code: Some(-32600)
+            code: Some(-32600),
+            data: None
         })
     );
 }

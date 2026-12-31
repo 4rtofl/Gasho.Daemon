@@ -1511,44 +1511,196 @@ async fn an_api_connection_is_never_asked_for_claude_code_s_models() {
     assert_eq!(t.accounts.catalog(&id), None);
 }
 
-// 4rtofl/Gasho.Epic#1069: the person says which accounts of Claude Code are in the Cyber Verification Program.
+// ---- The Cyber Verification Program, judged by the models an account is offered (4rtofl/Gasho.Epic#1442) ----
+
+/// The models of an account outside the Cyber Verification Program: no Mythos.
+const WITHOUT_MYTHOS: &str = r#"[
+  {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+  {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"}
+]"#;
+
+/// A time to read the models at, and an hour.
+const NOW: i64 = 1_766_000_000_000;
+const AN_HOUR: i64 = 3_600_000;
+
+/// "home" of the fake `claude` is offered `models` from now on (None: it does not answer).
+fn home_is_offered(t: &Setup, models: Option<&str>) {
+    let file = t.path("claude-home/models-claude-home.jsonl");
+    match models {
+        Some(m) => std::fs::write(file, format!("{}\n", crate::model_catalog::tests::reply(m))).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// "home" of the fake `claude` is logged in with `email` from now on.
+fn home_is_logged_in_as(t: &Setup, email: &str) {
+    std::fs::write(
+        t.path("claude-home/.credentials.json"),
+        format!(r#"{{"email":"{email}"}}"#),
+    )
+    .unwrap();
+}
+
+/// AgentAccount.cvp of Claude Code's account `id`, as told to the Gasho server.
+fn told_cvp(a: &Accounts, id: &str) -> Option<bool> {
+    let claude = a.machine(true, true, true).claude.unwrap();
+    claude.accounts.iter().find(|x| x.id == id).unwrap().cvp
+}
+
+/// `claude.cvp` of accounts.json.
+fn saved_cvp(t: &Setup) -> Value {
+    let text = std::fs::read_to_string(t.path("state/accounts.json")).unwrap();
+    serde_json::from_str::<Value>(&text).unwrap()["claude"]["cvp"].clone()
+}
+
+/// Reads the logins, then the models, at `now`; tells whether what is told of the models or the program changed.
+async fn read_models(a: &Accounts, now: i64) -> bool {
+    a.refresh(Agent::Claude).await;
+    a.refresh_catalogs(now).await
+}
+
 #[tokio::test]
-async fn the_cvp_setting_of_a_claude_account_is_kept_across_a_restart_and_is_listed_for_claude_s_logins_only() {
+async fn an_account_offered_mythos_is_in_the_cvp_without_being_set_and_still_is_when_gasho_daemon_starts_again() {
     let t = Setup::new();
-    let cvp = |a: &AgentAccounts, id: &str| a.accounts.iter().find(|x| x.id == id).unwrap().cvp;
-    assert_eq!(cvp(&t.listed(Agent::Claude), HOME), Some(false));
-    let before = t.changes.load(Ordering::SeqCst);
-    assert_eq!(t.accounts.set_cvp(HOME, true).await, Ok(true));
-    // Said again, nothing changes.
-    assert_eq!(t.accounts.set_cvp(HOME, true).await, Ok(false));
-    assert_eq!(t.changes.load(Ordering::SeqCst), before + 1);
+    assert_eq!(told_cvp(&t.accounts, HOME), Some(false));
+    home_is_offered(&t, Some(crate::model_catalog::tests::MODELS_2_1_353));
+    assert!(read_models(&t.accounts, NOW).await);
     assert!(t.accounts.cvp(HOME));
-    assert_eq!(cvp(&t.listed(Agent::Claude), HOME), Some(true));
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(t.path("state/accounts.json")).unwrap()).unwrap();
-    assert_eq!(saved["claude"]["cvp"], json!([HOME]));
+    assert_eq!(told_cvp(&t.accounts, HOME), Some(true));
+    assert_eq!(saved_cvp(&t), json!([HOME]));
 
-    // gasho-daemon started again reads it back.
+    // Started again, it tells so before it reads the models.
     let again = t.reload();
-    assert!(again.cvp(HOME));
-    assert_eq!(cvp(&again.machine(true, true, true).claude.unwrap(), HOME), Some(true));
+    assert_eq!(again.catalog(HOME), None);
+    assert_eq!(told_cvp(&again, HOME), Some(true));
 
-    // Codex's and Antigravity's accounts have none; an API connection neither, nor an account not saved.
-    assert_eq!(cvp(&t.listed(Agent::Codex), HOME), None);
-    assert_eq!(cvp(&t.listed(Agent::Antigravity), HOME), None);
-    let api = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
-    assert!(t.accounts.set_cvp(&api, true).await.is_err());
-    assert_eq!(cvp(&t.listed(Agent::Claude), &api), None);
-    assert!(
-        t.accounts
-            .set_cvp("6f9619ff-8b86-d011-b42d-00c04fc964ff", true)
-            .await
-            .is_err()
+    // Judged the same again, accounts.json is not written.
+    std::fs::remove_file(t.path("state/accounts.json")).unwrap();
+    assert!(!read_models(&t.accounts, NOW + 25 * AN_HOUR).await);
+    assert!(!t.path("state/accounts.json").exists());
+}
+
+#[tokio::test]
+async fn an_alias_that_resolves_to_mythos_counts_as_mythos() {
+    let t = Setup::new();
+    home_is_offered(
+        &t,
+        Some(r#"[{"value": "mythos", "resolvedModel": "claude-mythos-5-2", "displayName": "Mythos 5.2"}]"#),
     );
+    read_models(&t.accounts, NOW).await;
+    assert_eq!(told_cvp(&t.accounts, HOME), Some(true));
+}
 
-    // Off again, it goes from accounts.json.
-    assert_eq!(t.accounts.set_cvp(HOME, false).await, Ok(true));
-    assert!(!t.reload().cvp(HOME));
-    assert_eq!(cvp(&t.listed(Agent::Claude), HOME), Some(false));
+#[tokio::test]
+async fn an_account_offered_no_mythos_is_out_of_the_cvp_once_read_though_accounts_json_said_it_was_in() {
+    let t = Setup::new();
+    std::fs::write(
+        t.path("state/accounts.json"),
+        r#"{"claude":{"default":"home","cvp":["home"]}}"#,
+    )
+    .unwrap();
+    let accounts = t.reload();
+    assert_eq!(told_cvp(&accounts, HOME), Some(true));
+    home_is_offered(&t, Some(WITHOUT_MYTHOS));
+    assert!(read_models(&accounts, NOW).await);
+    assert!(!accounts.cvp(HOME));
+    assert_eq!(told_cvp(&accounts, HOME), Some(false));
+    assert_eq!(saved_cvp(&t), Value::Null);
+    assert_eq!(told_cvp(&t.reload(), HOME), Some(false));
+}
+
+#[tokio::test]
+async fn an_account_whose_models_cannot_be_read_stays_as_it_was_last_judged() {
+    let t = Setup::new();
+    std::fs::write(
+        t.path("state/accounts.json"),
+        r#"{"claude":{"default":"home","cvp":["home"]}}"#,
+    )
+    .unwrap();
+    // Never read since gasho-daemon started.
+    let accounts = t.reload();
+    home_is_offered(&t, None);
+    assert!(!read_models(&accounts, NOW).await);
+    assert_eq!(accounts.catalog(HOME), None);
+    assert_eq!(told_cvp(&accounts, HOME), Some(true));
+
+    // Read once, then not a day later, nor after the same person's plan changed.
+    home_is_offered(&t, Some(crate::model_catalog::tests::MODELS_2_1_353));
+    read_models(&accounts, NOW + 2 * AN_HOUR).await;
+    home_is_offered(&t, None);
+    read_models(&accounts, NOW + 27 * AN_HOUR).await;
+    assert_eq!(told_cvp(&accounts, HOME), Some(true));
+    std::fs::write(t.path("claude-home/plan"), "pro").unwrap();
+    read_models(&accounts, NOW + 27 * AN_HOUR + 1).await;
+    assert_eq!(accounts.catalog(HOME), None);
+    assert_eq!(told_cvp(&accounts, HOME), Some(true));
+    assert_eq!(saved_cvp(&t), json!([HOME]));
+}
+
+#[tokio::test]
+async fn an_account_logged_in_as_another_person_does_not_keep_the_cvp_of_the_one_before() {
+    let t = Setup::new();
+    home_is_offered(&t, Some(crate::model_catalog::tests::MODELS_2_1_353));
+    read_models(&t.accounts, NOW).await;
+    assert_eq!(told_cvp(&t.accounts, HOME), Some(true));
+
+    // The CLI did not tell the login for a while: nothing is known to have changed.
+    t.accounts
+        .set_status_for_tests(Agent::Claude, HOME, AgentStatus::Unknown);
+    t.accounts.refresh_catalogs(NOW + 1).await;
+    assert_eq!(told_cvp(&t.accounts, HOME), Some(true));
+
+    // Another person, whose models cannot be read.
+    home_is_logged_in_as(&t, "other@example.com");
+    home_is_offered(&t, None);
+    assert!(read_models(&t.accounts, NOW + 2).await);
+    assert_eq!(told_cvp(&t.accounts, HOME), Some(false));
+    assert_eq!(saved_cvp(&t), Value::Null);
+}
+
+#[tokio::test]
+async fn an_account_logged_out_is_no_longer_in_the_cvp() {
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let t = Setup::new();
+    let dir = t.path("state/accounts/claude").join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".credentials.json"), r#"{"email":"other@example.com"}"#).unwrap();
+    std::fs::write(
+        t.path("state/accounts.json"),
+        format!(r#"{{"claude":{{"default":"home","accounts":["{ID}"],"cvp":["{ID}","home"]}}}}"#),
+    )
+    .unwrap();
+    // Logged out outside Gasho: seen when the logins are read.
+    let accounts = t.reload();
+    std::fs::remove_file(t.path("claude-home/.credentials.json")).unwrap();
+    assert!(read_models(&accounts, NOW).await);
+    assert_eq!(told_cvp(&accounts, HOME), Some(false));
+    assert_eq!(told_cvp(&accounts, ID), Some(true));
+    assert_eq!(saved_cvp(&t), json!([ID]));
+    // Logged out from Gasho: at once.
+    accounts.logout(Agent::Claude, ID).await.unwrap();
+    assert_eq!(saved_cvp(&t), Value::Null);
+    home_is_logged_in_as(&t, "home@example.com");
+    home_is_offered(&t, Some(crate::model_catalog::tests::MODELS_2_1_353));
+    read_models(&accounts, NOW + 1).await;
+    assert_eq!(told_cvp(&accounts, HOME), Some(true));
+    accounts.logout(Agent::Claude, HOME).await.unwrap();
+    assert_eq!(told_cvp(&accounts, HOME), Some(false));
+    assert_eq!(saved_cvp(&t), Value::Null);
+}
+
+#[tokio::test]
+async fn an_api_connection_and_the_accounts_of_the_other_agents_have_no_cvp() {
+    let t = Setup::new();
+    let api = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    home_is_offered(&t, Some(crate::model_catalog::tests::MODELS_2_1_353));
+    read_models(&t.accounts, NOW).await;
+    assert_eq!(told_cvp(&t.accounts, &api), None);
+    assert_eq!(saved_cvp(&t), json!([HOME]));
+    assert_eq!(t.listed(Agent::Codex).accounts[0].cvp, None);
+    assert_eq!(t.listed(Agent::Antigravity).accounts[0].cvp, None);
 }
 
 #[test]

@@ -1,0 +1,5 @@
+git の merge と rebase
+操作：［操作の前］ merge rebase
+［絵：操作の前。feature は B から分かれている］ 文字：A、B、C、D、E、F、main、feature
+B で分かれ、main は C・D、feature は E・F を積んでいます。
+merge は main で git merge feature、rebase は feature で git rebase main をした場合の図です。

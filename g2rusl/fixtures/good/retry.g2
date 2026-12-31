@@ -1,0 +1,31 @@
+state base = 1
+state factor = 2
+state cap = 30
+state moving = true
+let waits = range(0, 8).map(i => ({ x: `${i + 1} 回目`, n: i, y: min(cap, base * pow(factor, i)) }))
+let total = sum(waits.y)
+let tries = waits.map(w => ({ n: w.n, at: sum(waits.filter(q => q.n <= w.n).y) }))
+live t = clock(moving ? 1 : 0)
+let head = (t / 8 * total) % total
+
+<Card title="つなぎ直しの待ち" theme="forest">
+  <Canvas width={400} height={96} label={`待ちの長さを横に並べた図。8 回で合わせて ${total} 秒`}>
+    <Line x1={20} y1={48} x2={380} y2={48} stroke="faint" width={2} />
+    <Line x1={20} y1={48} x2={20 + 360 * head / total} y2={48} stroke="accent" width={2} />
+    <Each of={tries} as="a">
+      <Circle x={20 + 360 * a.at / total} y={48} r={a.at <= head ? 7 : 5} fill={a.at <= head ? "accent" : "soft"} />
+    </Each>
+    <Circle x={20 + 360 * head / total} y={48} r={3} fill="ink" />
+    <Label x={20} y={20} size={12} fill="soft">切れた</Label>
+    <Label x={380} y={20} size={12} fill="soft" align="end">{total} 秒</Label>
+    <Label x={20} y={80} size={13} weight="strong">{count(tries.filter(a => a.at <= head))} 回つなぎ直した（{round(head)} 秒）</Label>
+  </Canvas>
+  <Plot label="回ごとの待ち（秒）" unit="秒" min={0} height={150}><Series points={waits} kind="bar" color="accent" /></Plot>
+  <Slider bind={base} label="はじめの待ち" min={0.5} max={5} step={0.5} unit="秒" />
+  <Stack direction="row">
+    <Slider bind={factor} label="伸ばす割合" min={1} max={3} step={0.5} unit="倍" />
+    <Slider bind={cap} label="上限" min={5} max={60} step={5} unit="秒" />
+  </Stack>
+  <Play bind={moving} label="動かす" />
+  <Send text={`はじめ ${base} 秒、${factor} 倍ずつ、上限 ${cap} 秒でつなぎ直すようにしてください。`} starts>この値で実装する</Send>
+</Card>

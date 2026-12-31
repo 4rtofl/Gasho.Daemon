@@ -125,7 +125,7 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///      "additionalProperties": false
 ///    },
 ///    "cvp": {
-///      "description": "Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.",
+///      "description": "Claude Code's accounts but API connections: whether gasho-daemon takes the account to be in the Cyber Verification Program, by whether the models Claude Code offers it (modelCatalog) have Claude Mythos (4rtofl/Gasho.Epic#1442). Its sessions show it (SessionInfo.cvp). Kept on the working server as last judged, which is told until the models are read, and while they cannot be. Absent for the other accounts. A gasho-daemon before 4rtofl/Gasho.Epic#1442 tells what the person set.",
 ///      "type": "boolean"
 ///    },
 ///    "default": {
@@ -165,7 +165,7 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 pub struct AgentAccount {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub api: ::std::option::Option<AgentAccountApi>,
-    ///Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.
+    ///Claude Code's accounts but API connections: whether gasho-daemon takes the account to be in the Cyber Verification Program, by whether the models Claude Code offers it (modelCatalog) have Claude Mythos (4rtofl/Gasho.Epic#1442). Its sessions show it (SessionInfo.cvp). Kept on the working server as last judged, which is told until the models are read, and while they cannot be. Absent for the other accounts. A gasho-daemon before 4rtofl/Gasho.Epic#1442 tells what the person set.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cvp: ::std::option::Option<bool>,
     ///The working server's default: the sessions started from now on use it. Sessions already running keep theirs.
@@ -530,6 +530,10 @@ impl ::std::convert::TryFrom<::std::string::String> for AgentKind {
 ///        "type": "string"
 ///      }
 ///    },
+///    "fast": {
+///      "description": "Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known.",
+///      "type": "boolean"
+///    },
 ///    "id": {
 ///      "description": "What the agent is given to switch to it.",
 ///      "type": "string"
@@ -555,6 +559,9 @@ pub struct AgentModel {
     pub default_effort: ::std::option::Option<::std::string::String>,
     ///The effort levels it can be switched to, as the agent names them, lowest first.
     pub efforts: ::std::vec::Vec<::std::string::String>,
+    ///Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub fast: ::std::option::Option<bool>,
     ///What the agent is given to switch to it.
     pub id: ::std::string::String,
     ///Its name for people ("GPT-6-Luna").
@@ -565,19 +572,23 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
+///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
 ///    "fast",
+///    "simplify",
+///    "plan",
+///    "goal",
+///    "orchestration",
 ///    "files",
 ///    "fork",
 ///    "background",
@@ -598,6 +609,14 @@ pub enum AgentOperation {
     Ultracode,
     #[serde(rename = "fast")]
     Fast,
+    #[serde(rename = "simplify")]
+    Simplify,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "goal")]
+    Goal,
+    #[serde(rename = "orchestration")]
+    Orchestration,
     #[serde(rename = "files")]
     Files,
     #[serde(rename = "fork")]
@@ -626,6 +645,10 @@ impl ::std::fmt::Display for AgentOperation {
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
+            Self::Simplify => f.write_str("simplify"),
+            Self::Plan => f.write_str("plan"),
+            Self::Goal => f.write_str("goal"),
+            Self::Orchestration => f.write_str("orchestration"),
             Self::Files => f.write_str("files"),
             Self::Fork => f.write_str("fork"),
             Self::Background => f.write_str("background"),
@@ -644,6 +667,10 @@ impl ::std::str::FromStr for AgentOperation {
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
+            "simplify" => Ok(Self::Simplify),
+            "plan" => Ok(Self::Plan),
+            "goal" => Ok(Self::Goal),
+            "orchestration" => Ok(Self::Orchestration),
             "files" => Ok(Self::Files),
             "fork" => Ok(Self::Fork),
             "background" => Ok(Self::Background),
@@ -4221,13 +4248,13 @@ impl ::std::convert::From<&ContextWindow> for ContextWindow {
         value.clone()
     }
 }
-///Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. "refusal" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only "account" for now, without a tier.
+///Where a session's Cyber Verification Program status comes from. account: that of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the account's for this session only and never changes it. "refusal" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only "account" for now, without a tier.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
+///  "description": "Where a session's Cyber Verification Program status comes from. account: that of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the account's for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
 ///  "type": "string",
 ///  "enum": [
 ///    "account",
@@ -4797,6 +4824,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
 ///          "type": "boolean"
 ///        },
+///        "canLaunchG2rusl": {
+///          "description": "Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.",
+///          "type": "boolean"
+///        },
 ///        "canLaunchOrchestration": {
 ///          "description": "Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
 ///          "type": "boolean"
@@ -4850,6 +4881,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Answers usage.get with agent antigravity: agy is found.",
 ///          "type": "boolean"
 ///        },
+///        "canReadFileEncodings": {
+///          "description": "Takes file.get's `encoding`.",
+///          "type": "boolean"
+///        },
 ///        "canReadGitHubRefs": {
 ///          "description": "Answers github.refs.",
 ///          "type": "boolean"
@@ -4872,10 +4907,6 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "canSenju": {
 ///          "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
-///          "type": "boolean"
-///        },
-///        "canSetAccountCvp": {
-///          "description": "Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.",
 ///          "type": "boolean"
 ///        },
 ///        "canSwitchAccount": {
@@ -6211,6 +6242,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_launch_agent_model: ::std::option::Option<bool>,
+        ///Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.
+        #[serde(
+            rename = "canLaunchG2rusl",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_g2rusl: ::std::option::Option<bool>,
         ///Takes session.launch's `orchestration` (4rtofl/Gasho.Daemon#500). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchOrchestration",
@@ -6302,6 +6340,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_read_antigravity_usage: ::std::option::Option<bool>,
+        ///Takes file.get's `encoding`.
+        #[serde(
+            rename = "canReadFileEncodings",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_read_file_encodings: ::std::option::Option<bool>,
         ///Answers github.refs.
         #[serde(
             rename = "canReadGitHubRefs",
@@ -6340,13 +6385,6 @@ pub enum DaemonToHub {
         ///Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).
         #[serde(rename = "canSenju", default, skip_serializing_if = "::std::option::Option::is_none")]
         can_senju: ::std::option::Option<bool>,
-        ///Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.
-        #[serde(
-            rename = "canSetAccountCvp",
-            default,
-            skip_serializing_if = "::std::option::Option::is_none"
-        )]
-        can_set_account_cvp: ::std::option::Option<bool>,
         ///Answers session.switchAccount.
         #[serde(
             rename = "canSwitchAccount",
@@ -7565,13 +7603,13 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
         value.parse()
     }
 }
-///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.
+///A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+///  "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8, unless file.get had an `encoding`), or too large to send.",
 ///  "type": "object",
 ///  "required": [
 ///    "mtime",
@@ -7582,6 +7620,10 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///  "properties": {
 ///    "binary": {
 ///      "type": "boolean"
+///    },
+///    "encoding": {
+///      "description": "The encoding `text` was read in (\"Shift_JIS\"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.",
+///      "type": "string"
 ///    },
 ///    "hash": {
 ///      "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
@@ -7638,7 +7680,7 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///      "type": "boolean"
 ///    },
 ///    "writable": {
-///      "description": "gasho-daemon may write it (the file's permissions).",
+///      "description": "gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).",
 ///      "type": "boolean"
 ///    }
 ///  },
@@ -7651,6 +7693,9 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 pub struct FileContent {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub binary: ::std::option::Option<bool>,
+    ///The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always told in UTF-8. Only a file read as the UTF-8 it is may be written.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub encoding: ::std::option::Option<::std::string::String>,
     ///SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hash: ::std::option::Option<::std::string::String>,
@@ -7671,7 +7716,7 @@ pub struct FileContent {
     pub text: ::std::option::Option<::std::string::String>,
     #[serde(rename = "tooLarge", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub too_large: ::std::option::Option<bool>,
-    ///gasho-daemon may write it (the file's permissions).
+    ///gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8).
     pub writable: bool,
 }
 impl ::std::convert::From<&FileContent> for FileContent {
@@ -8491,6 +8536,32 @@ impl ::std::convert::From<&GitHubRefAuthor> for GitHubRefAuthor {
 ///    "changedFiles": {
 ///      "$ref": "#/definitions/Int"
 ///    },
+///    "checks": {
+///      "description": "A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.",
+///      "type": "object",
+///      "required": [
+///        "done",
+///        "state",
+///        "total"
+///      ],
+///      "properties": {
+///        "done": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "state": {
+///          "type": "string",
+///          "enum": [
+///            "pending",
+///            "success",
+///            "failure"
+///          ]
+///        },
+///        "total": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
 ///    "closedAt": {
 ///      "type": "string"
 ///    },
@@ -8596,6 +8667,8 @@ pub struct GitHubRefItem {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub changed_files: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub checks: ::std::option::Option<GitHubRefItemChecks>,
     #[serde(rename = "closedAt", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub closed_at: ::std::option::Option<::std::string::String>,
     ///How many comments it has.
@@ -8639,6 +8712,122 @@ pub struct GitHubRefItem {
 impl ::std::convert::From<&GitHubRefItem> for GitHubRefItem {
     fn from(value: &GitHubRefItem) -> Self {
         value.clone()
+    }
+}
+///A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.",
+///  "type": "object",
+///  "required": [
+///    "done",
+///    "state",
+///    "total"
+///  ],
+///  "properties": {
+///    "done": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "state": {
+///      "type": "string",
+///      "enum": [
+///        "pending",
+///        "success",
+///        "failure"
+///      ]
+///    },
+///    "total": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefItemChecks {
+    pub done: crate::int::Int,
+    pub state: GitHubRefItemChecksState,
+    pub total: crate::int::Int,
+}
+impl ::std::convert::From<&GitHubRefItemChecks> for GitHubRefItemChecks {
+    fn from(value: &GitHubRefItemChecks) -> Self {
+        value.clone()
+    }
+}
+///`GitHubRefItemChecksState`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "pending",
+///    "success",
+///    "failure"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GitHubRefItemChecksState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "success")]
+    Success,
+    #[serde(rename = "failure")]
+    Failure,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for GitHubRefItemChecksState {
+    fn from(value: &GitHubRefItemChecksState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for GitHubRefItemChecksState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Pending => f.write_str("pending"),
+            Self::Success => f.write_str("success"),
+            Self::Failure => f.write_str("failure"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for GitHubRefItemChecksState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "success" => Ok(Self::Success),
+            "failure" => Ok(Self::Failure),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GitHubRefItemChecksState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for GitHubRefItemChecksState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GitHubRefItemChecksState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`GitHubRefItemKind`
@@ -9964,6 +10153,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "encoding": {
+///          "type": "string"
+///        },
 ///        "path": {
 ///          "type": "string"
 ///        },
@@ -10082,6 +10274,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        },
 ///        "effort": {
 ///          "$ref": "#/definitions/EffortLevel"
+///        },
+///        "g2rusl": {
+///          "type": "boolean"
 ///        },
 ///        "model": {
 ///          "$ref": "#/definitions/SessionModel"
@@ -10274,14 +10469,26 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///            "$ref": "#/definitions/InputFile"
 ///          }
 ///        },
+///        "goal": {
+///          "type": "boolean"
+///        },
 ///        "model": {
 ///          "$ref": "#/definitions/SessionModel"
+///        },
+///        "orchestration": {
+///          "type": "boolean"
+///        },
+///        "plan": {
+///          "type": "boolean"
 ///        },
 ///        "requestId": {
 ///          "type": "string"
 ///        },
 ///        "sessionId": {
 ///          "type": "string"
+///        },
+///        "simplify": {
+///          "type": "boolean"
 ///        },
 ///        "text": {
 ///          "type": "string"
@@ -10887,35 +11094,6 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "account.default.set"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
-///        "account",
-///        "agent",
-///        "enabled",
-///        "requestId",
-///        "type"
-///      ],
-///      "properties": {
-///        "account": {
-///          "type": "string"
-///        },
-///        "agent": {
-///          "$ref": "#/definitions/AgentKind"
-///        },
-///        "enabled": {
-///          "type": "boolean"
-///        },
-///        "requestId": {
-///          "type": "string"
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "account.cvp.set"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -12313,6 +12491,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "file.get")]
     FileGet {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        encoding: ::std::option::Option<::std::string::String>,
         path: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
@@ -12349,6 +12529,8 @@ pub enum HubToDaemon {
         cwd: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        g2rusl: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -12424,11 +12606,19 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         files: ::std::option::Option<::std::vec::Vec<InputFile>>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        goal: ::std::option::Option<bool>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        orchestration: ::std::option::Option<bool>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        plan: ::std::option::Option<bool>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        simplify: ::std::option::Option<bool>,
         text: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         ultracode: ::std::option::Option<bool>,
@@ -12636,14 +12826,6 @@ pub enum HubToDaemon {
     AccountDefaultSet {
         account: ::std::string::String,
         agent: AgentKind,
-        #[serde(rename = "requestId")]
-        request_id: ::std::string::String,
-    },
-    #[serde(rename = "account.cvp.set")]
-    AccountCvpSet {
-        account: ::std::string::String,
-        agent: AgentKind,
-        enabled: bool,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
@@ -13813,6 +13995,27 @@ impl ::std::convert::From<&Self> for HubToPluginHost {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type",
+///        "version"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "update"
+///        },
+///        "version": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -13830,6 +14033,12 @@ pub enum HubToSenju {
         request_id: ::std::string::String,
         session: ScreenSession,
     },
+    #[serde(rename = "update")]
+    Update {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        version: ::std::string::String,
+    },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -13839,20 +14048,24 @@ impl ::std::convert::From<&Self> for HubToSenju {
         value.clone()
     }
 }
-///What gasho-daemon can do with an input besides typing it: switch these, and carry files.
+///What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What gasho-daemon can do with an input besides typing it: switch these, and carry files.",
+///  "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
 ///    "fast",
-///    "files"
+///    "plan",
+///    "goal",
+///    "orchestration",
+///    "files",
+///    "simplify"
 ///  ]
 ///}
 /// ```
@@ -13867,8 +14080,16 @@ pub enum InputFeature {
     Ultracode,
     #[serde(rename = "fast")]
     Fast,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "goal")]
+    Goal,
+    #[serde(rename = "orchestration")]
+    Orchestration,
     #[serde(rename = "files")]
     Files,
+    #[serde(rename = "simplify")]
+    Simplify,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -13885,7 +14106,11 @@ impl ::std::fmt::Display for InputFeature {
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
+            Self::Plan => f.write_str("plan"),
+            Self::Goal => f.write_str("goal"),
+            Self::Orchestration => f.write_str("orchestration"),
             Self::Files => f.write_str("files"),
+            Self::Simplify => f.write_str("simplify"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -13898,7 +14123,11 @@ impl ::std::str::FromStr for InputFeature {
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
+            "plan" => Ok(Self::Plan),
+            "goal" => Ok(Self::Goal),
+            "orchestration" => Ok(Self::Orchestration),
             "files" => Ok(Self::Files),
+            "simplify" => Ok(Self::Simplify),
             _ => Err("invalid value".into()),
         }
     }
@@ -25752,6 +25981,52 @@ impl ::std::convert::From<&RegisteredRepo> for RegisteredRepo {
         value.clone()
     }
 }
+///A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).",
+///  "type": "object",
+///  "required": [
+///    "source",
+///    "ticket",
+///    "words"
+///  ],
+///  "properties": {
+///    "source": {
+///      "description": "The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check.",
+///      "type": "string"
+///    },
+///    "ticket": {
+///      "description": "The 6 letters and digits of the ticket (\"6tqf2d\"), without its brackets.",
+///      "type": "string"
+///    },
+///    "words": {
+///      "description": "What the card shows with its first values, in words: 4000 characters at most, a longer one cut with \"… (+N chars)\".",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyCard {
+    ///The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check.
+    pub source: ::std::string::String,
+    ///The 6 letters and digits of the ticket ("6tqf2d"), without its brackets.
+    pub ticket: ::std::string::String,
+    ///What the card shows with its first values, in words: 4000 characters at most, a longer one cut with "… (+N chars)".
+    pub words: ::std::string::String,
+}
+impl ::std::convert::From<&ReplyCard> for ReplyCard {
+    fn from(value: &ReplyCard) -> Self {
+        value.clone()
+    }
+}
 ///`RepoWorktree`
 ///
 /// <details><summary>JSON schema</summary>
@@ -26952,6 +27227,10 @@ impl ::std::convert::From<&ScreenSession> for ScreenSession {
 ///      "description": "Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.",
 ///      "type": "boolean"
 ///    },
+///    "update": {
+///      "description": "Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon, which drops a message with a field it does not know and has no use for it.",
+///      "$ref": "#/definitions/SenjuUpdateInfo"
+///    },
 ///    "version": {
 ///      "description": "Its version (x.y.z), and the desktop it runs on, as it told them when it connected.",
 ///      "type": "string"
@@ -26991,6 +27270,9 @@ pub struct SenjuInfo {
     ///Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub stopped: ::std::option::Option<bool>,
+    ///Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon, which drops a message with a field it does not know and has no use for it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub update: ::std::option::Option<SenjuUpdateInfo>,
     ///Its version (x.y.z), and the desktop it runs on, as it told them when it connected.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub version: ::std::option::Option<::std::string::String>,
@@ -27283,6 +27565,9 @@ impl ::std::convert::From<&SenjuScreen> for SenjuScreen {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "status"
+///        },
+///        "update": {
+///          "$ref": "#/definitions/SenjuUpdateInfo"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -27304,6 +27589,30 @@ impl ::std::convert::From<&SenjuScreen> for SenjuScreen {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "screen.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "ok",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "ok": {
+///          "type": "boolean"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "update.result"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -27336,12 +27645,22 @@ pub enum SenjuToHub {
         needs_human: ::std::option::Option<::std::string::String>,
         screens: ::std::vec::Vec<SenjuScreen>,
         stopped: bool,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        update: ::std::option::Option<SenjuUpdateInfo>,
     },
     #[serde(rename = "screen.result")]
     ScreenResult {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         result: ScreenResult,
+    },
+    #[serde(rename = "update.result")]
+    UpdateResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        ok: bool,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -27350,6 +27669,314 @@ pub enum SenjuToHub {
 impl ::std::convert::From<&Self> for SenjuToHub {
     fn from(value: &SenjuToHub) -> Self {
         value.clone()
+    }
+}
+///Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.",
+///  "type": "object",
+///  "required": [
+///    "canUpdate"
+///  ],
+///  "properties": {
+///    "canUpdate": {
+///      "description": "Whether senju.update can be sent.",
+///      "type": "boolean"
+///    },
+///    "failed": {
+///      "description": "The last update, when it failed before the switch; nothing was changed.",
+///      "type": "object",
+///      "required": [
+///        "at",
+///        "error",
+///        "version"
+///      ],
+///      "properties": {
+///        "at": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "version": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "progress": {
+///      "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch).",
+///      "type": "object",
+///      "required": [
+///        "at",
+///        "step",
+///        "version"
+///      ],
+///      "properties": {
+///        "at": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "step": {
+///          "$ref": "#/definitions/SenjuUpdateStep"
+///        },
+///        "version": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "reason": {
+///      "description": "Why it cannot (the way it was installed cannot be updated from Gasho), for people.",
+///      "type": "string"
+///    },
+///    "rolledBack": {
+///      "description": "The last update that went back by itself: the version that did not start, and why.",
+///      "type": "object",
+///      "required": [
+///        "at",
+///        "from",
+///        "to"
+///      ],
+///      "properties": {
+///        "at": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "from": {
+///          "type": "string"
+///        },
+///        "to": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfo {
+    ///Whether senju.update can be sent.
+    #[serde(rename = "canUpdate")]
+    pub can_update: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub failed: ::std::option::Option<SenjuUpdateInfoFailed>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub progress: ::std::option::Option<SenjuUpdateInfoProgress>,
+    ///Why it cannot (the way it was installed cannot be updated from Gasho), for people.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "rolledBack",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rolled_back: ::std::option::Option<SenjuUpdateInfoRolledBack>,
+}
+impl ::std::convert::From<&SenjuUpdateInfo> for SenjuUpdateInfo {
+    fn from(value: &SenjuUpdateInfo) -> Self {
+        value.clone()
+    }
+}
+///The last update, when it failed before the switch; nothing was changed.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The last update, when it failed before the switch; nothing was changed.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "error",
+///    "version"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "error": {
+///      "type": "string"
+///    },
+///    "version": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfoFailed {
+    pub at: crate::int::Int,
+    pub error: ::std::string::String,
+    pub version: ::std::string::String,
+}
+impl ::std::convert::From<&SenjuUpdateInfoFailed> for SenjuUpdateInfoFailed {
+    fn from(value: &SenjuUpdateInfoFailed) -> Self {
+        value.clone()
+    }
+}
+///An update under way: the version it goes to, and its step (since `at`, ms since the epoch).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch).",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "step",
+///    "version"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "step": {
+///      "$ref": "#/definitions/SenjuUpdateStep"
+///    },
+///    "version": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfoProgress {
+    pub at: crate::int::Int,
+    pub step: SenjuUpdateStep,
+    pub version: ::std::string::String,
+}
+impl ::std::convert::From<&SenjuUpdateInfoProgress> for SenjuUpdateInfoProgress {
+    fn from(value: &SenjuUpdateInfoProgress) -> Self {
+        value.clone()
+    }
+}
+///The last update that went back by itself: the version that did not start, and why.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The last update that went back by itself: the version that did not start, and why.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "from",
+///    "to"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "error": {
+///      "type": "string"
+///    },
+///    "from": {
+///      "type": "string"
+///    },
+///    "to": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuUpdateInfoRolledBack {
+    pub at: crate::int::Int,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub from: ::std::string::String,
+    pub to: ::std::string::String,
+}
+impl ::std::convert::From<&SenjuUpdateInfoRolledBack> for SenjuUpdateInfoRolledBack {
+    fn from(value: &SenjuUpdateInfoRolledBack) -> Self {
+        value.clone()
+    }
+}
+///A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking that it is what was published), and restarting as it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking that it is what was published), and restarting as it.",
+///  "type": "string",
+///  "enum": [
+///    "install",
+///    "restart"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SenjuUpdateStep {
+    #[serde(rename = "install")]
+    Install,
+    #[serde(rename = "restart")]
+    Restart,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SenjuUpdateStep {
+    fn from(value: &SenjuUpdateStep) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SenjuUpdateStep {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Install => f.write_str("install"),
+            Self::Restart => f.write_str("restart"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SenjuUpdateStep {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "install" => Ok(Self::Install),
+            "restart" => Ok(Self::Restart),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SenjuUpdateStep {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SenjuUpdateStep {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SenjuUpdateStep {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///A file Claude sent to the person (Claude Code's SendUserFile tool).
@@ -27602,7 +28229,7 @@ impl ::std::convert::From<&SessionBrowser> for SessionBrowser {
 ///  ],
 ///  "properties": {
 ///    "enabled": {
-///      "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.",
+///      "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's, whatever the model.",
 ///      "type": "boolean"
 ///    },
 ///    "source": {
@@ -27620,7 +28247,7 @@ impl ::std::convert::From<&SessionBrowser> for SessionBrowser {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCvp {
-    ///Whether the program covers the session. The screens decide where it shows: "CVP" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.
+    ///Whether the program covers the session. The screens decide where it shows: "CVP" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's, whatever the model.
     pub enabled: bool,
     pub source: CvpSource,
     ///The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know. Sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends none for now.
@@ -27741,7 +28368,7 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///      "type": "number"
 ///    },
 ///    "cvp": {
-///      "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080.",
+///      "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account is in it (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added. Sent again when the account's changes. The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080.",
 ///      "$ref": "#/definitions/SessionCvp"
 ///    },
 ///    "cwd": {
@@ -27752,7 +28379,7 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///      "$ref": "#/definitions/EffortLevel"
 ///    },
 ///    "fast": {
-///      "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+///      "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service tier is the fast one, absent otherwise.",
 ///      "type": "boolean"
 ///    },
 ///    "gitBranch": {
@@ -27798,6 +28425,10 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///    "name": {
 ///      "type": "string"
 ///    },
+///    "orchestration": {
+///      "description": "Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not, and from a gasho-daemon whose `features` do not have `orchestration`.",
+///      "type": "boolean"
+///    },
 ///    "pendingInputs": {
 ///      "description": "Inputs waiting until the session is idle.",
 ///      "$ref": "#/definitions/Int"
@@ -27814,6 +28445,10 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///    },
 ///    "pinned": {
 ///      "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.",
+///      "type": "boolean"
+///    },
+///    "plan": {
+///      "description": "Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.",
 ///      "type": "boolean"
 ///    },
 ///    "prLinks": {
@@ -27876,11 +28511,19 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///      "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
 ///      "type": "string"
 ///    },
+///    "simplify": {
+///      "description": "Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`). Absent while it is not, and from an older gasho-daemon.",
+///      "type": "boolean"
+///    },
 ///    "startedAt": {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "status": {
 ///      "$ref": "#/definitions/SessionStatus"
+///    },
+///    "subtask": {
+///      "description": "The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.",
+///      "$ref": "#/definitions/SessionSubtask"
 ///    },
 ///    "terminal": {
 ///      "description": "The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.",
@@ -27981,14 +28624,14 @@ pub struct SessionInfo {
     pub context: ::std::option::Option<ContextWindow>,
     #[serde(rename = "costUSD", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cost_usd: ::std::option::Option<f64>,
-    ///Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source "refusal", with its tier) comes with 4rtofl/Gasho.Epic#1080.
+    ///Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account is in it (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added. Sent again when the account's changes. The status read from a refusal of the API (source "refusal", with its tier) comes with 4rtofl/Gasho.Epic#1080.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cvp: ::std::option::Option<SessionCvp>,
     pub cwd: ::std::string::String,
     ///Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub effort: ::std::option::Option<EffortLevel>,
-    ///Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).
+    ///Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service tier is the fast one, absent otherwise.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub fast: ::std::option::Option<bool>,
     #[serde(
@@ -28031,6 +28674,9 @@ pub struct SessionInfo {
     pub model: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
+    ///Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not, and from a gasho-daemon whose `features` do not have `orchestration`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub orchestration: ::std::option::Option<bool>,
     ///Inputs waiting until the session is idle.
     #[serde(
         rename = "pendingInputs",
@@ -28050,6 +28696,9 @@ pub struct SessionInfo {
     ///The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pinned: ::std::option::Option<bool>,
+    ///Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan: ::std::option::Option<bool>,
     #[serde(rename = "prLinks")]
     pub pr_links: ::std::vec::Vec<PrLink>,
     ///Sessions started from Gasho: the ids the session had before, oldest first. /clear (and /resume) make Claude Code go on in the same process under a new id; a page still open on an earlier id goes to this session.
@@ -28101,6 +28750,9 @@ pub struct SessionInfo {
     ///Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
+    ///Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`). Absent while it is not, and from an older gasho-daemon.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub simplify: ::std::option::Option<bool>,
     #[serde(
         rename = "startedAt",
         default,
@@ -28108,6 +28760,9 @@ pub struct SessionInfo {
     )]
     pub started_at: ::std::option::Option<crate::int::Int>,
     pub status: SessionStatus,
+    ///The session of a subtask that another session gave (orchestration_delegate; 4rtofl/Gasho.Epic#1941): the screens show it with the session that gave it (`launchedBy`), apart from the sessions a person started. It stays when the session hibernates and comes back, when the work of the one that gave it goes on in a new session, and when gasho-daemon restarts. Absent for the rest (one started with `gasho-daemon session launch`, a fork of a subtask's), and from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtask: ::std::option::Option<SessionSubtask>,
     ///The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent for the rest, and from a gasho-daemon that does not send it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub terminal: ::std::option::Option<::std::string::String>,
@@ -28511,6 +29166,128 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionStatus {
         value.parse()
     }
 }
+///What a session is as that of a subtask (SessionInfo.subtask).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a session is as that of a subtask (SessionInfo.subtask).",
+///  "type": "object",
+///  "required": [
+///    "firstSessionId"
+///  ],
+///  "properties": {
+///    "firstSessionId": {
+///      "description": "The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.",
+///      "type": "string"
+///    },
+///    "outcome": {
+///      "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///      "type": "string",
+///      "enum": [
+///        "done",
+///        "failed"
+///      ]
+///    },
+///    "replacedBy": {
+///      "description": "The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSubtask {
+    ///The session that orchestration_delegate answered the subtask with. One that went on with it, on another model after a usage limit, has the same.
+    #[serde(rename = "firstSessionId")]
+    pub first_session_id: ::std::string::String,
+    ///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub outcome: ::std::option::Option<SessionSubtaskOutcome>,
+    ///The session that goes on with the subtask now, once this one stopped at a usage limit. Absent until then.
+    #[serde(
+        rename = "replacedBy",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub replaced_by: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SessionSubtask> for SessionSubtask {
+    fn from(value: &SessionSubtask) -> Self {
+        value.clone()
+    }
+}
+///How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How the session's last turn ended, as orchestration_collect tells it. Absent while the session works or waits for the person, until that is known (a Claude Code that the person stopped: some 30 seconds), and once `replacedBy` is there.",
+///  "type": "string",
+///  "enum": [
+///    "done",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SessionSubtaskOutcome {
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SessionSubtaskOutcome {
+    fn from(value: &SessionSubtaskOutcome) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SessionSubtaskOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Done => f.write_str("done"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionSubtaskOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "done" => Ok(Self::Done),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionSubtaskOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///The session a call is about, as gasho-daemon tracks it.
 ///
 /// <details><summary>JSON schema</summary>
@@ -28777,19 +29554,22 @@ impl ::std::convert::From<&SkillInfo> for SkillInfo {
         value.clone()
     }
 }
-///What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.
+///What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
+///  "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
-///    "fast"
+///    "fast",
+///    "plan",
+///    "goal",
+///    "orchestration"
 ///  ]
 ///}
 /// ```
@@ -28804,6 +29584,12 @@ pub enum SwitchField {
     Ultracode,
     #[serde(rename = "fast")]
     Fast,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "goal")]
+    Goal,
+    #[serde(rename = "orchestration")]
+    Orchestration,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -28820,6 +29606,9 @@ impl ::std::fmt::Display for SwitchField {
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
+            Self::Plan => f.write_str("plan"),
+            Self::Goal => f.write_str("goal"),
+            Self::Orchestration => f.write_str("orchestration"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -28832,6 +29621,9 @@ impl ::std::str::FromStr for SwitchField {
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
+            "plan" => Ok(Self::Plan),
+            "goal" => Ok(Self::Goal),
+            "orchestration" => Ok(Self::Orchestration),
             _ => Err("invalid value".into()),
         }
     }
@@ -29381,6 +30173,12 @@ impl ::std::convert::From<&TokenUsage> for TokenUsage {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "cards": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/ReplyCard"
+///          }
+///        },
 ///        "text": {
 ///          "type": "string"
 ///        },
@@ -29466,7 +30264,11 @@ impl ::std::convert::From<&TokenUsage> for TokenUsage {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum TranscriptBlock {
     #[serde(rename = "text")]
-    Text { text: ::std::string::String },
+    Text {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        cards: ::std::option::Option<::std::vec::Vec<ReplyCard>>,
+        text: ::std::string::String,
+    },
     #[serde(rename = "tool_use")]
     ToolUse {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]

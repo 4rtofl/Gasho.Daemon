@@ -95,6 +95,10 @@ pub struct Subtask {
     /// allowed that one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub foreign: bool,
+    /// It works in another folder than the session that gave it (4rtofl/Gasho.Daemon#551): what the person has trusted
+    /// that session's folder with is not said of this one, whose settings it goes without.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
     /// The commit its worktree was made at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
@@ -146,21 +150,27 @@ impl Subtask {
         args
     }
 
-    /// Gives the params of thread/start, thread/resume or thread/fork its sandbox and approvals. `config`: the answer to
-    /// config/read, which names the MCP servers a confined one goes without (Codex runs them outside its sandbox).
-    pub fn codex_params(&self, config: &Value, params: &mut Value) {
+    /// Gives the params of thread/start, thread/resume or thread/fork its sandbox and approvals. `cwd`: the folder of the
+    /// thread. `config`: the answer to config/read, which names the MCP servers a confined one goes without (Codex runs
+    /// them outside its sandbox).
+    pub fn codex_params(&self, cwd: &str, config: &Value, params: &mut Value) {
         let writes = !self.reads_only() && self.access >= Access::Edit;
         params["sandbox"] = json!(if writes { "workspace-write" } else { "read-only" });
         params["approvalPolicy"] = json!(if self.reads_only() { "never" } else { "on-request" });
+        if self.elsewhere {
+            // Codex (0.180.0) saves a folder it is to write in as trusted, unless it is told of its trust, and then
+            // goes by the config, the hooks and the rules there. It looks at each folder up to the top of the
+            // repository by itself. What is told here is not saved.
+            let folders = Path::new(cwd).ancestors();
+            let untrusted = folders.map(|f| (f.to_string_lossy().into_owned(), json!({ "trust_level": "untrusted" })));
+            config_of(params)["projects"] = untrusted.collect();
+        }
         if self.access == Access::Auto {
             return;
         }
         // The person answers, not a model in their place.
         params["approvalsReviewer"] = json!("user");
-        if !params.get("config").is_some_and(Value::is_object) {
-            params["config"] = json!({});
-        }
-        let set = &mut params["config"];
+        let set = config_of(params);
         set["sandbox_workspace_write.network_access"] = json!(false);
         set["sandbox_workspace_write.writable_roots"] = json!([]);
         if self.foreign {
@@ -189,27 +199,45 @@ impl Subtask {
     }
 }
 
-/// What would let a confined subtask of `agent` go further than the session that gives it, whatever its mode: what the
-/// person has allowed the agent for good, in the settings in `home`, and what the folders from `folder` up to `top` (its
-/// repository's) have it allow or run. None for Claude Code, which `--restricted` keeps from both.
-pub fn already_allowed(agent: AgentKind, home: &Path, folder: &Path, top: &Path) -> Option<String> {
-    let real = |p: &Path| std::fs::canonicalize(p).ok();
-    let in_folder = |names: &[&str]| {
-        folder
-            .ancestors()
-            .take_while(|a| a.starts_with(top))
-            .flat_map(|a| names.iter().map(|n| a.join(n)))
-            // In the person's home folder, the agent's own is no folder's: it is looked at above.
-            .find(|p| p.exists() && p.parent().and_then(real) != real(home))
-            .map(|p| {
-                format!(
-                    "このフォルダーに {} の設定があるため（{}）",
-                    name_of(agent),
-                    p.display()
-                )
-            })
+/// `config` of the params of a thread, made when they have none.
+fn config_of(params: &mut Value) -> &mut Value {
+    let config = &mut params["config"];
+    if !config.is_object() {
+        *config = json!({});
+    }
+    config
+}
+
+/// What the folders from `folder` up to `top` (its repository's) have `agent` allow or run. None for Claude Code, which
+/// `--restricted` keeps from it.
+pub fn set_in_folder(agent: AgentKind, home: &Path, folder: &Path, top: &Path) -> Option<String> {
+    let names: &[&str] = match agent {
+        AgentKind::Codex => &[".codex/config.toml", ".codex/hooks.json", ".codex/rules"],
+        AgentKind::Antigravity => &[".agents/hooks.json", ".agents/mcp_config.json"],
+        AgentKind::Qwen => &[".qwen/settings.json"],
+        _ => &[],
     };
-    match agent {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    folder
+        .ancestors()
+        .take_while(|a| a.starts_with(top))
+        .flat_map(|a| names.iter().map(|n| a.join(n)))
+        // In the person's home folder, the agent's own is no folder's: already_allowed looks at it.
+        .find(|p| p.exists() && p.parent().and_then(real) != real(home))
+        .map(|p| {
+            format!(
+                "このフォルダーに {} の設定があるため（{}）",
+                name_of(agent),
+                p.display()
+            )
+        })
+}
+
+/// What would let a confined subtask of `agent` go further than the session that gives it, whatever its mode: what the
+/// person has allowed the agent for good, in the settings in `home`, and what the folder has it allow or run
+/// (set_in_folder). None for Claude Code, which `--restricted` keeps from both.
+pub fn already_allowed(agent: AgentKind, home: &Path, folder: &Path, top: &Path) -> Option<String> {
+    let of_person = match agent {
         AgentKind::Codex => {
             let rules = home.join("rules");
             let any = std::fs::read_dir(&rules)
@@ -223,7 +251,6 @@ pub fn already_allowed(agent: AgentKind, home: &Path, folder: &Path, top: &Path)
                         .any(|l| !l.is_empty() && !l.starts_with('#'))
                 });
             any.then(|| format!("「今後も許可」したコマンドがあるため（{}）", rules.display()))
-                .or_else(|| in_folder(&[".codex/config.toml", ".codex/hooks.json", ".codex/rules"]))
         }
         AgentKind::Antigravity => allowed_in(&home.join("settings.json"), |s| {
             let asks = matches!(
@@ -231,18 +258,17 @@ pub fn already_allowed(agent: AgentKind, home: &Path, folder: &Path, top: &Path)
                 None | Some("" | "request-review" | "strict")
             );
             !asks || lists(s, "/permissions/allow") || s.get("allowNonWorkspaceAccess") == Some(&json!(true))
-        })
-        .or_else(|| in_folder(&[".agents/hooks.json", ".agents/mcp_config.json"])),
+        }),
         AgentKind::Qwen => allowed_in(&home.join("settings.json"), |s| {
             let trusted = s
                 .get("mcpServers")
                 .and_then(Value::as_object)
                 .is_some_and(|m| m.values().any(|v| v.get("trust") == Some(&json!(true))));
             trusted || lists(s, "/permissions/allow") || lists(s, "/tools/allowed")
-        })
-        .or_else(|| in_folder(&[".qwen/settings.json"])),
+        }),
         _ => None,
-    }
+    };
+    of_person.or_else(|| set_in_folder(agent, home, folder, top))
 }
 
 /// The agent as the person knows it.

@@ -410,6 +410,7 @@ impl AcpRpc {
                     .and_then(Value::as_str)
                     .map_or_else(|| format!("{} がエラーを返しました。", self.name), String::from),
                 code: e.get("code").and_then(Value::as_i64),
+                data: e.get("data").cloned(),
             }),
             None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),
         };

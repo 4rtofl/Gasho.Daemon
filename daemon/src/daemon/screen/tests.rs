@@ -31,6 +31,7 @@ fn senju(policy: SenjuPolicy) -> SenjuInfo {
         policy,
         screens: Vec::new(),
         stopped: None,
+        update: None,
         version: None,
     }
 }
@@ -100,6 +101,26 @@ fn answer(d: &Arc<Daemon>, id: &str, decision: PermissionDecision, message: Opti
         mode: None,
         message: message.map(String::from),
     });
+}
+
+// 4rtofl/Gasho.Epic#2066
+#[tokio::test]
+async fn session_list_has_the_permission_to_use_a_screen_that_a_session_waits_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = ready(dir.path(), SenjuPolicy::Ask);
+    let asks = || d.control_sessions()[0].get("asks").cloned();
+    assert_eq!(asks(), None);
+    let done = call(&d, "screen_screenshot", json!({}));
+    let (id, _) = question(&d).await;
+    let asked = asks().unwrap();
+    assert_eq!(asked[0]["kind"], "permission", "{asked}");
+    assert!(
+        asked[0]["summary"].as_str().unwrap().starts_with("pcの画面を"),
+        "{asked}"
+    );
+    answer(&d, &id, PermissionDecision::Deny, None);
+    done.await.unwrap();
+    assert_eq!(asks(), None);
 }
 
 #[tokio::test]

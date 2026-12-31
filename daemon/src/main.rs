@@ -45,6 +45,7 @@ mod env_file;
 mod fast_setting;
 mod files;
 mod folders;
+mod g2;
 mod git;
 mod git_graph;
 mod github;
@@ -156,7 +157,7 @@ fn usage(command: &str) -> String {
 {UPDATE_USAGE}
 {SETTING_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
-                                                   set_steps); the sessions Gasho starts are given it
+                                                   set_steps, g2_guide, g2_check); the sessions Gasho starts are given it
   version                                          print the version
 
 install and register take the code from {CODE_ENV} too, when there is no --code.
@@ -588,8 +589,9 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {
             let folder = mock_agents::sample_folder();
+            let delay = std::env::var(mock_agents::DELAY_ENV).ok();
             let program = lasting_program(install, layout);
-            let home = mock_agents::prepare(&mut cfg, &program, &folder).map_err(failed)?;
+            let home = mock_agents::prepare(&mut cfg, &program, &folder, delay.as_deref()).map_err(failed)?;
             log!(
                 "mock agents are on: Claude Code, Codex and Antigravity are mocks in {}; their samples are in {folder}",
                 home.display()

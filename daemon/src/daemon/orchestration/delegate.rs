@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // orchestration_delegate: each subtask is given to a session of its own, in the folder of the session that gives it or
-// in a new worktree of its repository, on the model asked for or the first of its role's that can be used. Nothing of a
-// call can take a subtask elsewhere, or further than its session may go (orchestration/access.rs).
+// in a new worktree of its repository, on the model asked for or the first of its role's that can be used. A call can
+// name another folder only where its session goes without asking the person (Giver::leaves_its_folder), and nothing of it
+// can take a subtask further than its session may go (orchestration/access.rs).
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,13 +25,13 @@ use crate::launch::{InputFrom, MAX_INPUT, Switches};
 use crate::log;
 use crate::managed::random_hex;
 use crate::mcp::StartOptions;
-use crate::orchestration::access::{Access, Subtask, already_allowed};
+use crate::orchestration::access::{Access, Subtask, already_allowed, set_in_folder};
 use crate::orchestration::limits::{called, local_time, reason_of};
 use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
 use crate::util::js_len;
 use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
-use crate::worktrees::{add_worktree, remove_worktree};
+use crate::worktrees::{add_worktree, carry_uncommitted, remove_worktree, uncommitted};
 
 /// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
 const MAX_PROMPT: usize = MAX_INPUT - 1000;
@@ -42,6 +43,11 @@ const MODE_STEP: Duration = Duration::from_millis(200);
 const MODE_TRIES: usize = 10;
 /// What a subtask is told first in the worktree of the session that had it before.
 const GOING_ON: &str = "この作業は、別のモデルが途中まで進め、利用枠の上限で止まりました。そこまでの変更は、コミットか、コミットしていない変更として、この worktree に残っています。消さずに、git log・git status・git diff で確かめてから、続きを進めてください。";
+
+/// What the session that gives a subtask is told when its uncommitted changes are not in the worktree of it.
+const NOT_INCLUDED: &str = "コミットしていない変更（notIncluded）は、このサブタスクの worktree に入っていません。この作業に要る変更なら、includeUncommitted を true にして任せ直すか、先にコミットしてください。";
+/// The same of what was not included with the uncommitted changes that it asked for.
+const NOT_CARRIED: &str = "次の変更（notIncluded）は、このサブタスクの worktree に持ち込めませんでした。サブモジュールや、フォルダーの中にある別のリポジトリの変更は入りません。";
 
 /// The subtasks being started: those that take longer than orchestration_delegate waits are told of by
 /// orchestration_collect.
@@ -101,6 +107,12 @@ impl Subtasks {
         all.iter().any(|u| u.by == by && u.error.is_none())
     }
 
+    /// Whether one that `by` gave did not start, which is yet to be told (take_unstarted).
+    pub(super) fn failed(&self, by: &str) -> bool {
+        let all = self.unstarted.lock().unwrap();
+        all.iter().any(|u| u.by == by && u.error.is_some())
+    }
+
     /// Those that `by` gave without a session: the name of each, with why it did not start, which is told once (none:
     /// still starting).
     pub(super) fn take_unstarted(&self, by: &str) -> Vec<(String, Option<String>)> {
@@ -119,7 +131,9 @@ pub(super) struct Giver {
     pub(super) agent: AgentKind,
     pub(super) access: Access,
     /// It is kept itself to what a session of another agent could do (Subtask::foreign).
-    foreign: bool,
+    pub(super) foreign: bool,
+    /// The subtask works in another folder than it (Task::folder).
+    pub(super) elsewhere: bool,
 }
 
 impl Giver {
@@ -128,11 +142,42 @@ impl Giver {
         Subtask {
             access: self.access,
             isolation,
-            foreign: self.foreign || self.agent != agent,
+            foreign: self.foreign || self.agent != agent || self.elsewhere,
+            elsewhere: self.elsewhere,
             base,
             commander: false,
         }
     }
+
+    /// Whether it works on what is outside of its folder without asking the person, and so may have a subtask do so.
+    /// Antigravity asks in its auto mode too, and `--restricted` holds the file tools of a foreign one to its folder.
+    pub(super) fn leaves_its_folder(&self) -> bool {
+        self.access == Access::Auto && self.agent != AgentKind::Antigravity && !self.foreign
+    }
+}
+
+/// Why a session that does not leave its folder gives no subtask in `folder`.
+fn held_to_its_folder(folder: &str) -> String {
+    format!(
+        "このセッションの設定では、フォルダーの外を利用者の確認なしには触れないため、別のフォルダーの作業は任せられません（{folder}）。変更が要るなら、そのリポジトリでオーケストレーションを On にしたセッションを起動するよう、利用者に頼んでください。調べものやレビューなら、folder を渡さず、指示文にパスを書いて試せます（このセッションと任せた先の設定によっては、読めないことがあります）。"
+    )
+}
+
+/// The real path of `folder`, which a task of `giver` names; none when it is the giver's own.
+async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<String>, String> {
+    if !Path::new(folder).is_absolute() {
+        return Err(format!("folder は、絶対パスで渡してください：{folder}"));
+    }
+    let real = tokio::fs::canonicalize(folder).await.ok();
+    if real.is_some() && real == tokio::fs::canonicalize(&giver.at.cwd).await.ok() {
+        return Ok(None);
+    }
+    if !giver.leaves_its_folder() {
+        return Err(held_to_its_folder(folder));
+    }
+    real.filter(|r| r.is_dir())
+        .map(|r| Some(r.to_string_lossy().into_owned()))
+        .ok_or_else(|| format!("このフォルダーがありません：{folder}"))
 }
 
 /// The model a subtask runs on, and the effort level it starts at (none: the model's own).
@@ -293,20 +338,34 @@ pub(super) fn folder_name(name: &str) -> String {
     format!("{}-{}", slug.trim_end_matches('-'), random_hex(3))
 }
 
-/// The first message of a subtask's session, in a worktree on `branch` if it has one of its own. It never starts with
-/// "!" or "/", which an agent may take for a command. `commits`: a commit does not stop it to ask the person.
-pub(super) fn message(prompt: &str, branch: Option<&str>, commits: bool) -> String {
-    let end = if commits {
-        "終わったらコミットしてください"
-    } else {
-        "コミットはしないでください（ここでのコミットは、利用者の確認で止まることがあります）。変えたファイルは、そのまま残して終えてください"
-    };
-    let place = match branch {
-        None => "ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。"
+/// Where a subtask works.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Place<'a> {
+    /// The folder of the session that gives it.
+    Shared,
+    /// Another folder.
+    Other,
+    /// A worktree of its own on `branch`. `commits`: a commit does not stop it to ask the person.
+    Worktree { branch: &'a str, commits: bool },
+}
+
+/// The first message of a subtask's session. It never starts with "!" or "/", which an agent may take for a command.
+pub(super) fn message(prompt: &str, place: Place) -> String {
+    let place = match place {
+        Place::Shared => "ファイルは変えないでください。ここは任せた側と同じフォルダーで、ほかの作業も並行して進んでいます。"
             .to_string(),
-        Some(b) => format!(
-            "ここは、このサブタスクのために作った worktree です（ブランチ {b}）。変更はこの中だけで行い、{end}。別の worktree やセッションは作らないでください。"
-        ),
+        Place::Other => "ファイルは変えないでください。ここは任せた側とは別のフォルダーで、ほかの作業が並行して進んでいることもあります。"
+            .to_string(),
+        Place::Worktree { branch, commits } => {
+            let end = if commits {
+                "終わったらコミットしてください"
+            } else {
+                "コミットはしないでください（ここでのコミットは、利用者の確認で止まることがあります）。変えたファイルは、そのまま残して終えてください"
+            };
+            format!(
+                "ここは、このサブタスクのために作った worktree です（ブランチ {branch}）。変更はこの中だけで行い、{end}。別の worktree やセッションは作らないでください。"
+            )
+        }
     };
     format!(
         "Gasho の別のセッションから任されたサブタスクです。最後の返答がそのまま任せた側に渡るので、分かったこと・変えたこと・確かめたことを、最後の返答にまとめてください。{place}\n\n{prompt}"
@@ -378,11 +437,13 @@ impl Daemon {
             agent: self.agent_of(me),
             access: self.access_of(me).await,
             foreign: self.kept_to(me).is_some_and(|k| k.foreign),
+            elsewhere: false,
         })
     }
 
     /// The model for `task` now, which works in `cwd` (pick), and not one of those `tried`. In the place of one passed
-    /// over, one that would go further than the giver is passed over too: it is then one of `tried`.
+    /// over, one that would go further than the giver is passed over too: it is then one of `tried`. So is, in another
+    /// folder, the first of its role: which agents can work there is not the giver's to know.
     pub(super) async fn pick_now(
         &self,
         giver: &Giver,
@@ -397,20 +458,15 @@ impl Daemon {
             let limit_on = |o: &Offer| self.limit_on(o, guide.limits.worker.0);
             let p = pick(task, &guide, &offered, tried, &limit_on).map_err(|e| format!("{e}{further}"))?;
             // Of the first of its role, or of the one it names, start_subtask_in tells it.
-            if !again && p.rerouted.is_empty() {
+            if !again && p.rerouted.is_empty() && !(giver.elsewhere && task.by_role().is_some()) {
                 return Ok(p);
             }
-            if !giver.keeps(task.isolation, p.offer.agent, None).confined() {
-                return Ok(p);
-            }
-            let Some(why) = self.goes_further(p.offer.agent, cwd).await else {
+            let sub = giver.keeps(task.isolation, p.offer.agent, None);
+            let Some(why) = self.kept_from(&sub, p.offer.agent, cwd).await else {
                 return Ok(p);
             };
             let model = model_of(&p.offer);
-            further += &format!(
-                " {} には、{why}、このセッションの権限より広く動けてしまうので任せていません。",
-                called(&model)
-            );
+            further += &format!(" {} には、{why}任せていません。", called(&model));
             tried.push(model);
         }
     }
@@ -482,10 +538,16 @@ impl Daemon {
     }
 
     /// Starts one subtask, and sends it its instructions. A worktree made for one that does not start is taken away.
-    async fn start_subtask(self: &Arc<Self>, giver: &Giver, task: Task, name: String) -> Result<Value, String> {
-        let p = self
-            .pick_now(giver, &task, Path::new(&giver.at.cwd), &mut Vec::new())
-            .await?;
+    async fn start_subtask(self: &Arc<Self>, giver: &Giver, mut task: Task, name: String) -> Result<Value, String> {
+        if let Some(folder) = task.folder.take() {
+            task.folder = other_folder(giver, &folder).await?;
+        }
+        let giver = &Giver {
+            elsewhere: task.folder.is_some(),
+            ..giver.clone()
+        };
+        let folder = task.folder.as_ref().unwrap_or(&giver.at.cwd);
+        let p = self.pick_now(giver, &task, Path::new(folder), &mut Vec::new()).await?;
         if task.prompt.trim().is_empty() {
             return Err("prompt が空です。".into());
         }
@@ -494,21 +556,34 @@ impl Daemon {
                 "prompt が長すぎます（{MAX_PROMPT} 文字まで）。長い材料は、ファイルのパスで渡してください。"
             ));
         }
-        let made = match task.isolation {
-            Isolation::Read => None,
+        let (made, not_included) = match task.isolation {
+            Isolation::Read if task.include_uncommitted => {
+                return Err("includeUncommitted は、isolation が worktree のときだけ渡せます。read は同じフォルダーで動くので、渡さなくても、コミットしていない変更が見えます。".into());
+            }
+            Isolation::Read => (None, Ok(Vec::new())),
             Isolation::Worktree if giver.access == Access::Read => {
                 return Err("このセッションは、ファイルを変えない設定（計画モードや読み取り専用のサンドボックス）で動いているため、worktree のサブタスクは任せられません。".into());
             }
             Isolation::Worktree => {
+                let folder = Path::new(folder);
+                let (at, left) = if task.include_uncommitted {
+                    let carried = carry_uncommitted(folder)
+                        .await
+                        .map_err(|e| format!("コミットしていない変更を持ち込めなかったため、起動していません：{e}"))?;
+                    (Some(carried.commit), Ok(carried.left))
+                } else {
+                    (None, uncommitted(folder).await)
+                };
                 let _one = self.subtasks.worktrees.lock().await;
-                Some(add_worktree(Path::new(&giver.at.cwd), &folder_name(&name)).await?)
+                let made = add_worktree(folder, &folder_name(&name), at.as_deref()).await?;
+                (Some(made), left)
             }
         };
         let cwd = made.as_ref().map(|m| m.cwd.to_string_lossy().into_owned());
         let on = model_of(&p.offer);
         let given = Given {
             name: name.clone(),
-            cwd: cwd.unwrap_or_else(|| giver.at.cwd.clone()),
+            cwd: cwd.unwrap_or_else(|| folder.clone()),
             branch: made.as_ref().and_then(|m| m.worktree.branch.clone()),
             base: made.as_ref().map(|m| m.base.clone()),
             tried: vec![on.clone()],
@@ -516,6 +591,7 @@ impl Daemon {
             rerouted: p.rerouted.clone(),
             before: Vec::new(),
             refused_at: None,
+            outcome: None,
             task: task.clone(),
         };
         let started = self.start_subtask_in(giver, given, &p, &|| Ok(())).await;
@@ -564,12 +640,33 @@ impl Daemon {
         if let Some(l) = limit {
             answer["limit"] = json!(reason_of(&l));
         }
-        if let Some(w) = warning {
-            answer["warning"] = json!(w);
+        let mut warnings = Vec::from_iter(warning);
+        match not_included {
+            Ok(files) if files.is_empty() => {}
+            Ok(files) => {
+                let why = if task.include_uncommitted {
+                    NOT_CARRIED
+                } else {
+                    NOT_INCLUDED
+                };
+                warnings.push(why.into());
+                answer["notIncluded"] = json!(files);
+            }
+            Err(e) => warnings.push(format!(
+                "コミットしていない変更があるかを調べられませんでした（{e}）。あっても、このサブタスクの worktree には入っていません。"
+            )),
+        }
+        if !warnings.is_empty() {
+            answer["warning"] = json!(warnings.join(" "));
         }
         if let Some(m) = made {
             answer["folder"] = json!(m.worktree.path);
             answer["branch"] = json!(m.worktree.branch);
+            if task.include_uncommitted {
+                answer["base"] = json!(m.base);
+            }
+        } else if let Some(folder) = &task.folder {
+            answer["folder"] = json!(folder);
         }
         Ok(answer)
     }
@@ -585,16 +682,16 @@ impl Daemon {
     ) -> Result<(String, Option<String>), String> {
         let offer = &p.offer;
         let sub = giver.keeps(given.task.isolation, offer.agent, given.base.clone());
-        if sub.confined()
-            && let Some(why) = self.goes_further(offer.agent, Path::new(&given.cwd)).await
-        {
+        if let Some(why) = self.kept_from(&sub, offer.agent, Path::new(&given.cwd)).await {
             return Err(format!(
-                "{why}、このセッションの権限より広く動けてしまうので、このエージェントには任せられません。別のエージェントを選んでください。"
+                "{why}、このエージェントには任せられません。別のエージェントを選んでください。"
             ));
         }
         // A session of Claude Code works in a folder that Claude Code trusts already; a worktree is that of a commit of
-        // it, and with another agent's session the settings of the folder are not read (Subtask::claude_args).
-        let trust = giver.agent == AgentKind::Claude || given.task.isolation == Isolation::Worktree;
+        // it, and with another agent's session the settings of the folder are not read (Subtask::claude_args). Of
+        // another folder nothing is known: whether to trust it is the person's to say.
+        let trust =
+            !giver.elsewhere && (giver.agent == AgentKind::Claude || given.task.isolation == Isolation::Worktree);
         let started = self
             .launch_with_profile(
                 &given.cwd,
@@ -618,13 +715,24 @@ impl Daemon {
             )
             .await;
         let Some(id) = started.session_id.filter(|_| started.ok) else {
-            return Err(started.error.unwrap_or_else(|| "起動できませんでした。".into()));
+            let mut why = started.error.unwrap_or_else(|| "起動できませんでした。".into());
+            if let (Some(true), Some(folder)) = (started.needs_trust, &given.task.folder) {
+                why += &format!("利用者が {folder} で Claude Code を一度起動し、信頼すると、任せられます。");
+            }
+            return Err(why);
         };
         let branch = given.branch.clone();
         // Only Claude Code in auto mode is known to commit without asking. The git folder of a worktree is outside of it:
         // Codex's sandbox keeps it read-only, agy's does not show it, and Qwen Code says nothing of it. By the mode it is
         // in: with a model that auto mode does not take, Claude Code starts in its manual one.
-        let commits = branch.is_some() && offer.agent == AgentKind::Claude && self.access_of(&id).await == Access::Auto;
+        let place = match &branch {
+            None if giver.elsewhere => Place::Other,
+            None => Place::Shared,
+            Some(branch) => Place::Worktree {
+                branch,
+                commits: offer.agent == AgentKind::Claude && self.access_of(&id).await == Access::Auto,
+            },
+        };
         let prompt = if branch.is_some() && !given.before.is_empty() {
             format!("{GOING_ON}\n\n{}", given.task.prompt)
         } else {
@@ -644,7 +752,7 @@ impl Daemon {
             .input_from(
                 &format!("orchestration-{}", random_hex(8)),
                 &id,
-                &message(&prompt, branch.as_deref(), commits),
+                &message(&prompt, place),
                 Switches::default(),
                 Vec::new(),
                 InputFrom::Automation,
@@ -658,6 +766,38 @@ impl Daemon {
             return drop_it(why).await;
         }
         Ok((id, started.warning))
+    }
+
+    /// Why `agent` is not given what is kept to `sub`, in `cwd`, if it is not: the start of a sentence.
+    pub(super) async fn kept_from(&self, sub: &Subtask, agent: AgentKind, cwd: &Path) -> Option<String> {
+        if sub.elsewhere {
+            self.goes_by_its_folder(agent, cwd).await
+        } else if sub.confined() {
+            let why = self.goes_further(agent, cwd).await?;
+            Some(format!("{why}、このセッションの権限より広く動けてしまうので"))
+        } else {
+            None
+        }
+    }
+
+    /// Why a subtask of `agent` in `cwd`, another folder than that of the session that gives it, would go by the
+    /// settings there, if it may. Not Claude Code (Subtask::claude_args) nor Codex (Subtask::codex_params).
+    async fn goes_by_its_folder(&self, agent: AgentKind, cwd: &Path) -> Option<String> {
+        match agent {
+            AgentKind::Codex if crate::settings::read(&self.cfg.state_dir).codex_acp => Some(
+                "設定 codex-acp が入っていて、フォルダーを信頼していないものとして Codex を起動できないので".into(),
+            ),
+            // It has a list of the folders the person trusts (1.6.4). What `agy acp` does in others was not tried.
+            AgentKind::Antigravity => {
+                Some("Antigravity が、利用者の信頼していないフォルダーの設定をどう扱うか分かっていないので".into())
+            }
+            AgentKind::Qwen => {
+                let (folder, top) = real_folders(cwd).await;
+                let why = set_in_folder(agent, &crate::util::home_dir().join(".qwen"), &folder, &top)?;
+                Some(format!("{why}、このセッションの権限より広く動けてしまうので"))
+            }
+            _ => None,
+        }
     }
 
     /// Why a confined subtask of `agent` in `cwd` would go further than the session that gives it, if it would.
@@ -674,12 +814,17 @@ impl Daemon {
             AgentKind::Qwen => crate::util::home_dir().join(".qwen"),
             _ => return None,
         };
-        // By its real path, as git names the top folder.
-        let folder = tokio::fs::canonicalize(cwd).await.unwrap_or_else(|_| cwd.to_path_buf());
-        let top = match crate::git::worktree_of(&folder).await {
-            Some(w) => PathBuf::from(w.path),
-            None => folder.clone(),
-        };
+        let (folder, top) = real_folders(cwd).await;
         already_allowed(agent, &home, &folder, &top)
     }
+}
+
+/// `cwd` by its real path, as git names the top folder, and that of its repository (itself outside of one).
+async fn real_folders(cwd: &Path) -> (PathBuf, PathBuf) {
+    let folder = tokio::fs::canonicalize(cwd).await.unwrap_or_else(|_| cwd.to_path_buf());
+    let top = match crate::git::worktree_of(&folder).await {
+        Some(w) => PathBuf::from(w.path),
+        None => folder.clone(),
+    };
+    (folder, top)
 }

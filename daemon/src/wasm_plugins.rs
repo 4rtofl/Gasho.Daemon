@@ -1520,7 +1520,7 @@ fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::In
         .get_export_index(
             &mut *store,
             None,
-            &format!("gasho:plugin/methods@{}.0", gasho_wasm_host::API),
+            &format!("gasho:plugin/methods@{}", gasho_wasm_host::WIT),
         )
         .ok_or("component に gasho:plugin/methods がありません。")?;
     let f = instance

@@ -1,0 +1,49 @@
+data nums = [3, 7, 11, 15, 19, 24, 28, 33, 39, 44, 50, 57, 63, 70, 81, 92]
+state pick = 10
+state step = 1
+let want = sum(nums.map((x, i) => i == pick ? x : 0))
+let lo1 = 0
+let hi1 = 15
+let m1 = floor((lo1 + hi1) / 2)
+let v1 = sum(nums.map((x, i) => i == m1 ? x : 0))
+let lo2 = want > v1 ? m1 + 1 : lo1
+let hi2 = want < v1 ? m1 - 1 : hi1
+let m2 = floor((lo2 + hi2) / 2)
+let v2 = sum(nums.map((x, i) => i == m2 ? x : 0))
+let lo3 = want > v2 ? m2 + 1 : lo2
+let hi3 = want < v2 ? m2 - 1 : hi2
+let m3 = floor((lo3 + hi3) / 2)
+let v3 = sum(nums.map((x, i) => i == m3 ? x : 0))
+let lo4 = want > v3 ? m3 + 1 : lo3
+let hi4 = want < v3 ? m3 - 1 : hi3
+let m4 = floor((lo4 + hi4) / 2)
+let v4 = sum(nums.map((x, i) => i == m4 ? x : 0))
+let lo5 = want > v4 ? m4 + 1 : lo4
+let hi5 = want < v4 ? m4 - 1 : hi4
+let m5 = floor((lo5 + hi5) / 2)
+let v5 = sum(nums.map((x, i) => i == m5 ? x : 0))
+let lo = step == 1 ? lo1 : step == 2 ? lo2 : step == 3 ? lo3 : step == 4 ? lo4 : lo5
+let hi = step == 1 ? hi1 : step == 2 ? hi2 : step == 3 ? hi3 : step == 4 ? hi4 : hi5
+let mid = step == 1 ? m1 : step == 2 ? m2 : step == 3 ? m3 : step == 4 ? m4 : m5
+let vm = step == 1 ? v1 : step == 2 ? v2 : step == 3 ? v3 : step == 4 ? v4 : v5
+let found = v1 == want ? 1 : v2 == want ? 2 : v3 == want ? 3 : v4 == want ? 4 : 5
+
+<Card title="二分探索を一歩ずつ" theme="forest" source="数は見本。小さい順に並んでいる">
+  <Canvas width={400} height={120} label={`16 個の数。探している範囲は ${lo} から ${hi} 番目、真ん中は ${mid} 番目`}>
+    <Each of={nums} as="n">
+      <Rect x={8 + n_index * 24} y={30} w={22} h={28} radius={3} fill={n_index == mid ? "accent" : n_index >= lo && n_index <= hi ? "soft" : "faint"} />
+      <Label x={19 + n_index * 24} y={44} align="center" size={11} weight={n_index == mid ? "strong" : "normal"}>{n}</Label>
+      <Label x={19 + n_index * 24} y={72} align="center" size={11}>{n_index}</Label>
+    </Each>
+    <Line x1={8 + lo * 24} y1={86} x2={30 + hi * 24} y2={86} stroke="accent" width={3} />
+    <Tag x={19 + mid * 24} y={104}>{vm == want ? "見つけた" : "真ん中"}</Tag>
+  </Canvas>
+  <Slider bind={pick} label="探す数（左から何番目）" min={0} max={15} step={1} />
+  <Stack direction="row">
+    <Value label="探す数" value={want} />
+    <Value label="見つかるまで" value={found} format={{ unit: "回" }} />
+  </Stack>
+  <Slider bind={step} label="何回目の比べ" min={1} max={5} step={1} unit="回目" />
+  <Text>{step} 回目：範囲 {lo}〜{hi} 番目の真ん中（{mid} 番目の {vm}）と {want} を比べる。{vm == want ? "同じなので見つかった" : vm < want ? "真ん中より右を探す" : "真ん中より左を探す"}</Text>
+  <Text style="small">真ん中 = (左の番号 + 右の番号) ÷ 2 を切り捨てた番号。比べたあと、探す数が無い半分は捨てる</Text>
+</Card>
