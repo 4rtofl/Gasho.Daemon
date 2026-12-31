@@ -338,3 +338,5 @@ daemon::scheduled::messages_changed_at_once_are_saved_as_they_are_kept	ported	zi
 daemon::scheduled::a_list_that_cannot_be_saved_is_logged_and_kept_and_is_saved_whole_at_the_next_change	ported	zig/src/session/scheduled.zig: "a list that cannot be saved is logged and kept, and is saved whole at the next change"
 daemon::scheduled::what_changes_nothing_is_not_saved	ported	zig/src/session/scheduled.zig: "what changes nothing is not saved"
 daemon::starting::a_folder_has_a_session_starting_until_the_last_of_them_is_dropped	ported	zig/src/session/starting.zig: "a folder has a session starting until the last of them is dropped"
+daemon::scheduled::a_screen_makes_changes_and_cancels_a_message_and_is_told_the_list_at_each_change	ported	zig/src/session/answer_test.zig: "a screen makes, changes and cancels a message and is told the list at each change"
+daemon::scheduled::a_message_whose_session_is_not_there_at_its_time_fails_with_why_and_is_kept_after_a_restart	ported	zig/src/session/answer_test.zig: "a message whose session is not there at its time fails with why and is kept after a restart"
