@@ -4280,6 +4280,77 @@ async fn a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_
     assert_eq!(t.sessions.subtask("fork-1"), options.subtask);
 }
 
+// 4rtofl/Gasho.Daemon#595
+#[tokio::test]
+async fn a_subtask_that_changes_files_leaves_its_repository_untrusted_unless_the_person_has_said_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = std::fs::canonicalize(dir.path()).unwrap();
+    let (repo, tree) = (top.join("repo"), top.join("tree"));
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "x"],
+        &["worktree", "add", "-q", "../tree"],
+    ] {
+        let mut git = std::process::Command::new("git");
+        git.current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+        assert!(git.args(args).status().unwrap().success(), "git {args:?}");
+    }
+    let (repo, tree) = (repo.to_string_lossy(), tree.to_string_lossy());
+    let of = |access, isolation| {
+        Some(Subtask {
+            access,
+            isolation,
+            foreign: true,
+            elsewhere: false,
+            base: None,
+            commander: false,
+        })
+    };
+    let writes = || of(Access::Auto, Isolation::Worktree);
+    let none = json!(null);
+    let said = |folder: &str, trust: &str| json!({ folder: { "trust_level": trust } });
+    for (subtask, projects, told) in [
+        (writes(), &none, true),
+        (of(Access::Edit, Isolation::Worktree), &none, true),
+        // What is said of another folder is not said of this one, though it is above it.
+        (writes(), &said(&top.to_string_lossy(), "trusted"), true),
+        // Codex keeps it under the repository's main folder, whichever worktree it was asked in.
+        (writes(), &said(&repo, "trusted"), false),
+        (writes(), &said(&repo, "untrusted"), false),
+        (writes(), &said(&tree, "trusted"), false),
+        // Codex saves nothing of a folder it only reads.
+        (of(Access::Auto, Isolation::Read), &none, false),
+        (of(Access::Ask, Isolation::Worktree), &none, false),
+        // The person's own session.
+        (None, &none, false),
+    ] {
+        let t = Setup::new();
+        let config = json!({ "config": { "projects": projects } });
+        t.server.handle("config/read", move |_, _| Ok(config.clone()));
+        let options = StartOptions {
+            subtask,
+            ..StartOptions::default()
+        };
+        t.sessions
+            .launch(&tree, None, None, None, None, None, false, &options, None)
+            .await
+            .unwrap();
+        let start = t.server.called("thread/start")[0].clone();
+        let trust = start.pointer("/config/projects").and_then(|p| p.get(&*tree));
+        let untrusted = json!({ "trust_level": "untrusted" });
+        assert_eq!(
+            trust,
+            told.then_some(&untrusted),
+            "{projects} {:?}: {start}",
+            options.subtask
+        );
+    }
+}
+
 // 4rtofl/Gasho.Daemon#507
 #[tokio::test]
 async fn a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_the_persons() {
