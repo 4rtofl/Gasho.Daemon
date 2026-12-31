@@ -1,0 +1,408 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the person and the agent said in a session, whole, for the components of plugins (daemon/said.rs, and the reading
+// of Claude Code's transcript in wasm_plugins/messages.rs): from the end of Claude Code's transcript, and from the
+// conversations of the other agents, a page at a time from the end. Tools, thinking, subagents, commands run after "!"
+// and their output, and what gasho-daemon says itself are left out. The reads are small (2 MiB at most) and made on the
+// main thread.
+
+namespace gasho.daemon.sessions
+
+/// How much of the end of a transcript is read: it can be hundreds of MB.
+pub const TAIL_BYTES: u64 = 2097152u64
+/// How many entries of a conversation are looked at at a time.
+const PAGE: i64 = 200
+/// How many times that, from the end, the last steps of a session are looked for in.
+const STEP_PAGES: u64 = 20u64
+pub const NO_SESSION_SAID: str = "session not found"
+/// What Claude Code puts in a user's message that the person did not write: commands, their output, notices.
+const NOT_TYPED: [str; 5] = ["<command-", "<local-command-", "<task-notification", "<bash-", "<user-memory-input"]
+
+/// A message of the person's or the agent's.
+pub struct Said {
+    pub id: Option<str> = .None
+    /// "user" or "assistant".
+    pub role: str
+    pub text: str
+    /// ms since the epoch.
+    pub at: Option<u64> = .None
+}
+
+priv fn not_read(e: str) -> str {
+    "セッションの会話を読めませんでした：$e"
+}
+
+priv fn first_text(e: gasho.proto.TranscriptEntry) -> Option<str> {
+    if e.blocks.is_empty() { return .None }
+    match e.blocks[0] {
+        .Text(t) => .Some(t.text.clone())
+        _ => .None
+    }
+}
+
+/// Whether an entry is a message of the person's (antigravity.rs said_by_person): not a tool's result, a compaction,
+/// nor a command run after "!".
+pub fn said_by_person(e: gasho.proto.TranscriptEntry) -> bool {
+    if e.role != .User || e.compaction.is_some() { return false }
+    let text = match first_text(e) { .Some(t) => move t, .None => { return false } }
+    for b in e.blocks {
+        match b {
+            .ToolResult(_) => { return false }
+            _ => {}
+        }
+    }
+    !(text.starts_with("<bash-stdout>") || (text.starts_with("<bash-input>") && text.ends_with("</bash-input>")))
+}
+
+/// The message an entry of a conversation is, when it is the person's or the agent's.
+pub fn message_of(e: gasho.proto.TranscriptEntry) -> Option<Said> needs { std.sys.Clock } {
+    if e.is_sidechain == .Some(true) || e.compaction.is_some() { return .None }
+    let role = match e.role {
+        .Assistant => "assistant"
+        .User => if e.interrupted != .Some(true) && said_by_person(e) { "user" } else { return .None }
+        _ => { return .None }
+    }
+    let texts: Vec<str> = []
+    for b in e.blocks {
+        match b {
+            .Text(t) => texts.push(t.text.clone())
+            _ => {}
+        }
+    }
+    if texts.is_empty() { return .None }
+    let at: Option<u64> = .None
+    if e.ts is .Some(ts) { at = time_of(ts) }
+    .Some(Said { id: .Some(e.uuid.clone()), role: role.clone(), text: std.text.join(texts, "\n"), at: at })
+}
+
+/// ms since the epoch of a time as the agents' records write it.
+pub fn time_of(ts: str) -> Option<u64> needs { std.sys.Clock } {
+    match gasho.js.date_parse(ts) {
+        .Some(ms) => if ms >= 0 { .Some(ms.to_u64()) } else { .None }
+        .None => .None
+    }
+}
+
+/// Whether a conversation ends with a turn that was cut: marked as interrupted, with nothing said since.
+pub fn ends_cut(entries: [gasho.proto.TranscriptEntry]) -> bool needs { std.sys.Clock } {
+    let k = entries.len()
+    while k > 0u64 {
+        k -= 1
+        if entries[k].interrupted == .Some(true) { return true }
+        if message_of(entries[k]).is_some() { return false }
+    }
+    false
+}
+
+/// The error of an entry that is the end of a failed turn (codex_map.rs turn_error).
+priv fn turn_error_of(e: gasho.proto.TranscriptEntry) -> Option<str> {
+    if e.role != .System || !e.uuid.ends_with(":error") { return .None }
+    first_text(e)
+}
+
+/// The error that a conversation ends with: that of its last turn, with nothing said since.
+pub fn ends_with_error(entries: [gasho.proto.TranscriptEntry]) -> Option<str> needs { std.sys.Clock } {
+    let k = entries.len()
+    while k > 0u64 {
+        k -= 1
+        let error = turn_error_of(entries[k])
+        if error.is_some() { return error }
+        if message_of(entries[k]).is_some() { return .None }
+    }
+    .None
+}
+
+/// The texts one side said in a row as one message, with an empty line between them, and the id and the time of the last
+/// that has one; those with nothing in them left out.
+pub fn joined(move said: Vec<Said>) -> Vec<Said> {
+    let out: Vec<Said> = []
+    for m in move said {
+        let text = gasho.js.trim(m.text)
+        if text.is_empty() { continue }
+        if out.len() > 0u64 && out[out.len() - 1u64].role == m.role {
+            let k = out.len() - 1u64
+            out[k].text = "${out[k].text}\n\n$text"
+            if m.id is .Some(id) { out[k].id = .Some(id.clone()) }
+            if m.at is .Some(at) { out[k].at = .Some(at) }
+        } else {
+            let one = Said { id: m.id.clone(), role: m.role.clone(), text: text, at: m.at }
+            out.push(move one)
+        }
+    }
+    out
+}
+
+// ---- Claude Code's transcript -------------------------------------------------------------------------------------
+
+priv fn read_at_most(file: str, start: u64, length: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(file), .Read)?
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    let buf = std.bytes.Bytes.new()
+    let got: u64 = 0
+    while got < length {
+        let n = std.sys.Fs.read_at(fd, start + got, length - got, mut buf)?
+        if n == 0 { break }
+        got += n
+    }
+    buf
+}
+
+/// The last `bytes` of a file, without the first line when it was cut.
+pub fn read_tail(file: str, bytes: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.stat(file)?.len
+    let start = if size > bytes { size - bytes } else { 0u64 }
+    let buf = read_at_most(file, start, size - start)?
+    let from: u64 = 0
+    if start != 0u64 {
+        let b = buf.view_of()
+        for i in 0u64..b.len() {
+            if b[i] == '\n' {
+                from = i + 1u64
+                break
+            }
+        }
+    }
+    std.text.from_utf8_lossy(buf.view_of()[from..buf.len()])
+}
+
+/// The first `bytes` of a file.
+pub fn read_head(file: str, bytes: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = read_at_most(file, 0u64, bytes)?
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn text_of_content(content: Option<gasho.json.Value>) -> str {
+    let c = match content { .Some(c) => c, .None => { return "".clone() } }
+    match c {
+        .Str(s) => s.clone()
+        .Arr(blocks) => {
+            let texts: Vec<str> = []
+            for b in blocks {
+                if b.str_at("type") == .Some("text".clone()) {
+                    if b.str_at("text") is .Some(t) { texts.push(t.clone()) }
+                }
+            }
+            std.text.join(texts, "\n")
+        }
+        _ => "".clone()
+    }
+}
+
+const REMINDER_OPEN: str = "<system-reminder>"
+const REMINDER_CLOSE: str = "</system-reminder>"
+
+priv fn without_reminders(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let rest = text[at..text.len()].clone()
+        let open = match try rest.find(REMINDER_OPEN) { .Ok(i) => i, .Err(_) => { break } }
+        let after = rest[open..rest.len()].clone()
+        let end = match try after.find(REMINDER_CLOSE) { .Ok(i) => i, .Err(_) => { break } }
+        out.push(rest[0u64..open].clone())
+        at += open + end + REMINDER_CLOSE.len()
+    }
+    out.push(text[at..text.len()].clone())
+    out
+}
+
+/// What the person typed and Claude's texts in a transcript (JSON lines), the oldest first, each as it was said. Left
+/// out: tool calls and their results, thinking, subagents' messages, what Claude Code added, and its "No response
+/// requested." on resuming a session (of the model "<synthetic>", as an error of the API is, which stays).
+pub fn each_of_transcript(jsonl: str) -> Vec<Said> needs { std.sys.Clock } {
+    let out: Vec<Said> = []
+    for line in jsonl.split("\n") {
+        if !line.contains("\"message\"") { continue }
+        let m = match try gasho.json.parse(line) { .Ok(v) => move v, .Err(_) => { continue } }
+        let role: str = match m.str_at("type") {
+            .Some(t) => if t == "user" || t == "assistant" { t.clone() } else { continue }
+            .None => { continue }
+        }
+        if m.bool_at("isMeta") == .Some(true) || m.bool_at("isSidechain") == .Some(true) { continue }
+        let synthetic = match m.get("message") { .Some(msg) => msg.str_at("model") == .Some("<synthetic>".clone()), .None => false }
+        if synthetic && m.bool_at("isApiErrorMessage") != .Some(true) { continue }
+        let content: str = match m.get("message") { .Some(msg) => text_of_content(msg.get("content")), .None => "".clone() }
+        let text = gasho.js.trim(without_reminders(content))
+        if role == "user" {
+            let typed = true
+            for t in NOT_TYPED {
+                if text.starts_with(t) { typed = false }
+            }
+            if !typed { continue }
+            text = gasho.sessions.transcript.unwrap_pasted(text)
+        }
+        let at: Option<u64> = .None
+        if m.str_at("timestamp") is .Some(ts) { at = time_of(ts) }
+        let id: Option<str> = .None
+        if m.str_at("uuid") is .Some(u) { id = .Some(u.clone()) }
+        out.push(Said { id: move id, role: move role, text: move text, at: at })
+    }
+    out
+}
+
+/// The record that the transcript's end says an error of the API of (orchestration/limits.rs claude_error): the last
+/// message of the conversation, when it is one.
+pub fn claude_error_of(tail: str) -> Option<gasho.json.Value> {
+    let lines = tail.split("\n")
+    let k = lines.len()
+    while k > 0u64 {
+        k -= 1
+        let v = match try gasho.json.parse(lines[k]) { .Ok(v) => move v, .Err(_) => { continue } }
+        let said = v.str_at("type") == .Some("user".clone()) || v.str_at("type") == .Some("assistant".clone())
+        if said && v.bool_at("isSidechain") != .Some(true) && v.bool_at("isMeta") != .Some(true) {
+            if v.bool_at("isApiErrorMessage") == .Some(true) { return .Some(move v) }
+            return .None
+        }
+    }
+    .None
+}
+
+/// The steps of the last call of set_steps in `entries` (orchestration/handoff.rs last_steps).
+pub fn last_steps(entries: [gasho.proto.TranscriptEntry]) -> Option<gasho.json.Value> {
+    let k = entries.len()
+    while k > 0u64 {
+        k -= 1
+        let b = entries[k].blocks.len()
+        while b > 0u64 {
+            b -= 1
+            match entries[k].blocks[b] {
+                .ToolUse(u) => if u.name == "mcp__gasho__set_steps" || u.name == "mcp_gasho_set_steps" {
+                    let input = match try gasho.json.parse(u.input) { .Ok(v) => move v, .Err(_) => { continue } }
+                    let checked = try { let _ = gasho.sessions.steps.check(input)? }
+                    if checked.is_ok() { return .Some(move input) }
+                }
+                _ => {}
+            }
+        }
+    }
+    .None
+}
+
+// ---- of a session ---------------------------------------------------------------------------------------------------
+
+/// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
+/// start. unported: the pages of Codex and ACP sessions.
+priv fn page_before(mut d: gasho.daemon.Daemon, id: str, before: Option<i64>) -> Result<ReadPage, str> needs { std.sys.Fs, std.sys.Clock } {
+    let page = transcript_page(mut d, id, before, PAGE)
+    if page.error is .Some(e) { return .Err(not_read(e)) }
+    .Ok(move page)
+}
+
+/// Whether the last turn of the session `id` was cut. Not told of Claude Code's sessions. unported: the pages of Codex
+/// and ACP sessions.
+pub fn was_turn_cut(mut d: gasho.daemon.Daemon, id: str) -> bool {
+    note_unported(mut d, "was_turn_cut (the pages of Codex and ACP sessions)")
+    false
+}
+
+/// The record that the transcript of the session `id` of Claude Code ends with when it is an error of the API.
+pub fn claude_error(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock } {
+    let file = match transcript_file(mut d, id) { .Some(f) => move f, .None => { return .None } }
+    let tail = match try read_tail(file, TAIL_BYTES) { .Ok(t) => move t, .Err(_) => { return .None } }
+    claude_error_of(tail)
+}
+
+/// The error that the last turn of the session `id` ended with, in words.
+pub fn turn_error(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    if codex_has(d, id) || acp_has(d, id) {
+        return match page_before(mut d, id, .None) {
+            .Ok(p) => ends_with_error(p.entries.view_of())
+            .Err(_) => .None
+        }
+    }
+    let error = match claude_error(mut d, id) { .Some(e) => move e, .None => { return .None } }
+    let message = match error.get("message") { .Some(m) => m, .None => { return .None } }
+    let content = match message.get("content") { .Some(c) => c, .None => { return .None } }
+    match content {
+        .Arr(a) => {
+            if a.is_empty() { return .None }
+            match a[0].str_at("text") { .Some(t) => .Some(t.clone()), .None => .None }
+        }
+        _ => .None
+    }
+}
+
+/// The messages said in a session, each as it was said.
+pub fn each_said_in(mut d: gasho.daemon.Daemon, id: str, max: u64) -> Result<Vec<Said>, str> needs { std.sys.Fs, std.sys.Clock } {
+    if codex_has(d, id) || acp_has(d, id) { return said_in_pages(mut d, id, max) }
+    if tracked_index(d, id).is_none() { return .Err(NO_SESSION_SAID.clone()) }
+    // Claude Code writes it on the first message.
+    let file = match transcript_file(mut d, id) { .Some(f) => move f, .None => { return .Ok(Vec.new()) } }
+    match try read_tail(file, TAIL_BYTES) {
+        .Ok(t) => .Ok(each_of_transcript(t))
+        .Err(e) => .Err(not_read("$e"))
+    }
+}
+
+/// The end of what was said in a session, the oldest first: `max` messages, or more, or all there are.
+pub fn said_in(mut d: gasho.daemon.Daemon, id: str, max: u64) -> Result<Vec<Said>, str> needs { std.sys.Fs, std.sys.Clock } {
+    match each_said_in(mut d, id, max) {
+        .Ok(said) => .Ok(joined(move said))
+        .Err(e) => .Err(move e)
+    }
+}
+
+/// The first message of the person's in a session.
+pub fn said_first(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let said: Vec<Said> = []
+    if codex_has(d, id) || acp_has(d, id) {
+        match page_before(mut d, id, .Some(PAGE)) {
+            .Ok(p) => for e in p.entries {
+                if message_of(e) is .Some(m) { said.push(Said { id: m.id.clone(), role: m.role.clone(), text: m.text.clone(), at: m.at }) }
+            }
+            .Err(_) => { return .None }
+        }
+        said = joined(move said)
+    } else {
+        let file = match transcript_file(mut d, id) { .Some(f) => move f, .None => { return .None } }
+        match try read_head(file, TAIL_BYTES) {
+            .Ok(t) => said = joined(each_of_transcript(t))
+            .Err(_) => { return .None }
+        }
+    }
+    for m in said {
+        if m.role == "user" { return .Some(m.text.clone()) }
+    }
+    .None
+}
+
+/// The steps that a session wrote last (set_steps), as the call's input has them.
+pub fn steps_in(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock } {
+    let before: Option<i64> = .None
+    for _ in 0..STEP_PAGES {
+        let p = match page_before(mut d, id, before) { .Ok(p) => move p, .Err(_) => { return .None } }
+        let steps = last_steps(p.entries.view_of())
+        if steps.is_some() { return steps }
+        if p.start == 0 { break }
+        before = .Some(p.start)
+    }
+    .None
+}
+
+priv fn said_in_pages(mut d: gasho.daemon.Daemon, id: str, max: u64) -> Result<Vec<Said>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let said: Vec<Said> = []
+    let before: Option<i64> = .None
+    loop {
+        let p = match page_before(mut d, id, before) { .Ok(p) => move p, .Err(e) => { return .Err(move e) } }
+        let more: Vec<Said> = []
+        for e in p.entries {
+            if message_of(e) is .Some(m) { more.push(Said { id: m.id.clone(), role: m.role.clone(), text: m.text.clone(), at: m.at }) }
+        }
+        for m in move said { more.push(move m) }
+        said = move more
+        // One message more than asked: the first of them is then whole.
+        if p.start == 0 || joined_len(said) > max { break }
+        before = .Some(p.start)
+    }
+    // unported: the whole texts of the messages of Codex that were cut (codex.whole_texts).
+    note_unported(mut d, "codex.whole_texts (said_in)")
+    .Ok(move said)
+}
+
+priv fn joined_len(said: Vec<Said>) -> u64 {
+    let copy: Vec<Said> = []
+    for m in said { copy.push(Said { id: m.id.clone(), role: m.role.clone(), text: m.text.clone(), at: m.at }) }
+    joined(move copy).len()
+}

@@ -38,13 +38,13 @@ pub fn control_listener(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.con
     Vec.new()
 }
 
-pub fn on_control_socket(mut control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+pub fn on_control_socket(mut control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     for i in 0..control.len() {
         serve_control(mut control[i], mut l, mut d, token)
     }
 }
 
-priv fn serve_control(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+priv fn serve_control(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let news = match s.ready(mut l, token) { .Some(n) => n, .None => { return } }
     if s.is_held(news.id) {
         if news.ended { s.answer(mut l, news.id, std.bytes.of_str("")) }
@@ -78,7 +78,7 @@ priv fn serve_control(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.d
 }
 
 /// The answer to one request, as a line of JSON; None when it is given later.
-pub fn on_control(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, line: str) -> Option<str> {
+pub fn on_control(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, line: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let request = match try gasho.json.parse(line) {
         .Ok(v) => v
         .Err(e) => { return .Some(gasho.control.failure(e.message)) }

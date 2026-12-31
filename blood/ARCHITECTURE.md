@@ -93,11 +93,12 @@ let _ = gasho.rt.spawn(mut l, Job { post: gasho.rt.post(l), request_id: id.clone
 ```
 
 - スレッドは `needs` を、起こした側から引き継ぎます。起こす関数の `needs` に、スレッドが使う権限も書きます。
+- スレッドの入口には `std.mem.Arena` を引き継げません。`proc.run` などで要るときは、入口の中で `provide { std.mem.Arena } { .. }` します。
 - `Post` は linear です。スレッドの終わりと、起こせなかったとき（`lost`）の両方で `gasho.rt.done` します。
 - 時間切れ：子プロセスは `gasho.proc.Run { timeout_ms }`、HTTP は `gasho.http.Request { timeout_ms }`、接続は `gasho.net.after_ms(ms)` を期限に渡します。タイマーは `gasho.rt.after(mut l, "files.sweep", "", ms, every_ms)` と `gasho.rt.cancel` です。
 - 取り消し：長く待つスレッドは、`std.sys.Unix.pair()` の片方を `std.sys.Poll` で一緒に待ち、主スレッドがもう片方に書いて止めます（`hub/link.blood` の `pause` と `talk` が例）。
 - 終了：SIGTERM と SIGINT はループが受け、`std.sys.Process.exit` で終わります（Rust 版と同じで、スレッドは待ちません）。終わる前にやること（保存など）は、`daemon.blood` の `link.flush` の前に足します。
-- 長く使うソケットや子プロセスの出力は、スレッドを作らず `gasho.rt.watch(mut l, gasho.rt.token(mut l), fd.borrow())` で主スレッドが監視できます（`Next.Ready(token)`）。今の `daemon.blood` は Ready を hooks・制御・シェルの端末（`shells.on_fd`）に回すので、ほかで使うときは回す先を足します。
+- 長く使うソケットや子プロセスの出力は、スレッドを作らず `gasho.rt.watch(mut l, gasho.rt.token(mut l), fd.borrow())` で主スレッドが監視できます（`Next.Ready(token)`）。今の `daemon.blood` は Ready を hooks・制御・シェルの端末（`shells.on_fd`）・Claude Code のセッションのフォルダーの監視（`sessions.on_fd`）に回すので、ほかで使うときは回す先を足します。
 
 待ち受け（Unix・TCP）は `gasho.listen.serve`（主スレッドで listen した fd を渡す）です。
 

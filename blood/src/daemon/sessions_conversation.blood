@@ -1,0 +1,872 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The conversations of the sessions (daemon/conversation.rs): each session's transcript is followed, what it says goes
+// into the session, what is appended is sent as transcript.append, and the Gasho screen reads it a page at a time
+// (transcript.get). The tokens of the sessions started from Gasho are counted, and the tokens per day kept and told.
+// The main thread alone touches a conversation: where the Rust version locks it, here only the first read of a long
+// transcript is made beside the loop (a thread), and `reading` says so meanwhile.
+
+namespace gasho.daemon.sessions
+
+/// How long after a hook its session's transcript is read.
+pub const READ_AFTER_HOOK_MS: u64 = 200u64
+/// An idle session's tokens are counted again after this long.
+pub const TOKENS_IDLE_MS: i64 = 30000
+/// The tokens per day are told to the Gasho server and saved at most this often.
+pub const TOKEN_DAYS_EVERY_MS: i64 = 60000
+/// A session without a transcript has every folder of ~/.claude/projects looked in for it at most this often.
+pub const SEARCH_EVERY_NS: u64 = 30000000000u64
+
+/// What a conversation says that hibernating a session needs.
+pub struct ConversationState {
+    pub has_transcript: bool
+    pub transcript: Option<str>
+    pub claude_status: Option<str>
+    pub claude_at: Option<f64>
+    pub question: bool
+    pub scheduled_at: Option<i64>
+    pub named_model: Option<str>
+    pub banner_model: Option<str>
+}
+
+/// What the daemon keeps of a session's conversation.
+pub struct Conversation {
+    pub id: str
+    pub transcript: Option<str> = .None
+    pub tail: Option<gasho.sessions.transcript.TranscriptTail> = .None
+    pub meta: gasho.sessions.transcript.TranscriptMeta
+    /// The transcript did not exist yet when the session was first seen.
+    pub saw_without_transcript: bool = false
+    pub searched_at: Option<u64> = .None
+    /// Hibernated, its Claude Code has ended, and its transcript was read since.
+    pub read_asleep: bool = false
+    pub counted_asleep: bool = false
+    /// Claude Code's own state of the session.
+    pub claude: gasho.sessions.transcript.ClaudeState
+    pub tokens: Option<gasho.sessions.tokens.TokenCounter> = .None
+    pub tokens_at: Option<i64> = .None
+    pub tokens_due: bool = false
+    pub status: Option<gasho.proto.SessionStatus> = .None
+    pub banner_model: Option<str> = .None
+    pub shown_effort: Option<gasho.proto.EffortLevel> = .None
+    pub shown_ultracode: Option<bool> = .None
+    pub launch_effort: Option<gasho.proto.EffortLevel> = .None
+    pub fast_applied: i64 = 0
+    pub ultracode_applied: i64 = 0
+    /// The transcript read for the first time beside the loop: its file while it runs.
+    pub reading: Option<str> = .None
+    /// What waits for that read.
+    pub waiting: Vec<Waiter> = []
+}
+
+pub fn new_conversation(id: str) -> Conversation {
+    Conversation { id: id.clone(), meta: gasho.sessions.transcript.TranscriptMeta.new(), claude: gasho.sessions.transcript.ClaudeState {} }
+}
+
+pub fn conv_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
+    for i in 0..d.sessions.convs.len() {
+        if d.sessions.convs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The session's conversation, made if there is none yet.
+pub fn conversation(mut d: gasho.daemon.Daemon, id: str) -> u64 {
+    if conv_index(d, id) is .Some(i) { return i }
+    d.sessions.convs.push(new_conversation(id))
+    d.sessions.convs.len() - 1
+}
+
+/// Whether the session's transcript is being read for the first time.
+pub fn first_reading(d: gasho.daemon.Daemon, id: str) -> bool {
+    if conv_index(d, id) is .Some(i) { return d.sessions.convs[i].reading.is_some() }
+    false
+}
+
+/// Claude Code's own state of a session: its registry's, else its list's.
+pub fn claude_state(row: gasho.sessions.sessions.AgentRow, reg: Option<gasho.sessions.sessions.RegistryInfo>) -> gasho.sessions.transcript.ClaudeState {
+    if reg is .Some(r) {
+        if registry_state(r) is .Some(s) { return s.clone() }
+    }
+    let status: Option<str> = match gasho.sessions.sessions.map_status(row) {
+        .Busy => Option.Some("busy".clone())
+        .Waiting => Option.Some("waiting".clone())
+        .Idle => Option.Some("idle".clone())
+        .Unknown => Option.Some("unknown".clone())
+        .Unrecognized => Option.None
+    }
+    gasho.sessions.transcript.ClaudeState { status: status }
+}
+
+/// Claude Code's own state of a session as its registry has it, if it has one.
+pub fn registry_state(reg: gasho.sessions.sessions.RegistryInfo) -> Option<gasho.sessions.transcript.ClaudeState> {
+    let status = match reg.status { .Some(s) => s.clone(), .None => { return .None } }
+    if status.is_empty() { return .None }
+    .Some(gasho.sessions.transcript.ClaudeState { status: .Some(status), at: reg.status_at })
+}
+
+priv fn effort_of(meta: Option<gasho.proto.EffortLevel>, shown: Option<gasho.proto.EffortLevel>, launch: Option<gasho.proto.EffortLevel>) -> Option<gasho.proto.EffortLevel> {
+    if meta.is_some() { return meta }
+    if shown.is_some() { return shown }
+    launch
+}
+
+/// What the transcript says of the session, with what the screen of a session started from Gasho showed where the
+/// transcript says nothing yet.
+priv fn apply_meta(mut d: gasho.daemon.Daemon, t: u64, i: u64) {
+    d.sessions.tracked[t].title = d.sessions.convs[i].meta.title.clone()
+    d.sessions.tracked[t].git_branch = d.sessions.convs[i].meta.git_branch.clone()
+    d.sessions.tracked[t].pr_links = d.sessions.convs[i].meta.pr_links.clone()
+    d.sessions.tracked[t].cost_usd = d.sessions.convs[i].meta.cost_usd
+    d.sessions.tracked[t].last_activity_at = d.sessions.convs[i].meta.last_activity_at
+    d.sessions.tracked[t].model = match d.sessions.convs[i].meta.model {
+        .Some(m) => .Some(m.clone())
+        .None => d.sessions.convs[i].banner_model.clone()
+    }
+    d.sessions.tracked[t].effort = effort_of(d.sessions.convs[i].meta.effort, d.sessions.convs[i].shown_effort, d.sessions.convs[i].launch_effort)
+    // The transcript's ultracode only once it records a switch not yet applied: between them, and in a transcript that
+    // records none, what the screen showed stays (4rtofl/Gasho.Epic#639).
+    if d.sessions.convs[i].meta.ultracode_records != d.sessions.convs[i].ultracode_applied || d.sessions.tracked[t].ultracode.is_none() {
+        d.sessions.convs[i].ultracode_applied = d.sessions.convs[i].meta.ultracode_records
+        d.sessions.tracked[t].ultracode = match d.sessions.convs[i].meta.ultracode {
+            .Some(u) => .Some(u)
+            .None => d.sessions.convs[i].shown_ultracode
+        }
+    }
+    if d.sessions.convs[i].meta.fast_records != d.sessions.convs[i].fast_applied {
+        d.sessions.convs[i].fast_applied = d.sessions.convs[i].meta.fast_records
+        if d.sessions.convs[i].meta.fast is .Some(f) { d.sessions.tracked[t].fast = .Some(f) }
+    }
+}
+
+priv fn background_json(tasks: Option<Vec<gasho.proto.BackgroundTask>>) -> str {
+    let out = ""
+    if tasks is .Some(v) {
+        for t in v { out = "$out${gasho.json.write(gasho.proto.BackgroundTask.write(t))};" }
+    }
+    out
+}
+
+/// The background work still running; returns whether that changed.
+priv fn apply_tasks(mut d: gasho.daemon.Daemon, t: u64, i: u64) -> bool {
+    let started_at = d.sessions.tracked[t].started_at
+    let listed = d.sessions.convs[i].meta.background.list()
+    let running = gasho.sessions.transcript.running_tasks(listed.view_of(), d.sessions.convs[i].claude, started_at)
+    let before = background_json(d.sessions.tracked[t].background)
+    d.sessions.tracked[t].background = if running.is_empty() { .None } else { .Some(move running) }
+    background_json(d.sessions.tracked[t].background) != before
+}
+
+/// The sessions whose temporary folder holds a file that the conversation of a session this daemon follows shows, but
+/// `except`'s own.
+pub fn tmp_shown_by_others(mut d: gasho.daemon.Daemon, except: Option<str>) -> Set<str> needs { std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let shown: Set<str> = std.Set.new()
+    let uid = gasho.sessions.claude_tmp.uid()
+    for t in 0..d.sessions.tracked.len() {
+        let id = d.sessions.tracked[t].session_id.clone()
+        if except is .Some(x) {
+            if x == id { continue }
+        }
+        let i = match conv_index(d, id) { .Some(i) => i, .None => { continue } }
+        if d.sessions.convs[i].meta.sent_files is .Some(files) {
+            for f in files.items_view() {
+                if gasho.sessions.claude_tmp.session_of_tmp_file(f, uid) is .Some(of) { shown.insert(of.clone()) }
+            }
+        }
+    }
+    shown
+}
+
+/// The temporary folders of the scratchpads that the transcripts of the sessions this daemon follows, hibernated ones
+/// too, name.
+pub fn tmp_of_tracked_scratchpads(mut d: gasho.daemon.Daemon) -> Set<str> needs { std.sys.Fs, gasho.c.C } {
+    let named: Set<str> = std.Set.new()
+    let uid = gasho.sessions.claude_tmp.uid()
+    for t in 0..d.sessions.tracked.len() {
+        let id = d.sessions.tracked[t].session_id.clone()
+        let scratchpads: Set<str> = std.Set.new()
+        let followed = false
+        if conv_index(d, id) is .Some(i) {
+            if d.sessions.convs[i].transcript.is_some() {
+                scratchpads = d.sessions.convs[i].meta.scratchpads.clone()
+                followed = true
+            }
+        }
+        if !followed {
+            match gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id) {
+                .Some(file) => scratchpads = gasho.sessions.transcript.scratchpads_in(file)
+                .None => continue
+            }
+        }
+        for dir in scratchpads.items_view() {
+            if gasho.sessions.claude_tmp.session_of_tmp_file(dir, uid) is .Some(of) { named.insert(of.clone()) }
+        }
+    }
+    named
+}
+
+/// A hook names the session's transcript (`transcript_path`): looked at first while the session follows none. Only one
+/// in ~/.claude/projects, named after the session, as find_transcript would find.
+pub fn note_transcript_path(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) {
+    let id = match gasho.util.non_empty(payload, "session_id") { .Some(x) => x, .None => { return } }
+    let path = match gasho.util.non_empty(payload, "transcript_path") { .Some(x) => x, .None => { return } }
+    let projects = gasho.util.join(d.cfg.claude_dir, "projects")
+    let slash = match std.bytes.rfind_byte(std.bytes.of_str(path), '/') { .Some(i) => i, .None => { return } }
+    if path[slash + 1..path.len()].clone() != "$id.jsonl" { return }
+    let parent = path[0..slash].clone()
+    let slash2 = match std.bytes.rfind_byte(std.bytes.of_str(parent), '/') { .Some(i) => i, .None => { return } }
+    if parent[0..slash2].clone() != projects { return }
+    if first_reading(d, id) { return }
+    if conv_index(d, id) is .Some(i) {
+        if d.sessions.convs[i].transcript.is_some() { return }
+    }
+    let _ = d.sessions.named.put(id, path)
+}
+
+/// A hook names the session's permission mode. One that fires in a subagent (`agent_id`) names that of the subagent.
+pub fn note_permission_mode(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) {
+    if gasho.util.non_empty(payload, "agent_id").is_some() { return }
+    let id = match gasho.util.non_empty(payload, "session_id") { .Some(x) => x, .None => { return } }
+    let mode = match gasho.util.non_empty(payload, "permission_mode") { .Some(x) => x, .None => { return } }
+    let before = d.sessions.modes.get_cloned_str(id)
+    let _ = d.sessions.modes.put(id.clone(), mode.clone())
+    note_plan(mut d, id, mode, before)
+}
+
+/// The permission mode that the hooks of the session named last, since gasho-daemon started.
+pub fn mode_in_hooks(d: gasho.daemon.Daemon, id: str) -> Option<str> {
+    d.sessions.modes.get_cloned_str(id)
+}
+
+/// Where the transcript of a session that follows none is now: the file its hooks named, that of the folder Claude Code
+/// makes of the session's folder, and, at most every SEARCH_EVERY, any folder of ~/.claude/projects.
+priv fn look_for_transcript(mut d: gasho.daemon.Daemon, i: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let id = d.sessions.convs[i].id.clone()
+    let named = d.sessions.named.get_cloned_str(id)
+    let cwd: Option<str> = .None
+    if tracked_index(d, id) is .Some(t) { cwd = .Some(d.sessions.tracked[t].cwd.clone()) }
+    let usual: Option<str> = .None
+    if cwd is .Some(c) {
+        if !c.is_empty() {
+            usual = .Some("${d.cfg.claude_dir}/projects/${gasho.sessions.history.project_dir_name(c)}/$id.jsonl")
+        }
+    }
+    for file in [named, usual] {
+        if file is .Some(f) {
+            if is_file(f) { return .Some(f.clone()) }
+        }
+    }
+    let now = std.sys.Clock.now()
+    if d.sessions.convs[i].searched_at is .Some(at) {
+        if now - at < SEARCH_EVERY_NS { return .None }
+    }
+    d.sessions.convs[i].searched_at = .Some(now)
+    gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id)
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) {
+        .Ok(s) => s.kind == .File
+        .Err(_) => false
+    }
+}
+
+/// The transcript of a session of Claude Code, once there is one.
+pub fn transcript_file(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let i = conversation(mut d, id)
+    if d.sessions.convs[i].transcript is .Some(f) { return .Some(f.clone()) }
+    if d.sessions.convs[i].reading is .Some(f) { return .Some(f.clone()) }
+    look_for_transcript(mut d, i)
+}
+
+struct ReadJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    session_id: str
+    file: str
+}
+
+priv fn read_work(move job: ReadJob) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let ReadJob { post, session_id, file } = move job
+    let followed = gasho.sessions.transcript.follow_transcript(file)
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.FirstRead { session_id: session_id, file: file, followed: move followed }), { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn read_lost(move job: ReadJob) {
+    let ReadJob { post, session_id: _, file: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// Follows a session's transcript, once there is one, and takes what it says. The first read of a long conversation
+/// takes seconds: it is made by a thread (`Event.FirstRead`), and a follow that comes meanwhile only gives it the state.
+pub fn follow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, claude: gasho.sessions.transcript.ClaudeState) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C } {
+    let i = conversation(mut d, id)
+    d.sessions.convs[i].claude = claude.clone()
+    if d.sessions.convs[i].reading.is_some() {
+        // The read takes this state when it is done.
+        return
+    }
+    if d.sessions.convs[i].transcript.is_none() {
+        let found = look_for_transcript(mut d, i)
+        if found.is_some() { let _ = d.sessions.named.shift_remove(id.clone()) }
+        match move found {
+            .None => d.sessions.convs[i].saw_without_transcript = true
+            .Some(file) => if d.sessions.convs[i].saw_without_transcript {
+                // Written after it was first seen: streamed from the start, so that browsers that loaded the (then
+                // empty) conversation receive the first messages too.
+                d.sessions.convs[i].transcript = .Some(file.clone())
+                d.sessions.convs[i].meta = gasho.sessions.transcript.TranscriptMeta.new()
+                d.sessions.convs[i].tail = .Some(gasho.sessions.transcript.TranscriptTail.new(file))
+            } else {
+                d.sessions.convs[i].reading = .Some(file.clone())
+                let job = ReadJob { post: gasho.rt.post(l), session_id: id.clone(), file: file.clone() }
+                if !gasho.rt.spawn(mut l, move job, read_work, read_lost) {
+                    d.sessions.convs[i].reading = .None
+                    d.hub.notes.push("could not start the read of the transcript of $id")
+                }
+                return
+            }
+        }
+    }
+    apply_conversation(mut d, mut l, i)
+}
+
+/// The first read of a session's transcript ended.
+pub fn first_read_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, file: str, move followed: gasho.sessions.transcript.Followed) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // The session may have ended meanwhile.
+    let i = match conv_index(d, id) { .Some(i) => i, .None => { return } }
+    let gasho.sessions.transcript.Followed { tail, meta } = move followed
+    d.sessions.convs[i].transcript = .Some(file.clone())
+    d.sessions.convs[i].meta = move meta
+    d.sessions.convs[i].tail = .Some(move tail)
+    d.sessions.convs[i].reading = .None
+    // A hook may have named it meanwhile.
+    let _ = d.sessions.named.shift_remove(id.clone())
+    let waiting = std.mem.replace(mut d.sessions.convs[i].waiting, [])
+    apply_conversation(mut d, mut l, i)
+    // A session first seen is sent once it is read (emit_sessions).
+    emit_sessions(mut d)
+    for w in move waiting { serve(mut d, mut l, move w) }
+}
+
+/// Puts what the conversation says into the session, and remembers of it what is to be remembered.
+priv fn apply_conversation(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, i: u64) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let id = d.sessions.convs[i].id.clone()
+    let t = match tracked_index(d, id) { .Some(t) => t, .None => { return } }
+    let effort = d.sessions.convs[i].meta.effort
+    let scheduled_at = d.sessions.convs[i].meta.scheduled_at
+    if d.sessions.tracked[t].bridge_session_id.is_none() {
+        d.sessions.tracked[t].bridge_session_id = d.sessions.convs[i].meta.bridge_session_id.clone()
+    }
+    apply_meta(mut d, t, i)
+    note_asked(mut d, id)
+    // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was written:
+    // work recorded since is not for that state to judge).
+    let started_at = d.sessions.tracked[t].started_at
+    let claude = d.sessions.convs[i].claude.clone()
+    if claude.at.is_some() {
+        d.sessions.convs[i].meta.background.settle({ x => gasho.sessions.transcript.may_run(x, claude, started_at) })
+    }
+    let _ = apply_tasks(mut d, t, i)
+    remember(mut d, id, effort, scheduled_at)
+}
+
+/// The sessions that ended: their conversations are dropped, and what they wrote since they were last counted is counted.
+pub fn forget_conversations(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock } {
+    let tracked: Set<str> = std.Set.new()
+    for t in 0..d.sessions.tracked.len() { tracked.insert(d.sessions.tracked[t].session_id.clone()) }
+    // `claude agents` may leave out one that runs on: its hooks' mode is kept for those Gasho started.
+    let modes: Vec<str> = []
+    for k in d.sessions.modes.keys_view() {
+        if !tracked.contains(k) && !managed_has(d, k) { modes.push(k.clone()) }
+    }
+    for k in modes { let _ = d.sessions.modes.shift_remove(k.clone()) }
+    let named: Vec<str> = []
+    for k in d.sessions.named.keys_view() {
+        if !tracked.contains(k) { named.push(k.clone()) }
+    }
+    for k in named { let _ = d.sessions.named.shift_remove(k.clone()) }
+    let i: u64 = 0
+    while i < d.sessions.convs.len() {
+        let id = d.sessions.convs[i].id.clone()
+        if tracked.contains(id) {
+            i += 1
+            continue
+        }
+        count_last_tokens(mut d, i)
+        let _ = try d.sessions.convs.remove(i)
+    }
+}
+
+/// After a hook that Claude Code follows with a write to the session's transcript, what was appended is sent
+/// READ_AFTER_HOOK later instead of at the next second. The session's hooks that come before that read are not given
+/// reads of their own: once it is done, the transcript is read once more after the last of them.
+pub fn read_after_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, event: str, session_id: str) needs { std.sys.Clock } {
+    if !(event == "UserPromptSubmit" || event == "PostToolUse" || event == "PostToolUseFailure" || event == "Stop") { return }
+    let now = std.sys.Clock.now()
+    let due = d.sessions.read_due.contains(session_id)
+    let _ = d.sessions.read_due.put(session_id.clone(), now)
+    if due { return }
+    let _ = d.sessions.read_for.put(session_id.clone(), now)
+    gasho.rt.after(mut l, "sessions.after_hook", session_id, READ_AFTER_HOOK_MS, 0u64)
+}
+
+/// The read of `id` that a hook asked for is due.
+pub fn read_due_now(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let only: Set<str> = std.Set.new()
+    only.insert(id.clone())
+    let _ = poll_tails_of(mut d, mut l, .Some(Only { all: false, ids: move only }))
+    let last = d.sessions.read_due.lookup(id) ?? 0u64
+    let read_for = d.sessions.read_for.lookup(id) ?? 0u64
+    if last > read_for {
+        let _ = d.sessions.read_for.put(id.clone(), last)
+        let now = std.sys.Clock.now()
+        let due = last + READ_AFTER_HOOK_MS * 1000000u64
+        let ms = if due > now { (due - now) / 1000000u64 } else { 0u64 }
+        gasho.rt.after(mut l, "sessions.after_hook", id, ms, 0u64)
+    } else {
+        let _ = d.sessions.read_due.shift_remove(id.clone())
+        let _ = d.sessions.read_for.shift_remove(id.clone())
+    }
+}
+
+/// Sends what was appended to the transcripts of `only`'s sessions (None: all of them), and what that says of the
+/// sessions. A hibernated session's transcript is read once its Claude Code has ended, and not again until it comes back.
+pub fn poll_tails_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, only: Option<Only>) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let sleeping = sleeping(mut d)
+    let changed = false
+    let ids: Vec<str> = []
+    for i in 0..d.sessions.convs.len() {
+        let id = d.sessions.convs[i].id.clone()
+        if only is .Some(o) {
+            if !o.all && !o.ids.contains(id) { continue }
+        }
+        ids.push(move id)
+    }
+    for id in ids {
+        let i = match conv_index(d, id) { .Some(i) => i, .None => { continue } }
+        // One being opened is looked at the next time.
+        if d.sessions.convs[i].reading.is_some() { continue }
+        let asleep = sleeping.contains(id)
+        if asleep && d.sessions.convs[i].read_asleep { continue }
+        d.sessions.convs[i].read_asleep = asleep
+        let taken = std.mem.replace(mut d.sessions.convs[i].tail, .None)
+        let tail = match move taken { .Some(t) => move t, .None => { continue } }
+        let meta = std.mem.replace(mut d.sessions.convs[i].meta, gasho.sessions.transcript.TranscriptMeta.new())
+        let named = meta.custom_title.clone()
+        let turns_before = tail.turns_read().len()
+        let appended = false
+        let outgoing: Vec<gasho.proto.DaemonToHub> = []
+        let prompts: Vec<gasho.proto.TranscriptEntry> = []
+        let carded = false
+        tail.read(mut meta, { mut m, move entries =>
+            for e in entries { prompts.push(e.clone()) }
+            if !m.cards.is_empty() { carded = true }
+            let batches = gasho.sessions.transcript.append_batches(move entries, .None)
+            for batch in move batches {
+                outgoing.push(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move batch, session_id: id.clone() }))
+            }
+            appended = true
+        })
+        if carded { note_unported(mut d, "the cards of a reply (g2/cards.rs)") }
+        note_prompts(mut d, id, prompts)
+        for m in move outgoing { d.hub.send(move m) }
+        // A turn that began is told after the entries it begins with (a transcript read again from its start begins
+        // them all again).
+        let turns = tail.turns_read()
+        let from = if turns_before < turns.len() { turns_before } else { turns.len() }
+        if from < turns.len() {
+            let began: Vec<gasho.proto.TranscriptTurn> = []
+            for k in from..turns.len() { began.push(turns[k].clone()) }
+            let told = titled(mut d, id, began.view_of())
+            for turn in move told {
+                d.hub.send(gasho.proto.DaemonToHub.TranscriptTurn(gasho.proto.DaemonToHubTranscriptTurn { session_id: id.clone(), turn: move turn }))
+            }
+        }
+        let custom = meta.custom_title.clone()
+        let title = meta.title.clone()
+        d.sessions.convs[i].tail = .Some(move tail)
+        d.sessions.convs[i].meta = move meta
+        if appended { note_asked(mut d, id) }
+        if tracked_index(d, id) is .Some(t) {
+            // Background work can start or end without an entry to show.
+            if apply_tasks(mut d, t, i) { changed = true }
+            if appended {
+                apply_meta(mut d, t, i)
+                remember(mut d, id, d.sessions.convs[i].meta.effort, d.sessions.convs[i].meta.scheduled_at)
+                changed = true
+            }
+        }
+        if after_tail(mut d, id, custom != named, custom, title) { changed = true }
+    }
+    if changed { emit_sessions(mut d) }
+    true
+}
+
+/// A page of a conversation of Claude Code's, as far as its transcript has been read.
+pub struct ReadPage {
+    pub entries: Vec<gasho.proto.TranscriptEntry>
+    pub start: i64
+    pub total: i64
+    pub error: Option<str> = .None
+}
+
+pub fn transcript_page(mut d: gasho.daemon.Daemon, id: str, before: Option<i64>, limit: i64) -> ReadPage needs { std.sys.Fs, std.sys.Clock } {
+    let none = ReadPage { entries: [], start: 0, total: 0 }
+    let i = match conv_index(d, id) { .Some(i) => i, .None => { return none } }
+    let taken = std.mem.replace(mut d.sessions.convs[i].tail, .None)
+    let tail = match move taken { .Some(t) => move t, .None => { return none } }
+    let page: ReadPage = match try tail.page(before, limit) {
+        .Ok(p) => {
+            let gasho.sessions.transcript.Page { entries, start, total } = move p
+            ReadPage { entries: move entries, start: start, total: total }
+        }
+        .Err(e) => ReadPage { entries: [], start: 0, total: 0, error: .Some("Error: $e") }
+    }
+    d.sessions.convs[i].tail = .Some(move tail)
+    page
+}
+
+/// The turns of a session's conversation as they are now: Claude Code's as its transcript was last read, those of the
+/// other agents as their part holds them.
+pub fn turns_now(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> {
+    if codex_has(d, id) || acp_has(d, id) { return agent_turns(mut d, id) }
+    let i = match conv_index(d, id) { .Some(i) => i, .None => { return .None } }
+    match d.sessions.convs[i].tail {
+        .Some(t) => .Some(t.turns_read().to_vec())
+        .None => .None
+    }
+}
+
+/// The turns with the titles made of them.
+pub fn titled(mut d: gasho.daemon.Daemon, session_id: str, turns: [gasho.proto.TranscriptTurn]) -> Vec<gasho.proto.TranscriptTurn> needs { std.sys.Fs } {
+    let titles = d.sessions.turn_titles.of(session_id)
+    let out: Vec<gasho.proto.TranscriptTurn> = []
+    for t in turns {
+        let copy = t.clone()
+        copy.title = match titles.get_view(t.uuid) { .Some(x) => .Some(x.to_owned()), .None => .None }
+        out.push(move copy)
+    }
+    out
+}
+
+/// Tells of a turn (transcript.turn) that was titled, or that began in a session of Codex or Antigravity, with its title
+/// if it has one.
+pub fn tell_turn(mut d: gasho.daemon.Daemon, session_id: str, move turn: gasho.proto.TranscriptTurn) needs { std.sys.Fs } {
+    let one: Vec<gasho.proto.TranscriptTurn> = [move turn]
+    let out = titled(mut d, session_id, one.view_of())
+    for t in move out {
+        d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptTurn(gasho.proto.DaemonToHubTranscriptTurn { session_id: session_id.clone(), turn: move t }))
+    }
+}
+
+struct TitleJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    session_id: str
+    turn: gasho.proto.TranscriptTurn
+    run: u64
+    cell: u64
+    claude: str
+    cwd: str
+    env: Vec<str>
+    reply: str
+    stopped: u64
+}
+
+priv fn title_work(move job: TitleJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let TitleJob { post, session_id, turn, run, cell, claude, cwd, env, reply, stopped } = move job
+    let (asked, reaper) = gasho.sessions.turn_titles.haiku(claude, cwd, env, turn.prompt, reply, gasho.sessions.turn_titles.RUN_MS, stopped, cell)
+    let gasho.sessions.turn_titles.Asked { title, log } = move asked
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Titled { session_id: session_id, turn: move turn, run: run, title: move title, log: move log }), { move e => let _ = e })
+    gasho.sessions.plan_usage.reap(move reaper)
+    gasho.rt.done(move post)
+}
+
+priv fn title_lost(move job: TitleJob) {
+    let TitleJob { post, session_id: _, turn: _, run: _, cell: _, claude: _, cwd: _, env: _, reply: _, stopped: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// Makes the title of a turn that ended with `reply` (with Claude Code's environment `env`), keeps it and tells it.
+pub fn make_title(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, move turn: gasho.proto.TranscriptTurn, reply: str, move env: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    match d.sessions.turn_titles.begin(id, turn.uuid, reply) {
+        .Marked { title: _, log } => {
+            if log is .Some(x) { d.hub.notes.push(x.clone()) }
+            let now = latest_turn(mut d, id, turn)
+            tell_turn(mut d, id, move now)
+        }
+        .Haiku { run, cell } => {
+            let job = TitleJob {
+                post: gasho.rt.post(l),
+                session_id: id.clone(),
+                turn: move turn,
+                run: run,
+                cell: cell,
+                claude: d.sessions.turn_titles.claude.clone(),
+                cwd: d.sessions.turn_titles.cwd.clone(),
+                env: move env,
+                reply: reply.clone(),
+                stopped: d.sessions.turn_titles.stopped,
+            }
+            let _ = gasho.rt.spawn(mut l, move job, title_work, title_lost)
+        }
+    }
+}
+
+/// The turn as it is now: more of it may have been read meanwhile.
+priv fn latest_turn(mut d: gasho.daemon.Daemon, id: str, turn: gasho.proto.TranscriptTurn) -> gasho.proto.TranscriptTurn {
+    if turns_now(mut d, id) is .Some(turns) {
+        for t in turns {
+            if t.uuid == turn.uuid { return t.clone() }
+        }
+    }
+    turn.clone()
+}
+
+pub fn title_done(mut d: gasho.daemon.Daemon, id: str, move turn: gasho.proto.TranscriptTurn, run: u64, move title: Option<gasho.proto.TurnTitle>, move log: Option<str>) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if log is .Some(x) { d.hub.notes.push(x.clone()) }
+    let (kept, save_log) = d.sessions.turn_titles.finish(id, turn.uuid, run, move title)
+    if save_log is .Some(x) { d.hub.notes.push(x.clone()) }
+    if kept.is_none() { return }
+    let now = latest_turn(mut d, id, turn)
+    tell_turn(mut d, id, move now)
+}
+
+priv fn reply_of(payload: gasho.json.Value) -> str {
+    gasho.js.trim(payload.str_at("last_assistant_message") ?? "".clone())
+}
+
+/// A turn of a session started from Gasho ended (its Stop hook, with Claude's reply): its title is made, kept and told.
+pub fn title_turn(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, payload: gasho.json.Value) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if !managed_has(d, session_id) { return }
+    let reply = reply_of(payload)
+    if reply.is_empty() { return }
+    // The turn's instruction was read before; it is its last one unless the transcript was not read since.
+    let only: Set<str> = std.Set.new()
+    only.insert(session_id.clone())
+    let _ = poll_tails_of(mut d, mut l, .Some(Only { all: false, ids: move only }))
+    let turns = match turns_now(mut d, session_id) { .Some(t) => move t, .None => { return } }
+    if turns.is_empty() { return }
+    let turn = turns[turns.len() - 1].clone()
+    // With the session's account while sessions pick theirs, else the default's.
+    let env = claude_env_of(mut d, session_id)
+    make_title(mut d, mut l, session_id, move turn, reply, move env)
+}
+
+/// A turn of a session of Codex or Antigravity ended as completed, with the agent's last message: its title is made as a
+/// turn of Claude Code's is. Without Claude Code, only a reply with a mark is titled.
+pub fn title_agent_turn(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, reply: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let reply = gasho.js.trim(reply)
+    if reply.is_empty() { return }
+    let claude = match d.sessions.claude { .Some(c) => c.status == .Available, .None => false }
+    if !claude && gasho.sessions.turn_titles.by_mark(reply).is_none() { return }
+    let turns = match turns_now(mut d, session_id) { .Some(t) => move t, .None => { return } }
+    if turns.is_empty() { return }
+    let turn = turns[turns.len() - 1].clone()
+    let env: Vec<str> = []
+    make_title(mut d, mut l, session_id, move turn, reply, move env)
+}
+
+/// What a session's conversation says that hibernating it needs, once it is followed.
+pub fn conversation_state(d: gasho.daemon.Daemon, id: str) -> Option<ConversationState> {
+    let i = match conv_index(d, id) { .Some(i) => i, .None => { return .None } }
+    .Some(ConversationState {
+        has_transcript: d.sessions.convs[i].transcript.is_some(),
+        transcript: d.sessions.convs[i].transcript.clone(),
+        claude_status: d.sessions.convs[i].claude.status.clone(),
+        claude_at: d.sessions.convs[i].claude.at,
+        question: d.sessions.convs[i].meta.question.is_some(),
+        scheduled_at: d.sessions.convs[i].meta.scheduled_at,
+        named_model: d.sessions.convs[i].meta.named_model.clone(),
+        banner_model: d.sessions.convs[i].banner_model.clone(),
+    })
+}
+
+/// A fork's copy seen by a refresh before its transcript was written is read as a whole.
+pub fn read_whole_when_written(mut d: gasho.daemon.Daemon, id: str) {
+    if conv_index(d, id) is .Some(i) {
+        if d.sessions.convs[i].transcript.is_none() { d.sessions.convs[i].saw_without_transcript = false }
+    }
+}
+
+/// Reads a transcript that no session follows (one left behind under an earlier id) for what it says.
+pub fn meta_of(file: str) -> gasho.sessions.transcript.TranscriptMeta needs { std.sys.Fs, std.sys.Clock } {
+    let gasho.sessions.transcript.Followed { tail: _, meta } = gasho.sessions.transcript.follow_transcript(file)
+    meta
+}
+
+/// Saves the tokens per day now (after a fork is remembered).
+pub fn save_token_days(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if d.sessions.token_days.save_now() is .Some(x) { d.hub.notes.push(x.clone()) }
+}
+
+/// The session is a fork made at `at`: what its transcript has from before then is not its own.
+pub fn remember_fork(mut d: gasho.daemon.Daemon, session_id: str, at: i64) {
+    d.sessions.token_days.remember_fork(session_id, at)
+}
+
+/// What a session of Codex has used per day: kept and told as Claude Code's sessions' days are.
+pub fn record_token_days(mut d: gasho.daemon.Daemon, session_id: str, move days: Vec<(str, i64)>) needs { std.sys.Clock } {
+    d.sessions.token_days.record(session_id, days, gasho.time.now_ms())
+}
+
+/// What the screen of a session started from Gasho shows: the effort level and ultracode on the line above the prompt box,
+/// ultracode in the rule above it, the mark of fast mode by the prompt box, and the model in the welcome banner, which
+/// counts only until the transcript records one. Returns whether the session changed.
+pub fn screen_shows(
+    mut d: gasho.daemon.Daemon,
+    session_id: str,
+    effort: Option<gasho.proto.EffortLevel>,
+    effort_ultracode: bool,
+    ultracode: Option<bool>,
+    fast: bool,
+    banner: Option<str>,
+) -> bool {
+    let i = conversation(mut d, session_id)
+    let t = match tracked_index(d, session_id) { .Some(t) => t, .None => { return false } }
+    let before = shown_fields(d, t)
+    if effort is .Some(e) {
+        d.sessions.tracked[t].effort = .Some(e)
+        d.sessions.convs[i].shown_effort = .Some(e)
+        d.sessions.convs[i].shown_ultracode = .Some(effort_ultracode)
+        d.sessions.tracked[t].ultracode = .Some(effort_ultracode)
+    }
+    if ultracode is .Some(u) {
+        d.sessions.convs[i].shown_ultracode = .Some(u)
+        d.sessions.tracked[t].ultracode = .Some(u)
+    }
+    if fast { d.sessions.tracked[t].fast = .Some(true) }
+    if d.sessions.convs[i].meta.model.is_none() {
+        if banner is .Some(b) {
+            d.sessions.convs[i].banner_model = .Some(b.clone())
+            d.sessions.tracked[t].model = .Some(b.clone())
+        }
+    }
+    before != shown_fields(d, t)
+}
+
+priv fn shown_fields(d: gasho.daemon.Daemon, t: u64) -> str {
+    let effort = match d.sessions.tracked[t].effort { .Some(e) => gasho.json.write(gasho.proto.EffortLevel.write(e)), .None => "-".clone() }
+    let ultracode = match d.sessions.tracked[t].ultracode { .Some(true) => "1", .Some(false) => "0", .None => "-" }
+    let fast = match d.sessions.tracked[t].fast { .Some(true) => "1", .Some(false) => "0", .None => "-" }
+    let model = match d.sessions.tracked[t].model { .Some(m) => m.clone(), .None => "-".clone() }
+    "$effort|$ultracode|$fast|$model"
+}
+
+/// A session of Claude Code was started (or brought back) from Gasho with `--effort` (None: without it): that is its
+/// effort level until its transcript or its screen says one. Returns whether the session changed.
+pub fn started_with_effort(mut d: gasho.daemon.Daemon, session_id: str, effort: Option<gasho.proto.EffortLevel>) -> bool {
+    let i = conversation(mut d, session_id)
+    d.sessions.convs[i].launch_effort = effort
+    let t = match tracked_index(d, session_id) { .Some(t) => t, .None => { return false } }
+    let before = shown_fields(d, t)
+    d.sessions.tracked[t].effort = effort_of(d.sessions.convs[i].meta.effort, d.sessions.convs[i].shown_effort, d.sessions.convs[i].launch_effort)
+    before != shown_fields(d, t)
+}
+
+/// A session started from Gasho was removed: what it wrote since it was last counted is counted, and the days saved.
+pub fn count_removed(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if conv_index(d, session_id) is .Some(i) { count_last_tokens(mut d, i) }
+    save_token_days(mut d)
+}
+
+/// Sessions started from Gasho: the tokens they have used, read from their transcripts and their subagents'. A hibernated
+/// one's are counted to the end once its Claude Code has ended, and not read again until it comes back.
+pub fn count_tokens(mut d: gasho.daemon.Daemon, only: Option<Only>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    let sleeping = sleeping(mut d)
+    let counted_sessions: Vec<(str, Option<i64>)> = []
+    for m in d.sessions.managed { counted_sessions.push((m.session_id.clone(), m.forked_at)) }
+    for c in counted_sessions {
+        let id = c.0.clone()
+        // One read for the first time is counted the next time, once it is read.
+        if only is .Some(o) {
+            if !o.all && !o.ids.contains(id) { continue }
+        }
+        if first_reading(d, id) { continue }
+        let i = match conv_index(d, id) { .Some(i) => i, .None => { continue } }
+        let transcript = match d.sessions.convs[i].transcript { .Some(f) => f.clone(), .None => { continue } }
+        let t = match tracked_index(d, id) { .Some(t) => t, .None => { continue } }
+        let status = d.sessions.tracked[t].status.clone()
+        note_stops(mut d, i, status)
+        // A fork's transcript starts with a copy of the conversation it was forked from: not this session's tokens.
+        if d.sessions.convs[i].tokens.is_none() {
+            let since = match d.sessions.token_days.forked_at(id) { .Some(a) => Option.Some(a), .None => c.1 }
+            d.sessions.convs[i].tokens = .Some(gasho.sessions.tokens.TokenCounter.new(transcript, since))
+        }
+        if status != .Busy && !d.sessions.convs[i].tokens_due {
+            if d.sessions.convs[i].tokens_at is .Some(at) {
+                if now - at < TOKENS_IDLE_MS { continue }
+            }
+        }
+        d.sessions.convs[i].tokens_at = .Some(now)
+        d.sessions.convs[i].tokens_due = false
+        let asleep = sleeping.contains(id)
+        let counted = asleep && d.sessions.convs[i].counted_asleep
+        let taken = std.mem.replace(mut d.sessions.convs[i].tokens, .None)
+        let counter = match move taken { .Some(x) => move x, .None => { continue } }
+        if !counted { let _ = counter.update() }
+        let totals = counter.totals()
+        let hours = counter.hours(now)
+        let complete = counter.complete()
+        if complete && !counted { d.sessions.token_days.record(id, counter.days(), now) }
+        d.sessions.convs[i].tokens = .Some(move counter)
+        d.sessions.convs[i].counted_asleep = asleep && complete
+        d.sessions.tracked[t].tokens = .Some(totals.wire())
+        let wired: Vec<(i64, gasho.proto.TokenUsage)> = []
+        for h in hours { wired.push((h.0, h.1.wire())) }
+        d.sessions.tracked[t].token_hours = .Some(move wired)
+    }
+    emit_token_days(mut d, now)
+}
+
+priv fn note_stops(mut d: gasho.daemon.Daemon, i: u64, status: gasho.proto.SessionStatus) {
+    if d.sessions.convs[i].status is .Some(s) {
+        if s == .Busy && status != .Busy { d.sessions.convs[i].tokens_due = true }
+    }
+    d.sessions.convs[i].status = .Some(status.clone())
+}
+
+/// What a session that has ended wrote since it was last counted: its days stay after it is gone.
+priv fn count_last_tokens(mut d: gasho.daemon.Daemon, i: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let id = d.sessions.convs[i].id.clone()
+    let taken = std.mem.replace(mut d.sessions.convs[i].tokens, .None)
+    let counter = match move taken { .Some(x) => move x, .None => { return } }
+    loop {
+        let _ = counter.update()
+        if counter.complete() { break }
+    }
+    d.sessions.token_days.record(id, counter.days(), gasho.time.now_ms())
+    d.sessions.convs[i].tokens = .Some(move counter)
+}
+
+/// The days whose totals changed, at most once a minute; they are saved at the same pace.
+priv fn emit_token_days(mut d: gasho.daemon.Daemon, now: i64) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if now - d.sessions.token_days_at < TOKEN_DAYS_EVERY_MS { return }
+    d.sessions.token_days_at = now
+    if d.sessions.token_days.save(now) is .Some(x) { d.hub.notes.push(x.clone()) }
+    if !d.hub.connected() { return }
+    let changed = d.sessions.token_days.take_changed()
+    if !changed.is_empty() { d.hub.send(gasho.proto.DaemonToHub.TokenDays(gasho.proto.DaemonToHubTokenDays { days: move changed })) }
+}
+
+/// The whole year, once connected: also what changed while the Gasho server could not be told.
+pub fn emit_all_token_days(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
+    let now = gasho.time.now_ms()
+    d.sessions.token_days_at = now
+    let days = d.sessions.token_days.all(now)
+    d.hub.send(gasho.proto.DaemonToHub.TokenDays(gasho.proto.DaemonToHubTokenDays { days: move days }))
+}
+
+/// Whether the file at `path` is one Claude sent in the session's conversation (media.get), or None for a session this
+/// daemon does not follow, or not yet.
+pub fn sent_file(d: gasho.daemon.Daemon, session_id: str, path: str) -> Option<bool> {
+    if tracked_index(d, session_id).is_none() { return .None }
+    let i = match conv_index(d, session_id) { .Some(i) => i, .None => { return .Some(false) } }
+    .Some(match d.sessions.convs[i].meta.sent_files {
+        .Some(f) => f.contains(path)
+        .None => false
+    })
+}

@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What this part calls of the parts that others port, under the names of the Rust version. Each is unported: it says so
+// once in the log and does nothing (or answers that there is none). The owner of each replaces it with its own.
+
+namespace gasho.daemon.sessions
+
+// ---- daemon/busy.rs and answering.rs (the next task of the sessions) --------------------------------------------
+
+/// busy.rs hold_hook: whether the hook's answer is held. unported: no hook is held, so Claude Code is answered at once.
+pub fn hold_hook(mut d: gasho.daemon.Daemon, id: u64, payload: gasho.json.Value) -> bool {
+    note_unported(mut d, "hold_hook (daemon/busy.rs): questions and permission requests are not held")
+    false
+}
+
+pub fn hook_dropped(mut d: gasho.daemon.Daemon, id: u64) {
+    note_unported(mut d, "on_hook_dropped (daemon/busy.rs)")
+}
+
+/// busy.rs hook_seen: what a hook says of the session's turn, compaction and questions.
+pub fn hook_seen(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) {
+    note_unported(mut d, "hook_seen (daemon/busy.rs)")
+}
+
+/// busy.rs saw_status.
+pub fn saw_status(mut d: gasho.daemon.Daemon, session_id: str, status: gasho.proto.SessionStatus) {
+    note_unported(mut d, "saw_status (daemon/busy.rs)")
+}
+
+/// busy.rs note_asked.
+pub fn note_asked(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "note_asked (daemon/busy.rs)")
+}
+
+/// busy.rs note_prompts: the entries appended to the session's transcript.
+pub fn note_prompts(mut d: gasho.daemon.Daemon, session_id: str, entries: Vec<gasho.proto.TranscriptEntry>) {
+    note_unported(mut d, "note_prompts (daemon/busy.rs)")
+}
+
+/// busy.rs after_tail: what the transcript read says of the session's name. Whether the session changed.
+pub fn after_tail(mut d: gasho.daemon.Daemon, session_id: str, named: bool, custom_title: Option<str>, title: Option<str>) -> bool {
+    note_unported(mut d, "after_tail (daemon/busy.rs)")
+    false
+}
+
+/// launch.rs flush_waiting_inputs: the inputs waiting for a session to be idle are typed.
+pub fn flush_waiting_inputs(mut d: gasho.daemon.Daemon) {
+    note_unported(mut d, "flush_waiting_inputs (launch.rs, daemon/busy.rs)")
+}
+
+/// answering.rs with_permission_requests.
+pub fn with_permission_requests(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    note_unported(mut d, "with_permission_requests (daemon/answering.rs)")
+}
+
+// ---- launch.rs, managed.rs, asleep.rs (the sessions Gasho starts) -----------------------------------------------
+
+/// Whether Gasho started the session `id` (managed.json, as far as `State.managed` has it).
+pub fn managed_has(d: gasho.daemon.Daemon, id: str) -> bool {
+    for i in 0..d.sessions.managed.len() {
+        if d.sessions.managed[i].session_id == id { return true }
+    }
+    false
+}
+
+/// launch.rs told_with_prompt: the body of the answer to POST /prompt.
+pub fn told_with_prompt(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) -> str {
+    note_unported(mut d, "told_with_prompt (launch.rs): what is told with a message")
+    "".clone()
+}
+
+/// daemon.rs note_plan: whether the session is in plan mode. The mode to go back to is kept in managed.json (unported).
+pub fn note_plan(mut d: gasho.daemon.Daemon, id: str, mode: str, before: Option<str>) {
+    if !managed_has(d, id) { return }
+    note_unported(mut d, "before_plan of managed.json (note_plan)")
+    let shown: Option<bool> = if mode == "plan" { .Some(true) } else { .None }
+    if tracked_index(d, id) is .Some(t) {
+        if d.sessions.tracked[t].plan != shown {
+            d.sessions.tracked[t].plan = shown
+            // The hook that said so has the states read again, which sends the sessions.
+        }
+    }
+}
+
+/// asleep.rs sleeping: the hibernated sessions whose Claude Code has ended.
+pub fn sleeping(mut d: gasho.daemon.Daemon) -> Set<str> {
+    let out: Set<str> = std.Set.new()
+    for i in 0..d.sessions.managed.len() {
+        if d.sessions.managed[i].hibernated { out.insert(d.sessions.managed[i].session_id.clone()) }
+    }
+    out
+}
+
+/// asleep.rs remember: a session's effort and scheduled work are kept in managed.json.
+pub fn remember(mut d: gasho.daemon.Daemon, session_id: str, effort: Option<gasho.proto.EffortLevel>, scheduled_at: Option<i64>) {
+    if effort.is_none() && scheduled_at.is_none() { return }
+    if managed_has(d, session_id) { note_unported(mut d, "remember (asleep.rs): the effort and the scheduled work in managed.json") }
+}
+
+/// asleep.rs hibernated_row: whether the row is of a hibernated session.
+pub fn hibernated_row(mut d: gasho.daemon.Daemon, row: gasho.sessions.sessions.AgentRow) -> bool {
+    note_unported(mut d, "hibernated_row (asleep.rs)")
+    false
+}
+
+/// launch.rs hibernated_ids.
+pub fn hibernated_ids(mut d: gasho.daemon.Daemon) -> Set<str> {
+    sleeping(mut d)
+}
+
+/// launch.rs follow_new_ids: sessions Gasho started that went on under a new id (/clear).
+pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>) {
+    note_unported(mut d, "follow_new_ids (launch.rs)")
+}
+
+/// launched.following_new_ids: the sessions are not sent while their ids move.
+pub fn following_new_ids(mut d: gasho.daemon.Daemon) -> bool {
+    note_unported(mut d, "following_new_ids (launch.rs)")
+    false
+}
+
+pub fn end_following_new_ids(mut d: gasho.daemon.Daemon) {
+    note_unported(mut d, "following_new_ids (launch.rs)")
+}
+
+pub fn take_following_new_ids(mut d: gasho.daemon.Daemon) -> bool {
+    note_unported(mut d, "following_new_ids (launch.rs)")
+    false
+}
+
+/// launch.rs after_refresh: the sessions whose Claude Code has ended are forgotten.
+pub fn after_refresh(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>, seen: Set<str>) {
+    note_unported(mut d, "after_refresh (launch.rs)")
+}
+
+/// orchestration: the sessions that are gone (reroutes, handoffs, subtasks).
+pub fn sessions_gone(mut d: gasho.daemon.Daemon, gone: Vec<str>) {
+    note_unported(mut d, "sessions_gone (daemon/orchestration, screen, browsers)")
+}
+
+/// launch.rs refreshed: the waiting inputs are typed and the first one starts the clean-up of the temporary folders.
+pub fn refreshed(mut d: gasho.daemon.Daemon) {
+    flush_waiting_inputs(mut d)
+    note_unported(mut d, "sweep_claude_tmp (launch.rs)")
+}
+
+/// launch.rs read_managed_screens_of.
+pub fn read_managed_screens(mut d: gasho.daemon.Daemon, only: Only) {
+    note_unported(mut d, "read_managed_screens (launch.rs): the screens of the sessions Gasho started")
+}
+
+/// launch.rs launched_view: what the sessions Gasho started add (managed, terminal, pending inputs, ...).
+pub fn launched_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    note_unported(mut d, "launched_view (launch.rs)")
+}
+
+// ---- accounts ---------------------------------------------------------------------------------------------------
+
+/// accounts.rs claude_list_env: the environment `claude agents --json` is run with. unported: the accounts.
+pub fn claude_list_env(mut d: gasho.daemon.Daemon) -> Vec<str> {
+    note_unported(mut d, "claude_list_env (accounts)")
+    Vec.new()
+}
+
+/// The environment of the account a session runs with (title_turn). unported: the accounts.
+pub fn claude_env_of(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<str> {
+    note_unported(mut d, "claude_account_of and the accounts' environment")
+    Vec.new()
+}
+
+// ---- codex, acp, antigravity ------------------------------------------------------------------------------------
+
+/// unported: the sessions of Codex (codex.has): none is known.
+pub fn codex_has(d: gasho.daemon.Daemon, id: str) -> bool {
+    false
+}
+
+/// unported: the sessions of the agents over ACP: none is known.
+pub fn acp_has(d: gasho.daemon.Daemon, id: str) -> bool {
+    false
+}
+
+/// The turns of a session of Codex or an agent over ACP.
+pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> {
+    note_unported(mut d, "the turns of Codex and ACP sessions")
+    .None
+}
+
+pub fn codex_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    note_unported(mut d, "codex_view")
+}
+
+pub fn antigravity_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    note_unported(mut d, "antigravity_view")
+}
+
+/// The folders of the sessions of the other agents, for the folders a session can be launched in.
+pub fn agent_cwds(mut d: gasho.daemon.Daemon, mut cwds: Vec<str>) {
+    note_unported(mut d, "the folders of Codex and ACP sessions")
+}
+
+/// The agents besides Claude Code in the capabilities. Whether Antigravity is found.
+pub fn agent_infos(mut d: gasho.daemon.Daemon, mut agents: gasho.proto.MachineAgents) -> bool {
+    note_unported(mut d, "codex, antigravity and qwen in the capabilities")
+    false
+}
+
+// ---- orchestration, screen, browsers, plugins -------------------------------------------------------------------
+
+pub fn with_orchestration(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    note_unported(mut d, "with_rerouted, with_subtasks and with_handoff (daemon/orchestration)")
+}
+
+pub fn with_screen_and_browsers(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    note_unported(mut d, "with_screen and with_browsers")
+}
+
+pub fn see_subtasks(mut d: gasho.daemon.Daemon, sessions: Vec<gasho.proto.SessionInfo>) {
+    note_unported(mut d, "see_subtasks (daemon/orchestration) and sessions_now (plugins)")
+}
+
+pub fn reroutes_went_on(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "reroutes.went_on (daemon/orchestration)")
+}
+
+pub fn subtask_stopped(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "subtask_stopped (daemon/orchestration)")
+}
+
+pub fn commander_ended(mut d: gasho.daemon.Daemon, session_id: str, failed: bool) {
+    note_unported(mut d, "commander_ended (daemon/orchestration)")
+}
+
+pub fn automation_turn_ended(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) {
+    note_unported(mut d, "automation_turn_ended (daemon/automations)")
+}
+
+pub fn note_ended_turn(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) {
+    note_unported(mut d, "note_ended_turn (daemon/stopped.rs)")
+}
+
+pub fn forget_stopped_turn(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "forget_stopped_turn (daemon/stopped.rs)")
+}
+
+pub fn plugins_folders_changed(mut d: gasho.daemon.Daemon) {
+    note_unported(mut d, "plugins.folders_changed")
+}
+
+// ---- git, folders and repositories (the files' part) ------------------------------------------------------------
+
+pub fn github_repo_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.GitHubRepo> {
+    note_unported(mut d, "github_repo_of (git.rs)")
+    .None
+}
+
+pub fn nested_repos(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.SessionRepo>> {
+    note_unported(mut d, "nested_repos (git.rs)")
+    .None
+}
+
+pub fn git_worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> {
+    note_unported(mut d, "worktree_of (git.rs)")
+    .None
+}
+
+pub fn launchable_folders(mut d: gasho.daemon.Daemon, home: str, extra: Vec<str>) -> Vec<str> {
+    note_unported(mut d, "launchable_folders (repos.rs)")
+    Vec.new()
+}
+
+pub fn folders_repos(mut d: gasho.daemon.Daemon, folders: Vec<str>) -> Vec<gasho.proto.FolderRepo> {
+    note_unported(mut d, "folders_repos (repos.rs)")
+    Vec.new()
+}
+
+pub fn read_registered(mut d: gasho.daemon.Daemon, fresh: bool) -> Vec<gasho.proto.RegisteredRepo> {
+    note_unported(mut d, "the registered repositories (repos.rs)")
+    Vec.new()
+}
+
+// ---- which sessions are a plugin's --------------------------------------------------------------------------------
+
+/// daemon.rs runs_for_plugin: whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part
+/// runs in its own folder. unported: the copies of sessions that are asked (ask_copy.rs).
+pub fn runs_for_plugin(d: gasho.daemon.Daemon, cwd: str, session_id: str) -> bool {
+    gasho.util.is_inside(cwd, d.cfg.plugin_data_dir) && !managed_has(d, session_id)
+}
+
+/// Whether a hook comes from such a Claude Code.
+pub fn is_from_plugin(d: gasho.daemon.Daemon, payload: gasho.json.Value) -> bool {
+    let cwd = match payload.str_at("cwd") { .Some(c) => c, .None => { return false } }
+    let id = payload.str_at("session_id") ?? "".clone()
+    runs_for_plugin(d, cwd, id)
+}
+
+/// The folder of a session this daemon tracks (or one of another agent: unported).
+/// unported: the folders of the sessions of Codex and ACP.
+pub fn known_folder(d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
+    if tracked_index(d, session_id) is .Some(t) { return .Some(d.sessions.tracked[t].cwd.clone()) }
+    .None
+}

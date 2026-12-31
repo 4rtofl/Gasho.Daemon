@@ -2,77 +2,502 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The sessions: launching, input, hibernation, transcripts and tokens (launch.rs, daemon/busy.rs, asleep.rs, transcript.rs).
-// Owned by the task "セッションの中心": write what is unported here.
+// The sessions (daemon.rs, daemon/conversation.rs, reads.rs, said.rs, awaiting.rs, pins.rs, sessions_sent.rs): the part
+// that reads, gathers and tells them. The state and the entry points are here; the rest is in sessions_*.blood. What
+// moves the sessions (launching, typing, hibernating) is another task's: its entry points are in sessions_ports.blood.
 
 namespace gasho.daemon.sessions
 
-pub struct State {}
-
-pub fn new() -> State {
-    State {}
+pub struct State {
+    /// The sessions `claude agents` lists (and hibernated ones), in the order they were first seen (IndexMap).
+    pub tracked: Vec<gasho.proto.SessionInfo>
+    /// What was sent of the sessions on this connection.
+    pub sent: gasho.sessions.sent.SentSessions
+    /// Whether a refresh has ended since the start. Until then no sessions are sent.
+    pub refreshed: bool
+    pub listed_last: bool
+    /// How many rows `claude agents` printed last.
+    pub listed: u64
+    pub github: Map<str, CachedGitHub>
+    pub repos: Map<str, CachedRepos>
+    pub worktrees: Map<str, CachedWorktree>
+    pub can_launch: bool
+    pub claude: Option<ClaudeInfo>
+    pub folders: Vec<str>
+    pub folder_repos: Vec<gasho.proto.FolderRepo>
+    pub registered_repos: Vec<gasho.proto.RegisteredRepo>
+    pub repos_sent: str
+    pub models: Option<gasho.sessions.models.Models>
+    pub emit_pending: bool
+    pub refresh_pending: bool
+    pub states_pending: bool
+    pub refresh_running: bool
+    /// What the next read of the states is for; None: none asked for.
+    pub states_due: Option<Only>
+    pub screens_due: Option<Only>
+    pub moved: Map<str, str>
+    pub moved_listed: Set<str>
+    pub refresh_waiters: Vec<Waiter>
+    pub refresh_joiners: Vec<Waiter>
+    /// Those the refresh that runs answers when it ends.
+    pub refresh_current: Vec<Waiter>
+    /// A refresh was asked for while one ran: it runs once that one has ended.
+    pub refresh_again: bool
+    /// The sessions of `moved` that the refresh that runs had found before it read `claude agents`.
+    pub refresh_moved: Set<str>
+    pub first_waiters: Vec<FirstWaiter>
+    pub waiter_count: u64
+    pub watching: bool
+    /// The inotify descriptor of Claude Code's sessions folder and its token in the loop.
+    pub watch_fd: Option<i32>
+    pub watch_token: u64
+    pub named_in_file: Set<str>
+    pub unlisted: Map<str, Unlisted>
+    /// Numbers of the reads that may overtake each other: only the latest is used.
+    pub claude_read: u64
+    pub agents_reading: bool
+    // ---- conversations, tokens and the plan's usage (conversation.rs) ----
+    pub convs: Vec<Conversation>
+    pub token_days: gasho.sessions.token_days.TokenDays
+    pub token_days_at: i64
+    pub plan_usage: gasho.sessions.plan_usage.Reader
+    pub turn_titles: gasho.sessions.turn_titles.TurnTitles
+    /// The usage.get requests that wait for a run, by the id given to the reader.
+    pub usage_asks: Map<str, UsageAsk>
+    pub usage_count: u64
+    /// The sessions whose transcript is to be read soon after a hook, with when their last hook came (ns).
+    pub read_due: Map<str, u64>
+    pub read_for: Map<str, u64>
+    /// The transcripts that the hooks of the sessions not yet following one name.
+    pub named: Map<str, str>
+    /// The permission mode that the hooks of each session named last.
+    pub modes: Map<str, str>
+    // ---- the other parts of the sessions ----
+    pub pins: gasho.sessions.pins.Pins
+    pub awaiting: Map<str, gasho.proto.SessionAwaiting>
+    /// The sessions Gasho started (managed.json), as far as this part reads them. Filled by the task that launches them
+    /// (unported: load_managed).
+    pub managed: Vec<Managed>
+    pub unported: Set<str>
 }
 
-/// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
-    match m {
-        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionPin(_) | .SessionFork(_) | .SessionRemove(_) | .SessionHistory(_) | .SessionSkills(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .PermissionAnswer(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) | .TranscriptGet(_) | .UsageGet(_) | .SessionsGet => {
-            // unported: the sessions: launching, input, hibernation, transcripts and tokens (launch.rs, daemon/busy.rs, asleep.rs, transcript.rs).
-            gasho.daemon.unported(mut d, m)
-            .None
-        }
-        _ => .Some(move m)
-    }
+/// What is read of a session of managed.json.
+pub struct Managed {
+    pub session_id: str
+    pub name: str = ""
+    pub cwd: str = ""
+    pub terminal: str = ""
+    pub pid: i64 = 0
+    pub hibernated: bool = false
+    pub forked_at: Option<i64> = .None
+    pub account: Option<str> = .None
+    pub previous_ids: Vec<str> = []
 }
 
-/// What this part's threads post back to the main loop (gasho.daemon.Event.Sessions). Add variants here.
-pub enum Event {
+pub struct CachedGitHub {
+    pub at: u64
+    pub value: Option<gasho.proto.GitHubRepo>
+}
+
+pub struct CachedRepos {
+    pub at: u64
+    pub value: Option<Vec<gasho.proto.SessionRepo>>
+}
+
+pub struct CachedWorktree {
+    pub at: u64
+    pub value: Option<gasho.proto.SessionWorktree>
+}
+
+pub struct ClaudeInfo {
+    pub status: gasho.proto.AgentStatus
+    pub subscription_type: Option<str> = .None
+    pub version: Option<str> = .None
+}
+
+pub struct Unlisted {
+    pub times: u32
+    pub since: u64
+}
+
+pub struct UsageAsk {
+    pub agent: Option<gasho.proto.UsageAgent>
+    pub account: Option<str>
+}
+
+/// The sessions one read of the states or of the screens is for: all of them when `all`.
+pub struct Only {
+    pub all: bool
+    pub ids: Set<str>
+}
+
+/// What waits for a refresh or for a transcript to be read; `serve` answers it.
+pub enum Waiter {
+    /// transcript.get.
+    Page { request_id: str, session_id: str, before: Option<i64>, limit: i64, turns: bool }
+    /// session.skills.
+    Skills { request_id: str, session_id: str }
+    /// `session.list` on the control socket.
+    List { id: u64, fresh: bool }
+    /// Nothing is left to do (the start of a clean-up, a test).
     Nothing
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
-    match move e {
-        .Nothing => {}
+pub struct FirstWaiter {
+    pub id: u64
+    pub waiter: Waiter
+}
+
+pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.C } {
+    let token_days = gasho.sessions.token_days.TokenDays.new(gasho.util.join(cfg.state_dir, "token-days.json"))
+    token_days.load()
+    State {
+        tracked: Vec.new(),
+        sent: gasho.sessions.sent.new(),
+        refreshed: false,
+        listed_last: false,
+        listed: 0u64,
+        github: Map.new(),
+        repos: Map.new(),
+        worktrees: Map.new(),
+        can_launch: false,
+        claude: .None,
+        folders: Vec.new(),
+        folder_repos: Vec.new(),
+        registered_repos: Vec.new(),
+        repos_sent: "".clone(),
+        models: .None,
+        emit_pending: false,
+        refresh_pending: false,
+        states_pending: false,
+        refresh_running: false,
+        states_due: .None,
+        screens_due: .None,
+        moved: Map.new(),
+        moved_listed: std.Set.new(),
+        refresh_waiters: Vec.new(),
+        refresh_joiners: Vec.new(),
+        refresh_current: Vec.new(),
+        refresh_again: false,
+        refresh_moved: std.Set.new(),
+        first_waiters: Vec.new(),
+        waiter_count: 0u64,
+        watching: false,
+        watch_fd: .None,
+        watch_token: 0u64,
+        named_in_file: std.Set.new(),
+        unlisted: Map.new(),
+        claude_read: 0u64,
+        agents_reading: false,
+        convs: Vec.new(),
+        token_days: move token_days,
+        token_days_at: 0i64,
+        // In the plugins' data folder, where no Claude Code is taken for a session; "_" keeps it apart from a plugin's.
+        plan_usage: gasho.sessions.plan_usage.Reader.new(cfg.claude_bin, gasho.util.join(cfg.plugin_data_dir, "_usage")),
+        turn_titles: gasho.sessions.turn_titles.TurnTitles.new(cfg.claude_bin, gasho.util.join(cfg.state_dir, "turn-titles"), gasho.util.join(cfg.plugin_data_dir, "_titles")),
+        usage_asks: Map.new(),
+        usage_count: 0u64,
+        read_due: Map.new(),
+        read_for: Map.new(),
+        named: Map.new(),
+        modes: Map.new(),
+        pins: gasho.sessions.pins.load(gasho.util.join(cfg.state_dir, "pinned-sessions.json")),
+        awaiting: Map.new(),
+        managed: Vec.new(),
+        unported: std.Set.new(),
     }
 }
 
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move m {
+        .TranscriptGet(q) => {
+            transcript_get(mut d, mut l, q.request_id.clone(), q.session_id.clone(), q.before, q.limit, q.turns == .Some(true))
+            .None
+        }
+        .UsageGet(q) => {
+            usage_get(mut d, mut l, q.agent.clone(), q.account.clone())
+            .None
+        }
+        .SessionSkills(q) => {
+            skills(mut d, mut l, q.request_id.clone(), q.session_id.clone())
+            .None
+        }
+        .SessionPin(q) => {
+            let result = pin(mut d, q.session_id, q.pinned)
+            d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: q.request_id.clone(), result: move result }))
+            .None
+        }
+        .SessionsGet => {
+            d.sessions.sent.ask_whole()
+            emit_sessions(mut d)
+            .None
+        }
+        // What this connection's Gasho server takes: forgotten at the next welcome.
+        .HubFeatures(q) => {
+            let features: Vec<str> = []
+            for f in q.features {
+                if gasho.proto.HubFeature.write(f).as_str() is .Some(s) { features.push(s.clone()) }
+            }
+            if features.contains("plugin.hub".clone()) { note_unported(mut d, "relays_hub_calls of the plugins' components") }
+            d.sessions.sent.features(features)
+            .None
+        }
+        other => if moves_a_session(other) {
+            // unported: launching, input, hibernation and the rest that moves the sessions (launch.rs, daemon/busy.rs,
+            // asleep.rs).
+            gasho.daemon.unported(mut d, other)
+            .None
+        } else {
+            .Some(move other)
+        }
+    }
+}
+
+priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
+    match m {
+        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionHistory(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .PermissionAnswer(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) => true
+        _ => false
+    }
+}
+
+/// What this part's threads post back to the main loop (gasho.daemon.Event.Sessions).
+pub enum Event {
+    /// `claude agents --json` was read (see refresh).
+    Listed { rows: Vec<gasho.sessions.sessions.AgentRow>, error: Option<str> }
+    /// The first read of a long transcript ended (see follow_with).
+    FirstRead { session_id: str, file: str, followed: gasho.sessions.transcript.Followed }
+    /// Claude Code's get_usage answered.
+    Usage { account: str, run: u64, asked: Option<gasho.sessions.plan_usage.Asked>, error: str }
+    /// Haiku titled a turn.
+    Titled { session_id: str, turn: gasho.proto.TranscriptTurn, run: u64, title: Option<gasho.proto.TurnTitle>, log: Option<str> }
+    /// Claude Code and its login were looked at.
+    Claude { read: u64, info: ClaudeInfo }
+}
+
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move e {
+        .Listed { rows, error } => refreshed_with(mut d, mut l, move rows, move error)
+        .FirstRead { session_id, file, followed } => first_read_done(mut d, mut l, session_id, file, move followed)
+        .Usage { account, run, asked, error } => usage_done(mut d, account, run, move asked, error)
+        .Titled { session_id, turn, run, title, log } => title_done(mut d, session_id, move turn, run, move title, move log)
+        .Claude { read, info } => claude_seen(mut d, read, move info)
+    }
+    flush_notes(mut d)
+}
+
+/// The timers of this part, started once before the loop (daemon.rs `run`).
+pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    d.sessions.can_launch = gasho.machine.terminal_works()
+    if !d.sessions.can_launch { gasho.util.log("no pseudo-terminal on this machine; sessions cannot be started from Gasho") }
+    d.sessions.models = gasho.sessions.models.read_models(d.cfg.state_dir)
+    note_unported(mut d, "load_managed, start_scheduled, automations, hibernation, the browsers' sweep and the clean-up of the temporary folders of daemon.rs's run")
+    refresh_folders(mut d)
+    refresh_repos(mut d, true)
+    refresh_claude(mut d, mut l)
+    watch_sessions(mut d, mut l)
+    let poll = d.cfg.poll_interval_ms
+    let list_every = if d.sessions.watching && poll < LIST_WHILE_WATCHED_MS { LIST_WHILE_WATCHED_MS } else { poll }
+    gasho.rt.after(mut l, "sessions.list", "", list_every, list_every)
+    if list_every > poll { gasho.rt.after(mut l, "sessions.states_every", "", poll, poll) }
+    gasho.rt.after(mut l, "sessions.tails", "", 1000u64, 1000u64)
+    gasho.rt.after(mut l, "sessions.folders", "", FOLDERS_REFRESH_MS, FOLDERS_REFRESH_MS)
+    gasho.rt.after(mut l, "sessions.registered", "", REGISTERED_REFRESH_MS, REGISTERED_REFRESH_MS)
+    gasho.rt.after(mut l, "sessions.claude", "", AGENTS_REFRESH_MS, AGENTS_REFRESH_MS)
+    gasho.rt.after(mut l, "sessions.memory", "", MEMORY_REFRESH_MS, MEMORY_REFRESH_MS)
+    start_refresh(mut d, mut l)
+    flush_notes(mut d)
+}
+
 /// A timer of this part: one whose name starts with "sessions." (gasho.rt.after).
-pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match name {
+        "sessions.emit" => {
+            d.sessions.emit_pending = false
+            emit_sessions(mut d)
+        }
+        "sessions.list" | "sessions.refresh" => start_refresh(mut d, mut l)
+        "sessions.states" => {
+            d.sessions.states_pending = false
+            run_states(mut d, mut l)
+        }
+        "sessions.states_every" => {
+            ask_states(mut d, .None)
+            run_states(mut d, mut l)
+        }
+        "sessions.tails" => { let _ = poll_tails_of(mut d, mut l, .None) }
+        "sessions.after_hook" => read_due_now(mut d, mut l, arg)
+        "sessions.first_wait" => give_up_waiting(mut d, mut l, arg)
+        "sessions.folders" => refresh_folders(mut d)
+        "sessions.registered" => refresh_repos(mut d, false)
+        "sessions.claude" => refresh_claude(mut d, mut l)
+        "sessions.memory" => emit_memory(mut d)
+        _ => {}
+    }
+    flush_notes(mut d)
+}
 
 /// The connection to the Gasho server was made.
-pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}
+pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    note_unported(mut d, "launch_on_ready, automations_on_ready, scheduled_on_ready, the browsers' views and the plugins' status on connection")
+    d.sessions.sent.forget()
+    d.sessions.repos_sent = "".clone()
+    emit_sessions(mut d)
+    emit_capabilities(mut d)
+    emit_repos(mut d)
+    emit_all_token_days(mut d)
+    emit_memory(mut d)
+    flush_notes(mut d)
+}
 
-/// A hook of Claude Code, after it was passed on to the Gasho server. To hold its answer (a question, a permission
-/// request) give false: the answer then goes with `d.answer_hook(id, body)`.
-pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, p: gasho.json.Value) -> bool {
-    // unported: holding questions and permission requests (daemon/busy.rs), and what a hook changes of a session
-    true
+/// A hook of Claude Code. To hold its answer (a question, a permission request) give false: the answer then goes with
+/// `d.answer_hook(id, body)`.
+pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, p: gasho.json.Value) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // Held first, then passed on, as hooks.ts does.
+    let answer_now = !hold_hook(mut d, id, p)
+    if !is_from_plugin(d, p) { hook(mut d, mut l, p) }
+    flush_notes(mut d)
+    answer_now
+}
+
+/// The part of on_hook after holding (daemon.rs on_hook).
+pub fn hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    hook_seen(mut d, p)
+    note_transcript_path(mut d, p)
+    note_permission_mode(mut d, p)
+    let ev = match gasho.hooks.summarize(p, gasho.time.now_ms()) { .Some(e) => move e, .None => { return } }
+    let event = ev.event.clone()
+    let session_id = ev.session_id.clone()
+    read_after_hook(mut d, mut l, event, session_id)
+    if event == "UserPromptSubmit" {
+        turn_started(mut d, session_id)
+        forget_stopped_turn(mut d, session_id)
+    }
+    if event == "StopFailure" {
+        subtask_stopped(mut d, session_id)
+        commander_ended(mut d, session_id, true)
+    }
+    if event == "Stop" {
+        commander_ended(mut d, session_id, false)
+        title_turn(mut d, mut l, session_id, p)
+        automation_turn_ended(mut d, session_id, p)
+        note_ended_turn(mut d, session_id, p)
+    }
+    // unported: asking the plugins' daemon parts about a Stop (plugins)
+    let _ = d.relay.pass(mut d.hub, move ev, false)
+    // Hooks often mean the status changed: the states are read again soon.
+    schedule_states(mut d, mut l, .Some(session_id.clone()))
+    let name = p.str_at("hook_event_name") ?? "".clone()
+    if name == "SessionStart" || name == "SessionEnd" { schedule_refresh(mut d, mut l, 250u64) }
 }
 
 /// A held hook's connection was closed before it was answered (Claude Code gave up on it).
-pub fn on_hook_dropped(mut d: gasho.daemon.Daemon, id: u64) {}
+pub fn on_hook_dropped(mut d: gasho.daemon.Daemon, id: u64) {
+    hook_dropped(mut d, id)
+}
 
-pub fn on_status_line(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) {
-    d.hub.notes.push("unported: the status line of a session")
+/// What the status line of a session reported: its context window, the plan's usage limits and fast mode.
+pub fn on_status_line(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) needs { std.sys.Poll, std.sys.Clock } {
+    let report = match gasho.sessions.statusline.status_line_of(p, gasho.time.now_ms()) { .Some(r) => move r, .None => { return } }
+    let i = match tracked_index(d, report.session_id) { .Some(i) => i, .None => { return } }
+    let changed = false
+    if report.context is .Some(c) {
+        let same = match d.sessions.tracked[i].context {
+            .Some(o) => o.used == c.used && o.size == c.size && o.percent == c.percent
+            .None => false
+        }
+        if !same {
+            d.sessions.tracked[i].context = .Some(c.clone())
+            changed = true
+        }
+    }
+    if report.limits is .Some(lim) {
+        let same = match d.sessions.tracked[i].limits {
+            .Some(o) => same_windows(o, lim)
+            .None => false
+        }
+        if !same {
+            d.sessions.tracked[i].limits = .Some(lim.clone())
+            changed = true
+        }
+    }
+    if report.fast.is_some() && report.fast != d.sessions.tracked[i].fast {
+        d.sessions.tracked[i].fast = report.fast
+        changed = true
+    }
+    if changed { schedule_emit(mut d, mut l) }
+}
+
+priv fn same_windows(a: gasho.proto.PlanLimits, b: gasho.proto.PlanLimits) -> bool {
+    let x = gasho.json.write(gasho.proto.PlanLimits.write(a))
+    let y = gasho.json.write(gasho.proto.PlanLimits.write(b))
+    // `at` is not compared.
+    strip_at(x) == strip_at(y)
+}
+
+priv fn strip_at(s: str) -> str {
+    let v = match try gasho.json.parse(s) { .Ok(v) => move v, .Err(_) => { return s.clone() } }
+    let five = match v.get("fiveHour") { .Some(x) => gasho.json.write(x), .None => "".clone() }
+    let seven = match v.get("sevenDay") { .Some(x) => gasho.json.write(x), .None => "".clone() }
+    "$five|$seven"
 }
 
 /// What is told with a message about to reach Claude (POST /prompt): the body of the answer, "" for none.
 pub fn on_prompt(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) -> str {
-    d.hub.notes.push("unported: what is told with a prompt")
-    ""
+    let body = told_with_prompt(mut d, p)
+    flush_notes(mut d)
+    body
 }
 
-/// An operation of the control socket (session.*, worktree.*). The answer is one line of JSON; None when it is given later with
-/// `d.answer_control(id, line)`.
-pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> {
-    // unported: control session.*, worktree.*
-    d.hub.notes.push("unported: control $op")
-    .Some(gasho.control.failure("unported: $op"))
+/// An operation of the control socket (session.*, worktree.*). The answer is one line of JSON; None when it is given
+/// later with `d.answer_control(id, line)`.
+pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let answer: Option<str> = match op {
+        "session.wait" => {
+            let sid = request.str_at("sessionId") ?? "".clone()
+            let waits_for = request.str_at("for") ?? "".clone()
+            let then = request.str_at("then") ?? "".clone()
+            .Some(match set_awaiting(mut d, sid, waits_for, then) {
+                .Ok(_) => "{\"ok\":true}".clone()
+                .Err(e) => gasho.control.failure(e)
+            })
+        }
+        "session.list" => {
+            let fresh = match request.get("fresh") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+            listed_now(mut d, mut l, id, fresh)
+        }
+        _ => {
+            // unported: control session.launch, fork, input, rename, answer, remove, schedule.*, worktree.* (launch.rs)
+            note_unported(mut d, "control $op")
+            .Some(gasho.control.failure("unported: $op"))
+        }
+    }
+    flush_notes(mut d)
+    answer
 }
 
 /// The folder of the session `session_id`; None when there is no such session.
 pub fn folder_of(mut d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
-    // unported: the folder of a session (the sessions of daemon.rs), which its shell is opened in
-    d.hub.notes.push("unported: the folder of a session")
+    known_folder(d, session_id)
+}
+
+/// Writes what was noted meanwhile to the log, once each for what is unported.
+pub fn flush_notes(mut d: gasho.daemon.Daemon) {
+    for n in d.sessions.pins.notes { d.hub.notes.push(n.clone()) }
+    d.sessions.pins.notes.clear()
+}
+
+/// Says once that a part is not written.
+pub fn note_unported(mut d: gasho.daemon.Daemon, what: str) {
+    if d.sessions.unported.contains(what) { return }
+    d.sessions.unported.insert(what.clone())
+    d.hub.notes.push("unported: $what")
+}
+
+/// The place of a tracked session.
+pub fn tracked_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
+    for i in 0..d.sessions.tracked.len() {
+        if d.sessions.tracked[i].session_id == id { return .Some(i) }
+    }
     .None
 }

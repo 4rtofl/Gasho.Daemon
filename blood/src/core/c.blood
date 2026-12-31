@@ -23,6 +23,8 @@ pub shareable extern service C {
     fn write_fd(fd: i32, buf: [u8]) -> i64 = "write"
     fn posix_openpt(flags: i32) -> i32 = "posix_openpt"
     fn close(fd: i32) -> i32 = "close"
+    fn inotify_init1(flags: i32) -> i32 = "inotify_init1"
+    fn inotify_add_watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch"
     fn getrlimit(resource: i32, mut limit: [u64]) -> i32 = "getrlimit"
     fn setrlimit(resource: i32, limit: [u64]) -> i32 = "setrlimit"
     // The glue of the terminals (../../native/src/{pty,term}.rs); see gasho.tn.

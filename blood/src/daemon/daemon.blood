@@ -44,12 +44,13 @@ pub fn Daemon.answer_control(mut d: Daemon, id: u64, line: str) {
     d.control_replies.push(Reply { id: id, body: line.clone() })
 }
 
-pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon {
+pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, gasho.c.C } {
+    let sessions = gasho.daemon.sessions.new(cfg)
     Daemon {
         cfg: cfg
         hub: gasho.hub.new()
         relay: gasho.hooks.relay_new()
-        sessions: gasho.daemon.sessions.new()
+        sessions: move sessions
         codex: gasho.daemon.codex.new()
         antigravity: gasho.daemon.antigravity.new()
         files: gasho.daemon.files.new()
@@ -117,17 +118,18 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         }
     }
     let state = Running { daemon: new(move cfg), stop: .None }
+    gasho.daemon.sessions.start(mut state.daemon, mut l)
     let code: u8 = 0
     loop {
         match gasho.rt.next(mut l) {
-            .Event(e) => match e {
+            .Event(e) => match move e {
                 .Hub(e) => {
                     if on_hub_event(mut state.daemon, mut l, e) {
                         code = 1
                         break
                     }
                 }
-                .Sessions(e) => gasho.daemon.sessions.on_event(mut state.daemon, mut l, e.clone()),
+                .Sessions(e) => gasho.daemon.sessions.on_event(mut state.daemon, mut l, move e),
                 .Codex(e) => gasho.daemon.codex.on_event(mut state.daemon, mut l, e.clone()),
                 .Antigravity(e) => gasho.daemon.antigravity.on_event(mut state.daemon, mut l, e.clone()),
                 .Files(e) => gasho.daemon.files.on_event(mut state.daemon, mut l, e.clone()),
@@ -142,6 +144,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                 gasho.daemon.on_hook_socket(mut hooks, mut l, mut state.daemon, token)
                 gasho.daemon.on_control_socket(mut control, mut l, mut state.daemon, token)
                 gasho.daemon.shells.on_fd(mut state.daemon, mut l, token)
+                gasho.daemon.sessions.on_fd(mut state.daemon, mut l, token)
             }
         }
         gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
@@ -175,9 +178,6 @@ priv fn on_hub_event(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, e:
 }
 
 priv fn on_ready(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    // unported: what is sent on each connection (sessions, capabilities, automations, schedules, repos, token days,
-    // memory, plugin status)
-    d.hub.notes.push("unported: the state that is sent on connection (sessions, capabilities and the rest)")
     gasho.daemon.on_part_ready(mut d, mut l)
     // Hook events kept while disconnected go after the sessions they are of.
     d.hub.flush_queued()

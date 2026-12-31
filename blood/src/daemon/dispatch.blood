@@ -16,11 +16,7 @@ pub fn on_message(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move 
     let m = match gasho.daemon.sessions.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
     let m = match gasho.daemon.plugins.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
     let m = match gasho.daemon.shells.on_hub(mut d, mut l, move m) { .Some(m) => m, .None => { return } }
-    match m {
-        // unported: hub.features (what this Gasho server takes: sessions.changed, plugin.hub)
-        .HubFeatures(_) => unported(mut d, m),
-        _ => {}
-    }
+    let _ = m
 }
 
 pub fn on_part_ready(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {

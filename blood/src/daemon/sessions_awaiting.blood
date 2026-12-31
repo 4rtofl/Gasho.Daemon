@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What a session waits for before it goes on by itself (daemon/awaiting.rs), and the pinned tabs (daemon/pins.rs).
+
+namespace gasho.daemon.sessions
+
+/// The session says what it waits for (session.wait, or the command of a session of Codex or agy). Refused for a session
+/// that Gasho did not start.
+pub fn set_awaiting(mut d: gasho.daemon.Daemon, session_id: str, waits_for: str, then: str) -> Result<(), str> needs { std.sys.Clock, std.sys.Stdio } {
+    if gasho.js.trim(waits_for).is_empty() || gasho.js.trim(then).is_empty() {
+        return .Err("session wait needs --for and --then, neither empty".clone())
+    }
+    let known = managed_has(d, session_id) || codex_has(d, session_id) || acp_has(d, session_id)
+    if !known { return .Err("$session_id is not a session that Gasho started") }
+    let waiting = gasho.proto.SessionAwaiting { r#for: gasho.sessions.awaiting.clipped(waits_for), then: gasho.sessions.awaiting.clipped(then), at: gasho.time.now_ms() }
+    gasho.util.log("$session_id waits for: ${waiting.r#for}")
+    let _ = d.sessions.awaiting.put(session_id.clone(), move waiting)
+    emit_sessions(mut d)
+    .Ok(())
+}
+
+/// A command that a session of Codex or agy started: `gasho-daemon session wait` says what it waits for.
+pub fn command_started(mut d: gasho.daemon.Daemon, session_id: str, command: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let wait = match gasho.sessions.awaiting.wait_of_command(command) { .Some(w) => move w, .None => { return } }
+    match set_awaiting(mut d, session_id, wait.waits_for, wait.then) {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("$session_id ran gasho-daemon session wait, which is not taken: $e")
+    }
+}
+
+/// A turn of the session started: what it waited for has come, or the person went on.
+pub fn turn_started(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Clock } {
+    reroutes_went_on(mut d, session_id)
+    if d.sessions.awaiting.shift_remove(session_id.clone()) is .Some(_) { emit_sessions(mut d) }
+}
+
+/// What the sessions wait for, as they are sent.
+pub fn with_awaiting(d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    for i in 0..sessions.len() {
+        sessions[i].awaiting = match d.sessions.awaiting.get_view(sessions[i].session_id) {
+            .Some(a) => .Some(a.to_owned())
+            .None => .None
+        }
+    }
+}
+
+/// What the session waits for now (`gasho-daemon session list --json`).
+pub fn awaiting_of(d: gasho.daemon.Daemon, session_id: str) -> Option<gasho.proto.SessionAwaiting> {
+    match d.sessions.awaiting.get_view(session_id) {
+        .Some(a) => .Some(a.to_owned())
+        .None => .None
+    }
+}
+
+/// Says which sessions are pinned.
+pub fn with_pins(d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    for i in 0..sessions.len() {
+        sessions[i].pinned = if d.sessions.pins.has(sessions[i].session_id) { .Some(true) } else { .None }
+    }
+}
+
+/// session.pin.
+pub fn pin(mut d: gasho.daemon.Daemon, session_id: str, pinned: bool) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    // A page still open on an earlier id of a session started from Gasho (/clear) names that id.
+    let id = session_id.clone()
+    for m in d.sessions.managed {
+        if m.session_id == session_id || m.previous_ids.contains(session_id.clone()) { id = m.session_id.clone() }
+    }
+    let listed = tracked_index(d, id).is_some() || codex_has(d, id) || acp_has(d, id)
+    if !listed { return failed_result("このセッションは一覧にありません。") }
+    d.sessions.pins.set(id, pinned)
+    emit_sessions(mut d)
+    ok_result()
+}

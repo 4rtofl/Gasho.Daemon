@@ -1,0 +1,729 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Which sessions there are and what they do (daemon.rs): `claude agents --json`, the files of ~/.claude/sessions and
+// the watch of that folder, and telling the Gasho server.
+
+namespace gasho.daemon.sessions
+
+pub const FOLDERS_REFRESH_MS: u64 = 300000u64
+pub const AGENTS_REFRESH_MS: u64 = 300000u64
+pub const MEMORY_REFRESH_MS: u64 = 15000u64
+pub const REGISTERED_REFRESH_MS: u64 = 10000u64
+/// Status line reports come in bursts: the sessions are sent once for those that come within this time.
+pub const EMIT_DELAY_MS: u64 = 500u64
+/// After a hook or a change in Claude Code's sessions folder, the states are read again this soon.
+pub const STATUS_READ_DELAY_MS: u64 = 100u64
+/// How often `claude agents --json` is read while Claude Code's sessions folder is watched.
+pub const LIST_WHILE_WATCHED_MS: u64 = 10000u64
+/// A session that `claude agents` leaves out while its Claude Code still runs it is taken as gone once it has been left
+/// out this many refreshes in a row, and for this long.
+pub const UNLISTED_REFRESHES: u32 = 3u32
+pub const UNLISTED_FOR_NS: u64 = 10000000000u64
+/// How long what is read of a session not known yet waits for the first refresh.
+pub const FIRST_REFRESH_WAIT_MS: u64 = 10000u64
+pub const GITHUB_CACHE_NS: u64 = 300000000000u64
+pub const REPOS_CACHE_NS: u64 = 60000000000u64
+
+pub fn all_of() -> Only {
+    Only { all: true, ids: std.Set.new() }
+}
+
+pub fn one_of(id: str) -> Only {
+    let ids: Set<str> = std.Set.new()
+    ids.insert(id.clone())
+    Only { all: false, ids: move ids }
+}
+
+/// Adds `only` to what the next read is asked for (`due`; None: nothing yet). A read for all of them takes in the
+/// sessions asked for meanwhile.
+pub fn ask_for(move due: Option<Only>, only: Option<Only>) -> Option<Only> {
+    let all_wanted = match only { .Some(o) => o.all, .None => true }
+    match move due {
+        .Some(d) => {
+            if d.all { return .Some(move d) }
+            if all_wanted { return .Some(all_of()) }
+            let Only { all: _, ids } = move d
+            if only is .Some(o) {
+                for id in o.ids.items_view() { ids.insert(id.clone()) }
+            }
+            .Some(Only { all: false, ids: move ids })
+        }
+        .None => {
+            if all_wanted { return .Some(all_of()) }
+            let ids: Set<str> = std.Set.new()
+            if only is .Some(o) {
+                for id in o.ids.items_view() { ids.insert(id.clone()) }
+            }
+            .Some(Only { all: false, ids: move ids })
+        }
+    }
+}
+
+/// Whether a read for `only` reads the session `id`.
+pub fn reads(only: Option<Only>, id: str) -> bool {
+    match only {
+        .Some(o) => o.all || o.ids.contains(id)
+        .None => true
+    }
+}
+
+/// A session as `refresh` first tracks it.
+pub fn new_session(session_id: str, cwd: str) -> gasho.proto.SessionInfo {
+    gasho.proto.SessionInfo {
+        cwd: cwd.clone(),
+        pr_links: Vec.new(),
+        rc_mode: .None,
+        session_id: session_id.clone(),
+        status: .Unknown,
+    }
+}
+
+// ---- timers and reads --------------------------------------------------------------------------------------------
+
+pub fn schedule_emit(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock } {
+    if d.sessions.emit_pending { return }
+    d.sessions.emit_pending = true
+    gasho.rt.after(mut l, "sessions.emit", "", EMIT_DELAY_MS, 0u64)
+}
+
+/// Asks for a refresh after `ms`. It is pending until it starts, also while one runs.
+pub fn schedule_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Clock } {
+    if d.sessions.refresh_pending { return }
+    d.sessions.refresh_pending = true
+    gasho.rt.after(mut l, "sessions.refresh", "", ms, 0u64)
+}
+
+/// Reads the states again soon: those of one session only, or of all of them (None).
+pub fn schedule_states(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: Option<str>) needs { std.sys.Clock } {
+    let only: Option<Only> = match session_id {
+        .Some(id) => .Some(one_of(id))
+        .None => .None
+    }
+    ask_states(mut d, move only)
+    if d.sessions.states_pending { return }
+    d.sessions.states_pending = true
+    gasho.rt.after(mut l, "sessions.states", "", STATUS_READ_DELAY_MS, 0u64)
+}
+
+pub fn ask_states(mut d: gasho.daemon.Daemon, move only: Option<Only>) {
+    let due = std.mem.replace(mut d.sessions.states_due, .None)
+    d.sessions.states_due = ask_for(move due, only)
+}
+
+/// Reads the states asked for (nothing when an earlier read took them in), then the screens.
+pub fn run_states(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let due = std.mem.replace(mut d.sessions.states_due, .None)
+    let only = match move due { .Some(o) => move o, .None => { return } }
+    read_statuses(mut d, mut l, only)
+    count_tokens(mut d, .Some(copy_only(only)))
+    emit_sessions(mut d)
+    flush_waiting_inputs(mut d)
+    let screens = std.mem.replace(mut d.sessions.screens_due, .None)
+    d.sessions.screens_due = ask_for(move screens, .Some(copy_only(only)))
+    let due = std.mem.replace(mut d.sessions.screens_due, .None)
+    if due is .Some(o) {
+        read_managed_screens(mut d, o)
+        emit_sessions(mut d)
+    }
+}
+
+priv fn copy_only(o: Only) -> Only {
+    Only { all: o.all, ids: o.ids.clone() }
+}
+
+/// The state each session's Claude Code wrote last in its file, read again without the list.
+pub fn read_statuses(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, only: Only) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let ids: Vec<str> = []
+    let regs: Vec<Option<gasho.sessions.sessions.RegistryInfo>> = []
+    for t in 0..d.sessions.tracked.len() {
+        let id = d.sessions.tracked[t].session_id.clone()
+        if !only.all && !only.ids.contains(id) { continue }
+        let pid = match d.sessions.tracked[t].pid { .Some(p) => p, .None => { continue } }
+        ids.push(move id)
+        regs.push(gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pid))
+    }
+    // A file that names another session: its Claude Code went on with another conversation (/clear). Read once for each,
+    // also while the list still has the one before.
+    let moved: Map<str, str> = Map.new()
+    for k in 0..ids.len() {
+        if regs[k] is .Some(reg) {
+            if reg.session_id is .Some(to) {
+                if !to.is_empty() && to != ids[k] { let _ = moved.put(ids[k].clone(), to.clone()) }
+            }
+        }
+    }
+    let relist = false
+    let known: Set<str> = std.Set.new()
+    for v in d.sessions.moved.values_view() { known.insert(v.clone()) }
+    for v in moved.values_view() {
+        if !known.contains(v) { relist = true }
+    }
+    if only.all {
+        d.sessions.moved = move moved
+    } else {
+        for id in ids { let _ = d.sessions.moved.shift_remove(id.clone()) }
+        for k in moved.keys_view() { let _ = d.sessions.moved.put(k.clone(), moved.get_cloned_str(k) ?? "".clone()) }
+    }
+    let followed: Vec<str> = []
+    let states: Vec<gasho.sessions.transcript.ClaudeState> = []
+    for k in 0..ids.len() {
+        if regs[k] is .Some(reg) {
+            if registry_state(reg) is .Some(claude) {
+                if tracked_index(d, ids[k]) is .Some(t) {
+                    d.sessions.tracked[t].status = gasho.sessions.sessions.session_status(.None, .Some(reg.clone()))
+                    d.sessions.tracked[t].waiting_for = gasho.sessions.sessions.waiting_for_of(.None, .Some(reg.clone()))
+                    saw_status(mut d, ids[k], d.sessions.tracked[t].status)
+                    followed.push(ids[k].clone())
+                    states.push(claude.clone())
+                }
+            }
+        }
+    }
+    // As a refresh does with it: the background work that this state says has ended is let go of, and a transcript
+    // written since the session was first seen is followed.
+    for k in 0..followed.len() { follow(mut d, mut l, followed[k], states[k]) }
+    if relist { schedule_refresh(mut d, mut l, 0u64) }
+}
+
+// ---- refresh -----------------------------------------------------------------------------------------------------
+
+struct ListJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    claude_bin: str
+    env: Vec<str>
+}
+
+priv fn list_work(move job: ListJob) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let ListJob { post, claude_bin, env } = move job
+    let rows: Vec<gasho.sessions.sessions.AgentRow> = []
+    let error: Option<str> = .None
+    provide { std.mem.Arena } {
+        match try gasho.sessions.sessions.list_agents(claude_bin, env) {
+            .Ok(r) => rows = move r
+            .Err(e) => error = .Some(e.message.clone())
+        }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Listed { rows: move rows, error: move error }), { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn list_lost(move job: ListJob) {
+    let ListJob { post, claude_bin: _, env: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// Refreshes one at a time; one asked for meanwhile runs after it (refreshAgain in daemon.ts).
+pub fn start_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if d.sessions.refresh_running {
+        d.sessions.refresh_again = true
+        return
+    }
+    d.sessions.refresh_pending = false
+    d.sessions.refresh_running = true
+    d.sessions.refresh_again = false
+    d.sessions.refresh_current = std.mem.replace(mut d.sessions.refresh_waiters, [])
+    let moved: Set<str> = std.Set.new()
+    for v in d.sessions.moved.values_view() { moved.insert(v.clone()) }
+    d.sessions.refresh_moved = move moved
+    let env = claude_list_env(mut d)
+    let job = ListJob { post: gasho.rt.post(l), claude_bin: d.cfg.claude_bin.clone(), env: move env }
+    if !gasho.rt.spawn(mut l, move job, list_work, list_lost) {
+        refreshed_with(mut d, mut l, Vec.new(), .Some("the list of the sessions could not be started".clone()))
+    }
+}
+
+/// `claude agents --json` was read: the sessions are read again from it and sent.
+pub fn refreshed_with(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move rows: Vec<gasho.sessions.sessions.AgentRow>, move error: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if error is .Some(e) {
+        d.sessions.listed_last = !gasho.machine.found(d.cfg.claude_bin)
+        gasho.util.log("refresh failed $e")
+    } else {
+        refresh_from(mut d, mut l, rows)
+    }
+    if take_following_new_ids(mut d) { emit_sessions(mut d) }
+    // Also after a failed one: the sessions from before the restart would otherwise show on as if they still ran.
+    let first = !d.sessions.refreshed
+    d.sessions.refreshed = true
+    if first {
+        emit_sessions(mut d)
+        let waiting = std.mem.replace(mut d.sessions.first_waiters, [])
+        for w in move waiting {
+            let FirstWaiter { id, waiter } = move w
+            gasho.rt.cancel(mut l, "sessions.first_wait", "$id")
+            serve(mut d, mut l, move waiter)
+        }
+    }
+    d.sessions.refresh_running = false
+    d.sessions.moved_listed = d.sessions.refresh_moved.clone()
+    let current = std.mem.replace(mut d.sessions.refresh_current, [])
+    let joiners = std.mem.replace(mut d.sessions.refresh_joiners, [])
+    for w in move current { serve(mut d, mut l, move w) }
+    for w in move joiners { serve(mut d, mut l, move w) }
+    if d.sessions.refresh_again || !d.sessions.refresh_waiters.is_empty() { start_refresh(mut d, mut l) }
+}
+
+priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, rows: Vec<gasho.sessions.sessions.AgentRow>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let before = d.sessions.listed
+    d.sessions.listed = rows.len()
+    if before > 0 && rows.is_empty() {
+        gasho.util.log("claude agents --json listed no sessions ($before before)")
+    }
+    follow_new_ids(mut d, rows)
+    let seen: Set<str> = std.Set.new()
+    for r in 0..rows.len() {
+        let id = match rows[r].session_id { .Some(x) => x.clone(), .None => { continue } }
+        let cwd = match rows[r].cwd { .Some(x) => x.clone(), .None => { continue } }
+        if id.is_empty() || cwd.is_empty() || runs_for_plugin(d, cwd, id) { continue }
+        seen.insert(id.clone())
+        if hibernated_row(mut d, rows[r]) { continue }
+        if tracked_index(d, id).is_none() { d.sessions.tracked.push(new_session(id, cwd)) }
+        update_session(mut d, mut l, id, rows[r])
+    }
+    // A hibernated session's conversation can still be read.
+    let asleep = hibernated_ids(mut d)
+    let kept = kept_unlisted(mut d, seen, asleep)
+    let gone: Vec<str> = []
+    let i: u64 = 0
+    while i < d.sessions.tracked.len() {
+        let id = d.sessions.tracked[i].session_id.clone()
+        if seen.contains(id) || asleep.contains(id) || kept.contains(id) {
+            i += 1
+            continue
+        }
+        gone.push(id.clone())
+        let _ = try d.sessions.tracked.remove(i)
+    }
+    let named: Vec<str> = []
+    for n in d.sessions.named_in_file.items_view() {
+        if !(seen.contains(n) || asleep.contains(n) || kept.contains(n)) { named.push(n.clone()) }
+    }
+    for n in named { let _ = d.sessions.named_in_file.remove(n) }
+    sessions_gone(mut d, gone)
+    end_following_new_ids(mut d)
+    after_refresh(mut d, rows, seen)
+    forget_conversations(mut d)
+    read_managed_screens(mut d, all_of())
+    emit_sessions(mut d)
+    count_tokens(mut d, .None)
+    emit_sessions(mut d)
+    refreshed(mut d)
+    d.sessions.listed_last = true
+}
+
+/// The tracked sessions that `claude agents` left out (`seen` has those it listed) but whose Claude Code still runs them,
+/// kept for UNLISTED_REFRESHES and UNLISTED_FOR.
+pub fn kept_unlisted(mut d: gasho.daemon.Daemon, seen: Set<str>, asleep: Set<str>) -> Set<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let running: Vec<str> = []
+    for t in 0..d.sessions.tracked.len() {
+        let id = d.sessions.tracked[t].session_id.clone()
+        if seen.contains(id) || asleep.contains(id) { continue }
+        let pid = match d.sessions.tracked[t].pid { .Some(p) => p, .None => { continue } }
+        if !gasho.sessions.stubs_c.is_alive(pid) { continue }
+        if gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pid) is .Some(reg) {
+            if reg.session_id == .Some(id.clone()) { running.push(move id) }
+        }
+    }
+    let now = std.sys.Clock.now()
+    // Those listed again, and those gone, start over.
+    let before = std.mem.replace(mut d.sessions.unlisted, Map.new())
+    let kept: Set<str> = std.Set.new()
+    for id in running {
+        let (times, since): (u32, u64) = match before.get_view(id) {
+            .Some(u) => (u.times, u.since)
+            .None => (0u32, now)
+        }
+        let times = times + 1
+        if times < UNLISTED_REFRESHES || now - since < UNLISTED_FOR_NS {
+            let _ = d.sessions.unlisted.put(id.clone(), Unlisted { times: times, since: since })
+            kept.insert(id.clone())
+        } else {
+            gasho.util.log("session $id runs on but claude agents --json has left it out $times times; it is taken as gone")
+        }
+    }
+    kept
+}
+
+priv fn update_session(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, row: gasho.sessions.sessions.AgentRow) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let reg: Option<gasho.sessions.sessions.RegistryInfo> = .None
+    if row.pid is .Some(pid) {
+        if pid != 0 { reg = gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pid) }
+    }
+    let t = match tracked_index(d, id) { .Some(t) => t, .None => { return } }
+    let cwd = d.sessions.tracked[t].cwd.clone()
+    let github = github_of(mut d, cwd)
+    let repos = repos_of(mut d, cwd)
+    let worktree = worktree_of(mut d, cwd)
+    let claude = claude_state(row, reg)
+    // While they agree, a name changed in the file is the one `claude agents` would list (listed_now).
+    let named_in_file = row.name.is_some() && match reg { .Some(r) => r.name == row.name, .None => false }
+    d.sessions.tracked[t].pid = row.pid
+    d.sessions.tracked[t].kind = row.kind.clone()
+    d.sessions.tracked[t].name = row.name.clone()
+    d.sessions.tracked[t].started_at = row.started_at
+    d.sessions.tracked[t].status = gasho.sessions.sessions.session_status(.Some(row.clone()), clone_reg(reg))
+    d.sessions.tracked[t].waiting_for = gasho.sessions.sessions.waiting_for_of(.Some(row.clone()), clone_reg(reg))
+    saw_status(mut d, id, d.sessions.tracked[t].status)
+    d.sessions.tracked[t].rc_mode = gasho.sessions.sessions.rc_mode_of(clone_reg(reg))
+    d.sessions.tracked[t].bridge_session_id = match reg { .Some(r) => r.bridge_session_id.clone(), .None => .None }
+    d.sessions.tracked[t].github = move github
+    d.sessions.tracked[t].repos = move repos
+    d.sessions.tracked[t].worktree = move worktree
+    if named_in_file { d.sessions.named_in_file.insert(id.clone()) } else { let _ = d.sessions.named_in_file.remove(id) }
+    follow(mut d, mut l, id, claude)
+}
+
+priv fn clone_reg(reg: Option<gasho.sessions.sessions.RegistryInfo>) -> Option<gasho.sessions.sessions.RegistryInfo> {
+    match reg { .Some(r) => .Some(r.clone()), .None => .None }
+}
+
+/// The GitHub repository of a folder, found again after a while.
+pub fn github_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.GitHubRepo> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if d.sessions.github.get_view(cwd) is .Some(c) {
+        if now - c.at < GITHUB_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => .None } }
+    }
+    let found = github_repo_of(mut d, cwd)
+    let copy: Option<gasho.proto.GitHubRepo> = match found { .Some(v) => .Some(v.clone()), .None => .None }
+    let _ = d.sessions.github.put(cwd.clone(), CachedGitHub { at: now, value: move copy })
+    found
+}
+
+pub fn repos_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.SessionRepo>> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if d.sessions.repos.get_view(cwd) is .Some(c) {
+        if now - c.at < REPOS_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => .None } }
+    }
+    let found = nested_repos(mut d, cwd)
+    let copy: Option<Vec<gasho.proto.SessionRepo>> = match found { .Some(v) => .Some(v.clone()), .None => .None }
+    let _ = d.sessions.repos.put(cwd.clone(), CachedRepos { at: now, value: move copy })
+    found
+}
+
+priv fn worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if d.sessions.worktrees.get_view(cwd) is .Some(c) {
+        if now - c.at < REPOS_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => Option.None } }
+    }
+    let found = git_worktree_of(mut d, cwd)
+    let copy: Option<gasho.proto.SessionWorktree> = match found { .Some(v) => .Some(v.clone()), .None => .None }
+    let _ = d.sessions.worktrees.put(cwd.clone(), CachedWorktree { at: now, value: move copy })
+    found
+}
+
+/// The repositories inside `dir` are read again when next asked for (a worktree there was removed).
+pub fn forget_folder(mut d: gasho.daemon.Daemon, dir: str) {
+    let _ = d.sessions.repos.shift_remove(dir.clone())
+}
+
+// ---- telling the Gasho server ------------------------------------------------------------------------------------
+
+/// The sessions as the screens are told them, from those tracked.
+pub fn sessions_view(mut d: gasho.daemon.Daemon, move given: Vec<gasho.proto.SessionInfo>) -> Vec<gasho.proto.SessionInfo> {
+    let sessions = move given
+    launched_view(mut d, mut sessions)
+    with_permission_requests(mut d, mut sessions)
+    codex_view(mut d, mut sessions)
+    antigravity_view(mut d, mut sessions)
+    with_awaiting(d, mut sessions)
+    with_orchestration(mut d, mut sessions)
+    with_pins(d, mut sessions)
+    with_screen_and_browsers(mut d, mut sessions)
+    sessions
+}
+
+/// The sessions as the screens see them now, for the plugins' components (sessions.all).
+pub fn plugin_sessions(mut d: gasho.daemon.Daemon) -> Vec<gasho.proto.SessionInfo> {
+    let copy = d.sessions.tracked.clone()
+    sessions_view(mut d, move copy)
+}
+
+/// The registered repositories as last read.
+pub fn registered_now(d: gasho.daemon.Daemon) -> Vec<gasho.proto.RegisteredRepo> {
+    d.sessions.registered_repos.clone()
+}
+
+pub fn emit_sessions(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
+    if !d.sessions.refreshed { return }
+    // A session whose transcript is read for the first time has none of what it says yet: it is sent once it is read.
+    let tracked: Vec<gasho.proto.SessionInfo> = []
+    for t in 0..d.sessions.tracked.len() {
+        if !first_reading(d, d.sessions.tracked[t].session_id) { tracked.push(d.sessions.tracked[t].clone()) }
+    }
+    if following_new_ids(mut d) { return }
+    let sessions = sessions_view(mut d, move tracked)
+    see_subtasks(mut d, sessions)
+    // The latest activity first (stable).
+    let ordered: Vec<gasho.proto.SessionInfo> = []
+    for s in move sessions {
+        let at = s.last_activity_at ?? 0i64
+        let k: u64 = 0
+        while k < ordered.len() && (ordered[k].last_activity_at ?? 0i64) >= at { k += 1 }
+        let _ = try ordered.insert(k, move s)
+    }
+    if !d.hub.connected() { return }
+    let m = d.sessions.sent.next(move ordered, std.sys.Clock.now())
+    if move m is .Some(msg) { d.hub.send(move msg) }
+}
+
+pub fn emit_repos(mut d: gasho.daemon.Daemon) {
+    let json = ""
+    for r in d.sessions.registered_repos { json = "$json${gasho.json.write(gasho.proto.RegisteredRepo.write(r))}," }
+    let json = "[$json]"
+    if json == d.sessions.repos_sent || !d.hub.connected() { return }
+    d.sessions.repos_sent = move json
+    let repos = d.sessions.registered_repos.clone()
+    d.hub.send(gasho.proto.DaemonToHub.Repos(gasho.proto.DaemonToHubRepos { repos: move repos }))
+}
+
+pub fn emit_memory(mut d: gasho.daemon.Daemon) needs { std.sys.Fs } {
+    let memory = gasho.machine.read_memory()
+    d.hub.send(gasho.proto.DaemonToHub.Memory(gasho.proto.DaemonToHubMemory { memory: move memory }))
+}
+
+pub fn refresh_folders(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let cwds: Vec<str> = []
+    for t in d.sessions.tracked { cwds.push(t.cwd.clone()) }
+    agent_cwds(mut d, mut cwds)
+    let folders = launchable_folders(mut d, gasho.util.home_dir(), cwds)
+    let repos = folders_repos(mut d, folders)
+    if repos_text(repos) != repos_text(d.sessions.folder_repos) {
+        d.sessions.folder_repos = move repos
+        emit_capabilities(mut d)
+    }
+    if folders.len() == d.sessions.folders.len() {
+        let same = true
+        for i in 0..folders.len() {
+            if folders[i] != d.sessions.folders[i] { same = false }
+        }
+        if same { return }
+    }
+    d.sessions.folders = move folders
+    emit_capabilities(mut d)
+    plugins_folders_changed(mut d)
+}
+
+priv fn repos_text(repos: Vec<gasho.proto.FolderRepo>) -> str {
+    let out = ""
+    for r in repos { out = "$out${r.path}=${r.worktree_count};" }
+    out
+}
+
+/// Reads the registered repositories again, each with git (`fresh`) or only those whose files changed.
+pub fn refresh_repos(mut d: gasho.daemon.Daemon, fresh: bool) {
+    // unported: a periodic read is skipped while the last one runs (the read is git's, of the files' part).
+    let repos = read_registered(mut d, fresh)
+    d.sessions.registered_repos = move repos
+    emit_repos(mut d)
+}
+
+priv const CLAUDE_OPERATIONS: [gasho.proto.AgentOperation; 13] = [.Model, .Effort, .Ultracode, .Fast, .Files, .Fork, .Background, .Skills, .Shell, .Simplify, .Plan, .Goal, .Orchestration]
+
+pub fn emit_capabilities(mut d: gasho.daemon.Daemon) {
+    if !d.hub.connected() { return }
+    let claude: Option<gasho.proto.AgentInfo> = .None
+    let pro = false
+    let subscription: Option<str> = .None
+    if d.sessions.claude is .Some(c) {
+        pro = c.subscription_type == .Some("pro".clone())
+        subscription = c.subscription_type.clone()
+        let operations: Vec<gasho.proto.AgentOperation> = []
+        for o in CLAUDE_OPERATIONS { operations.push(o.clone()) }
+        claude = .Some(gasho.proto.AgentInfo { status: c.status.clone(), version: c.version.clone(), can_launch: .Some(true), operations: .Some(move operations) })
+    }
+    let models: Option<Vec<gasho.proto.ModelOption>> = .None
+    let models_at: Option<i64> = .None
+    if d.sessions.models is .Some(m) {
+        let options: Vec<gasho.proto.ModelOption> = []
+        for o in m.options {
+            if !(pro && o.id == "fable") { options.push(o.clone()) }
+        }
+        models = .Some(move options)
+        models_at = .Some(m.at)
+    }
+    let agents = gasho.proto.MachineAgents { claude: move claude }
+    let antigravity = agent_infos(mut d, mut agents)
+    let features: Vec<gasho.proto.InputFeature> = [.Model, .Effort, .Ultracode, .Fast, .Files, .Simplify, .Plan, .Goal, .Orchestration]
+    let can_launch = d.sessions.can_launch
+    let folder_repos = d.sessions.folder_repos.clone()
+    let folders = d.sessions.folders.clone()
+    let m = gasho.proto.DaemonToHubCapabilities {
+        can_automations: .Some(true),
+        can_reactions: .Some(true),
+        can_manage_accounts: .Some(true),
+        can_manage_antigravity_accounts: .Some(true),
+        can_add_api_account: .Some(true),
+        can_read_account_usage: .Some(true),
+        can_read_antigravity_usage: if antigravity { .Some(true) } else { .None },
+        can_pick_account: .Some(true),
+        can_pick_codex_account: .Some(true),
+        can_pick_antigravity_account: .Some(true),
+        agents: .Some(move agents),
+        can_end: .Some(true),
+        can_pin_sessions: .Some(true),
+        can_take_plugin_caller: .Some(true),
+        can_schedule_messages: .Some(true),
+        can_senju: .Some(true),
+        can_switch_account: .Some(true),
+        can_browser: .Some(true),
+        can_launch_tables: .Some(true),
+        can_launch_g2rusl: .Some(true),
+        can_launch_agent_model: .Some(true),
+        can_launch_orchestration: .Some(true),
+        can_cancel_input: .Some(true),
+        can_follow_hub: .Some(d.cfg.server.is_some()),
+        can_launch: can_launch,
+        can_list_skills: .Some(true),
+        can_list_cloneable: .Some(true),
+        can_read_git_hub_refs: .Some(true),
+        can_read_file_encodings: .Some(true),
+        can_read_usage: .Some(true),
+        can_terminal: .Some(can_launch),
+        can_remove_worktree: .Some(true),
+        can_resume: .Some(true),
+        claude_subscription_type: move subscription,
+        features: .Some(move features),
+        folder_repos: .Some(move folder_repos),
+        folders: move folders,
+        models: move models,
+        models_at: models_at,
+        // Chats of Claude Code and of Codex (chat.rs).
+        profiles: .Some([gasho.proto.SessionProfile.Chat]),
+    }
+    note_unported(mut d, "accounts, model_catalog, orchestration_defaults and update of the capabilities")
+    d.hub.send(gasho.proto.DaemonToHub.Capabilities(move m))
+}
+
+// ---- Claude Code itself ------------------------------------------------------------------------------------------
+
+struct ClaudeJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    read: u64
+    bin: str
+}
+
+priv fn claude_output(bin: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let o = gasho.proc.Run { cwd: gasho.util.tmp_dir(), timeout_ms: 10000u64, max_buffer: 10485760u64, env: .None }
+    match try { gasho.proc.run(bin, args, o)? } {
+        .Ok(ran) => .Ok(ran.stdout.clone())
+        .Err(e) => .Err(e.stdout.clone())
+    }
+}
+
+/// Claude Code here, with the login of the default account (machine.rs detect_claude).
+pub fn detect_claude(bin: str) -> ClaudeInfo needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let version: Option<str> = match claude_output(bin, ["--version".clone()]) {
+        .Ok(out) => gasho.machine.claude_version_of(out)
+        .Err(_) => { return ClaudeInfo { status: .Unknown } }
+    }
+    let out = match claude_output(bin, ["auth".clone(), "status".clone(), "--json".clone()]) {
+        .Ok(out) => move out
+        .Err(out) => move out
+    }
+    let said = gasho.machine.claude_auth_of(.Some(out))
+    ClaudeInfo { status: said.status.clone(), subscription_type: said.subscription_type.clone(), version: move version }
+}
+
+priv fn claude_work(move job: ClaudeJob) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let ClaudeJob { post, read, bin } = move job
+    let info = provide { std.mem.Arena } { detect_claude(bin) }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Claude { read: read, info: move info }), { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn claude_lost(move job: ClaudeJob) {
+    let ClaudeJob { post, read: _, bin: _ } = move job
+    gasho.rt.done(move post)
+}
+
+pub fn refresh_claude(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Threads, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    note_unported(mut d, "the models Claude Code offers each account (refresh_model_catalogs), codex, antigravity and qwen in refresh of the agents")
+    d.sessions.claude_read += 1
+    let job = ClaudeJob { post: gasho.rt.post(l), read: d.sessions.claude_read, bin: d.cfg.claude_bin.clone() }
+    let _ = gasho.rt.spawn(mut l, move job, claude_work, claude_lost)
+}
+
+pub fn claude_seen(mut d: gasho.daemon.Daemon, read: u64, move claude: ClaudeInfo) needs { std.sys.Clock, std.sys.Stdio } {
+    // A later read overtook this one.
+    if read != d.sessions.claude_read { return }
+    if d.sessions.claude is .Some(c) {
+        if c.status == claude.status && c.version == claude.version && c.subscription_type == claude.subscription_type { return }
+    }
+    let version = match claude.version { .Some(v) => v.clone(), .None => "(version unknown)".clone() }
+    let status = gasho.json.write(gasho.proto.AgentStatus.write(claude.status))
+    gasho.util.log("Claude Code $version: ${unquoted(status)}")
+    d.sessions.claude = .Some(move claude)
+    emit_capabilities(mut d)
+}
+
+priv fn unquoted(s: str) -> str {
+    if s.len() >= 2 && s.starts_with("\"") { return s[1..s.len() - 1].clone() }
+    s.clone()
+}
+
+// ---- the watch of Claude Code's sessions folder ------------------------------------------------------------------
+
+/// Watches ~/.claude/sessions: a session that starts, ends or changes its state writes there.
+pub fn watch_sessions(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    // unported: the watch on macOS (FSEvents); there the states are polled.
+    if std.os.target() is .MacOs { return }
+    let dir = gasho.util.join(d.cfg.claude_dir, "sessions")
+    // IN_NONBLOCK | IN_CLOEXEC
+    let fd = gasho.c.C.inotify_init1(0o4000i32 + 0o2000000i32)
+    let watched = fd >= 0 && match try std.ffi.CStr.from_str(dir) {
+        .Ok(path) => gasho.c.C.inotify_add_watch(fd, path, WATCH_MASK) >= 0
+        .Err(_) => false
+    }
+    if !watched {
+        if fd >= 0 { gasho.c.C.fd_close(fd) }
+        gasho.util.log("cannot watch the sessions directory; relying on polling")
+        return
+    }
+    let token = gasho.rt.token(mut l)
+    let owned = std.os.from_raw(fd)
+    let registered = gasho.rt.watch(mut l, token, owned.borrow())
+    let _ = std.os.into_raw(move owned)
+    if !registered {
+        gasho.c.C.fd_close(fd)
+        gasho.util.log("cannot watch the sessions directory; relying on polling")
+        return
+    }
+    d.sessions.watch_fd = .Some(fd)
+    d.sessions.watch_token = token
+    d.sessions.watching = true
+}
+
+/// Everything but a file opened or read: IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_MOVED_FROM |
+/// IN_MOVED_TO | IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE.
+const WATCH_MASK: u32 = 0x100u32 + 0x200u32 + 0x400u32 + 0x800u32 + 0x40u32 + 0x80u32 + 0x2u32 + 0x4u32 + 0x8u32
+
+/// Called by the loop when a descriptor is ready.
+pub fn on_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64) needs { std.sys.Clock, gasho.c.C } {
+    let fd = match d.sessions.watch_fd { .Some(f) => f, .None => { return } }
+    if token != d.sessions.watch_token { return }
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    let changed = false
+    let list = false
+    loop {
+        let n = gasho.c.C.fd_read(fd, mut buf)
+        if n <= 0 { break }
+        // struct inotify_event { int wd; uint32_t mask, cookie, len; char name[] }
+        let at: u64 = 0
+        let size = n.to_u64()
+        while at + 16u64 <= size {
+            let mask = u32_at(buf, at + 4u64)
+            let name = u32_at(buf, at + 12u64).to_u64()
+            if gasho.sessions.sessions.may_change_state(mask) { changed = true }
+            if gasho.sessions.sessions.may_start_or_end(mask) { list = true }
+            at += 16u64 + name
+        }
+    }
+    if !changed { return }
+    schedule_states(mut d, mut l, .None)
+    if list { schedule_refresh(mut d, mut l, 300u64) }
+}
+
+priv fn u32_at(b: Vec<u8>, at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1u64].to_u32() << 8u32) | (b[at + 2u64].to_u32() << 16u32) | (b[at + 3u64].to_u32() << 24u32)
+}

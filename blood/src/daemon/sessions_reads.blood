@@ -1,0 +1,408 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the Gasho screen reads of a session (daemon/reads.rs, the parts of this task): a page of its conversation, the
+// skills its Claude Code takes, the plan's usage limits, and what waits for the first refresh; `session.list` of the
+// control socket (daemon/launch.rs listed_now). The git graph, the folders, the files and GitHub are the files' part.
+
+namespace gasho.daemon.sessions
+
+pub const NO_SESSION: str = "このセッションは見つかりません。"
+const NOT_READ: str = "この種類のエージェントの使用量は読めません。"
+
+pub fn ok_result() -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: true }
+}
+
+pub fn failed_result(error: str) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: false, error: .Some(error.clone()) }
+}
+
+priv fn command_result(mut d: gasho.daemon.Daemon, request_id: str, move result: gasho.proto.CommandResult) {
+    d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: move result }))
+}
+
+/// Answers what waited.
+pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move w: Waiter) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move w {
+        .Page { request_id, session_id, before, limit, turns } => answer_page(mut d, mut l, request_id, session_id, before, limit, turns)
+        .Skills { request_id, session_id } => answer_skills(mut d, request_id, session_id)
+        .List { id, fresh } => answer_list(mut d, mut l, id, fresh)
+        .Nothing => {}
+    }
+}
+
+/// Holds `w` until the first refresh ends, or FIRST_REFRESH_WAIT has passed.
+pub fn wait_first_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move w: Waiter) needs { std.sys.Clock } {
+    d.sessions.waiter_count += 1
+    let id = d.sessions.waiter_count
+    d.sessions.first_waiters.push(FirstWaiter { id: id, waiter: move w })
+    gasho.rt.after(mut l, "sessions.first_wait", "$id", FIRST_REFRESH_WAIT_MS, 0u64)
+}
+
+/// The first refresh took too long: what waited under `id` is answered as things are.
+pub fn give_up_waiting(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for i in 0..d.sessions.first_waiters.len() {
+        if "${d.sessions.first_waiters[i].id}" == id {
+            let w = match try d.sessions.first_waiters.remove(i) { .Ok(w) => move w, .Err(_) => { return } }
+            let FirstWaiter { id: _, waiter } = move w
+            serve(mut d, mut l, move waiter)
+            return
+        }
+    }
+}
+
+/// Answers transcript.get with a page of the conversation.
+pub fn transcript_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, session_id: str, before: Option<i64>, limit: i64, turns: bool) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let w = Waiter.Page { request_id: request_id.clone(), session_id: session_id.clone(), before: before, limit: limit, turns: turns }
+    // A session whose conversation is not followed yet may be one the first refresh has not reached: answered now, it
+    // would be not found, or empty.
+    if conv_index(d, session_id).is_none() && !d.sessions.refreshed {
+        wait_first_refresh(mut d, mut l, move w)
+    } else {
+        serve(mut d, mut l, move w)
+    }
+}
+
+priv fn page_message(mut d: gasho.daemon.Daemon, request_id: str, session_id: str, move entries: Vec<gasho.proto.TranscriptEntry>, start: i64, total: i64, move error: Option<str>, move turns: Option<Vec<gasho.proto.TranscriptTurn>>) {
+    d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(gasho.proto.DaemonToHubTranscriptPage { entries: move entries, error: move error, request_id: request_id.clone(), session_id: session_id.clone(), start: start, total: total, turns: move turns }))
+}
+
+priv fn answer_page(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, session_id: str, before: Option<i64>, limit: i64, turns: bool) needs { std.sys.Fs, std.sys.Clock } {
+    // A conversation without a transcript yet has no turn: an empty list, which the screen pages and adds the turns told
+    // later to.
+    let empty_turns: Option<Vec<gasho.proto.TranscriptTurn>> = if turns { .Some(Vec.new()) } else { .None }
+    // Codex's sessions are read in codex.rs.
+    if tracked_index(d, session_id).is_none() {
+        page_message(mut d, request_id, session_id, Vec.new(), 0i64, 0i64, .Some("session not found".clone()), .None)
+        return
+    }
+    // unported: the older page that a mock made fail (mock_agents.rs).
+    if before.is_some() && d.cfg.mock_home.is_some() { note_unported(mut d, "take_older_page_error of the mock agents") }
+    let i = match conv_index(d, session_id) {
+        .Some(i) => i
+        .None => {
+            page_message(mut d, request_id, session_id, Vec.new(), 0i64, 0i64, .None, move empty_turns)
+            return
+        }
+    }
+    // Waits for the first read of the transcript.
+    if d.sessions.convs[i].reading.is_some() {
+        d.sessions.convs[i].waiting.push(Waiter.Page { request_id: request_id.clone(), session_id: session_id.clone(), before: before, limit: limit, turns: turns })
+        return
+    }
+    if d.sessions.convs[i].tail.is_none() {
+        // A new session has no transcript until its first message: an empty conversation, not an error.
+        page_message(mut d, request_id, session_id, Vec.new(), 0i64, 0i64, .None, move empty_turns)
+        return
+    }
+    let p = transcript_page(mut d, session_id, before, limit)
+    let ReadPage { entries, start, total, error } = move p
+    if !d.sessions.convs[i].meta.cards.is_empty() { note_unported(mut d, "the cards of a reply (g2/cards.rs)") }
+    let page_turns: Option<Vec<gasho.proto.TranscriptTurn>> = .None
+    if turns && error.is_none() {
+        let read: Vec<gasho.proto.TranscriptTurn> = []
+        if d.sessions.convs[i].tail is .Some(t) { read = t.turns_read().to_vec() }
+        page_turns = .Some(titled(mut d, session_id, read.view_of()))
+    }
+    page_message(mut d, request_id, session_id, move entries, start, total, move error, move page_turns)
+}
+
+/// The skills and commands a session's Claude Code takes after "/".
+pub fn skills(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, session_id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let w = Waiter.Skills { request_id: request_id.clone(), session_id: session_id.clone() }
+    if tracked_index(d, session_id).is_none() && !d.sessions.refreshed {
+        wait_first_refresh(mut d, mut l, move w)
+    } else {
+        serve(mut d, mut l, move w)
+    }
+}
+
+priv fn answer_skills(mut d: gasho.daemon.Daemon, request_id: str, session_id: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    // Codex's sessions have none (answered in codex.rs).
+    let t = match tracked_index(d, session_id) {
+        .Some(t) => t
+        .None => {
+            command_result(mut d, request_id, failed_result(NO_SESSION))
+            return
+        }
+    }
+    let worktree: Option<gasho.proto.SessionWorktree> = match d.sessions.tracked[t].worktree { .Some(w) => .Some(w.clone()), .None => .None }
+    // unported: the claude.ai account of the session's account, and the plugin dir of the sessions Gasho starts.
+    let claude_json = gasho.util.join(gasho.util.home_dir(), ".claude.json")
+    let places = gasho.sessions.skills.SkillPlaces {
+        claude_dir: d.cfg.claude_dir.clone(),
+        claude_json: move claude_json,
+        cwd: d.sessions.tracked[t].cwd.clone(),
+        worktree: move worktree,
+        plugin_dirs: Vec.new(),
+    }
+    if managed_has(d, session_id) { note_unported(mut d, "the plugin folder of a session Gasho started, in session.skills") }
+    let skills = gasho.sessions.skills.list_skills(places)
+    let result = ok_result()
+    result.skills = .Some(move skills)
+    command_result(mut d, request_id, move result)
+}
+
+// ---- the plan's usage ----------------------------------------------------------------------------------------------
+
+struct UsageJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    account: str
+    run: u64
+    cell: u64
+    claude: str
+    dir: str
+    run_ms: u64
+    stopped: u64
+}
+
+priv fn usage_work(move job: UsageJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let UsageJob { post, account, run, cell, claude, dir, run_ms, stopped } = move job
+    let env: Vec<str> = []
+    let (asked, reaper) = gasho.sessions.plan_usage.fetch(claude, dir, env, run_ms, stopped, cell)
+    let (asked, error): (Option<gasho.sessions.plan_usage.Asked>, str) = match move asked {
+        .Ok(a) => (Option.Some(move a), "".clone())
+        .Err(e) => (Option.None, move e)
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Usage { account: account, run: run, asked: move asked, error: move error }), { move e => let _ = e })
+    gasho.sessions.plan_usage.reap(move reaper)
+    gasho.rt.done(move post)
+}
+
+priv fn usage_lost(move job: UsageJob) {
+    let UsageJob { post, account: _, run: _, cell: _, claude: _, dir: _, run_ms: _, stopped: _ } = move job
+    gasho.rt.done(move post)
+}
+
+priv fn usage_message(mut d: gasho.daemon.Daemon, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>, move usage: Option<gasho.proto.PlanUsage>, move error: Option<str>) {
+    if error is .Some(e) { d.hub.notes.push("could not read the plan's usage limits $e") }
+    d.hub.send(gasho.proto.DaemonToHub.Usage(gasho.proto.DaemonToHubUsage { account: move account, agent: move agent, usage: move usage, error: move error }))
+}
+
+/// usage.get: the usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's default.
+pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>) needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, gasho.c.C } {
+    match agent {
+        .None => {}
+        .Some(a) => match a {
+            .Claude => {}
+            .Unrecognized => {
+                usage_message(mut d, agent.clone(), account.clone(), .None, .Some(NOT_READ.clone()))
+                return
+            }
+            _ => {
+                // unported: the usage limits of Codex and Antigravity (their parts and the accounts)
+                note_unported(mut d, "usage.get of Codex and Antigravity")
+                usage_message(mut d, agent.clone(), account.clone(), .None, .Some("unported: usage.get of this agent".clone()))
+                return
+            }
+        }
+    }
+    // unported: the accounts besides home (saved accounts and API connections).
+    let id = match account { .Some(a) => a.clone(), .None => "home".clone() }
+    if id != "home" {
+        note_unported(mut d, "usage.get of an account besides home")
+        usage_message(mut d, agent.clone(), account.clone(), .None, .Some("unported: usage.get of this account".clone()))
+        return
+    }
+    d.sessions.usage_count += 1
+    let ask = "u${d.sessions.usage_count}"
+    let _ = d.sessions.usage_asks.put(ask.clone(), UsageAsk { agent: agent.clone(), account: account.clone() })
+    match d.sessions.plan_usage.start(id, ask, gasho.time.now_ms()) {
+        .Cached(u) => answer_usage(mut d, ask, .Ok(u.clone()))
+        .Joined => {}
+        .Run { run, cell } => {
+            let job = UsageJob {
+                post: gasho.rt.post(l),
+                account: id.clone(),
+                run: run,
+                cell: cell,
+                claude: d.sessions.plan_usage.claude.clone(),
+                dir: d.sessions.plan_usage.dir.clone(),
+                run_ms: d.sessions.plan_usage.run_ms,
+                stopped: d.sessions.plan_usage.stopped,
+            }
+            let _ = gasho.rt.spawn(mut l, move job, usage_work, usage_lost)
+        }
+    }
+}
+
+priv fn answer_usage(mut d: gasho.daemon.Daemon, ask: str, move result: Result<gasho.proto.PlanUsage, str>) {
+    let waited = match d.sessions.usage_asks.shift_remove(ask.clone()) { .Some(a) => move a, .None => { return } }
+    let UsageAsk { agent, account } = move waited
+    match move result {
+        .Ok(u) => usage_message(mut d, move agent, move account, .Some(move u), .None)
+        .Err(e) => usage_message(mut d, move agent, move account, .None, .Some(move e))
+    }
+}
+
+pub fn usage_done(mut d: gasho.daemon.Daemon, account: str, run: u64, move asked: Option<gasho.sessions.plan_usage.Asked>, error: str) needs { std.sys.Clock } {
+    let asked: Result<gasho.sessions.plan_usage.Asked, str> = match move asked {
+        .Some(a) => .Ok(move a)
+        .None => .Err(error.clone())
+    }
+    let finished = d.sessions.plan_usage.finish(account, run, asked, gasho.time.now_ms())
+    let gasho.sessions.plan_usage.Finished { result, waiting } = move finished
+    for ask in waiting {
+        let one: Result<gasho.proto.PlanUsage, str> = match result { .Ok(u) => .Ok(u.clone()), .Err(e) => .Err(e.clone()) }
+        answer_usage(mut d, ask, move one)
+    }
+}
+
+// ---- session.list ---------------------------------------------------------------------------------------------------
+
+/// What `session.list` answers: a list that may be out of date is read again first; with `fresh`, also one that has what
+/// the caller has just changed. Else the sessions' files say their names and states now, and `claude agents --json` is
+/// not run. None: the answer comes later.
+pub fn listed_now(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, fresh: bool) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if fresh {
+        d.sessions.refresh_waiters.push(Waiter.List { id: id, fresh: true })
+        start_refresh(mut d, mut l)
+        return .None
+    }
+    if !d.sessions.refreshed {
+        // Just started: until the first refresh ends, the sessions are not tracked yet.
+        wait_first_refresh(mut d, mut l, Waiter.List { id: id, fresh: false })
+        return .None
+    }
+    match files_now(mut d) {
+        .Some(files) => .Some(sessions_line(mut d, files))
+        .None => {
+            // At the end of the refresh that runs now, else of one asked for now.
+            if d.sessions.refresh_running {
+                d.sessions.refresh_joiners.push(Waiter.List { id: id, fresh: true })
+            } else {
+                d.sessions.refresh_waiters.push(Waiter.List { id: id, fresh: true })
+                start_refresh(mut d, mut l)
+            }
+            .None
+        }
+    }
+}
+
+priv fn answer_list(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, fresh: bool) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if fresh {
+        d.answer_control(id, sessions_line(mut d, Map.new()))
+    } else {
+        if listed_now(mut d, mut l, id, false) is .Some(line) { d.answer_control(id, line) }
+    }
+}
+
+/// What a session's file says now, over what the last refresh found.
+pub struct FileSays {
+    pub name: Option<str>
+    pub status: Option<gasho.proto.SessionStatus>
+}
+
+/// What the files of the sessions Gasho started and that are not hibernated say now: the state, and the name, taken only
+/// while `claude agents --json` listed the one the file had when it was last run and the file is still of the session
+/// that was listed. None when what the last refresh found may be out of date.
+pub fn files_now(mut d: gasho.daemon.Daemon) -> Option<Map<str, FileSays>> needs { std.sys.Fs, gasho.c.C } {
+    if !d.sessions.watching || d.sessions.refresh_pending || d.sessions.refresh_running { return .None }
+    let files: Map<str, FileSays> = Map.new()
+    let ids: Vec<str> = []
+    let pids: Vec<i64> = []
+    for m in d.sessions.managed {
+        if !m.hibernated {
+            ids.push(m.session_id.clone())
+            pids.push(m.pid)
+        }
+    }
+    for k in 0..ids.len() {
+        let id = ids[k].clone()
+        let t = match tracked_index(d, id) {
+            .Some(t) => t
+            .None => {
+                if gasho.sessions.stubs_c.is_alive(pids[k]) {
+                    if gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pids[k]) is .Some(r) {
+                        if r.session_id == .Some(id.clone()) { return .None }
+                    }
+                }
+                continue
+            }
+        }
+        let pid = match d.sessions.tracked[t].pid { .Some(p) => p, .None => { continue } }
+        if pid == 0 { continue }
+        let reg = match gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pid) { .Some(r) => move r, .None => { continue } }
+        match reg.session_id {
+            .Some(named_id) => {
+                if named_id != id {
+                    if !named_id.is_empty() {
+                        // Followed: another Claude Code's, or the one before the session went on under a new id.
+                        if d.sessions.moved_listed.contains(named_id) { continue }
+                        // The refresh asked for now follows it.
+                        let _ = d.sessions.moved.put(id.clone(), named_id.clone())
+                        return .None
+                    }
+                    continue
+                }
+            }
+            .None => continue
+        }
+        if reg.started_at != d.sessions.tracked[t].started_at { continue }
+        let name: Option<str> = match reg.name {
+            .Some(n) => if !n.is_empty() && d.sessions.named_in_file.contains(id) { .Some(n.clone()) } else { .None }
+            .None => .None
+        }
+        let status = gasho.sessions.sessions.session_status(.None, .Some(reg.clone()))
+        let status: Option<gasho.proto.SessionStatus> = if status == .Unknown { .None } else { .Some(status) }
+        let _ = files.put(move id, FileSays { name: move name, status: move status })
+    }
+    .Some(move files)
+}
+
+/// The line `session.list` answers with.
+priv fn sessions_line(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> str needs { std.sys.Fs } {
+    let answer = gasho.json.object_new()
+    answer.set("ok", gasho.json.Value.Bool(true))
+    answer.set("sessions", gasho.json.Value.Arr(control_sessions_with(mut d, files)))
+    gasho.json.write(answer)
+}
+
+/// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
+pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> Vec<gasho.json.Value> needs { std.sys.Fs } {
+    // unported: the questions the sessions ask (requests_in, listed_asks), the parents of subtasks (parent_now), pending
+    // inputs, chrome, profile, reactionId, and the sessions of Codex and the agents over ACP.
+    note_unported(mut d, "asks, pendingInputs, chrome, profile, reactionId, launchedBy and the other agents in session.list")
+    let out: Vec<gasho.json.Value> = []
+    for k in 0..d.sessions.managed.len() {
+        let id = d.sessions.managed[k].session_id.clone()
+        let t = tracked_index(d, id)
+        let file_name: Option<str> = .None
+        let file_status: Option<gasho.proto.SessionStatus> = .None
+        if files.get_view(id) is .Some(f) {
+            file_name = match f.name { .Some(n) => .Some(n.clone()), .None => .None }
+            file_status = f.status
+        }
+        let tracked_name: Option<str> = .None
+        if t is .Some(i) {
+            tracked_name = match d.sessions.tracked[i].name { .Some(n) => .Some(n.clone()), .None => .None }
+        }
+        let listed: Option<str> = match move file_name { .Some(n) => .Some(move n), .None => move tracked_name }
+        let listed: Option<str> = match move listed { .Some(n) => if n.is_empty() { .None } else { .Some(move n) }, .None => .None }
+        let name = match move listed { .Some(n) => move n, .None => d.sessions.managed[k].name.clone() }
+        let o = gasho.json.object_new()
+        o.set("sessionId", gasho.json.text(id))
+        if !d.sessions.managed[k].previous_ids.is_empty() {
+            let ids: Vec<gasho.json.Value> = []
+            for p in d.sessions.managed[k].previous_ids { ids.push(gasho.json.text(p)) }
+            o.set("previousSessionIds", gasho.json.Value.Arr(move ids))
+        }
+        o.set("name", gasho.json.text(name))
+        if name != d.sessions.managed[k].name { o.set("gashoName", gasho.json.text(d.sessions.managed[k].name)) }
+        o.set("cwd", gasho.json.text(d.sessions.managed[k].cwd))
+        o.set("agent", gasho.json.text("claude"))
+        o.set("terminal", gasho.json.text(d.sessions.managed[k].terminal))
+        if d.sessions.managed[k].account is .Some(a) { o.set("account", gasho.json.text(a)) }
+        let status: gasho.proto.SessionStatus = match file_status {
+            .Some(s) => s
+            .None => match t { .Some(i) => d.sessions.tracked[i].status, .None => .Unknown }
+        }
+        o.set("status", gasho.proto.SessionStatus.write(status))
+        if !gasho.fsx.exists(d.sessions.managed[k].cwd) { o.set("cwdMissing", gasho.json.Value.Bool(true)) }
+        if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
+        out.push(move o)
+    }
+    out
+}
