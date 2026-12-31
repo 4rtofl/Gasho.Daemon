@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.util
+
+test "clip counts as javascript" {
+    assert clip("abc", 3) == "abc"
+    assert clip("abcdef", 3) == "abc… (+3 chars)"
+    assert clip("日本語です", 2) == "日本… (+3 chars)"
+    // An emoji is two code units.
+    assert clip("😀😀", 3) == "😀\u{fffd}… (+1 chars)"
+}
+
+priv fn v(s: str) -> gasho.json.Value {
+    try { gasho.json.parse(s)? } catch { _ => gasho.json.Value.Null }
+}
+
+test "input summary picks as util ts" {
+    assert input_summary(v(r#"{"description":"d","command":"ls -la"}"#), 200) == "ls -la"
+    assert input_summary(v(r#"{"command":5,"b":1}"#), 200) == r#"{"command":5,"b":1}"#
+    assert input_summary(v(r#"{"command":null,"path":"p"}"#), 200) == "p"
+    assert input_summary(v(r#""x""#), 200) == ""
+    assert input_summary(gasho.json.Value.Null, 200) == ""
+}
+
+test "paths as node" {
+    assert relative("/a/b", "/a/b/c/d") == "c/d"
+    assert relative("/a/b", "/a/x") == "../x"
+    assert is_inside("/a/b/c", "/a/b")
+    assert is_inside("/a/b", "/a/b/")
+    assert !is_inside("/a/bc", "/a/b")
+    assert is_inside("/a/b/..c", "/a/b")
+    assert resolve_in("/", "/a/./b/../c") == "/a/c"
+}
+
+test "is inside tells a plugins own folder from the rest" {
+    let root = "/home/u/.local/share/gasho/plugin-data"
+    assert is_inside(root, root)
+    assert is_inside("$root/usage", root)
+    assert is_inside("$root/usage/", "$root/")
+    assert !is_inside("/home/u/.local/share/gasho", root)
+    assert !is_inside("/home/u/.local/share/gasho/plugin-data-old", root)
+    assert !is_inside("/home/u/repo", root)
+    assert is_inside("$root/..data", root)
+}

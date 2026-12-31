@@ -1,0 +1,381 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What JavaScript does that the TypeScript gasho-daemon relies on (js.rs): JSON.stringify of a parsed value (numbers
+/// and the order of keys as JavaScript writes them), String(v), Date.parse of ISO times, and the blanks of `\s`.
+namespace gasho.js
+
+/// A blank as JavaScript's `\s` and `trim()` take it (WhiteSpace and LineTerminator).
+pub fn is_space(c: u32) -> bool {
+    (c >= 0x9 && c <= 0xd) || c == 0x20 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028
+        || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+/// The byte length of the UTF-8 sequence that starts with `b`, and its code point, at `i`.
+priv fn decode(s: [u8], i: u64) -> (u32, u64) {
+    let b = s[i].to_u32()
+    if b < 0x80 { return (b, 1) }
+    let n: u64 = if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else { 2 }
+    let cp = if n == 4 { b & 0x07 } else if n == 3 { b & 0x0f } else { b & 0x1f }
+    let out = cp
+    for k in 1..n {
+        if i + k >= s.len() { break }
+        out = (out << 6u32) | (s[i + k].to_u32() & 0x3f)
+    }
+    (out, n)
+}
+
+/// `s.trimStart()`.
+pub fn trim_start(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < b.len() {
+        let (c, n) = decode(b, i)
+        if !is_space(c) { break }
+        i += n
+    }
+    s[i..s.len()].clone()
+}
+
+/// `s.trimEnd()`.
+pub fn trim_end(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    let end: u64 = 0
+    while i < b.len() {
+        let (c, n) = decode(b, i)
+        i += n
+        if !is_space(c) { end = i }
+    }
+    s[0..end].clone()
+}
+
+/// `s.trim()`.
+pub fn trim(s: str) -> str {
+    trim_end(trim_start(s))
+}
+
+/// A character of `\w`.
+pub fn is_word(c: u32) -> bool {
+    (c >= 48 && c <= 57) || (c >= 97 && c <= 122)
+        || (c >= 65 && c <= 90) || c == 95
+}
+
+/// How many UTF-16 code units a text is.
+pub fn utf16_len(s: str) -> u64 {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    let out: u64 = 0
+    while i < b.len() {
+        let (c, n) = decode(b, i)
+        out += if c >= 0x10000 { 2 } else { 1 }
+        i += n
+    }
+    out
+}
+
+/// How many UTF-16 code units the first `bytes` bytes of `s` are (an index of JavaScript's).
+pub fn utf16_index(s: str, bytes: u64) -> u64 {
+    utf16_len(s[0..bytes].clone())
+}
+
+/// The first `max` UTF-16 code units of a text; a character cut in half becomes U+FFFD.
+pub fn utf16_take(s: str, max: u64) -> str {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    let units: u64 = 0
+    while i < b.len() {
+        let (c, n) = decode(b, i)
+        let w: u64 = if c >= 0x10000 { 2 } else { 1 }
+        if units + w > max {
+            if units < max { return "${s[0..i]}\u{fffd}" }
+            break
+        }
+        units += w
+        i += n
+    }
+    s[0..i].clone()
+}
+
+/// `Number.prototype.toString()` of a number.
+pub fn number_to_string(x: f64) -> str {
+    if x == 0.0 { return "0".clone() }
+    if x.is_nan() { return "NaN".clone() }
+    if !x.is_finite() { return if x > 0.0 { "Infinity".clone() } else { "-Infinity".clone() } }
+    let sign = if x < 0.0 { "-" } else { "" }
+    let d = gasho.json.shortest(if x < 0.0 { -x } else { x })
+    let digits = d.digits
+    let k = digits.len().to_i64()
+    let n = d.point
+    let body = if k <= n && n <= 21 {
+        "$digits${zeros(n - k)}"
+    } else if 0 < n && n <= 21 {
+        "${digits[0..n.to_u64()]}.${digits[n.to_u64()..digits.len()]}"
+    } else if -6 < n && n <= 0 {
+        "0.${zeros(-n)}$digits"
+    } else {
+        let e = n - 1
+        let e = if e < 0 { "-${-e}" } else { "+$e" }
+        if k == 1 { "${digits}e$e" } else { "${digits[0..1]}.${digits[1..digits.len()]}e$e" }
+    }
+    "$sign$body"
+}
+
+priv fn zeros(n: i64) -> str {
+    let out = ""
+    for _ in 0..n.to_u64() {
+        out.push_byte('0')
+    }
+    out
+}
+
+priv fn number_of(v: gasho.json.Value) -> Option<str> {
+    match v {
+        .Int(i) => .Some("$i")
+        .UInt(u) => .Some("$u")
+        .Float(f) => .Some(number_to_string(f))
+        _ => .None
+    }
+}
+
+/// Whether a key of an object is an array index, which JavaScript puts first, in the order of their values.
+priv fn index_key(k: str) -> Option<u64> {
+    let b = std.bytes.of_str(k)
+    if b.is_empty() || b.len() > 10 || (b.len() > 1 && b[0] == '0') { return .None }
+    for c in b {
+        if !(c >= '0' && c <= '9') { return .None }
+    }
+    let n = std.num.parse_u64(k) catch { _ => { return .None } }
+    if n < 4294967295u64 { .Some(n) } else { .None }
+}
+
+/// The keys of an object in the order JavaScript gives them (`Object.keys`): the array indexes first, by their values,
+/// then the other keys in their order.
+pub fn keys(o: Map<str, gasho.json.Value>) -> Vec<str> {
+    let indexes: Vec<(u64, str)> = []
+    let others: Vec<str> = []
+    let ks = o.keys_view()
+    for k in ks {
+        match index_key(k) {
+            .Some(i) => indexes.push((i, k.clone()))
+            .None => others.push(k.clone())
+        }
+    }
+    std.Vec.sort_by_key(mut indexes, |e| e.0)
+    let out: Vec<str> = []
+    for e in indexes {
+        out.push(e.1.clone())
+    }
+    for k in others {
+        out.push(k.clone())
+    }
+    out
+}
+
+/// `JSON.stringify` of a string, added to `out`.
+pub fn quote(s: str, mut out: str) {
+    let b = std.bytes.Bytes.new()
+    gasho.json.push_string(mut b, s)
+    out.push(std.text.from_utf8_lossy(b.view_of()))
+}
+
+priv fn write(v: gasho.json.Value, indent: Option<u64>, mut out: str) {
+    match v {
+        .Null => out.push("null")
+        .Bool(b) => out.push(if b { "true" } else { "false" })
+        .Int(i) => out.push("$i")
+        .UInt(u) => out.push("$u")
+        .Float(f) => out.push(if f.is_finite() { number_to_string(f) } else { "null".clone() })
+        .Str(s) => quote(s, mut out)
+        .Arr(a) => {
+            out.push("[")
+            for i in 0..a.len() {
+                if i > 0 { out.push(",") }
+                pad(indent, 1, mut out)
+                write(a[i], deeper(indent), mut out)
+            }
+            if !a.is_empty() { pad(indent, 0, mut out) }
+            out.push("]")
+        }
+        .Obj(o) => {
+            out.push("{")
+            let ks = keys(o)
+            for n in 0..ks.len() {
+                if n > 0 { out.push(",") }
+                pad(indent, 1, mut out)
+                quote(ks[n], mut out)
+                out.push(if indent.is_some() { ": " } else { ":" })
+                if o.get_cloned_str(ks[n]) is .Some(x) { write(x, deeper(indent), mut out) }
+            }
+            if !ks.is_empty() { pad(indent, 0, mut out) }
+            out.push("}")
+        }
+    }
+}
+
+priv fn deeper(indent: Option<u64>) -> Option<u64> {
+    match indent {
+        .Some(d) => .Some(d + 1)
+        .None => .None
+    }
+}
+
+/// A new line and the indentation, `extra` levels past the current one, when the writing is pretty.
+priv fn pad(indent: Option<u64>, extra: u64, mut out: str) {
+    if indent is .Some(d) {
+        out.push("\n")
+        for _ in 0..(d + extra) {
+            out.push("  ")
+        }
+    }
+}
+
+/// `JSON.stringify(v)` of a value that JSON.parse gave.
+pub fn stringify(v: gasho.json.Value) -> str {
+    let out = ""
+    write(v, .None, mut out)
+    out
+}
+
+/// `JSON.stringify(v, null, 2)` of a value that JSON.parse gave.
+pub fn stringify_pretty(v: gasho.json.Value) -> str {
+    let out = ""
+    write(v, .Some(0u64), mut out)
+    out
+}
+
+/// `String(v)`.
+pub fn string_of(v: gasho.json.Value) -> str {
+    match v {
+        .Null => "null".clone()
+        .Bool(b) => "$b"
+        .Str(s) => s.clone()
+        .Arr(a) => {
+            let parts: Vec<str> = []
+            for x in a {
+                parts.push(if x.is_null() { "".clone() } else { string_of(x) })
+            }
+            std.text.join(parts, ",")
+        }
+        .Obj(_) => "[object Object]".clone()
+        _ => number_of(v) ?? "0".clone()
+    }
+}
+
+priv fn days_in_month(y: i64, m: i64) -> i64 {
+    if m == 2 {
+        if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+/// Days from 1970-01-01 to a date of the proleptic Gregorian calendar (Howard Hinnant's days_from_civil).
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y }
+    let era = gasho.time.div_euclid(y, 400)
+    let yoe = y - era * 400
+    let mp = (m + 9) % 12
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// The `n` digits at `at`, as a number.
+priv fn digits_at(b: [u8], mut at: u64, n: u64) -> Option<i64> {
+    if at + n > b.len() { return .None }
+    let out: i64 = 0
+    for k in 0..n {
+        let c = b[at + k]
+        if !(c >= '0' && c <= '9') { return .None }
+        out = out * 10 + (c - '0').to_i64()
+    }
+    at += n
+    .Some(out)
+}
+
+/// `Date.parse(s)` of the date-time format of ECMAScript: ms since the epoch, or None where it gives NaN. A date-time
+/// without an offset is in local time, as there.
+pub fn date_parse(s: str) -> Option<i64> needs { std.sys.Clock } {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    let year: i64 = 0
+    if !b.is_empty() && (b[0] == '+' || b[0] == '-') {
+        let neg = b[0] == '-'
+        i = 1
+        let y = match digits_at(b, mut i, 6) { .Some(v) => v, .None => { return .None } }
+        if neg && y == 0 { return .None }
+        year = if neg { -y } else { y }
+    } else {
+        year = match digits_at(b, mut i, 4) { .Some(v) => v, .None => { return .None } }
+    }
+    let month: i64 = 1
+    let day: i64 = 1
+    if i < b.len() && b[i] == '-' {
+        i += 1
+        month = match digits_at(b, mut i, 2) { .Some(v) => v, .None => { return .None } }
+        if i < b.len() && b[i] == '-' {
+            i += 1
+            day = match digits_at(b, mut i, 2) { .Some(v) => v, .None => { return .None } }
+        }
+    }
+    if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) { return .None }
+    let h: i64 = 0
+    let min: i64 = 0
+    let sec: i64 = 0
+    let ms: i64 = 0
+    let local = false
+    let offset: i64 = 0
+    if i < b.len() {
+        if b[i] != 'T' && b[i] != 't' { return .None }
+        i += 1
+        h = match digits_at(b, mut i, 2) { .Some(v) => v, .None => { return .None } }
+        if !(i < b.len() && b[i] == ':') { return .None }
+        i += 1
+        min = match digits_at(b, mut i, 2) { .Some(v) => v, .None => { return .None } }
+        if i < b.len() && b[i] == ':' {
+            i += 1
+            sec = match digits_at(b, mut i, 2) { .Some(v) => v, .None => { return .None } }
+            if i < b.len() && b[i] == '.' {
+                i += 1
+                let start = i
+                while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+                if i == start { return .None }
+                // The first three digits are the milliseconds; more are read and dropped.
+                let scale: i64 = 100
+                for k in start..i {
+                    if k >= start + 3 { break }
+                    ms += (b[k] - '0').to_i64() * scale
+                    scale /= 10
+                }
+            }
+        }
+        if i >= b.len() {
+            local = true
+        } else if b[i] == 'Z' || b[i] == 'z' {
+            i += 1
+        } else if b[i] == '+' || b[i] == '-' {
+            let neg = b[i] == '-'
+            i += 1
+            let oh = match digits_at(b, mut i, 2) { .Some(v) => v, .None => { return .None } }
+            if !(i < b.len() && b[i] == ':') { return .None }
+            i += 1
+            let om = match digits_at(b, mut i, 2) { .Some(v) => v, .None => { return .None } }
+            if oh > 23 || om > 59 { return .None }
+            offset = (oh * 60 + om) * 60000
+            if neg { offset = -offset }
+        } else {
+            return .None
+        }
+        if i != b.len() { return .None }
+        // 24:00 is the end of the day; nothing past it.
+        if h > 24 || min > 59 || sec > 59 || (h == 24 && (min != 0 || sec != 0 || ms != 0)) { return .None }
+    }
+    let t = days_from_civil(year, month, day) * 86400000 + ((h * 60 + min) * 60 + sec) * 1000 + ms
+    let t = if local { t - gasho.time.local_offset_ms(t) } else { t - offset }
+    // The range of Date: ±8.64e15 ms.
+    if t >= -8640000000000000 && t <= 8640000000000000 { .Some(t) } else { .None }
+}

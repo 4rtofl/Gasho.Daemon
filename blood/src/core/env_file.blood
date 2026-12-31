@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// daemon.env next to the registration (env_file.rs): NAME=value per line, read as Node.js's process.loadEnvFile reads
+/// it. A value set in the shell wins.
+namespace gasho.envfile
+
+pub struct Pair {
+    pub name: str
+    pub value: str
+}
+
+priv fn find_from(s: str, at: u64, c: u8) -> Option<u64> {
+    let b = std.bytes.of_str(s)
+    for i in at..b.len() {
+        if b[i] == c { return .Some(i) }
+    }
+    .None
+}
+
+/// The variables in the text of an env file, in their order. `export ` before a name is left out, `#` starts a comment
+/// outside quotes, a value in quotes ("…", '…' or `…`) may go over several lines, and `\n` in double quotes is a new line.
+pub fn parse(text: str) -> Vec<Pair> {
+    let s = text.replace("\r\n", "\n")
+    let b = std.bytes.of_str(s)
+    let out: Vec<Pair> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let line_end = find_from(s, i, '\n') ?? s.len()
+        let next = line_end + 1
+        let trimmed = gasho.js.trim_start(s[i..line_end].clone())
+        let eq_at = find_from(s[0..line_end].clone(), i, '=')
+        if !trimmed.is_empty() && !trimmed.starts_with("#") {
+            if eq_at is .Some(eq) {
+                let key = gasho.js.trim(s[i..eq].clone())
+                if key.starts_with("export ") { key = gasho.js.trim(key[7..key.len()].clone()) }
+                // Where the value starts.
+                let start = eq + 1
+                while start < line_end && (b[start] == ' ' || b[start] == '\t') { start += 1 }
+                let quote: u8 = if start < line_end && (b[start] == '"' || b[start] == '\'' || b[start] == '`') { b[start] } else { 0 }
+                let close: Option<u64> = if quote == 0 { .None } else { find_from(s, start + 1, quote) }
+                let value = match close {
+                    // The value goes on to the closing quote, also over several lines.
+                    .Some(end) => {
+                        next = match find_from(s, end, '\n') {
+                            .Some(n) => n + 1
+                            .None => s.len()
+                        }
+                        let v = s[(start + 1)..end].clone()
+                        if quote == '"' { v.replace("\\n", "\n") } else { v }
+                    }
+                    .None => {
+                        let stop = find_from(s[0..line_end].clone(), start, '#') ?? line_end
+                        gasho.js.trim(s[start..stop].clone())
+                    }
+                }
+                if !key.is_empty() {
+                    let at = out.find_index(|p| p.name == key)
+                    match at {
+                        .Some(n) => {
+                            out[n].value = value
+                        }
+                        .None => out.push(Pair { name: key, value: value })
+                    }
+                }
+            }
+        }
+        i = next
+    }
+    out
+}
+
+/// Loads the env file into this process's environment, without changing a variable that is already set. A file that is
+/// not there is no error. Only at the start of main.
+pub fn load(file: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena, std.Unsafe } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, path } => {
+            if kind == .NotFound { return }
+            fail std.sys.IoError { kind: kind, path: path }
+        }
+        std.Malformed { at } => { fail std.Malformed { at: at } }
+    }
+    for p in parse(text) {
+        if gasho.c.env(p.name).is_none() { gasho.c.set_env(p.name, p.value) }
+    }
+}
+
+/// The value the env file gives `name`, if it is there and gives one.
+pub fn value_in(file: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch { _ => { return .None } }
+    for p in parse(text) {
+        if p.name == name { return .Some(p.value.clone()) }
+    }
+    .None
+}

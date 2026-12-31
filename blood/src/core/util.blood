@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The log, clipped texts and tool inputs, and paths as Node.js resolves them (util.rs).
+namespace gasho.util
+
+/// The daemon's log line on stdout, as util.ts's `log` prints it. One that cannot be written is dropped.
+pub fn log(line: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let out = "${gasho.time.iso(gasho.time.now_ms())} [gasho-daemon] $line\n"
+    std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(out)) catch { _ => {} }
+}
+
+/// `clip` of util.ts: the first `max` UTF-16 code units and how many more there were.
+pub fn clip(s: str, max: u64) -> str {
+    let len = gasho.js.utf16_len(s)
+    if len <= max { return s.clone() }
+    "${gasho.js.utf16_take(s, max)}… (+${len - max} chars)"
+}
+
+/// A field of an object that is a non-empty string (where TypeScript tests it with `if (s)`).
+pub fn non_empty(o: gasho.json.Value, key: str) -> Option<str> {
+    match o.str_at(key) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(move s) }
+        .None => .None
+    }
+}
+
+/// `inputSummary` of util.ts: the most telling field of a tool input, else the input as JSON, clipped.
+pub fn input_summary(input: gasho.json.Value, max: u64) -> str {
+    let o = match input {
+        .Obj(m) => m
+        _ => { return "".clone() }
+    }
+    let names: Vec<str> = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt"]
+    for k in names {
+        if o.get_cloned_str(k) is .Some(v) {
+            if !v.is_null() {
+                return match v {
+                    .Str(s) => clip(s, max)
+                    _ => clip(gasho.js.stringify(input), max)
+                }
+            }
+        }
+    }
+    clip(gasho.js.stringify(input), max)
+}
+
+/// `os.homedir()`.
+pub fn home_dir() -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+    gasho.c.env("HOME") ?? "/".clone()
+}
+
+/// `os.tmpdir()`: TMPDIR without its trailing slash, else /tmp.
+pub fn tmp_dir() -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+    match gasho.c.env_non_empty("TMPDIR") {
+        .Some(t) => {
+            let end = t.len()
+            let b = std.bytes.of_str(t)
+            while end > 0 && b[end - 1] == '/' { end -= 1 }
+            if end == 0 { "/".clone() } else { t[0..end].clone() }
+        }
+        .None => "/tmp".clone()
+    }
+}
+
+/// The folder a relative path is taken from.
+pub fn current_dir() -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(".") catch { _ => { "/".clone() } }
+}
+
+/// `path.join`: `b` when it is absolute, else `b` under `a` (as text).
+pub fn join(a: str, b: str) -> str {
+    if b.starts_with("/") || a.is_empty() { return b.clone() }
+    if b.is_empty() { return a.clone() }
+    if a.ends_with("/") { "$a$b" } else { "$a/$b" }
+}
+
+/// The parts of a path, without `.` and with `..` applied (as text: no symbolic link is followed).
+pub fn components(p: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = std.bytes.of_str(p)
+    let start: u64 = 0
+    for i in 0..(b.len() + 1) {
+        if i == b.len() || b[i] == '/' {
+            let part = p[start..i].clone()
+            if part == ".." {
+                if !out.is_empty() { let _ = out.pop() catch { _ => { "".clone() } } }
+            } else if !part.is_empty() && part != "." {
+                out.push(move part)
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// `path.resolve(p)` against the folder `cwd`: absolute, without `.` and `..`.
+pub fn resolve_in(cwd: str, p: str) -> str {
+    let parts = components(join(cwd, p))
+    "/${std.text.join(parts, "/")}"
+}
+
+/// `path.resolve(p)`.
+pub fn resolve(p: str) -> str needs { std.sys.Fs } {
+    if p.starts_with("/") { resolve_in("/", p) } else { resolve_in(current_dir(), p) }
+}
+
+/// `path.relative(from, to)`, both already absolute.
+pub fn relative(from: str, to: str) -> str {
+    let f = components(from)
+    let t = components(to)
+    let common: u64 = 0
+    while common < f.len() && common < t.len() && f[common] == t[common] { common += 1 }
+    let out: Vec<str> = []
+    for _ in common..f.len() {
+        out.push("..".clone())
+    }
+    for i in common..t.len() {
+        out.push(t[i].clone())
+    }
+    std.text.join(out, "/")
+}
+
+/// Whether `dir` is `root` or inside it (both absolute).
+pub fn is_inside(dir: str, root: str) -> bool {
+    let rel = relative(root, dir)
+    rel != ".." && !rel.starts_with("../")
+}
+
+/// The folder a path is in ("." for a bare name, "/" for the root).
+pub fn parent(p: str) -> str {
+    match std.bytes.rfind_byte(std.bytes.of_str(p), '/') {
+        .Some(0) => "/".clone()
+        .Some(i) => p[0..i].clone()
+        .None => ".".clone()
+    }
+}

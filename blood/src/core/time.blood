@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Time as the Rust version tells it (util.rs): Date.now() and toISOString(), and the local zone's offset.
+namespace gasho.time
+
+pub fn div_euclid(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { if b > 0 { q - 1 } else { q + 1 } } else { q }
+}
+
+pub fn rem_euclid(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0 { r + (if b > 0 { b } else { -b }) } else { r }
+}
+
+/// Milliseconds since the epoch (`Date.now()`).
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1000000
+}
+
+/// A number padded with zeros to `width`.
+priv fn pad(n: i64, width: u64) -> str {
+    let s = "$n"
+    let out = ""
+    if s.len() < width {
+        for _ in 0..(width - s.len()) {
+            out.push_byte('0')
+        }
+    }
+    out.push(s)
+    out
+}
+
+/// `new Date(ms).toISOString()`: 2026-12-01T09:30:00.000Z.
+pub fn iso(ms: i64) -> str {
+    let secs = div_euclid(ms, 1000)
+    let days = div_euclid(secs, 86400)
+    let rest = rem_euclid(secs, 86400)
+    // Howard Hinnant's days_from_civil, backwards.
+    let z = days + 719468
+    let era = div_euclid(z, 146097)
+    let doe = rem_euclid(z, 146097)
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    "${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(rest / 3600, 2)}:${pad(rest % 3600 / 60, 2)}:${pad(rest % 60, 2)}.${pad(rem_euclid(ms, 1000), 3)}Z"
+}
+
+/// The offset of local time from UTC (ms) at `ms`.
+priv fn zone_offset_ms(ms: i64) -> i64 needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ms * 1000000 }
+    let off = std.sys.Clock.zone_offset(t) catch { _ => { return 0 } }
+    off * 1000
+}
+
+/// The offset of local time from UTC at the local time `utc_like` (ms, read as if it were UTC), as Date does.
+pub fn local_offset_ms(utc_like: i64) -> i64 needs { std.sys.Clock } {
+    // A first guess at the offset, from the time as UTC; then the offset at the time it gives.
+    let guess = zone_offset_ms(utc_like)
+    zone_offset_ms(utc_like - guess)
+}

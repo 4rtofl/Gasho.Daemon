@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.time
+
+test "iso is as javascript writes it" {
+    assert iso(0) == "1970-01-01T00:00:00.000Z"
+    assert iso(1764581400123) == "2025-12-01T09:30:00.123Z"
+    assert iso(951782400000) == "2000-02-29T00:00:00.000Z"
+}
+
+test "the zone offset is in seconds east of utc" {
+    // TZ of the test run: see scripts/test.sh, which sets Asia/Tokyo.
+    provide { std.sys.Clock.Live } {
+        assert local_offset_ms(0) == 9 * 3600 * 1000
+    }
+}
+
+test "numbers are written as javascript writes them" {
+    assert gasho.js.number_to_string(1.0) == "1"
+    assert gasho.js.number_to_string(-1.5) == "-1.5"
+    assert gasho.js.number_to_string(1e21) == "1e+21"
+    assert gasho.js.number_to_string(1e-7) == "1e-7"
+    assert gasho.js.number_to_string(0.000001) == "0.000001"
+    assert gasho.js.number_to_string(123456789012345.0) == "123456789012345"
+}
+
+test "indexes come first in stringify" {
+    let v = gasho.json.parse(r#"{"b":1,"10":2,"2":3,"a":[1.5,{}]}"#) catch { _ => { gasho.json.Value.Null } }
+    assert gasho.js.stringify(v) == r#"{"2":3,"10":2,"b":1,"a":[1.5,{}]}"#
+    assert gasho.js.stringify_pretty(v) == "{\n  \"2\": 3,\n  \"10\": 2,\n  \"b\": 1,\n  \"a\": [\n    1.5,\n    {}\n  ]\n}"
+}

@@ -16,7 +16,7 @@ senju::the_new_fields_are_read_and_written	ported	blood/src/proto/rules_tests.bl
 senju::a_screen_call_goes_from_gasho_daemon_to_gasho_senju_and_back	ported	blood/src/proto/rules_tests.blood
 senju::gasho_daemon_is_told_the_senjus_and_the_persons_grants	ported	blood/src/proto/rules_tests.blood
 senju::what_a_newer_peer_adds_is_unrecognized	ported	blood/src/proto/rules_tests.blood
-senju::what_gasho_daemon_reads_holds_none_of_the_types_that_gained_fields	skipped	schema/protocol.ts の形だけを見る試験。型の生成元は Rust 版と共通
+senju::what_gasho_daemon_reads_holds_none_of_the_types_that_gained_fields	skipped	protocol.schema.json の到達関係だけを見る試験。型の生成元は Rust 版と共通
 senju_update::the_gasho_server_tells_gasho_senju_to_update	ported	blood/src/proto/rules_tests.blood
 senju_update::gasho_senju_answers_an_update_and_tells_how_far_it_is	ported	blood/src/proto/rules_tests.blood
 senju_update::a_status_and_a_senju_without_update_read_as_before	ported	blood/src/proto/rules_tests.blood

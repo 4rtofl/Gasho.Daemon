@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.envfile
+
+priv fn shown(text: str) -> str {
+    let out = ""
+    for p in parse(text) {
+        out.push("[${p.name}=${p.value}]")
+    }
+    out
+}
+
+test "reads as node" {
+    assert shown("A=1\nB = two words \n# c\n\nexport C=3") == "[A=1][B=two words][C=3]"
+    assert shown("A=x # comment") == "[A=x]"
+    assert shown("A=\"a # b\\nc\"") == "[A=a # b\nc]"
+    assert shown("A='x\\ny'") == "[A=x\\ny]"
+    assert shown("A=\"one\ntwo\"\nB=2") == "[A=one\ntwo][B=2]"
+    assert shown("A=1\nA=2") == "[A=2]"
+    assert shown("NOEQUALS\n=x") == ""
+}
