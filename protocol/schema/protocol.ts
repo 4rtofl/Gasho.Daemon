@@ -1290,6 +1290,11 @@ export interface MachineInfo {
    * older one.
    */
   canReadGitHubRefs?: boolean;
+  /**
+   * Whether gasho-daemon resolves bare `#number` references from conversation context with Claude Code's Haiku
+   * (github.refs.resolve). Absent from an older one.
+   */
+  canResolveGitHubRefs?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
   canTerminal?: boolean;
   /** The agents found on this working server (absent from a gasho-daemon that does not look for them). */
@@ -4181,6 +4186,8 @@ export type DaemonToHub =
       canListCloneable?: boolean;
       /** Answers github.refs. */
       canReadGitHubRefs?: boolean;
+      /** Answers github.refs.resolve. */
+      canResolveGitHubRefs?: boolean;
       /**
        * Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and
        * keeps the new URL (4rtofl/Gasho.Epic#4).
@@ -4917,6 +4924,21 @@ export type SessionCommand =
    */
   | { type: "github.refs"; refs: GitHubRefKey[] }
   /**
+   * Resolves bare `#number` references in a message from the preceding conversation context and known repositories,
+   * using Claude Code's Haiku (`resolvedGitHubRefs`). Results are cached in memory and per session. Only reads; the
+   * operations log does not record it. Only to a gasho-daemon that says canResolveGitHubRefs.
+   */
+  | {
+      type: "github.refs.resolve";
+      sessionId: string;
+      messageKey: string;
+      text: string;
+      numbers: Int[];
+      context?: GitHubRefContextTurn[];
+      defaultRepo?: GitHubRefRepo;
+      repos?: GitHubRefRepo[];
+    }
+  /**
    * `model`, `effort`, `ultracode`, `fast`: switch the session (for this session only) before the text is sent; the
    * model first, then fast mode. `fast`: Claude Code's `/fast on|off` or Codex's service tier, refused (`unapplied`)
    * for a model without it and for the other agents. While fast mode is on, Claude Code's auto mode cannot be used.
@@ -5226,6 +5248,8 @@ export interface CommandResult {
   githubRefs?: GitHubRefResult[];
   /** github.refs: why GitHub could not be read (with `error`, and without `githubRefs`). */
   githubError?: GitHubRefsError;
+  /** github.refs.resolve: the repository resolved for each bare `#number` asked (`repo` null when not an issue/PR or unknown). */
+  resolvedGitHubRefs?: ResolvedGitHubRef[];
   /** account.login.start: the login, with the URL to open. */
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
@@ -5282,6 +5306,27 @@ export interface GitHubRefResult {
  * was reached, or something else.
  */
 export type GitHubRefsError = "gh-missing" | "gh-auth" | "rate-limit" | "failed";
+
+/** A GitHub repository (`owner/repo`) for github.refs.resolve. */
+export interface GitHubRefRepo {
+  owner: string;
+  repo: string;
+}
+
+/** A preceding turn of conversation context for github.refs.resolve. */
+export interface GitHubRefContextTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+/**
+ * What github.refs.resolve resolved for a bare `#number`: `repo` null when the number is not an issue/PR reference
+ * or its repository cannot be determined.
+ */
+export interface ResolvedGitHubRef {
+  number: Int;
+  repo: GitHubRefRepo | null;
+}
 
 /** An issue or a pull request, as its card shows it (github.refs). */
 export interface GitHubRefItem {

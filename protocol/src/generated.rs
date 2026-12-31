@@ -4029,6 +4029,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "queued": {
 ///      "type": "boolean"
 ///    },
+///    "resolvedGitHubRefs": {
+///      "description": "github.refs.resolve: the repository resolved for each bare `#number` asked (`repo` null when not an issue/PR or unknown).",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/ResolvedGitHubRef"
+///      }
+///    },
 ///    "scheduledId": {
 ///      "description": "schedule.create: the message kept (ScheduledMessage.id).",
 ///      "type": "string"
@@ -4151,6 +4158,13 @@ pub struct CommandResult {
     pub path: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub queued: ::std::option::Option<bool>,
+    ///github.refs.resolve: the repository resolved for each bare `#number` asked (`repo` null when not an issue/PR or unknown).
+    #[serde(
+        rename = "resolvedGitHubRefs",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resolved_git_hub_refs: ::std::option::Option<::std::vec::Vec<ResolvedGitHubRef>>,
     ///schedule.create: the message kept (ScheduledMessage.id).
     #[serde(
         rename = "scheduledId",
@@ -4895,6 +4909,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        },
 ///        "canRemoveWorktree": {
 ///          "description": "Answers worktree.remove.",
+///          "type": "boolean"
+///        },
+///        "canResolveGitHubRefs": {
+///          "description": "Answers github.refs.resolve.",
 ///          "type": "boolean"
 ///        },
 ///        "canResume": {
@@ -6368,6 +6386,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_remove_worktree: ::std::option::Option<bool>,
+        ///Answers github.refs.resolve.
+        #[serde(
+            rename = "canResolveGitHubRefs",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_resolve_git_hub_refs: ::std::option::Option<bool>,
         ///Answers session.history and session.resume.
         #[serde(
             rename = "canResume",
@@ -8437,6 +8462,111 @@ impl ::std::convert::From<&GitHubRefAuthor> for GitHubRefAuthor {
         value.clone()
     }
 }
+///A preceding turn of conversation context for github.refs.resolve.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A preceding turn of conversation context for github.refs.resolve.",
+///  "type": "object",
+///  "required": [
+///    "role",
+///    "text"
+///  ],
+///  "properties": {
+///    "role": {
+///      "type": "string",
+///      "enum": [
+///        "user",
+///        "assistant"
+///      ]
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefContextTurn {
+    pub role: GitHubRefContextTurnRole,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&GitHubRefContextTurn> for GitHubRefContextTurn {
+    fn from(value: &GitHubRefContextTurn) -> Self {
+        value.clone()
+    }
+}
+///`GitHubRefContextTurnRole`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "user",
+///    "assistant"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GitHubRefContextTurnRole {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for GitHubRefContextTurnRole {
+    fn from(value: &GitHubRefContextTurnRole) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for GitHubRefContextTurnRole {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::User => f.write_str("user"),
+            Self::Assistant => f.write_str("assistant"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for GitHubRefContextTurnRole {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "user" => Ok(Self::User),
+            "assistant" => Ok(Self::Assistant),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GitHubRefContextTurnRole {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for GitHubRefContextTurnRole {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GitHubRefContextTurnRole {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///An issue or a pull request, as its card shows it (github.refs).
 ///
 /// <details><summary>JSON schema</summary>
@@ -9058,6 +9188,41 @@ pub struct GitHubRefKey {
 }
 impl ::std::convert::From<&GitHubRefKey> for GitHubRefKey {
     fn from(value: &GitHubRefKey) -> Self {
+        value.clone()
+    }
+}
+///A GitHub repository (`owner/repo`) for github.refs.resolve.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A GitHub repository (`owner/repo`) for github.refs.resolve.",
+///  "type": "object",
+///  "required": [
+///    "owner",
+///    "repo"
+///  ],
+///  "properties": {
+///    "owner": {
+///      "type": "string"
+///    },
+///    "repo": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefRepo {
+    pub owner: ::std::string::String,
+    pub repo: ::std::string::String,
+}
+impl ::std::convert::From<&GitHubRefRepo> for GitHubRefRepo {
+    fn from(value: &GitHubRefRepo) -> Self {
         value.clone()
     }
 }
@@ -10380,6 +10545,57 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "github.refs"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "messageKey",
+///        "numbers",
+///        "requestId",
+///        "sessionId",
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "context": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/GitHubRefContextTurn"
+///          }
+///        },
+///        "defaultRepo": {
+///          "$ref": "#/definitions/GitHubRefRepo"
+///        },
+///        "messageKey": {
+///          "type": "string"
+///        },
+///        "numbers": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/Int"
+///          }
+///        },
+///        "repos": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/GitHubRefRepo"
+///          }
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "github.refs.resolve"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -12526,6 +12742,27 @@ pub enum HubToDaemon {
         refs: ::std::vec::Vec<GitHubRefKey>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
+    },
+    #[serde(rename = "github.refs.resolve")]
+    GithubRefsResolve {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        context: ::std::option::Option<::std::vec::Vec<GitHubRefContextTurn>>,
+        #[serde(
+            rename = "defaultRepo",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        default_repo: ::std::option::Option<GitHubRefRepo>,
+        #[serde(rename = "messageKey")]
+        message_key: ::std::string::String,
+        numbers: ::std::vec::Vec<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        repos: ::std::option::Option<::std::vec::Vec<GitHubRefRepo>>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        text: ::std::string::String,
     },
     #[serde(rename = "session.input")]
     SessionInput {
@@ -26004,6 +26241,48 @@ pub struct RepoWorktree {
 }
 impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
     fn from(value: &RepoWorktree) -> Self {
+        value.clone()
+    }
+}
+///What github.refs.resolve resolved for a bare `#number`: `repo` null when the number is not an issue/PR reference or its repository cannot be determined.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What github.refs.resolve resolved for a bare `#number`: `repo` null when the number is not an issue/PR reference or its repository cannot be determined.",
+///  "type": "object",
+///  "required": [
+///    "number",
+///    "repo"
+///  ],
+///  "properties": {
+///    "number": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "repo": {
+///      "anyOf": [
+///        {
+///          "$ref": "#/definitions/GitHubRefRepo"
+///        },
+///        {
+///          "type": "null"
+///        }
+///      ]
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedGitHubRef {
+    pub number: crate::int::Int,
+    pub repo: ::std::option::Option<GitHubRefRepo>,
+}
+impl ::std::convert::From<&ResolvedGitHubRef> for ResolvedGitHubRef {
+    fn from(value: &ResolvedGitHubRef) -> Self {
         value.clone()
     }
 }
