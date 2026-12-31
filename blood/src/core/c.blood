@@ -8,6 +8,7 @@ namespace gasho.c
 
 pub shareable extern service C {
     fn getenv_len(name: [u8]) -> u64 = "gn_getenv"
+    fn environ_len() -> u64 = "gn_environ"
     fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
@@ -53,4 +54,20 @@ pub fn set_env(name: str, value: str) needs { gasho.c.C, std.mem.Arena } {
 pub fn remove_env(name: str) needs { gasho.c.C, std.mem.Arena } {
     let k = std.ffi.CStr.from_str(name) catch { _ => { return } }
     let _ = C.unsetenv(k)
+}
+
+/// Every variable of the environment as "NAME=value" (for gasho.proc.with_env and Run.env).
+pub fn environment() -> Vec<str> needs { gasho.c.C } {
+    let len = C.environ_len()
+    let buf = Vec.filled<u8>(len, 0)
+    let _ = C.result_copy(mut buf)
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    for i in 0..len {
+        if buf[i] == 0 {
+            out.push(std.text.from_utf8_lossy(buf[start..i]))
+            start = i + 1
+        }
+    }
+    out
 }

@@ -64,6 +64,20 @@ pub unsafe extern "C" fn gn_getenv(p: *const u8, n: usize) -> u64 {
     }
 }
 
+/// Every variable of the environment as "NAME=value", each ended by a NUL, into the thread's result buffer; the length.
+#[unsafe(no_mangle)]
+pub extern "C" fn gn_environ() -> u64 {
+    use std::os::unix::ffi::OsStringExt;
+    let mut all = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        all.extend(name.into_vec());
+        all.push(b'=');
+        all.extend(value.into_vec());
+        all.push(0);
+    }
+    set_result(all)
+}
+
 // ---- TLS -------------------------------------------------------------------------------------------------------------
 
 pub struct Tls {

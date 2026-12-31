@@ -24,3 +24,13 @@ test "run tells why it failed" {
         assert say("sh", ["-c", "echo $$GASHO_T-$$PWD"], Run { cwd: "/", env: .Some(with_env([], ["GASHO_T=1"])) }) == "ok 1-/\n"
     }
 }
+
+test "the environment is listed, and a changed one reaches the child" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C } {
+        let env = gasho.c.environment()
+        assert env.len() > 0
+        let changed = with_env(env, ["GASHO_PROBE=1"])
+        let ran = run("/bin/sh", ["-c", "printf %s \"$$GASHO_PROBE\""], Run { env: .Some(changed) })?
+        assert ran.stdout == "1"
+    }
+}
