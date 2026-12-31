@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "gasho-wasm-shim"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The part of Gasho's hosts of WebAssembly components that calls wasmtime, behind a C ABI, for the Zig and Blood rewrites"
+
+# Its own workspace: the Rust version's (../Cargo.toml) is not changed.
+[workspace]
+
+[lib]
+name = "gasho_wasm_shim"
+crate-type = ["staticlib", "cdylib"]
+
+[features]
+# Components written as text, only for the tests of this library.
+wat = ["wasmtime/wat"]
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+tokio = { version = "1", features = ["io-util", "rt", "rt-multi-thread", "sync", "time"] }
+# The versions, features and configuration of the Rust version (../wasm-host), so that compiled code is the same.
+wasmtime = { version = "51.0.2", default-features = false, features = ["addr2line", "anyhow", "async", "call-hook", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std", "task-group-hook"] }
+wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p3"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+# Panics must be caught at the boundary (lib.rs), so they unwind.
+panic = "unwind"
+strip = true
+
+[profile.release.package.cranelift-codegen]
+opt-level = 2
+[profile.release.package.regalloc2]
+opt-level = 2
