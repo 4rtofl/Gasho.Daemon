@@ -55,6 +55,27 @@ fn host_type(store: &StoreContextMut<'_, State>, rt: ResourceType) -> Option<u32
     (0..store.data().types.len() as u32).find(|i| rt == ResourceType::host_dynamic(*i))
 }
 
+/// What copying `vals` from the guest takes, in bytes: as Wasmtime counts it for typed values (a list<u8> a byte
+/// each), which is what the limit of one call is about.
+pub fn copied(vals: &[Val]) -> usize {
+    vals.iter().map(copied_one).sum()
+}
+
+fn copied_one(v: &Val) -> usize {
+    match v {
+        Val::Bool(_) | Val::S8(_) | Val::U8(_) | Val::Enum(_) => 1,
+        Val::S16(_) | Val::U16(_) => 2,
+        Val::S64(_) | Val::U64(_) | Val::Float64(_) => 8,
+        Val::String(s) => s.len(),
+        Val::List(items) => copied(items),
+        Val::Record(fields) => fields.iter().map(|(_, v)| copied_one(v)).sum(),
+        Val::Tuple(items) => copied(items),
+        Val::Variant(_, x) | Val::Option(x) => 1 + x.as_deref().map_or(0, copied_one),
+        Val::Result(Ok(x) | Err(x)) => 1 + x.as_deref().map_or(0, copied_one),
+        _ => 4,
+    }
+}
+
 /// The value the guest gave, as JSON. A host resource it gave back is {"rep": …}: owned ones leave the store's table.
 pub fn to_json(store: &mut StoreContextMut<'_, State>, ty: &Type, val: &Val) -> Result<Value> {
     Ok(match (ty, val) {
