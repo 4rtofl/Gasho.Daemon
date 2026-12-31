@@ -4435,6 +4435,11 @@ async fn a_subtask_loaded_again_or_forked_is_told_of_the_trust_of_its_repository
     for (folder, told) in [(None, true), (Some(&*repo), false)] {
         let mut t = Setup::new();
         said_of(&t, folder, "trusted");
+        let cwd = tree.clone();
+        t.server.handle("thread/resume", move |p, _| {
+            let thread = json!({ "id": p["threadId"], "cwd": cwd, "status": { "type": "idle" }, "createdAt": 100, "updatedAt": 200 });
+            Ok(json!({ "thread": thread, "model": "gpt-test" }))
+        });
         launch_in(&t, &tree, &in_its_repository(Access::Edit, Isolation::Worktree)).await;
         t.sessions.input(THREAD, said("最初の発言")).await;
         finish_turn(&t, "turn-1").await;
