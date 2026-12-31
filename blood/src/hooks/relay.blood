@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Passes hooks on to the Gasho server in the order they happened (hook_relay.rs): a Stop first waits for what the
+// plugins' daemon parts say of it, and the hooks of that session that come meanwhile wait behind it.
+
+namespace gasho.hooks
+
+pub struct Relay {
+    /// By session: the hooks held back. The first of them is the Stop being asked about.
+    held: Map<str, Vec<gasho.proto.HookEvent>>
+}
+
+pub fn relay_new() -> Relay {
+    Relay { held: Map.new() }
+}
+
+/// Sends `ev` to the Gasho server, or holds it. True when the plugins are to be asked about the Stop of this session
+/// now: `answered` is to follow. `asks`: whether any daemon part may have something to say.
+pub fn Relay.pass(mut r: Relay, mut hub: gasho.hub.Hub, move ev: gasho.proto.HookEvent, asks: bool) -> bool {
+    let session = ev.session_id.clone()
+    let asking = ev.event == "Stop" && asks
+    if r.held.contains_str(session) {
+        let queue = r.held.remove(session) ?? Vec.new()
+        queue.push(move ev)
+        let _ = r.held.put(session.clone(), move queue)
+        return false
+    }
+    if !asking {
+        send_hook(mut hub, move ev)
+        return false
+    }
+    let queue: Vec<gasho.proto.HookEvent> = Vec.new()
+    queue.push(move ev)
+    let _ = r.held.put(session.clone(), move queue)
+    true
+}
+
+/// The plugins' answer about the Stop held for `session` (None: they say nothing, or took too long). True when the next
+/// Stop behind it is to be asked about now.
+pub fn Relay.answered(mut r: Relay, mut hub: gasho.hub.Hub, session: str, move notification: Option<gasho.proto.PluginStopNotification>, asks: bool) -> bool {
+    let queue = match r.held.remove(session) { .Some(q) => q, .None => { return false } }
+    if queue.len() == 0 { return false }
+    let first = match try queue.remove(0) { .Ok(f) => f, .Err(_) => { return false } }
+    if notification is .Some(n) { first.notification = .Some(n.clone()) }
+    send_hook(mut hub, move first)
+    while queue.len() > 0 {
+        if queue[0].event == "Stop" && asks {
+            let _ = r.held.put(session.clone(), move queue)
+            return true
+        }
+        match try queue.remove(0) {
+            .Ok(e) => send_hook(mut hub, move e)
+            .Err(_) => break
+        }
+    }
+    false
+}
+
+priv fn send_hook(mut hub: gasho.hub.Hub, move ev: gasho.proto.HookEvent) {
+    hub.send(gasho.proto.DaemonToHub.Hook(gasho.proto.DaemonToHubHook { event: move ev }))
+}

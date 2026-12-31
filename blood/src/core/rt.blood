@@ -70,6 +70,7 @@ pub linear struct Loop<E: std.Portable> {
     threads: Vec<std.sys.Thread<()>>
     /// Tokens of watched descriptors that are ready and not yet handed out.
     ready: Vec<u64>
+    next_token: u64
 }
 
 const WAKE: u64 = 1
@@ -92,7 +93,7 @@ pub fn open<E: ?Discard + std.Portable>(move signals: Vec<std.sys.Signal>) -> Lo
         // Without it the signals are still seen, at the next wake-up.
         try std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNAL }, std.sys.Interest.of(.Readable))
     }
-    Loop { ch: ch, sink: sink, wake_rx: rx, wake_tx: tx, poller: poller, signals: watcher, timers: Vec.new(), threads: Vec.new(), ready: Vec.new() }
+    Loop { ch: ch, sink: sink, wake_rx: rx, wake_tx: tx, poller: poller, signals: watcher, timers: Vec.new(), threads: Vec.new(), ready: Vec.new(), next_token: FIRST_WATCH }
 }
 
 pub fn post<E: ?Discard + std.Portable>(l: Loop<E>) -> Post<E> {
@@ -206,6 +207,12 @@ pub fn next<E: ?Discard + std.Portable>(mut l: Loop<E>) -> Next<E> needs { std.s
     }
 }
 
+/// A token no other watched descriptor has.
+pub fn token<E: ?Discard + std.Portable>(mut l: Loop<E>) -> u64 {
+    l.next_token += 1
+    l.next_token
+}
+
 /// `next` gives Ready(token) while `fd` can be read; `token` is at least FIRST_WATCH. Unwatch it before closing it.
 pub fn watch<E: ?Discard + std.Portable>(mut l: Loop<E>, token: u64, fd: std.os.BorrowedFd) -> bool needs { std.sys.Poll } {
     let done = try std.sys.Poll.register_fd(mut l.poller, fd, std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))
@@ -218,7 +225,7 @@ pub fn unwatch<E: ?Discard + std.Portable>(mut l: Loop<E>, fd: std.os.BorrowedFd
 
 /// Ends the loop. Threads still running are waited for: end what they wait on first.
 pub fn close<E: ?Discard + std.Portable>(move l: Loop<E>, lost: (move E) -> () from { lost }) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
-    let Loop { ch, sink, wake_rx, wake_tx, poller, signals, timers: _, threads, ready: _ } = move l
+    let Loop { ch, sink, wake_rx, wake_tx, poller, signals, timers: _, threads, ready: _, next_token: _ } = move l
     while threads.try_pop() is .Some(t) {
         std.sys.Thread.join(move t)
     }

@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The server side of HTTP/1.1, as far as the hook endpoints need it (hyper in the Rust version): one request per
+// connection, answered with "connection: close".
+
+namespace gasho.hooks
+
+pub struct Request {
+    pub method: str
+    pub target: str
+    /// Names in lower case.
+    pub headers: Map<str, str>
+    pub body: Vec<u8>
+}
+
+pub enum Parsed {
+    /// More is to come.
+    More
+    /// Not HTTP, or too large: the connection is closed without an answer.
+    Broken
+    Request(Request)
+}
+
+/// The most bytes of a request's head.
+const MAX_HEAD: u64 = 65536
+
+pub fn parse(received: [u8], max_body: u64) -> Parsed {
+    let end = match gasho.http.find_head_end(received) {
+        .Some(e) => e
+        .None => {
+            return if received.len() > MAX_HEAD { .Broken } else { .More }
+        }
+    }
+    let head = std.text.from_utf8_lossy(received[0..end])
+    let lines = std.text.split(head, "\r\n")
+    if lines.len() == 0 { return .Broken }
+    let first = std.text.split(lines[0].clone(), " ")
+    if first.len() < 2 { return .Broken }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        let at: Option<u64> = try line.find(":")
+        if at is .Some(c) {
+            let _ = headers.put(gasho.config.lower(line[0..c].clone()), gasho.js.trim(line[(c + 1)..line.len()].clone()))
+        }
+    }
+    let rest = received[(end + 4)..received.len()]
+    let chunked = match headers.get_cloned_str("transfer-encoding") {
+        .Some(t) => gasho.config.lower(t).contains("chunked")
+        .None => false
+    }
+    let body: Vec<u8> = Vec.new()
+    if chunked {
+        match try gasho.http.dechunk(rest, max_body) {
+            .Ok(b) => match b {
+                .Some(b) => body = std.slice.to_vec(b)
+                .None => { return .More }
+            },
+            .Err(_) => { return .Broken }
+        }
+    } else if headers.get_cloned_str("content-length") is .Some(n) {
+        let len: u64 = match gasho.hooks.digits(n) { .Some(v) => v, .None => { return .Broken } }
+        if len > max_body { return .Broken }
+        if rest.len() < len { return .More }
+        body = std.slice.to_vec(rest[0..len])
+    }
+    .Request(Request { method: first[0].clone(), target: first[1].clone(), headers: headers, body: body })
+}
+
+/// An answer: `json` says whether it is said to be JSON.
+pub fn answer(status: u16, json: bool, body: str) -> std.bytes.Bytes {
+    let reason = match status {
+        200u16 => "OK"
+        401u16 => "Unauthorized"
+        403u16 => "Forbidden"
+        404u16 => "Not Found"
+        415u16 => "Unsupported Media Type"
+        _ => ""
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $status $reason\r\n")
+    if json { out.push_str("content-type: application/json\r\n") }
+    out.push_str("content-length: ${body.len()}\r\nconnection: close\r\n\r\n")
+    out.push_str(body)
+    out
+}

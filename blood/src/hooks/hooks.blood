@@ -1,0 +1,220 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the hook endpoints take (hooks.rs): where they listen, which requests are refused, what a hook is reduced to,
+// and the relay that the hooks' command runs.
+
+namespace gasho.hooks
+
+pub const SECRET_HEADER: str = "x-gasho-secret"
+pub const SECRET_ENV: str = "GASHO_HOOK_SECRET"
+/// The hook socket's path, in the environment of the sessions gasho-daemon starts.
+pub const SOCKET_ENV: str = "GASHO_HOOK_SOCKET"
+/// A body larger than this closes the connection unanswered.
+pub const MAX_BODY: u64 = 2097152
+/// A Unix socket's path is at most 103 bytes on macOS (107 on Linux).
+pub const MAX_SOCKET_PATH: u64 = 103
+
+pub const HOOK_EVENTS: [str; 9] = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+
+/// The socket the hooks arrive on, in the state folder; its name has the port of the hooks' URL.
+pub fn socket_of(state_dir: str, port: u16) -> str needs { std.sys.Fs } {
+    gasho.util.join(gasho.util.resolve(state_dir), "hooks-$port.sock")
+}
+
+pub fn hook_url(port: u16) -> str {
+    "http://127.0.0.1:$port/hooks"
+}
+
+/// The socket that the hooks' command with `url` relays to: `session` (from the environment of a session gasho-daemon
+/// started) when it is of the URL's port, else the one of the state folder.
+pub fn relay_socket(url: str, session: Option<str>, state_dir: str) -> Option<str> needs { std.sys.Fs } {
+    if !url.starts_with("http://127.0.0.1:") || !url.ends_with("/hooks") || url.len() < 23 { return .None }
+    let port = match digits(url[17..(url.len() - 6)].clone()) { .Some(p) => p, .None => { return .None } }
+    if port > 65535 { return .None }
+    let own = socket_of(state_dir, port.to_u16())
+    if session is .Some(s) {
+        if s.starts_with("/") && s.ends_with("/hooks-$port.sock") { return .Some(s.clone()) }
+    }
+    .Some(own)
+}
+
+/// A number written in digits alone.
+pub fn digits(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 18 { return .None }
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// Sends the hook server on `socket` one request and reads its status and its body.
+pub fn request(socket: str, what: str, body: [u8], secret: Option<str>) -> Option<gasho.http.Response> needs { std.sys.Net, std.sys.Unix } {
+    let extra = ""
+    if secret is .Some(s) {
+        for b in std.bytes.of_str(s) {
+            if b < 32 || b == 127 { return .None }
+        }
+        extra = "$SECRET_HEADER: $s\r\n"
+    }
+    let head = "$what HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\n${extra}connection: close\r\n\r\n"
+    let fd = match try std.sys.Unix.connect(socket) { .Ok(f) => f, .Err(_) => { return .None } }
+    let got = std.bytes.Bytes.new()
+    let ok = try {
+        std.sys.Net.send(fd, std.bytes.of_str(head))?
+        std.sys.Net.send(fd, body)?
+        while got.len() <= 2 * MAX_BODY {
+            if std.sys.Net.recv_upto(fd, mut got, 65536)? == 0 { break }
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    if ok.is_err() { return .None }
+    let view = got.view_of()
+    let end = match gasho.http.find_head_end(view) { .Some(e) => e, .None => { return .None } }
+    let lines = std.text.split(std.text.from_utf8_lossy(view[0..end]), "\r\n")
+    let words = std.text.split(lines[0].clone(), " ")
+    if words.len() < 2 { return .None }
+    let status = match digits(words[1].clone()) { .Some(n) => n, .None => { return .None } }
+    let length: Option<u64> = .None
+    for i in 1..lines.len() {
+        let l = gasho.config.lower(lines[i].clone())
+        if l.starts_with("content-length:") {
+            length = digits(gasho.js.trim(l[15..l.len()].clone()))
+        }
+    }
+    let answer = std.slice.to_vec(view[(end + 4)..view.len()])
+    if length is .Some(n) {
+        if n != answer.len() { return .None }
+    }
+    .Some(gasho.http.Response { status: status.to_u16(), reason: "", headers: Vec.new(), body: answer })
+}
+
+/// What the hooks' command prints for the hook `input`: None when there is nothing to print.
+pub fn relay(socket: str, input: [u8], secret: Option<str>) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Unix } {
+    match request(socket, "POST /hooks", input, secret) {
+        .Some(r) => if r.status == 200 { .Some(r.body.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+/// Where a request came in.
+@derive(Copy, Eq)
+pub enum Via {
+    Socket
+    /// 127.0.0.1: the sessions started by a version before the socket.
+    Port
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// POST /hooks
+    Hook
+    /// POST /statusline
+    StatusLine
+    /// POST /prompt
+    Prompt
+}
+
+/// What to do with a request.
+pub enum Verdict {
+    NotFound
+    /// Refused: the status, and why (for the log).
+    Refused { status: u16, why: str }
+    /// Passed on; None when the body is no JSON object or array (it is answered with an empty 200).
+    Take { kind: Kind, payload: Option<gasho.json.Value>, note: str }
+}
+
+/// Claude's question, which the sessions gasho-daemon starts send by themselves.
+pub fn is_question(p: gasho.json.Value) -> bool {
+    (p.str_at("hook_event_name") ?? "".clone()) == "PermissionRequest" && (p.str_at("tool_name") ?? "".clone()) == "AskUserQuestion"
+}
+
+pub fn judge(via: Via, secret: Option<str>, req: Request) -> Verdict {
+    let kind: Kind = if req.target == "/hooks" {
+        .Hook
+    } else if req.target == "/statusline" {
+        .StatusLine
+    } else if req.target == "/prompt" {
+        .Prompt
+    } else {
+        return .NotFound
+    }
+    if req.method != "POST" { return .NotFound }
+    // A web page open in a browser on this machine can post here too: the browser sends Origin with it.
+    if req.headers.get_cloned_str("origin") is .Some(origin) {
+        return .Refused { status: 403u16, why: "with an Origin header (${gasho.util.clip(origin, 100)}), sent by a web page" }
+    }
+    let ty = req.headers.get_cloned_str("content-type") ?? "".clone()
+    let first = std.text.split(ty, ";")
+    if first.len() == 0 || gasho.config.lower(gasho.js.trim(first[0].clone())) != "application/json" {
+        return .Refused { status: 415u16, why: "that is not application/json (${gasho.util.clip(ty, 100)})" }
+    }
+    if secret is .Some(s) {
+        let got = req.headers.get_cloned_str(SECRET_HEADER)
+        let right = if got is .Some(g) { g == s } else { false }
+        if !right {
+            return .Refused { status: 401u16, why: "without a valid $SECRET_HEADER header (the hooks send the $SECRET_ENV of daemon.env; run \"hooks install\" again if they are HTTP hooks)" }
+        }
+    }
+    let payload: Option<gasho.json.Value> = .None
+    let note = ""
+    match try gasho.json.parse_bytes(req.body) {
+        .Ok(v) => {
+            let container = match v {
+                .Obj(_) => true
+                .Arr(_) => true
+                _ => false
+            }
+            if container { payload = .Some(move v) }
+        }
+        .Err(e) => note = "ignored a hook body that is not JSON ${e.message}"
+    }
+    let older = kind == .StatusLine || (kind == .Hook && (if payload is .Some(p) { is_question(p) } else { false }))
+    if via == .Port && !older {
+        return .Refused { status: 403u16, why: "on 127.0.0.1, where only the questions and the status line of the sessions an older gasho-daemon started are taken (run \"hooks install\" again if the hooks are HTTP ones)" }
+    }
+    .Take { kind: kind, payload: payload, note: note }
+}
+
+/// Whether a prompt is one Claude Code submitted by itself.
+priv fn automatic_prompt(prompt: str) -> bool {
+    let rest = gasho.js.trim_start(prompt)
+    for tag in ["<task-notification", "<agent-message", "<cross-session-message"] {
+        if rest.starts_with(tag) && rest.len() > tag.len() {
+            let after = std.bytes.of_str(rest)[tag.len()]
+            if after == '>' || after == ' ' || after == '\t' || after == '\r' || after == '\n' { return true }
+        }
+    }
+    false
+}
+
+/// A hook reduced to what the dashboard needs; None without its event's name or its session's id.
+pub fn summarize(p: gasho.json.Value, now: i64) -> Option<gasho.proto.HookEvent> {
+    let event = match gasho.util.non_empty(p, "hook_event_name") { .Some(e) => e, .None => { return .None } }
+    let session_id = match gasho.util.non_empty(p, "session_id") { .Some(e) => e, .None => { return .None } }
+    let summary: Option<str> = .None
+    let automatic: Option<bool> = .None
+    let notification_type: Option<str> = .None
+    if event == "UserPromptSubmit" {
+        let prompt = p.str_at("prompt") ?? "".clone()
+        summary = .Some(gasho.util.clip(prompt, 300))
+        if automatic_prompt(prompt) { automatic = .Some(true) }
+    } else if event == "PreToolUse" || event == "PostToolUse" || event == "PostToolUseFailure" || event == "PermissionRequest" {
+        let input = match p.get("tool_input") { .Some(v) => v.clone(), .None => gasho.json.Value.Null }
+        summary = .Some(gasho.util.input_summary(input, 200))
+    } else if event == "Notification" {
+        notification_type = p.str_at("notification_type")
+        summary = .Some(gasho.util.clip(p.str_at("message") ?? "".clone(), 300))
+    } else if event == "Stop" || event == "SubagentStop" {
+        summary = .Some(gasho.util.clip(p.str_at("last_assistant_message") ?? "".clone(), 300))
+    } else if event == "StopFailure" {
+        let why = match p.str_at("error") { .Some(e) => e, .None => p.str_at("message") ?? "".clone() }
+        summary = .Some(gasho.util.clip(why, 300))
+    } else if event == "SessionEnd" {
+        summary = p.str_at("reason")
+    }
+    .Some(gasho.proto.HookEvent { at: now, automatic: automatic, cwd: gasho.util.non_empty(p, "cwd"), event: event, notification_type: notification_type, session_id: session_id, summary: summary, tool_name: gasho.util.non_empty(p, "tool_name") })
+}

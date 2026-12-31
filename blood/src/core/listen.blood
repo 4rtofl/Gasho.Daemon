@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A listening socket (Unix or 127.0.0.1) and its connections, served by the main loop itself: `ready` takes the loop's
+// Ready(token). Each connection has a buffer of what it sent.
+
+namespace gasho.listen
+
+pub linear struct Conn {
+    id: u64
+    fd: std.os.Fd
+    rx: std.bytes.Bytes
+    /// The other side closed it (or it failed).
+    ended: bool
+    /// Answered later: what comes on it is only looked at to see it close.
+    held: bool
+}
+
+pub linear struct Listener {
+    fd: std.os.Fd
+    token: u64
+    conns: Vec<Conn>
+}
+
+/// A connection that has something new (or ended).
+pub struct News {
+    pub id: u64
+    pub ended: bool
+}
+
+/// The most that is kept of what a connection sends.
+const MAX_KEPT: u64 = 4194304
+
+/// Watches a listening socket. None when it cannot be watched.
+pub fn serve<E: ?Discard + std.Portable>(mut l: gasho.rt.Loop<E>, move fd: std.os.Fd) -> Listener needs { std.sys.Poll } {
+    let token = gasho.rt.token(mut l)
+    let _ = gasho.rt.watch(mut l, token, fd.borrow())
+    Listener { fd: fd, token: token, conns: Vec.new() }
+}
+
+/// What Ready(token) means for this listener: None when the token is not one of its own, or nothing is to be done.
+pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.rt.Loop<E>, token: u64) -> Option<News> needs { std.sys.Net, std.sys.Poll } {
+    if token == s.token {
+        match try std.sys.Net.accept(s.fd) {
+            .Ok(fd) => {
+                let id = gasho.rt.token(mut l)
+                let _ = gasho.rt.watch(mut l, id, fd.borrow())
+                s.conns.push(Conn { id: id, fd: fd, rx: std.bytes.Bytes.new(), ended: false, held: false })
+            }
+            .Err(_) => {}
+        }
+        return .None
+    }
+    let at = match s.index(token) { .Some(i) => i, .None => { return .None } }
+    let chunk = std.bytes.Bytes.new()
+    let ended = match try std.sys.Net.recv_upto(s.conns[at].fd, mut chunk, 65536) {
+        .Ok(n) => n == 0
+        .Err(_) => true
+    }
+    s.conns[at].rx.push_bytes(chunk.view_of())
+    if s.conns[at].held {
+        s.conns[at].rx.clear()
+        if !ended { return .None }
+    }
+    if ended || s.conns[at].rx.len() > MAX_KEPT {
+        s.conns[at].ended = true
+        // Nothing more is read: watching it would only give the end again.
+        gasho.rt.unwatch(mut l, s.conns[at].fd.borrow())
+    }
+    .Some(News { id: token, ended: s.conns[at].ended })
+}
+
+priv fn Listener.index(s: Listener, id: u64) -> Option<u64> {
+    for i in 0..s.conns.len() {
+        if s.conns[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// What the connection has sent so far.
+pub fn Listener.received(s: Listener, id: u64) -> Vec<u8> {
+    match s.index(id) {
+        .Some(i) => std.slice.to_vec(s.conns[i].rx.view_of())
+        .None => Vec.new()
+    }
+}
+
+/// The connection is answered later: `ready` tells only when it ends.
+pub fn Listener.hold(mut s: Listener, id: u64) {
+    if s.index(id) is .Some(i) {
+        s.conns[i].held = true
+        s.conns[i].rx.clear()
+    }
+}
+
+/// Sends `answer` (when the connection is still there) and closes it.
+pub fn Listener.answer<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.rt.Loop<E>, id: u64, answer: [u8]) needs { std.sys.Net, std.sys.Poll } {
+    if s.index(id) is .Some(i) {
+        if answer.len() > 0 {
+            let _ = try std.sys.Net.send(s.conns[i].fd, answer)
+        }
+        s.drop_at(mut l, i)
+    }
+}
+
+priv fn Listener.drop_at<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.rt.Loop<E>, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    let c = try s.conns.swap_remove(i)
+    match c {
+        .Ok(c) => close_conn(mut l, move c)
+        .Err(_) => {}
+    }
+}
+
+priv fn close_conn<E: ?Discard + std.Portable>(mut l: gasho.rt.Loop<E>, move c: Conn) needs { std.sys.Net, std.sys.Poll } {
+    let Conn { id: _, fd, rx: _, ended, held: _ } = move c
+    if !ended { gasho.rt.unwatch(mut l, fd.borrow()) }
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Listener.close<E: ?Discard + std.Portable>(move s: Listener, mut l: gasho.rt.Loop<E>) needs { std.sys.Net, std.sys.Poll } {
+    let Listener { fd, token: _, conns } = move s
+    while conns.try_pop() is .Some(c) {
+        close_conn(mut l, move c)
+    }
+    match conns.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move c => close_conn(mut l, move c) })
+    }
+    gasho.rt.unwatch(mut l, fd.borrow())
+    std.sys.Net.close_quiet(move fd)
+}
