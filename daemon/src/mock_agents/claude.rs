@@ -3121,6 +3121,7 @@ mod tests {
                 "g2-wrong.md",
                 "handoff.md",
                 "images.md",
+                "leave-plan.md",
                 "limit-near.md",
                 "limit.md",
                 "long.md",
@@ -3141,6 +3142,7 @@ mod tests {
                 "screen.md",
                 "steps.md",
                 "subagent.md",
+                "switches.md",
                 "turn-ask.md",
                 "turn-done.md",
                 "wait.md"

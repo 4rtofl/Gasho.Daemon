@@ -1287,7 +1287,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 37] = [
+    const IDS: [&str; 39] = [
         "plain",
         "handoff",
         "ask",
@@ -1325,6 +1325,8 @@ mod tests {
         "orchestrate-near",
         "orchestrate-stop",
         "limit-near",
+        "switches",
+        "leave-plan",
     ];
 
     fn figures() -> &'static str {
