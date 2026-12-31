@@ -749,23 +749,35 @@ impl Accounts {
         self.saved.lock().unwrap().claude.api.contains_key(id)
     }
 
+    /// Whether `id` is an API connection, or was one that a session still has (see note_conversations).
+    pub fn was_api(&self, id: &str) -> bool {
+        self.is_api(id) || self.api_conversations.lock().unwrap().values().any(|a| a == id)
+    }
+
     /// The API connection the conversation `session_id` last ran with, while that is saved.
     pub fn api_of_conversation(&self, session_id: &str) -> Option<String> {
         let id = self.api_conversations.lock().unwrap().get(session_id).cloned();
         id.filter(|id| self.is_api(id))
     }
 
-    /// Remembers which of the conversations `ran` (session ids, each with its account) run with an API connection.
+    /// Remembers which of the conversations `ran` (session ids, each with its account) run with an API connection. One
+    /// no longer saved is remembered while any of `ran` has it: nothing else tells it from an account logged out.
     pub fn note_conversations(&self, ran: Vec<(String, Option<String>)>) {
         let mut known = self.api_conversations.lock().unwrap();
         let before = known.clone();
+        let mut had = HashSet::new();
         for (session_id, account) in ran {
-            match account.filter(|a| self.is_api(a)) {
-                Some(a) => known.insert(session_id, a),
-                None => known.remove(&session_id),
-            };
+            match account.filter(|a| self.is_api(a) || before.values().any(|b| b == a)) {
+                Some(a) => {
+                    had.insert(a.clone());
+                    known.insert(session_id, a);
+                }
+                None => {
+                    known.remove(&session_id);
+                }
+            }
         }
-        known.retain(|_, a| self.is_api(a));
+        known.retain(|_, a| self.is_api(a) || had.contains(a));
         if *known == before {
             return;
         }
