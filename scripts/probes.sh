@@ -16,11 +16,14 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
-cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
-cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-1 --target-dir wasm-host/probe/target/api-2-1
-cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
-cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml --features api-2-1 --target-dir plugin-host/probe/target/api-2-1
+# What cargo prints is not to be taken for a place.
+{
+  cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+  cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
+  cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-1 --target-dir wasm-host/probe/target/api-2-1
+  cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
+  cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml --features api-2-1 --target-dir plugin-host/probe/target/api-2-1
+} >&2
 
 export GASHO_WASM_PROBE="$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm"
 export GASHO_WASM_PROBE_2_0="$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm"
@@ -29,4 +32,9 @@ export GASHO_HUB_PROBE="$PWD/plugin-host/probe/target/wasm32-wasip3/release/gash
 export GASHO_HUB_PROBE_2_1="$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm"
 
 [ $# -eq 0 ] || exec "$@"
-env | grep -E '^GASHO_(WASM|HUB)_PROBE(_2_[01])?='
+printf '%s\n' \
+  "GASHO_WASM_PROBE=$GASHO_WASM_PROBE" \
+  "GASHO_WASM_PROBE_2_0=$GASHO_WASM_PROBE_2_0" \
+  "GASHO_WASM_PROBE_2_1=$GASHO_WASM_PROBE_2_1" \
+  "GASHO_HUB_PROBE=$GASHO_HUB_PROBE" \
+  "GASHO_HUB_PROBE_2_1=$GASHO_HUB_PROBE_2_1"
