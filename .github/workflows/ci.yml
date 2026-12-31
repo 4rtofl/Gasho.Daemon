@@ -103,24 +103,10 @@ jobs:
             .
             wasm-host/probe
             plugin-host/probe
-      # The tests' components of the plugins of plugin API 2, for wasm32-wasip3: a daemon part (wasm-host/probe), which
-      # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE; built once more against the WIT of
-      # plugin API 2.0 and of 2.1, as the plugins released for them are: GASHO_WASM_PROBE_2_0 and _2_1), and a hub part
-      # (plugin-host/probe), which gasho-plugin-host's run, and wasm_plugins.rs's with gasho-plugin-host
-      # (GASHO_HUB_PROBE, and GASHO_HUB_PROBE_2_1). The tests fail without them in CI.
+      # The tests' components of the plugins of plugin API 2, for the tests that fail without them in CI.
       - if: matrix.command == 'test'
         name: the tests' components
-        run: |
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-1 --target-dir wasm-host/probe/target/api-2-1
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml --features api-2-1 --target-dir plugin-host/probe/target/api-2-1
-          echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_WASM_PROBE_2_0=$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_WASM_PROBE_2_1=$PWD/wasm-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_HUB_PROBE_2_1=$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
+        run: sh scripts/probes.sh >>"$GITHUB_ENV"
       - run: ${{ matrix.run }}
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
@@ -156,17 +142,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The tests' components of the plugins of plugin API 2 (as the job test (linux-x64) builds them).
       - name: the tests' components
-        run: |
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-0 --target-dir wasm-host/probe/target/api-2-0
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml --features api-2-1 --target-dir wasm-host/probe/target/api-2-1
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
-          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml --features api-2-1 --target-dir plugin-host/probe/target/api-2-1
-          echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_WASM_PROBE_2_0=$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_WASM_PROBE_2_1=$PWD/wasm-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
-          echo "GASHO_HUB_PROBE_2_1=$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
+        run: sh scripts/probes.sh >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
       - name: test
