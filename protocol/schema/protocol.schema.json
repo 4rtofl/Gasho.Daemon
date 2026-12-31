@@ -208,6 +208,10 @@
           },
           "type": "array"
         },
+        "fast": {
+          "description": "Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known.",
+          "type": "boolean"
+        },
         "id": {
           "description": "What the agent is given to switch to it.",
           "type": "string"
@@ -225,13 +229,16 @@
       "type": "object"
     },
     "AgentOperation": {
-      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify: its sessions take session.input's `simplify`.",
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
       "enum": [
         "model",
         "effort",
         "ultracode",
         "fast",
         "simplify",
+        "plan",
+        "goal",
+        "orchestration",
         "files",
         "fork",
         "background",
@@ -5484,8 +5491,17 @@
               },
               "type": "array"
             },
+            "goal": {
+              "type": "boolean"
+            },
             "model": {
               "$ref": "#/definitions/SessionModel"
+            },
+            "orchestration": {
+              "type": "boolean"
+            },
+            "plan": {
+              "type": "boolean"
             },
             "requestId": {
               "type": "string"
@@ -14343,7 +14359,7 @@
           "description": "Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt."
         },
         "fast": {
-          "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+          "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service tier is the fast one, absent otherwise.",
           "type": "boolean"
         },
         "gitBranch": {
@@ -14389,6 +14405,10 @@
         "name": {
           "type": "string"
         },
+        "orchestration": {
+          "description": "Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not, and from a gasho-daemon whose `features` do not have `orchestration`.",
+          "type": "boolean"
+        },
         "pendingInputs": {
           "$ref": "#/definitions/Int",
           "description": "Inputs waiting until the session is idle."
@@ -14405,6 +14425,10 @@
         },
         "pinned": {
           "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.",
+          "type": "boolean"
+        },
+        "plan": {
+          "description": "Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.",
           "type": "boolean"
         },
         "prLinks": {
@@ -14767,12 +14791,15 @@
       "type": "object"
     },
     "SwitchField": {
-      "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
+      "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.",
       "enum": [
         "model",
         "effort",
         "ultracode",
-        "fast"
+        "fast",
+        "plan",
+        "goal",
+        "orchestration"
       ],
       "type": "string"
     },
