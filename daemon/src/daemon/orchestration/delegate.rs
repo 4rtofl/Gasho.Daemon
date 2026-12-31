@@ -566,7 +566,7 @@ impl Daemon {
         let at = self.parent_at(me).ok_or("このセッションのフォルダーが分かりません。")?;
         let agent = self.agent_of(me);
         let agy_repos = if agent == AgentKind::Antigravity {
-            let account = match self.antigravity.account_of(me) {
+            let account = match self.antigravity.session_account(me) {
                 Some(SessionAccount::Running(id)) if self.accounts.has(Agent::Antigravity, &id) => Some(id),
                 Some(SessionAccount::Hibernated(saved)) => Some(self.agy_account(saved.as_deref())),
                 Some(SessionAccount::Running(_) | SessionAccount::UnknownRunning) | None => None,

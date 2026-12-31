@@ -326,7 +326,7 @@ pub struct AgyOptions {
     pub resolve_account: Option<ResolveAccount>,
 }
 
-/// The account of Antigravity that a session runs with (`AgySessions::account_of`).
+/// The account of Antigravity that a session runs with (`AgySessions::session_account`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionAccount {
     /// A live process started with this resolved account id.
@@ -2420,7 +2420,7 @@ impl AgySessions {
     }
 
     /// The account of Antigravity the session `id` actually runs with, or `None` when `id` is not a session here.
-    pub fn account_of(&self, id: &str) -> Option<SessionAccount> {
+    pub fn session_account(&self, id: &str) -> Option<SessionAccount> {
         let inner = self.lock();
         let s = inner.sessions.get(id)?;
         if s.rpc.is_some() {
