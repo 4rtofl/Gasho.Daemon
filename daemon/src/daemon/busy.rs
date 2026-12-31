@@ -5,10 +5,10 @@
 // What the sessions Gasho starts need beyond typing text while they are idle (the parts of daemon.ts that
 // 4rtofl/Gasho.Daemon#15 moves): the hooks the daemon holds (a PermissionRequest until it is answered, a PreToolUse
 // while a message is typed as Claude works), the switches typed with an input (the model and the effort level through
-// Claude Code's /model picker, ultracode with /effort ultracode, fast mode with /fast, plan mode with /plan and Shift+Tab), the user's messages the transcript recorded (to tell
-// whether an Enter taken late went through, and whether an input kept over a restart was typed), and the name a
-// session takes from its first message. Stopping Claude and its background work is in stopping.rs; the answers to
-// permissions and questions are in answering.rs.
+// Claude Code's /model picker, ultracode with /effort ultracode, fast mode with /fast, plan mode with /plan and
+// Shift+Tab), the user's messages the transcript recorded (to tell whether an Enter taken late went through, and
+// whether an input kept over a restart was typed), and the name a session takes from its first message. Stopping Claude
+// and its background work is in stopping.rs; the answers to permissions and questions are in answering.rs.
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
