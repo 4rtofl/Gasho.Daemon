@@ -382,6 +382,7 @@ pub(super) mod tests {
             "canPickAntigravityAccount",
             "canSenju",
             "canReadGitHubRefs",
+            "canResolveGitHubRefs",
             "canReactions",
         ] {
             assert_eq!(capabilities[can], serde_json::json!(true), "{can}");

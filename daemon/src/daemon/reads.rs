@@ -650,4 +650,89 @@ echo '{"data":{"r0":{"n7":{"__typename":"Issue","title":"t","url":"https://githu
             "{on}"
         );
     }
+
+    // 4rtofl/Gasho.Epic#2117 / 4rtofl/Gasho.Daemon#588: github.refs.resolve announces canResolveGitHubRefs,
+    // resolves bare `#number` via Haiku, caches repeat calls, and returns an error when Claude Code is absent.
+    #[tokio::test]
+    async fn github_refs_resolve_uses_haiku_and_caches_and_announces_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        let line = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": r#"{"results":{"123":{"owner":"4rtofl","repo":"Gasho.GPUI"},"1":null}}"#,
+        });
+        crate::util::write_program(
+            &claude,
+            &format!(
+                "#!/bin/sh\n\
+                 count=$(cat \"{0}/count\" 2>/dev/null || echo 0)\n\
+                 printf '%s' $((count + 1)) > \"{0}/count\"\n\
+                 cat >/dev/null\n\
+                 printf '%s\\n' '{1}'\n",
+                dir.path().display(),
+                line.to_string().replace('\'', "'\\''")
+            ),
+        );
+        let (d, mut sent) = make(dir.path());
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.claude_bin = claude.to_string_lossy().into_owned();
+        let d = Arc::new(d);
+
+        d.emit_capabilities();
+        let caps = last_of(&mut sent, "capabilities");
+        assert_eq!(caps["canResolveGitHubRefs"], json!(true));
+        assert_eq!(caps["canReadGitHubRefs"], json!(true));
+
+        let send_resolve = |request_id: &str| {
+            d.on_hub_message(HubToDaemon::GithubRefsResolve {
+                request_id: request_id.into(),
+                session_id: "0b5f7a4e-2a3b-4c5d-8e9f-0a1b2c3d4e5f".into(),
+                message_key: "m1".into(),
+                text: "#123 と #1".into(),
+                numbers: vec![gasho_protocol::Int(123), gasho_protocol::Int(1)],
+                context: Some(vec![gasho_protocol::GitHubRefContextTurn {
+                    role: gasho_protocol::GitHubRefContextTurnRole::User,
+                    text: "Gasho.GPUI の件".into(),
+                }]),
+                default_repo: Some(gasho_protocol::GitHubRefRepo {
+                    owner: "4rtofl".into(),
+                    repo: "Gasho.Epic".into(),
+                }),
+                repos: Some(vec![gasho_protocol::GitHubRefRepo {
+                    owner: "4rtofl".into(),
+                    repo: "Gasho.GPUI".into(),
+                }]),
+            });
+        };
+
+        send_resolve("r1");
+        let first = loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "r1" {
+                break m["result"].clone();
+            }
+        };
+        assert_eq!(first["ok"], json!(true), "{first}");
+        assert_eq!(
+            first["resolvedGitHubRefs"],
+            json!([
+                { "number": 123, "repo": { "owner": "4rtofl", "repo": "Gasho.GPUI" } },
+                { "number": 1, "repo": null },
+            ]),
+            "{first}"
+        );
+
+        // Second request for the same message hits the cache and does not re-run Haiku.
+        send_resolve("r2");
+        let second = loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "r2" {
+                break m["result"].clone();
+            }
+        };
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap(), "1");
+    }
 }
