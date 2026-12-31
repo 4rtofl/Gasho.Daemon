@@ -120,9 +120,10 @@ fn reactionThatStarted(ctx: *anyopaque, a: Allocator, id: []const u8) anyerror!?
     return null;
 }
 
+/// Codex's sessions are not ported: there is no Codex to have the conversation (daemon/codex.rs without one).
 fn resumeCodex(ctx: *anyopaque, a: Allocator, id: []const u8, account: ?[]const u8) anyerror!CommandResult {
     _ = .{ ctx, a, id, account };
-    @panic("unported: resume of a conversation of Codex's");
+    return .{ .ok = false, .@"error" = @import("history.zig").NO_RECORD };
 }
 
 const asleep_vtable: asleep.Host.VTable = .{

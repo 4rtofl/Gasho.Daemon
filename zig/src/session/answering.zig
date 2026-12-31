@@ -103,6 +103,12 @@ fn listedAsk(a: Allocator, r: Info) Allocator.Error!json.Value {
 /// The requests a session waits on now, as the screens show them.
 pub fn requestsOf(l: *Launched, a: Allocator, session_id: []const u8) Allocator.Error![]const Info {
     const info = try l.c.info(a, session_id) orelse return &.{};
+    return requestsIn(l, a, info);
+}
+
+/// As `requestsOf`, of the session as `info` has it.
+pub fn requestsIn(l: *Launched, a: Allocator, info: protocol.SessionInfo) Allocator.Error![]const Info {
+    const session_id = info.session_id;
     const list = try a.alloc(protocol.SessionInfo, 1);
     list[0] = info;
     const view = launch.view(l, a, list);

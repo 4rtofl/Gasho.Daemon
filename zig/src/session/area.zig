@@ -63,7 +63,7 @@ pub fn init(d: *Daemon) !void {
     d.session.central.?.launched = l;
     l.plugin_dir = try @import("session_args.zig").pluginDir(a, d.io);
     if (l.plugin_dir == null) log("no claude-plugin beside gasho-daemon; sessions start without the skill to launch sessions in worktrees", .{});
-    l.mcp_program = try @import("../system/install.zig").thisReleaseProgram(a, d.io);
+    l.mcp_program = try @import("../system/install.zig").lastingProgram(a, d.io);
     d.session.wiring = try wiring_mod.Wiring.create(l);
 }
 
@@ -134,7 +134,6 @@ pub fn start(d: *Daemon) !void {
     l.loadManaged() catch |e| log("could not read the sessions started before: {t}", .{e});
     try scheduled_run.start(l);
     try c.start();
-    try task.every(d.io, &d.tasks, .fromMilliseconds(@intCast(d.cfg.poll_interval_ms)), checkProbes, .{l});
     if (d.cfg.hibernate_after_ms != null) try task.every(d.io, &d.tasks, .fromSeconds(60), hibernateTick, .{l});
     d.session.wiring.?.startScreens() catch |e| log("cannot keep the keys of the screen tools: {t}", .{e});
     l.pruneAttachments() catch |e| log("could not remove old attachments: {t}", .{e});
@@ -143,11 +142,6 @@ pub fn start(d: *Daemon) !void {
 
 fn hibernateTick(l: *launched_mod.Launched) void {
     asleep.hibernateIdle(l) catch |e| log("a task failed: {t}", .{e});
-}
-
-/// The /model pickers of a look at the model names that open late are watched.
-fn checkProbes(l: *launched_mod.Launched) void {
-    _ = l;
 }
 
 /// Ends what it runs (daemon.rs's exit).
@@ -174,7 +168,9 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_pin_sessions = true;
     c.can_list_skills = true;
     c.can_read_usage = true;
+    c.can_launch = d.can_launch;
     c.can_terminal = d.can_launch;
+    // Not canSenju: what a Senju may be used for (visual/senju.zig, the visual area's) is not ported.
     c.can_end = true;
     c.can_cancel_input = true;
     c.can_schedule_messages = true;
@@ -183,6 +179,12 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_launch_g2rusl = true;
     c.can_launch_agent_model = true;
     c.profiles = try arena.dupe(protocol.SessionProfile, &.{.chat});
+    // Not the orchestration switch: the orchestration is the system area's, which is not ported.
+    c.features = try arena.dupe(protocol.InputFeature, &.{ .model, .effort, .ultracode, .fast, .files, .simplify, .plan, .goal });
+    if (c.agents) |*agents| if (agents.claude) |*claude| {
+        claude.can_launch = true;
+        claude.operations = try arena.dupe(protocol.AgentOperation, &.{ .model, .effort, .ultracode, .fast, .files, .fork, .background, .skills, .shell, .simplify, .plan, .goal });
+    };
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
@@ -201,6 +203,9 @@ pub fn onReady(d: *Daemon) void {
             l.agent_defaults = .{};
         }
         scheduled_run.onReady(l);
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        scheduled_run.emitScheduled(l, arena.allocator()) catch |e| log("could not send the scheduled messages: {t}", .{e});
     }
 }
 
@@ -255,7 +260,10 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
         },
         .@"screen.result", .senju, .@"screen.grant", .@"screen.revoke" => {
             const l = d.session.launched.?;
-            if (l.screens) |screens| _ = screens.onHubMessage(in.msg) catch |e| log("a task failed: {t}", .{e});
+            if (l.screens) |screens| {
+                _ = screens.onHubMessage(in.msg) catch |e| log("a task failed: {t}", .{e});
+                l.screen_ready.store(screens.ready(), .seq_cst);
+            }
             in.deinit();
             return true;
         },

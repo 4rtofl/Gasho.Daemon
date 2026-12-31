@@ -74,8 +74,10 @@ pub const Here = struct {
     /// The session is listed, or did not start.
     pub fn end(h: *Here) void {
         const s = h.owner;
-        s.mutex.lockUncancelable(h.io);
-        defer s.mutex.unlock(h.io);
+        // `h` is freed before the lock is given back.
+        const io = h.io;
+        s.mutex.lockUncancelable(io);
+        defer s.mutex.unlock(io);
         for (s.folders.items, 0..) |x, i| {
             if (x == h) {
                 _ = s.folders.swapRemove(i);

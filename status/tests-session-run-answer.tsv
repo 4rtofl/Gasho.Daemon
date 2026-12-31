@@ -11,7 +11,7 @@ busy::session_answer_answers_a_question_that_only_the_transcript_has_as_the_next
 busy::session_answer_answers_neither_a_permission_nor_a_plan	ported	zig/src/session/answer_test.zig: "session answer answers neither a permission nor a plan"
 busy::session_list_has_claudes_question_while_the_session_waits_on_it	ported	zig/src/session/answer_test.zig: "session list has claudes question while the session waits on it"（answering.listedAsks で確かめる。session list への配線は別）
 busy::session_list_has_a_permission_and_a_plan_apart_from_a_question_with_what_each_is_for	ported	zig/src/session/answer_test.zig: "session list has a permission and a plan apart from a question with what each is for"（同上）
-busy::session_list_has_nothing_asked_once_the_sessions_file_says_that_it_works_again	unported	未移植：control の session.list（listed_now と asks の配線）がまだ無い
+busy::session_list_has_nothing_asked_once_the_sessions_file_says_that_it_works_again	ported	zig/src/session/busy_write_test.zig: "session list has nothing asked once the sessions file says that it works again"
 busy::the_open_call_is_shown_while_the_session_waits_on_a_permission_prompt_only_for_a_session_started_from_gasho	ported	zig/src/session/answer_test.zig: "the open call is shown while the session waits on a permission prompt only for a session started from gasho"
 busy::a_decision_this_version_does_not_know_allows_as_typescript_does	ported	zig/src/session/answer_test.zig: "a decision this version does not know allows as typescript does"
 busy::allowing_puts_the_cursor_on_yes_and_presses_enter	ported	zig/src/session/answer_test.zig: "allowing puts the cursor on yes and presses enter"

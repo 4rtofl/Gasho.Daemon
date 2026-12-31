@@ -920,7 +920,7 @@ pub fn endClaude(l: *Launched, a: Allocator, m: *const ManagedSession, session_i
 
 /// Removes the temporary folder of a session just removed, once its Claude Code has ended. If it has not, or if the
 /// folder is still needed, it stays for the regular clean-up. Takes `id`.
-fn removeClaudeTmp(l: *Launched, id: []u8, pid: i64) Io.Cancelable!void {
+pub fn removeClaudeTmp(l: *Launched, id: []u8, pid: i64) Io.Cancelable!void {
     defer l.gpa.free(id);
     var waited: i64 = 0;
     while (waited < CLAUDE_END_WAIT_MS and managed_zig.isAlive(pid)) {

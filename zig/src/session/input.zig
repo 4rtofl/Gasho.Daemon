@@ -981,7 +981,8 @@ pub fn input(
 pub fn orchestrationRefused(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
     const m = try l.found(a, id) orelse return null;
     if (m.isChat()) return CHAT_NO_ORCHESTRATION;
-    if (m.subtask != null) return SUBTASK_NO_ORCHESTRATION;
+    // One that went on with the work of another (commander) gives subtasks itself.
+    if (m.subtask) |sub| if (!sub.commander) return SUBTASK_NO_ORCHESTRATION;
     return null;
 }
 

@@ -23,6 +23,8 @@ const launch = @import("launch.zig");
 const input = @import("input.zig");
 const asleep = @import("asleep.zig");
 const answering = @import("answering.zig");
+const claude_sessions = @import("sessions.zig");
+const proc = @import("../base/proc.zig");
 const scheduled_run = @import("scheduled_run.zig");
 const managed_zig = @import("managed.zig");
 const Central = @import("state.zig").Central;
@@ -165,8 +167,70 @@ pub fn sessions(l: *Launched, a: Allocator) !json.Value {
 fn listedNow(l: *Launched, a: Allocator, fresh: bool) !json.Value {
     if (fresh) {
         try l.c.refreshWait();
-    } else try l.c.firstRefresh();
+    } else {
+        // Just started: until the first refresh ends, the sessions are not tracked yet.
+        try l.c.firstRefresh();
+        if (try filesNow(l, a)) |found| {
+            var files = found;
+            return sessionsWith(l, a, &files);
+        }
+        try l.c.refreshJoin();
+    }
     return sessions(l, a);
+}
+
+/// What the files (~/.claude/sessions/<pid>.json) of the sessions Gasho started and that are not hibernated say now:
+/// the state, and the name, which is taken only while `claude agents --json` listed the one the file had when it was
+/// last run and the file is still of the session that was listed (another process may have been given the PID of one
+/// that ended). Null when what the last refresh found may be out of date: a refresh is asked for or runs, a session
+/// whose Claude Code runs is not tracked yet (it has just started), a file names a conversation that no refresh has
+/// followed yet (/clear), or the sessions folder is not watched (none of that is heard of).
+fn filesNow(l: *Launched, a: Allocator) !?std.array_hash_map.String(FileSays) {
+    const c = l.c;
+    const Seen = struct { pid: ?protocol.Int, started_at: ?protocol.Int, named: bool };
+    var tracked: std.array_hash_map.String(Seen) = .empty;
+    var followed: std.array_hash_map.String(void) = .empty;
+    {
+        c.mutex.lockUncancelable(c.io);
+        defer c.mutex.unlock(c.io);
+        if (!c.watching or c.refresh_pending or c.refresh_running) return null;
+        for (c.tracked.keys(), c.tracked.values()) |k, t| {
+            try tracked.put(a, try a.dupe(u8, k), .{ .pid = t.info.pid, .started_at = t.info.started_at, .named = c.named_in_file.contains(k) });
+        }
+        for (c.moved_listed.keys()) |k| try followed.put(a, try a.dupe(u8, k), {});
+    }
+    var awake: std.ArrayList(struct { id: []const u8, pid: i64 }) = .empty;
+    {
+        l.lock();
+        defer l.unlock();
+        for (try l.managed.all(a)) |m| {
+            if (m.hibernated == null) try awake.append(a, .{ .id = try a.dupe(u8, m.session_id), .pid = m.pid });
+        }
+    }
+    var files: std.array_hash_map.String(FileSays) = .empty;
+    for (awake.items) |w| {
+        const seen = tracked.get(w.id) orelse {
+            const reg = try claude_sessions.readRegistry(a, c.io, c.d.cfg.claude_dir, w.pid) orelse continue;
+            if (proc.alive(std.math.cast(proc.Pid, w.pid) orelse continue) and reg.session_id != null and std.mem.eql(u8, reg.session_id.?, w.id)) return null;
+            continue;
+        };
+        const pid = seen.pid orelse continue;
+        if (pid == 0) continue;
+        const reg = try claude_sessions.readRegistry(a, c.io, c.d.cfg.claude_dir, pid) orelse continue;
+        const named_id = reg.session_id orelse continue;
+        if (!std.mem.eql(u8, named_id, w.id)) {
+            // Followed: another Claude Code's, or the one before the session went on under a new id.
+            if (named_id.len == 0 or followed.contains(named_id)) continue;
+            // The refresh asked for now follows it (the states read again would ask for one too).
+            try c.noteMoved(w.id, named_id);
+            return null;
+        }
+        if (!std.meta.eql(reg.started_at, seen.started_at)) continue;
+        const name: ?[]const u8 = if (reg.name) |n| (if (n.len > 0 and seen.named) n else null) else null;
+        const status = claude_sessions.sessionStatus(null, reg);
+        try files.put(a, w.id, .{ .name = name, .status = if (status == .unknown) null else status });
+    }
+    return files;
 }
 
 fn sessionsWith(l: *Launched, a: Allocator, files: *std.array_hash_map.String(FileSays)) !json.Value {
@@ -234,7 +298,14 @@ fn sessionsWith(l: *Launched, a: Allocator, files: *std.array_hash_map.String(Fi
             c.mutex.unlock(c.io);
             if (copy) |w| try json.put(a, &o, "awaiting", protocol.toJson(a, w) catch return error.OutOfMemory);
         }
-        const requests = try answering.requestsOf(l, a, m.session_id);
+        // With what the file says now over what the last refresh found.
+        const requests = if (info) |i| requests: {
+            var now = i;
+            if (file) |f| if (f.status) |s| {
+                now.status = s;
+            };
+            break :requests try answering.requestsIn(l, a, now);
+        } else try answering.requestsOf(l, a, m.session_id);
         const of_screens = if (l.screens) |s| try s.questions(a, m.session_id) else &.{};
         if (try answering.listedAsks(a, requests, of_screens)) |asks| {
             try json.put(a, &o, "asks", try json.from(a, asks));

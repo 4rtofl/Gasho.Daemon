@@ -371,14 +371,16 @@ pub const Busy = struct {
             defer b.mutex.unlock(c.io);
             break :held (b.tool_hold.hold(id, tool_hold_ms, util.nowMs()) catch return null) orelse return null;
         };
-        const own = c.gpa.dupe(u8, id) catch return held;
-        task.after(c.io, &c.d.tasks, .fromMilliseconds(tool_hold_ms), expireHold, .{ c, own, held }) catch c.gpa.free(own);
+        // By value: a timer cancelled as gasho-daemon stops has nothing to free.
+        var own: [128]u8 = undefined;
+        if (id.len > own.len) return held;
+        @memcpy(own[0..id.len], id);
+        task.after(c.io, &c.d.tasks, .fromMilliseconds(tool_hold_ms), expireHold, .{ c, own, id.len, held }) catch {};
         return held;
     }
 
-    fn expireHold(c: *Central, id: []u8, held: tool_hold.HeldTools) void {
-        defer c.gpa.free(id);
-        _ = c.busy.releaseTools(c, id, held);
+    fn expireHold(c: *Central, id: [128]u8, len: usize, held: tool_hold.HeldTools) void {
+        _ = c.busy.releaseTools(c, id[0..len], held);
     }
 
     /// Ends a hold of the session's tool calls; returns how many waited.
