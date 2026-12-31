@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The folders a session is starting in (daemon/starting.rs): from when a start, a fork, or a conversation to open again
+// is asked for, or a hibernated session comes back, until the session is among those listed. Nothing else tells of it
+// then (a session shown before it is Gasho's would look like one opened outside), and a worktree with one is used
+// (worktrees.remove-unused).
+
+namespace gasho.starting
+
+pub struct Starting {
+    next: u64 = 0
+    folders: Map<str, str> = Map.new()
+}
+
+/// A session is starting from `begin` until `done` is given what it returned: call it once the session is listed, or did
+/// not start.
+pub fn Starting.begin(mut s: Starting, cwd: str) -> u64 needs { std.sys.Fs } {
+    // As git names a worktree's folder.
+    let folder = if gasho.fsx.exists(cwd) {
+        match try std.sys.Fs.resolve(cwd) {
+            .Ok(p) => p
+            .Err(_) => gasho.util.resolve(cwd)
+        }
+    } else {
+        gasho.util.resolve(cwd)
+    }
+    s.next += 1
+    let ticket = s.next
+    let _ = s.folders.put("$ticket", move folder)
+    ticket
+}
+
+pub fn Starting.done(mut s: Starting, ticket: u64) {
+    let _ = s.folders.remove("$ticket")
+}
+
+/// Whether a session is starting in `top` or in a folder inside it.
+pub fn Starting.inside(s: Starting, top: str) -> bool {
+    let all = s.folders.values_view()
+    for i in 0..all.len() {
+        if gasho.util.is_inside(all[i], top) { return true }
+    }
+    false
+}

@@ -1,0 +1,916 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// control/tests.rs's `gasho-daemon session` and `worktree` tests, against a fake daemon that answers on a real Unix
+// socket, in a thread.
+
+namespace gasho.control
+
+const SID: str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+const COPY_SID: str = "ffffffff-0000-1111-2222-444444444444"
+
+/// What the fake daemon answers.
+struct Fake {
+    /// "daemon" (a launch and its session), "list" (sessions, and `other` for the rest), "fork-wait", "replies".
+    kind: str
+    listed_as: str = ""
+    rename_shows: bool = false
+    /// The session the daemon has (JSON), "" before there is one.
+    session: str = ""
+    /// The sessions listed (JSON), and those a `fresh` list gives ("" : the same).
+    sessions: str = "[]"
+    fresh: str = ""
+    /// What a request that is not session.list gets: by op, else `other`.
+    by_op: Vec<str> = []
+    other: str = "{\"ok\":true}"
+    /// "replies": the answers in turn.
+    replies: Vec<str> = []
+    lists: u64 = 0
+    asked: u64 = 0
+}
+
+priv fn json_of(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+priv fn listed(sessions: str) -> str {
+    "{\"ok\":true,\"sessions\":$sessions}"
+}
+
+priv fn fake_daemon_answer(mut f: Fake, req: gasho.json.Value) -> str {
+    let op = req.str_at("op") ?? "".clone()
+    if f.kind == "replies" {
+        let at = if f.asked < f.replies.len() { f.asked } else { f.replies.len() - 1 }
+        f.asked += 1
+        return f.replies[at].clone()
+    }
+    if f.kind == "fork-wait" {
+        if op == "session.fork" { return "{\"ok\":true,\"sessionId\":\"$COPY_SID\"}" }
+        f.lists += 1
+        // Until Claude Code shows the /rename, the copy is listed under the source's name.
+        let renamed = f.rename_shows && f.lists >= 4
+        let name = if renamed { "src-chrome" } else { "src" }
+        let gasho_name = if renamed { "" } else { ",\"gashoName\":\"src-chrome\"" }
+        return listed("[{\"sessionId\":\"$SID\",\"name\":\"src\",\"cwd\":\"/w\",\"agent\":\"claude\",\"status\":\"idle\"},{\"sessionId\":\"$COPY_SID\",\"name\":\"$name\",\"cwd\":\"/w\",\"agent\":\"claude\",\"status\":\"idle\"$gasho_name}]")
+    }
+    if f.kind == "list" {
+        if op == "session.list" {
+            if req.get("fresh").is_some() && !f.fresh.is_empty() { return listed(f.fresh) }
+            return listed(f.sessions)
+        }
+        for i in 0..f.by_op.len() {
+            // "op:key=value:answer" or "op:answer".
+            let entry = f.by_op[i].clone()
+            let parts = entry.split("|")
+            if parts[0] != op { continue }
+            if parts.len() == 2 { return parts[1].clone() }
+            let wanted = parts[1].split("=")
+            if (req.str_at(wanted[0]) ?? "".clone()) == wanted[1] { return parts[2].clone() }
+        }
+        return f.other.clone()
+    }
+    fake_claude_answer(mut f, req, op)
+}
+
+priv fn fake_claude_answer(mut f: Fake, req: gasho.json.Value, op: str) -> str {
+    if op == "session.launch" {
+        let s = gasho.json.object_new()
+        s.set_str("sessionId", SID)
+        s.set_str("name", f.listed_as)
+        s.set("cwd", req.get("cwd") ?? gasho.json.Value.Null)
+        s.set_str("terminal", "gasho-x-1234")
+        s.set_str("agent", "claude")
+        s.set_str("status", "idle")
+        if req.str_at("name") is .Some(n) { s.set_str("gashoName", n) }
+        if req.str_at("launchedBy") is .Some(l) { s.set_str("launchedBy", l) }
+        f.session = gasho.json.write(s)
+        return "{\"ok\":true,\"sessionId\":\"$SID\"}"
+    }
+    if op == "session.rename" {
+        if f.rename_shows && !f.session.is_empty() {
+            let s = json_of(f.session)
+            s.set("name", req.get("name") ?? gasho.json.Value.Null)
+            s.remove_key("gashoName")
+            f.session = gasho.json.write(s)
+        }
+        return "{\"ok\":true,\"queued\":false}".clone()
+    }
+    let id = req.str_at("sessionId") ?? "".clone()
+    if op == "session.input" {
+        if id == SID { return "{\"ok\":true,\"queued\":false}".clone() }
+        return "{\"ok\":false,\"error\":\"no such session\"}".clone()
+    }
+    if op == "session.list" { return listed("[${f.session}]") }
+    if op == "daemon.status" { return "{\"ok\":true,\"version\":\"1.12.0\",\"launchOptions\":[\"effort\"]}".clone() }
+    if op == "session.wait" {
+        if id == SID { return "{\"ok\":true}".clone() }
+        return "{\"ok\":false,\"error\":\"not a session that Gasho started\"}".clone()
+    }
+    if op == "session.answer" {
+        if req.get("answers").is_some() { return "{\"ok\":true,\"id\":\"q1\"}".clone() }
+        return "{\"ok\":true,\"id\":\"q1\",\"questions\":[{\"question\":\"どの案？\"}]}".clone()
+    }
+    "{\"ok\":false,\"error\":\"unexpected $op\"}"
+}
+
+
+priv linear struct Started {
+    listener: std.os.Fd
+    fake: Fake
+}
+
+/// Answers one request per connection until "__stop"; gives the requests it was sent.
+priv fn fake_serve(move s: Started) -> Vec<str> needs { std.sys.Net } {
+    let Started { listener, fake } = move s
+    let f = move fake
+    let calls: Vec<str> = []
+    let stop = false
+    while !stop {
+        let c = match try std.sys.Net.accept(listener) { .Ok(c) => c, .Err(_) => { break } }
+        let rx = std.bytes.Bytes.new()
+        loop {
+            match try std.sys.Net.recv_upto(c, mut rx, 65536) {
+                .Ok(n) => if n == 0 { break },
+                .Err(_) => break,
+            }
+            let view = rx.view_of()
+            if view.len() > 0 && view[view.len() - 1] == '\n' { break }
+        }
+        let line = std.text.from_utf8_lossy(rx.view_of()).trim().clone()
+        if line == "__stop" {
+            stop = true
+        } else {
+            let reply = "${fake_daemon_answer(mut f, json_of(line))}\n"
+            calls.push(line.clone())
+            let _ = try std.sys.Net.send(c, std.bytes.of_str(reply))
+        }
+        std.sys.Net.close_quiet(move c)
+    }
+    std.sys.Net.close_quiet(move listener)
+    calls
+}
+
+priv fn start_fake(socket: str, move fake: Fake) -> std.sys.Thread<Vec<str>> needs { std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove(socket) catch { _ => {} }
+    let listener = std.sys.Unix.listen(socket, 16)?
+    match std.sys.Thread.spawn(Started { listener: listener, fake: fake }, std.sys.Thread.Options {}, fake_serve) {
+        .Ok(th) => th
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Started { listener, fake: _ } = move arg
+            std.sys.Net.close_quiet(move listener)
+            fail error
+        }
+    }
+}
+
+/// Stops the fake daemon; the requests it was sent.
+priv fn finish(move th: std.sys.Thread<Vec<str>>, socket: str) -> Vec<str> needs { std.sys.Net, std.sys.Unix, std.sys.Threads } {
+    match try std.sys.Unix.connect(socket) {
+        .Ok(c) => {
+            let _ = try std.sys.Net.send(c, std.bytes.of_str("__stop\n"))
+            let calls = std.sys.Thread.join(move th)
+            std.sys.Net.close_quiet(move c)
+            calls
+        }
+        // The thread waits in accept: it ends with the test.
+        .Err(_) => std.sys.Thread.join(move th)
+    }
+}
+
+priv fn test_cli(socket: str) -> SessionCli {
+    SessionCli { socket: socket.clone(), caller: .None, rename_wait_ms: 60000, poll_ms: 0 }
+}
+
+/// Runs `session <args>`: "" when it worked, else what it failed with.
+priv fn run(cli: SessionCli, args: Vec<str>) -> str needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    match try session_command(cli, args) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn run_worktree(socket: str, args: Vec<str>) -> str needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    match try worktree_command(socket, "/here", args) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+/// What was printed since it was last asked.
+priv fn took() -> str needs { std.sys.Stdio.CaptureControl } {
+    let t = std.sys.Stdio.Capture.stdout_text() catch { _ => "".clone() }
+    std.sys.Stdio.Capture.clear_stdout()
+    t
+}
+
+priv fn printed_is(want: str) -> bool needs { std.sys.Stdio.CaptureControl } {
+    json_of(took()).same(json_of(want))
+}
+
+priv fn is_json(got: str, want: str) -> bool {
+    json_of(got).same(json_of(want))
+}
+
+priv fn ops(calls: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for c in calls { out.push(json_of(c).str_at("op") ?? "".clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn claude_fake(listed_as: str, rename_shows: bool) -> Fake {
+    Fake { kind: "daemon".clone(), listed_as: listed_as.clone(), rename_shows: rename_shows }
+}
+
+priv fn list_fake(sessions: str) -> Fake {
+    Fake { kind: "list".clone(), sessions: sessions.clone() }
+}
+
+// Rust: when_the_daemon_does_not_run_the_session_commands_say_so_and_what_to_do
+test "when the daemon does not run the session commands say so and what to do" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let cli = test_cli(socket)
+        let want = "not running: nothing answers on $socket"
+        for round in 0..2 {
+            if round == 1 {
+                // A socket left behind by a daemon that ended: nothing answers on it.
+                let l = std.sys.Unix.listen(socket, 1)?
+                std.sys.Net.close_quiet(move l)
+            }
+            for which in 0..4 {
+                let args: Vec<str> = if which == 0 { ["list"] } else if which == 1 { ["launch", "--cwd", "/x"] } else if which == 2 { ["send", "x", "--text", "hi"] } else { ["remove", "x"] }
+                let e = run(cli, args)
+                assert e.contains(want) && e.contains("gasho-daemon run")
+            }
+            assert run_worktree(socket, ["remove", "/x"]).contains(want)
+        }
+    }
+}
+
+// Rust: launch_with_a_name_renames_the_session_first_waits_until_claude_code_lists_it_so_then_types_the_prompt
+test "launch with a name renames the session first, waits until claude code lists it so, then types the prompt" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let th = start_fake(socket, claude_fake("worktree-ab", true))?
+        let e = run(test_cli(socket), ["launch", "--cwd", "/repo/wt", "--name", "impl-79", "--trust", "--prompt", "do #79"])
+        let calls = finish(move th, socket)
+        assert e == ""
+        assert ops(calls) == "session.launch session.list session.rename session.list session.input"
+        assert is_json(calls[0], "{\"op\":\"session.launch\",\"cwd\":\"/repo/wt\",\"name\":\"impl-79\",\"trust\":true}")
+        assert is_json(calls[4], "{\"op\":\"session.input\",\"sessionId\":\"$SID\",\"text\":\"do #79\"}")
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"sessionId\": \"$SID\",\n  \"name\": \"impl-79\",\n  \"cwd\": \"/repo/wt\",\n  \"terminal\": \"gasho-x-1234\"\n}\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "renaming the session to \"impl-79\"\n"
+    }
+}
+
+// Rust: launch_without_a_name_gives_the_name_claude_code_lists_and_a_prompt_can_come_from_a_file_or_standard_input
+test "launch without a name gives the name claude code lists, and a prompt can come from a file or standard input" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let file = "${dir.path()}/p.md"
+        std.sys.write_text(file, "from a file")?
+        for from_file in [true, false] {
+            let args: Vec<str> = ["launch", "--cwd", "/repo/wt"]
+            if from_file {
+                args.push("--prompt-file".clone())
+                args.push(file.clone())
+            } else {
+                args.push("--prompt".clone())
+                args.push("-".clone())
+                std.sys.Stdio.Capture.feed_text("from stdin")
+            }
+            let th = start_fake(socket, claude_fake("wt-9f", true))?
+            let e = run(test_cli(socket), args)
+            let calls = finish(move th, socket)
+            assert e == ""
+            assert ops(calls) == "session.launch session.list session.input"
+            let text = if from_file { "from a file" } else { "from stdin" }
+            assert is_json(calls[2], "{\"op\":\"session.input\",\"sessionId\":\"$SID\",\"text\":\"$text\"}")
+            assert json_of(took()).str_at("name") == .Some("wt-9f".clone())
+        }
+        let e = run(test_cli(socket), ["launch", "--cwd", "/x", "--prompt-file", "${dir.path()}/none"])
+        assert e == "${dir.path()}/none: No such file or directory (os error 2)"
+    }
+}
+
+// Rust: a_rename_claude_code_does_not_show_in_time_leaves_a_warning_and_the_name_it_still_lists
+test "a rename claude code does not show in time leaves a warning and the name it still lists" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let th = start_fake(socket, claude_fake("wt-9f", false))?
+        let cli = SessionCli { socket: socket.clone(), caller: .None, rename_wait_ms: 0, poll_ms: 0 }
+        let e = run(cli, ["launch", "--cwd", "/repo/wt", "--name", "impl"])
+        let _ = finish(move th, socket)
+        assert e == ""
+        let r = json_of(took())
+        assert r.str_at("name") == .Some("wt-9f".clone())
+        assert (r.str_at("warning") ?? "".clone()).contains("does not list the session as \"impl\" yet")
+    }
+}
+
+// Rust: answer_prints_a_sessions_question_or_sends_its_answers_in_order
+test "answer prints a sessions question or sends its answers in order" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let fake = claude_fake("impl-79", true)
+        fake.session = "{\"sessionId\":\"$SID\",\"name\":\"impl-79\"}"
+        let th = start_fake(socket, fake)?
+        let cli = test_cli(socket)
+        assert run(cli, ["answer", "impl-79"]) == ""
+        assert printed_is("{\"sessionId\":\"$SID\",\"name\":\"impl-79\",\"id\":\"q1\",\"questions\":[{\"question\":\"どの案？\"}]}")
+        assert run(cli, ["answer", SID.clone(), "--id", "q1", "--answer", "A 案", "--answer", "自由に書いた文"]) == ""
+        assert printed_is("{\"sessionId\":\"$SID\",\"name\":\"impl-79\",\"id\":\"q1\",\"answered\":true}")
+        // An answer that is not said to be one is not left out in silence.
+        assert run(cli, ["answer"]).contains("needs the session's name or id")
+        assert run(cli, ["answer", "impl-79", "A 案"]).contains("does not take A 案")
+        assert run(cli, ["answer", "impl-79", "--answers", "A 案"]).contains("does not take --answers")
+        assert run(cli, ["answer", "impl-79", "--answer"]).contains("--answer needs a value")
+        assert run(cli, ["answer", "impl-79", "--id", "--answer", "A 案"]).contains("--id needs a value")
+        let calls = finish(move th, socket)
+        assert calls.len() == 4
+        assert is_json(calls[3], "{\"op\":\"session.answer\",\"sessionId\":\"$SID\",\"id\":\"q1\",\"answers\":[\"A 案\",\"自由に書いた文\"]}")
+    }
+}
+
+// Rust: wait_says_for_the_session_that_runs_it_what_it_waits_for_and_what_it_does_then
+test "wait says for the session that runs it what it waits for and what it does then" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let th = start_fake(socket, claude_fake("wt-9f", true))?
+        let cli = SessionCli { socket: socket.clone(), caller: .Some(SID.clone()), rename_wait_ms: 0, poll_ms: 0 }
+        assert run(cli, ["wait", "--for", "CI の結果", "--then", "落ちたら直す"]) == ""
+        assert printed_is("{\"sessionId\":\"$SID\",\"for\":\"CI の結果\",\"then\":\"落ちたら直す\"}")
+        // Both are needed, and a session to say it for; the daemon's refusal is the error.
+        assert run(cli, ["wait", "--for", "CI"]).contains("session wait needs --then TEXT")
+        assert run(cli, ["wait", "--then", "x"]).contains("session wait needs --for TEXT")
+        assert run(test_cli(socket), ["wait", "--for", "CI", "--then", "x"]).contains("neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID")
+        let other = SessionCli { socket: socket.clone(), caller: .Some("other".clone()), rename_wait_ms: 0, poll_ms: 0 }
+        assert run(other, ["wait", "--for", "CI", "--then", "x"]).contains("not a session that Gasho started")
+        let calls = finish(move th, socket)
+        assert calls.len() == 2
+        assert is_json(calls[0], "{\"op\":\"session.wait\",\"sessionId\":\"$SID\",\"for\":\"CI の結果\",\"then\":\"落ちたら直す\"}")
+    }
+}
+
+// Rust: launch_from_a_sessions_claude_code_passes_that_session_on_as_the_parent
+test "launch from a sessions claude code passes that session on as the parent" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let th = start_fake(socket, claude_fake("wt-9f", true))?
+        let cli = SessionCli { socket: socket.clone(), caller: .Some("parent-id".clone()), rename_wait_ms: 0, poll_ms: 0 }
+        assert run(cli, ["launch", "--cwd", "/repo/wt", "--chrome"]) == ""
+        let calls = finish(move th, socket)
+        assert is_json(calls[0], "{\"op\":\"session.launch\",\"cwd\":\"/repo/wt\",\"chrome\":true,\"launchedBy\":\"parent-id\"}")
+        assert json_of(took()).str_at("launchedBy") == .Some("parent-id".clone())
+    }
+}
+
+// Rust: launch_with_an_effort_level_asks_first_whether_the_daemon_knows_it_and_passes_it_on
+test "launch with an effort level asks first whether the daemon knows it and passes it on" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let th = start_fake(socket, claude_fake("wt-9f", true))?
+        let cli = test_cli(socket)
+        assert run(cli, ["launch", "--cwd", "/repo/wt", "--agent", "codex", "--effort", "high"]) == ""
+        assert run(cli, ["launch", "--cwd", "/repo/wt", "--effort"]).contains("--effort needs a value")
+        let calls = finish(move th, socket)
+        assert ops(calls) == "daemon.status session.launch session.list"
+        assert is_json(calls[1], "{\"op\":\"session.launch\",\"cwd\":\"/repo/wt\",\"agent\":\"codex\",\"effort\":\"high\"}")
+    }
+}
+
+/// A launch with `args` against a daemon that answers daemon.status with `status`: the error ("" when it launched) and
+/// the requests sent.
+priv fn launched_against(socket: str, status: str, agent: str, args: Vec<str>) -> (str, Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Stdio.CaptureControl } fails { std.sys.IoError } {
+    let fake = list_fake("[{\"sessionId\":\"$SID\",\"name\":\"w\",\"cwd\":\"/x\",\"agent\":\"$agent\"}]")
+    fake.by_op.push("daemon.status|$status")
+    fake.by_op.push("session.launch|{\"ok\":true,\"sessionId\":\"$SID\"}")
+    let th = start_fake(socket, fake)?
+    let e = run(test_cli(socket), args)
+    let calls = finish(move th, socket)
+    (e, calls)
+}
+
+priv fn status_of(version: str, options: str) -> str {
+    "{\"ok\":true,\"version\":\"$version\",\"launchOptions\":[$options]}"
+}
+
+// Rust: a_daemon_that_does_not_say_it_knows_effort_is_not_asked_to_launch
+test "a daemon that does not say it knows effort is not asked to launch" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let args: Vec<str> = ["launch", "--cwd", "/x", "--effort", "low", "--prompt", "hi"]
+        // As gasho-daemon 1.11.0 answers daemon.status, and as one without daemon.status answers.
+        let (e, calls) = launched_against(socket, "{\"ok\":true,\"version\":\"1.11.0\",\"home\":\"/h\",\"update\":{\"canUpdate\":true}}", "claude", args)?
+        assert e.contains("gasho-daemon 1.11.0 does not know --effort and would start the session without it, so nothing was started")
+        assert ops(calls) == "daemon.status"
+        let (e, calls) = launched_against(socket, "{\"ok\":false,\"error\":\"unknown op: daemon.status\"}", "claude", args)?
+        assert e == "cannot tell whether gasho-daemon knows --effort, so nothing was started: unknown op: daemon.status"
+        assert ops(calls) == "daemon.status"
+    }
+}
+
+// Rust: a_daemon_that_does_not_say_it_knows_antigravity_is_not_asked_to_launch_it_and_one_that_does_is
+test "a daemon that does not say it knows antigravity is not asked to launch it, and one that does is" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let args: Vec<str> = ["launch", "--cwd", "/x", "--agent", "antigravity"]
+        // gasho-daemon 1.22.0 knows --effort but not Antigravity: it would start Claude Code.
+        let (e, calls) = launched_against(socket, status_of("1.22.0", "\"effort\""), "antigravity", args)?
+        assert e.contains("gasho-daemon 1.22.0 does not know --agent antigravity and would start the session without it, so nothing was started")
+        assert calls.len() == 1
+        let (e, calls) = launched_against(socket, status_of("1.22.0", "\"effort\",\"antigravity\""), "antigravity", args)?
+        assert e == ""
+        assert is_json(calls[1], "{\"op\":\"session.launch\",\"cwd\":\"/x\",\"agent\":\"antigravity\"}")
+    }
+}
+
+// Rust: a_launch_that_fails_says_why_and_nothing_is_typed
+test "a launch that fails says why and nothing is typed" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let fake = Fake { kind: "replies".clone(), replies: ["{\"ok\":false,\"error\":\"このフォルダーは、まだ Claude Code に信頼されていません。\",\"needsTrust\":true}"] }
+        let th = start_fake(socket, fake)?
+        let cli = test_cli(socket)
+        assert run(cli, ["launch", "--cwd", "/x", "--prompt", "hi"]).contains("信頼されていません")
+        assert run(cli, ["launch"]).contains("needs --cwd")
+        assert run(cli, ["launch", "--cwd", "/x", "--prompt", "a", "--prompt-file", "b"]).contains("only once")
+        assert run(cli, ["launch", "--cwd", "/x", "--agent", "gemini"]).contains("unknown agent: gemini")
+        assert run(cli, ["nonsense"]).starts_with("usage: gasho-daemon\n  session launch --cwd DIR")
+        let calls = finish(move th, socket)
+        assert ops(calls) == "session.launch"
+    }
+}
+
+const TWO: str = "[{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"cwd\":\"/a\",\"terminal\":\"t1\",\"agent\":\"claude\",\"status\":\"idle\"},{\"sessionId\":\"id-2\",\"name\":\"wt-ab\",\"gashoName\":\"review\",\"cwd\":\"/b\",\"terminal\":\"t2\",\"agent\":\"claude\",\"status\":\"busy\"}]"
+
+priv fn values(text: str) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    match json_of(text) {
+        .Arr(items) => {
+            for i in 0..items.len() { out.push(items[i].clone()) }
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn picked_id(sessions: Vec<gasho.json.Value>, target: str) -> str {
+    match try pick(sessions, target) {
+        .Ok(s) => s.str_at("sessionId") ?? "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+// Rust: send_finds_the_session_by_the_name_claude_code_lists_its_gasho_name_or_its_id
+test "send finds the session by the name claude code lists, its gasho name or its id" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let msg = "${dir.path()}/msg.txt"
+        std.sys.write_text(msg, "from the file")?
+        let fake = list_fake(TWO)
+        fake.by_op.push("session.input|sessionId=id-2|{\"ok\":true,\"queued\":true}")
+        let th = start_fake(socket, fake)?
+        let cli = test_cli(socket)
+        assert run(cli, ["send", "impl-79", "--text", "hello"]) == ""
+        let _ = took()
+        assert run(cli, ["send", "review", "--file", msg.clone()]) == ""
+        assert printed_is("{\"sessionId\":\"id-2\",\"name\":\"wt-ab\",\"queued\":true}")
+        std.sys.Stdio.Capture.feed_text("from stdin")
+        assert run(cli, ["send", "id-2", "-"]) == ""
+        assert run(cli, ["send", "nobody", "--text", "x"]).contains("no session started by Gasho is named \"nobody\"")
+        assert run(cli, ["send", "impl-79"]).contains("needs --text")
+        let calls = finish(move th, socket)
+        let sent: Vec<str> = []
+        for c in calls {
+            if (json_of(c).str_at("op") ?? "".clone()) == "session.input" { sent.push(c.clone()) }
+        }
+        assert sent.len() == 3
+        assert is_json(sent[0], "{\"op\":\"session.input\",\"sessionId\":\"id-1\",\"text\":\"hello\"}")
+        assert is_json(sent[1], "{\"op\":\"session.input\",\"sessionId\":\"id-2\",\"text\":\"from the file\"}")
+        assert is_json(sent[2], "{\"op\":\"session.input\",\"sessionId\":\"id-2\",\"text\":\"from stdin\"}")
+        let twice = values(TWO)
+        twice.push(json_of("{\"sessionId\":\"id-3\",\"name\":\"impl-79\"}"))
+        assert picked_id(twice, "impl-79").contains("2 sessions are named")
+        // After /clear, the id from before still finds it.
+        let after = values("[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"},{\"sessionId\":\"id-3\",\"name\":\"wt-ab\",\"previousSessionIds\":[\"id-2\"]}]")
+        assert picked_id(after, "id-2") == "id-3"
+    }
+}
+
+/// The lists asked for (F for a `fresh` one, o for another) and the session the command went to.
+priv fn seen(calls: Vec<str>) -> str {
+    let lists = ""
+    let to = "".clone()
+    for c in calls {
+        let v = json_of(c)
+        if (v.str_at("op") ?? "".clone()) == "session.list" {
+            lists.push(if v.bool_at("fresh") ?? false { "F" } else { "o" })
+        } else if to.is_empty() {
+            to = v.str_at("sessionId") ?? "".clone()
+        }
+    }
+    "$lists $to"
+}
+
+// Rust: send_and_remove_read_the_list_again_after_a_refresh_only_when_it_may_not_tell_the_session_for_sure
+test "send and remove read the list again after a refresh only when it may not tell the session for sure" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        // As the daemon has them now: Claude Code does not show the name "impl-79" was given yet, and "new" has just
+        // started. A refresh (`fresh`) finds both.
+        let now = "[{\"sessionId\":\"id-1\",\"name\":\"wt-ab\",\"gashoName\":\"impl-79\"},{\"sessionId\":\"id-2\",\"name\":\"review\"}]"
+        let fresh = "[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"},{\"sessionId\":\"id-2\",\"name\":\"review\"},{\"sessionId\":\"id-3\",\"name\":\"new\"}]"
+        let cases: Vec<(Vec<str>, str)> = [
+            (["send", "review", "--text", "hi"], "o id-2"),
+            // By its id, also while it is to show another name.
+            (["send", "id-1", "--text", "hi"], "o id-1"),
+            // The name a row has as its gashoName, and one no session has yet, are looked for again, once.
+            (["send", "impl-79", "--text", "hi"], "oF id-1"),
+            (["send", "new", "--text", "hi"], "oF id-3"),
+            (["send", "nobody", "--text", "hi"], "oF "),
+            (["remove", "impl-79"], "oF id-1"),
+        ]
+        for i in 0..cases.len() {
+            let fake = list_fake(now)
+            fake.fresh = fresh.clone()
+            let th = start_fake(socket, fake)?
+            let e = run(test_cli(socket), cases[i].0.clone())
+            let calls = finish(move th, socket)
+            assert seen(calls) == cases[i].1
+            if i == 4 {
+                assert e.contains("no session started by Gasho is named \"nobody\"")
+            } else {
+                assert e == ""
+            }
+        }
+        // Two sessions with the name, in the list as it is: the one read again tells.
+        let two = values("[{\"sessionId\":\"id-1\",\"name\":\"x\"},{\"sessionId\":\"id-2\",\"name\":\"x\"}]")
+        assert picked_for_sure(two, "x").is_none()
+        assert picked_for_sure(two, "id-2").is_some()
+    }
+}
+
+// Rust: list_prints_one_line_per_session_or_json
+test "list prints one line per session or json" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let one = "[{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"cwd\":\"/a\",\"terminal\":\"t1\",\"agent\":\"claude\",\"status\":\"idle\"}]"
+        let th = start_fake(socket, list_fake(one))?
+        let cli = test_cli(socket)
+        assert run(cli, ["list"]) == ""
+        assert took() == "impl-79\tidle\t/a\tid-1\tclaude\n"
+        assert run(cli, ["list", "--json"]) == ""
+        assert printed_is(one)
+        let _ = finish(move th, socket)
+        let th = start_fake(socket, list_fake("[]"))?
+        assert run(cli, ["list"]) == ""
+        assert took() == "no sessions started by Gasho are running\n"
+        assert run(cli, ["list", "--json"]) == ""
+        assert took() == "[]\n"
+        let _ = finish(move th, socket)
+        // A session whose folder is gone says so.
+        let gone = "[{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"cwd\":\"/a\",\"agent\":\"claude\",\"status\":\"idle\",\"cwdMissing\":true}]"
+        let th = start_fake(socket, list_fake(gone))?
+        assert run(cli, ["list"]) == ""
+        assert took() == "impl-79\tidle\t/a\tid-1\tclaude\t(folder missing)\n"
+        assert run(cli, ["list", "--json"]) == ""
+        assert took().contains("\"cwdMissing\": true")
+        let _ = finish(move th, socket)
+    }
+}
+
+priv fn waiting(id: str, status: str, asks: str, extra: str) -> str {
+    let a = if asks.is_empty() { "".clone() } else { ",\"asks\":[$asks]" }
+    "{\"sessionId\":\"$id\",\"name\":\"n\",\"cwd\":\"/a\",\"agent\":\"codex\",\"status\":\"$status\"$a$extra}"
+}
+
+// Rust: list_marks_a_session_that_waits_with_whether_it_asks_a_question_or_for_a_permission
+test "list marks a session that waits with whether it asks a question or for a permission" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let q = "{\"kind\":\"question\",\"summary\":\"どの案？\",\"questions\":[{\"question\":\"どの案？\",\"options\":[]}]}"
+        let p = "{\"kind\":\"permission\",\"summary\":\"rm a\",\"toolName\":\"Bash\"}"
+        let plan = "{\"kind\":\"plan\",\"summary\":\"版を上げる\",\"toolName\":\"ExitPlanMode\"}"
+        let rows: Vec<str> = [
+            waiting("id-1", "waiting", q, ""),
+            waiting("id-2", "waiting", "$p,$p", ""),
+            waiting("id-3", "waiting", plan, ""),
+            waiting("id-4", "waiting", "$p,$q,$p", ""),
+            waiting("id-5", "waiting", q, ",\"cwdMissing\":true"),
+            waiting("id-6", "busy", "", ""),
+            waiting("id-7", "idle", "", ""),
+        ]
+        let sessions = "[${std.text.join(rows, ",")}]"
+        let th = start_fake(socket, list_fake(sessions))?
+        let cli = test_cli(socket)
+        assert run(cli, ["list"]) == ""
+        assert took() == "n\twaiting\t/a\tid-1\tcodex\t(question)\nn\twaiting\t/a\tid-2\tcodex\t(permission)\nn\twaiting\t/a\tid-3\tcodex\t(plan)\nn\twaiting\t/a\tid-4\tcodex\t(permission, question)\nn\twaiting\t/a\tid-5\tcodex\t(folder missing)\t(question)\nn\tbusy\t/a\tid-6\tcodex\nn\tidle\t/a\tid-7\tcodex\n"
+        assert run(cli, ["list", "--json"]) == ""
+        assert printed_is(sessions)
+        let _ = finish(move th, socket)
+    }
+}
+
+// Rust: codex_has_no_terminal_and_the_list_says_which_agent_runs_each_session
+test "codex has no terminal and the list says which agent runs each session" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let fake = list_fake("[{\"sessionId\":\"thread-1\",\"name\":\"調査\",\"cwd\":\"/a\",\"agent\":\"codex\",\"status\":\"idle\"}]")
+        fake.by_op.push("session.launch|{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        // --agent codex needs no launch option, so no daemon.status.
+        let th = start_fake(socket, fake)?
+        let cli = test_cli(socket)
+        assert run(cli, ["launch", "--cwd", "/a", "--name", "調査", "--agent", "codex", "--prompt", "はじめて"]) == ""
+        assert printed_is("{\"sessionId\":\"thread-1\",\"name\":\"調査\",\"cwd\":\"/a\",\"agent\":\"codex\"}")
+        assert run(cli, ["list"]) == ""
+        assert took() == "調査\tidle\t/a\tthread-1\tcodex\n"
+        let calls = finish(move th, socket)
+        assert is_json(calls[0], "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"name\":\"調査\",\"agent\":\"codex\"}")
+        assert is_json(calls[calls.len() - 2], "{\"op\":\"session.input\",\"sessionId\":\"thread-1\",\"text\":\"はじめて\"}")
+    }
+}
+
+// Rust: session_remove_finds_the_session_as_send_does_removes_it_by_its_id_and_says_why_when_the_daemon_refuses
+test "session remove finds the session as send does, removes it by its id and says why when the daemon refuses" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let fake = list_fake("[{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"cwd\":\"/gone\",\"cwdMissing\":true},{\"sessionId\":\"id-2\",\"name\":\"wt-ab\",\"gashoName\":\"review\",\"cwd\":\"/b\"}]")
+        fake.by_op.push("session.remove|sessionId=id-2|{\"ok\":false,\"error\":\"削除できません。\"}")
+        let th = start_fake(socket, fake)?
+        let cli = test_cli(socket)
+        assert run(cli, ["remove", "impl-79"]) == ""
+        assert printed_is("{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"cwd\":\"/gone\"}")
+        assert run(cli, ["remove", "review"]).contains("削除できません。")
+        assert run(cli, ["remove", "nobody"]).contains("no session started by Gasho is named \"nobody\"")
+        assert run(cli, ["remove"]).contains("needs the session's name or id")
+        let calls = finish(move th, socket)
+        let removes: Vec<str> = []
+        for c in calls {
+            if (json_of(c).str_at("op") ?? "".clone()) == "session.remove" { removes.push(c.clone()) }
+        }
+        assert removes.len() == 2
+        assert is_json(removes[0], "{\"op\":\"session.remove\",\"sessionId\":\"id-1\"}")
+    }
+}
+
+// Rust: fork_finds_the_session_as_send_does_forks_it_by_its_id_then_types_the_prompt_into_the_copy
+test "fork finds the session as send does, forks it by its id, then types the prompt into the copy" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let fake = list_fake("[{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"cwd\":\"/a\",\"terminal\":\"t1\",\"agent\":\"claude\",\"status\":\"idle\"},{\"sessionId\":\"id-9\",\"name\":\"impl-79 のフォーク\",\"cwd\":\"/a\",\"terminal\":\"t9\",\"agent\":\"claude\",\"status\":\"idle\",\"chrome\":true}]")
+        fake.by_op.push("session.fork|{\"ok\":true,\"sessionId\":\"id-9\"}")
+        let th = start_fake(socket, fake)?
+        let cli = test_cli(socket)
+        assert run(cli, ["fork", "impl-79", "--chrome", "--prompt", "check it"]) == ""
+        assert printed_is("{\"sessionId\":\"id-9\",\"name\":\"impl-79 のフォーク\",\"cwd\":\"/a\",\"terminal\":\"t9\",\"chrome\":true,\"forkOf\":\"id-1\"}")
+        assert run(cli, ["fork"]).contains("needs the session's name or id")
+        let calls = finish(move th, socket)
+        assert is_json(calls[1], "{\"op\":\"session.fork\",\"sessionId\":\"id-1\",\"chrome\":true}")
+        assert is_json(calls[calls.len() - 1], "{\"op\":\"session.input\",\"sessionId\":\"id-9\",\"text\":\"check it\"}")
+    }
+}
+
+// Rust: fork_waits_until_claude_code_lists_the_copy_under_its_own_name_and_says_so_when_it_does_not_in_time
+test "fork waits until claude code lists the copy under its own name, and says so when it does not in time" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        for shows in [true, false] {
+            let th = start_fake(socket, Fake { kind: "fork-wait".clone(), rename_shows: shows })?
+            let wait: u64 = if shows { 60000 } else { 0 }
+            let cli = SessionCli { socket: socket.clone(), caller: .None, rename_wait_ms: wait, poll_ms: 0 }
+            let e = run(cli, ["fork", SID.clone(), "--name", "src-chrome"])
+            let _ = finish(move th, socket)
+            assert e == ""
+            let r = json_of(took())
+            if shows {
+                assert r.str_at("name") == .Some("src-chrome".clone())
+                assert r.get("warning").is_none()
+            } else {
+                assert r.str_at("name") == .Some("src".clone())
+                assert (r.str_at("warning") ?? "".clone()).contains("does not list the copy as \"src-chrome\" yet")
+            }
+        }
+    }
+}
+
+// Rust: worktree_remove_sends_the_folder_as_an_absolute_path_waits_long_enough_and_prints_what_it_removed_or_why_not
+test "worktree remove sends the folder as an absolute path, waits long enough, and prints what it removed or why not" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        assert WORKTREE_REMOVE_WAIT_MS >= 160000
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let done = "{\"ok\":true,\"ended\":[\"id-1\"],\"path\":\"/repo-wt/79\",\"branch\":\"feat/79\",\"endedSessions\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}"
+        let fake = Fake { kind: "replies".clone(), replies: [
+            done.clone(),
+            done.clone(),
+            "{\"ok\":false,\"error\":\"この worktree には未コミットの変更が 2 件あるため、削除していません。\",\"changes\":{\"uncommitted\":2,\"unpushed\":0}}",
+            "{\"ok\":false,\"error\":\"終了できないセッションがあるため、worktree は削除していません：id-2\",\"endedSessions\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}",
+        ] }
+        let th = start_fake(socket, fake)?
+        assert run_worktree(socket, ["remove", "79"]) == ""
+        assert printed_is("{\"path\":\"/repo-wt/79\",\"branch\":\"feat/79\",\"ended\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}")
+        assert run_worktree(socket, ["remove", "--force", "/repo-wt/79"]) == ""
+        assert run_worktree(socket, ["remove", "/repo-wt/79"]).contains("未コミットの変更が 2 件")
+        assert run_worktree(socket, ["remove", "/repo-wt/79"]) == "終了できないセッションがあるため、worktree は削除していません：id-2\n(ended meanwhile: impl-79)"
+        assert run_worktree(socket, ["remove"]).contains("needs one folder")
+        assert run_worktree(socket, ["remove", "a", "b"]).contains("needs one folder")
+        assert run_worktree(socket, ["remove", "a", "--branch"]).contains("does not take --branch")
+        assert run_worktree(socket, ["list"]).starts_with("usage: gasho-daemon\n  worktree remove")
+        let calls = finish(move th, socket)
+        assert calls.len() == 4
+        assert is_json(calls[0], "{\"op\":\"worktree.remove\",\"path\":\"/here/79\"}")
+        assert is_json(calls[1], "{\"op\":\"worktree.remove\",\"path\":\"/repo-wt/79\",\"force\":true}")
+    }
+}
+
+// Rust: worktree_name_sends_the_folder_as_an_absolute_path_with_one_name_or_clear_and_prints_the_worktrees_folder
+test "worktree name sends the folder as an absolute path with one name or --clear, and prints the worktrees folder" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let fake = Fake { kind: "replies".clone(), replies: [
+            "{\"ok\":true,\"path\":\"/repo-wt/255\",\"name\":\"#255 name\"}",
+            "{\"ok\":true,\"path\":\"/repo-wt/255\"}",
+            "{\"ok\":false,\"error\":\"Gasho サーバーにつながっていません。\"}",
+        ] }
+        let th = start_fake(socket, fake)?
+        assert run_worktree(socket, ["name", "src", "#255 name"]) == ""
+        assert printed_is("{\"path\":\"/repo-wt/255\",\"name\":\"#255 name\"}")
+        assert run_worktree(socket, ["name", "--clear", "/repo-wt/255"]) == ""
+        assert printed_is("{\"path\":\"/repo-wt/255\"}")
+        assert run_worktree(socket, ["name", "/repo-wt/255", "x"]).contains("つながっていません")
+        // Unquoted, "#255 name" would reach it as two words (or none, after a shell's "#").
+        assert run_worktree(socket, ["name", "/repo-wt/255", "255", "name"]).contains("one name")
+        assert run_worktree(socket, ["name", "/repo-wt/255"]).contains("one name")
+        assert run_worktree(socket, ["name", "/repo-wt/255", "x", "--clear"]).contains("one name")
+        assert run_worktree(socket, ["name", "/repo-wt/255", "--force"]).contains("does not take --force")
+        let calls = finish(move th, socket)
+        assert calls.len() == 3
+        assert is_json(calls[0], "{\"op\":\"worktree.name\",\"path\":\"/here/src\",\"name\":\"#255 name\"}")
+        assert is_json(calls[1], "{\"op\":\"worktree.name\",\"path\":\"/repo-wt/255\"}")
+    }
+}
+
+// Rust: launch_with_an_account_asks_a_daemon_that_knows_it_and_sends_it
+test "launch with an account asks a daemon that knows it and sends it" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let args: Vec<str> = ["launch", "--cwd", "/x", "--account", "home"]
+        let (e, calls) = launched_against(socket, status_of("1.52.0", "\"effort\",\"antigravity\""), "claude", args)?
+        assert e.contains("does not know --account and would start the session without it, so nothing was started")
+        assert calls.len() == 1
+        let (e, calls) = launched_against(socket, status_of("1.52.0", "\"effort\",\"antigravity\",\"account\""), "claude", args)?
+        assert e == ""
+        assert is_json(calls[1], "{\"op\":\"session.launch\",\"cwd\":\"/x\",\"account\":\"home\"}")
+        assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"account\":\"home\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"account\":\"home\"}")
+        assert !parsed("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"account\":1}").starts_with("{")
+    }
+}
+
+// Rust: launch_with_a_model_asks_a_daemon_that_knows_it_and_sends_it
+test "launch with a model asks a daemon that knows it and sends it" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let args: Vec<str> = ["launch", "--cwd", "/x", "--model", "claude-sonnet-5-5"]
+        // gasho-daemon 1.90.0 knows the others but not --model: it would start Claude Code with the default model.
+        let (e, calls) = launched_against(socket, status_of("1.90.0", "\"effort\",\"antigravity\",\"account\",\"qwen\""), "claude", args)?
+        assert e.contains("gasho-daemon 1.90.0 does not know --model and would start the session without it, so nothing was started")
+        assert calls.len() == 1
+        let status = status_of("1.90.0", "\"effort\",\"antigravity\",\"account\",\"qwen\",\"model\"")
+        let (e, calls) = launched_against(socket, status, "claude", args)?
+        assert e == ""
+        assert is_json(calls[1], "{\"op\":\"session.launch\",\"cwd\":\"/x\",\"model\":\"claude-sonnet-5-5\"}")
+        let (e, calls) = launched_against(socket, status, "claude", ["launch", "--cwd", "/x", "--model", "--trust"])?
+        assert e.contains("--model needs a value")
+        assert calls.is_empty()
+    }
+}
+
+// Rust: launch_of_another_agent_with_a_model_asks_a_daemon_that_takes_it_for_every_agent
+test "launch of another agent with a model asks a daemon that takes it for every agent" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let base = "\"effort\",\"antigravity\",\"account\",\"qwen\",\"model\",\"noScreen\",\"tables\""
+        for agent in ["codex", "antigravity", "qwen"] {
+            let args: Vec<str> = ["launch", "--cwd", "/x", "--agent", "antigravity", "--model", "m-1"]
+            args[4] = agent.clone()
+            let (e, calls) = launched_against(socket, status_of("1.120.0", base), agent, args)?
+            assert e.contains("does not know --model with --agent $agent") && e.contains("nothing was started")
+            assert calls.len() == 1
+            let (e, calls) = launched_against(socket, status_of("1.120.0", "$base,\"agentModel\""), agent, args)?
+            assert e == ""
+            assert is_json(calls[1], "{\"op\":\"session.launch\",\"cwd\":\"/x\",\"agent\":\"$agent\",\"model\":\"m-1\"}")
+        }
+    }
+}
+
+// Rust: launch_with_tables_asks_a_daemon_that_knows_it_and_sends_it
+test "launch with tables asks a daemon that knows it and sends it" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let args: Vec<str> = ["launch", "--cwd", "/x", "--tables"]
+        let base = "\"effort\",\"antigravity\",\"account\",\"qwen\",\"model\",\"noScreen\""
+        let (e, calls) = launched_against(socket, status_of("1.110.0", base), "claude", args)?
+        assert e.contains("does not know --tables and would start the session without it, so nothing was started")
+        assert calls.len() == 1
+        let (e, calls) = launched_against(socket, status_of("1.110.0", "$base,\"tables\""), "claude", args)?
+        assert e == ""
+        assert is_json(calls[1], "{\"op\":\"session.launch\",\"cwd\":\"/x\",\"tables\":true}")
+    }
+}
+
+// Rust: launch_with_g2rusl_asks_a_daemon_that_knows_it_and_sends_it
+test "launch with g2rusl asks a daemon that knows it and sends it" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let args: Vec<str> = ["launch", "--cwd", "/x", "--g2rusl"]
+        let (e, calls) = launched_against(socket, status_of("1.110.0", "\"effort\",\"tables\""), "claude", args)?
+        assert e.contains("does not know --g2rusl")
+        assert calls.len() == 1
+        let (e, calls) = launched_against(socket, status_of("1.110.0", "\"effort\",\"tables\",\"g2rusl\""), "claude", args)?
+        assert e == ""
+        assert is_json(calls[1], "{\"op\":\"session.launch\",\"cwd\":\"/x\",\"g2rusl\":true}")
+    }
+}
+
+// Rust: send_at_a_time_keeps_the_message_and_scheduled_lists_and_unschedule_takes_back_what_is_kept
+test "send --at keeps the message, scheduled lists, and unschedule takes back what is kept" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
+        defer dir.close() catch { _ => {} }
+        let socket = socket_of(dir.path())
+        let fake = list_fake("[{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"cwd\":\"/a\"}]")
+        fake.by_op.push("schedule.create|{\"ok\":true,\"scheduledId\":\"m1\"}")
+        fake.by_op.push("schedule.list|{\"ok\":true,\"messages\":[{\"id\":\"m1\",\"sessionId\":\"id-1\",\"text\":\"続けて\\nください\",\"sendAt\":1797552000000,\"createdAt\":1,\"state\":\"waiting\"},{\"id\":\"m2\",\"sessionId\":\"id-9\",\"text\":\"x\",\"sendAt\":1797552000000,\"createdAt\":2,\"state\":\"failed\",\"error\":\"送る時刻に、送り先のセッションがありませんでした\"}]}")
+        fake.by_op.push("schedule.cancel|id=m1|{\"ok\":true}")
+        fake.other = "{\"ok\":false,\"error\":\"この予約はありません。\"}".clone()
+        let th = start_fake(socket, fake)?
+        let cli = test_cli(socket)
+        assert run(cli, ["send", "impl-79", "--text", "続けて", "--at", "2026-12-18T09:00+09:00"]) == ""
+        assert printed_is("{\"sessionId\":\"id-1\",\"name\":\"impl-79\",\"scheduledId\":\"m1\",\"sendAt\":\"2026-12-18T00:00:00.000Z\"}")
+        assert run(cli, ["send", "impl-79", "--text", "x", "--at", "tomorrow"]).contains("is not a time")
+        assert run(cli, ["scheduled"]) == ""
+        assert took() == "m1\twaiting\t2026-12-18T00:00:00.000Z\tid-1\t続けて ください\nm2\tfailed\t2026-12-18T00:00:00.000Z\tid-9\tx\t送る時刻に、送り先のセッションがありませんでした\n"
+        assert run(cli, ["scheduled", "--json"]) == ""
+        assert took().contains("\"state\": \"failed\"")
+        assert run(cli, ["unschedule", "m1"]) == ""
+        assert printed_is("{\"id\":\"m1\"}")
+        assert run(cli, ["unschedule", "m9"]).contains("この予約はありません")
+        assert run(cli, ["unschedule"]).contains("needs the id")
+        let calls = finish(move th, socket)
+        assert is_json(calls[1], "{\"op\":\"schedule.create\",\"sessionId\":\"id-1\",\"text\":\"続けて\",\"sendAt\":1797552000000}")
+    }
+}

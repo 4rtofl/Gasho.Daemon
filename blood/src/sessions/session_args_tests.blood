@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of session_args.rs.
+
+namespace gasho.session_args
+
+priv fn none() -> gasho.mcp.Tools {
+    gasho.mcp.Tools {}
+}
+
+priv fn only_visuals() -> gasho.mcp.Tools {
+    gasho.mcp.Tools { visuals: true }
+}
+
+priv fn only_steps() -> gasho.mcp.Tools {
+    gasho.mcp.Tools { steps: true }
+}
+
+priv fn both() -> gasho.mcp.Tools {
+    gasho.mcp.Tools.all()
+}
+
+priv fn json_is(v: gasho.json.Value, want: str) -> bool {
+    let w: gasho.json.Value = match try gasho.json.parse(want) { .Ok(x) => move x, .Err(_) => { return false } }
+    v.same(w)
+}
+
+priv fn text_is(s: str, want: str) -> bool {
+    let v: gasho.json.Value = match try gasho.json.parse(s) { .Ok(x) => move x, .Err(_) => { return false } }
+    json_is(v, want)
+}
+
+priv fn shown(s: Option<StatusLineSetting>) -> str {
+    match s {
+        .Some(x) => {
+            let padding: str = match x.padding { .Some(p) => gasho.json.write(p), .None => "-".clone() }
+            let refresh: str = match x.refresh_interval { .Some(p) => gasho.json.write(p), .None => "-".clone() }
+            "${x.command} $padding $refresh ${x.hide_vim_mode_indicator}"
+        }
+        .None => "none".clone()
+    }
+}
+
+// Rust: session_args::tests::user_status_line_takes_the_folders_local_settings_then_its_shared_ones_then_the_users
+test "user status line takes the folders local settings then its shared ones then the users" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-args-")?
+        defer t.close() catch { _ => {} }
+        let cwd = gasho.util.join(t.path(), "repo")
+        let claude_dir = gasho.util.join(t.path(), "claude")
+        std.sys.Fs.make_dir_all("$cwd/.claude")?
+        std.sys.Fs.make_dir_all(claude_dir)?
+        assert shown(user_status_line(cwd, claude_dir)) == "none"
+        std.sys.write_text("$claude_dir/settings.json", r#"{"statusLine":{"type":"command","command":"~/bin/line","padding":1,"refreshInterval":5}}"#)?
+        assert shown(user_status_line(cwd, claude_dir)) == "~/bin/line 1 5 false"
+        std.sys.write_text("$cwd/.claude/settings.json", r#"{"statusLine":{"type":"command","command":"project-line"}}"#)?
+        assert shown(user_status_line(cwd, claude_dir)) == "project-line - - false"
+        // A local file that is not JSON is passed over, as one without a status line.
+        std.sys.write_text("$cwd/.claude/settings.local.json", "{ not json")?
+        assert shown(user_status_line(cwd, claude_dir)) == "project-line - - false"
+        std.sys.write_text("$cwd/.claude/settings.local.json", r#"{"statusLine":{"type":"command","command":"local-line","hideVimModeIndicator":true}}"#)?
+        assert shown(user_status_line(cwd, claude_dir)) == "local-line - - true"
+    }
+}
+
+// Rust: session_args::tests::status_line_launch_makes_the_relay_the_status_line_keeping_the_users_padding_interval_and_command
+test "status line launch makes the relay the status line keeping the users padding interval and command" {
+    let user = StatusLineSetting { command: "~/bin/line --short".clone(), padding: .Some(gasho.json.num(2)), refresh_interval: .Some(gasho.json.num(10)) }
+    let relay: Vec<str> = ["/opt/node 24/bin/node".clone(), "/lib/statusline-relay.js".clone()]
+    let socket = "/state/hooks-7741.sock"
+    let l = status_line_launch(socket, .Some("s3cret".clone()), .Some(move user), relay, gasho.json.object_new())
+    assert l.args[0] == "--settings"
+    assert text_is(l.args[1], r#"{"statusLine":{"type":"command","command":"'/opt/node 24/bin/node' '/lib/statusline-relay.js'","padding":2,"refreshInterval":10}}"#)
+    let env: Vec<str> = []
+    for k in l.env.keys_view() { env.push("$k=${l.env.lookup(k) ?? "".clone()}") }
+    assert std.text.join(env, "\n") == "GASHO_HOOK_SOCKET=/state/hooks-7741.sock\nGASHO_STATUSLINE_SECRET=s3cret\nGASHO_STATUSLINE_COMMAND=~/bin/line --short"
+    // Without a status line of the user's, and without a secret.
+    let small: Vec<str> = ["node".clone(), "/r.js".clone()]
+    let m = status_line_launch(socket, .None, .None, small, gasho.json.object_new())
+    assert text_is(m.args[1], r#"{"statusLine":{"type":"command","command":"'node' '/r.js'"}}"#)
+    assert m.env.len() == 1
+    // Other settings go in the same --settings, before the status line.
+    let hooks = gasho.json.object_new()
+    hooks.set("Stop", gasho.json.Value.Arr(Vec.new()))
+    let more = gasho.json.object_new()
+    more.set("hooks", move hooks)
+    let n = status_line_launch(socket, .None, .None, small, move more)
+    assert n.args[1] == r#"{"hooks":{"Stop":[]},"statusLine":{"type":"command","command":"'node' '/r.js'"}}"#
+}
+
+// Rust: session_args::tests::shell_quote_keeps_quotes_and_dollar_signs_as_they_are
+test "shell quote keeps quotes and dollar signs as they are" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C } {
+        let word = "it's $$HOME"
+        let ran = match try gasho.proc.run("bash", ["-c".clone(), "printf %s ${shell_quote(word)}"], gasho.proc.Run {}) {
+            .Ok(r) => r.stdout.clone()
+            .Err(e) => e.message.clone()
+        }
+        assert ran == word
+    }
+}
+
+// Rust: session_args::tests::the_hook_stops_work_in_a_worktree_and_the_rule_points_to_the_skill
+test "the hook stops work in a worktree and the rule points to the skill" {
+    assert json_is(question_hooks(["/x/gasho-terminal-host".clone(), "question-hook".clone()], "/state/hooks-7741.sock"), r#"{"PermissionRequest":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"'/x/gasho-terminal-host' 'question-hook' '/state/hooks-7741.sock'","timeout":3600}]}]}"#)
+    assert json_is(guard_hooks(["/x/gasho-terminal-host".clone(), "worktree-guard-hook".clone()]), r#"{"PreToolUse":[{"matcher":"Agent|Task|EnterWorktree","hooks":[{"type":"command","command":"'/x/gasho-terminal-host' 'worktree-guard-hook'","timeout":10}]}]}"#)
+    // A chat's hook of Read denies the call when it cannot run.
+    assert json_is(chat_read_hooks(["/x/gasho-terminal-host".clone(), "chat-read-hook".clone()], "/state/it's/attachments"), r#"{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"'/x/gasho-terminal-host' 'chat-read-hook' '/state/it'\\''s/attachments' || exit 2","timeout":10}]}]}"#)
+    assert json_is(prompt_hooks(["/x/h".clone(), "prompt-hook".clone()], "/s"), r#"{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"'/x/h' 'prompt-hook' '/s'","timeout":10}]}]}"#)
+    let args = agent_worktree_args(.Some("/pkg/claude-plugin".clone()), .None)
+    assert args.slice(0u64, 3u64) == ["--plugin-dir".clone(), "/pkg/claude-plugin".clone(), "--append-system-prompt".clone()]
+    assert args[3].contains("gasho:launch-gasho-session")
+    // agent-worktrees.test.ts:16
+    assert args[3].contains("gasho-daemon session launch")
+    assert agent_worktree_args(.None, .None)[0] == "--append-system-prompt"
+    // Codex's threads get the rule with the skill's file, and run gasho-daemon outside the sandbox.
+    let codex = codex_instructions(.Some("/pkg/claude-plugin".clone()), none())
+    assert codex.contains("/pkg/claude-plugin/skills/launch-gasho-session/SKILL.md")
+    assert codex.contains("gasho-daemon session launch")
+    assert codex.contains("サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ")
+    assert !codex_instructions(.None, none()).contains("SKILL.md")
+}
+
+const WAIT: str = "`gasho-daemon session wait --for <何を待つか> --then <終わったら何をするか>`"
+
+// Rust: session_args::tests::the_rule_says_when_to_run_session_wait
+test "the rule says when to run session wait" {
+    let claude = system_prompt(none())
+    assert claude.contains(WAIT)
+    assert claude.contains("頼まれた作業を終えたとき、利用者の答えや指示を待つときは実行しない")
+    assert !claude.contains("承認を求めずに")
+    assert agent_worktree_args(.None, .None)[1] == claude
+    let plugin: Option<str> = .Some("/pkg/claude-plugin".clone())
+    for other in [codex_instructions(plugin, none()), antigravity_instructions(plugin, none())] {
+        assert other.contains(WAIT)
+        assert other.contains("承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する")
+    }
+}
+
+priv fn count_of(s: str, part: str) -> u64 {
+    s.split(part).len() - 1
+}
+
+// Rust: session_args::tests::every_agent_is_told_once_how_to_write_the_issues_and_prs_of_other_repositories
+test "every agent is told once how to write the issues and prs of other repositories" {
+    let rule = "返答で Issue・PR の番号を書くとき、セッションのリポジトリ以外のものは `owner/repo#番号` で書く"
+    let plugin: Option<str> = .Some("/pkg/claude-plugin".clone())
+    for tools in [none(), both()] {
+        for told in [system_prompt(tools), codex_instructions(plugin, tools), antigravity_instructions(plugin, tools), qwen_instructions(plugin, tools)] {
+            assert count_of(told, rule) == 1
+            assert count_of(told, "owner/repo#") == 1
+        }
+    }
+}
+
+priv fn server(program: str, tools: gasho.mcp.Tools) -> GashoMcp {
+    GashoMcp { program: program.clone(), tools: tools }
+}
+
+const PROGRAM: str = "/h/.local/share/gasho/daemon/current/gasho-daemon"
+
+priv fn codex_server(m: GashoMcp) -> gasho.json.Value {
+    let params = gasho.json.object_new()
+    m.add_to_codex(mut params)
+    let config = params.get("config") ?? gasho.json.Value.Null
+    config.get("mcp_servers.gasho") ?? gasho.json.Value.Null
+}
+
+// Rust: session_args::tests::the_sessions_get_gashos_mcp_server_and_the_paragraph_on_figures
+test "the sessions get gashos mcp server and the paragraph on figures" {
+    let mcp = server(PROGRAM, only_visuals())
+    let plugin: Option<str> = .Some("/pkg/claude-plugin".clone())
+    let off = agent_worktree_args(plugin, .None)
+    let on = agent_worktree_args(plugin, .Some(server(PROGRAM, only_visuals())))
+    assert off.len() == 4
+    assert on.slice(0u64, 3u64) == off.slice(0u64, 3u64)
+    assert on[3] == "${off[3]}${gasho.mcp.VISUALS_RULE_TEXT}"
+    assert on.len() == 6
+    assert on[4] == "--mcp-config={\"mcpServers\":{\"gasho\":{\"command\":\"$PROGRAM\",\"args\":[\"mcp\",\"--tools\",\"visuals\"]}}}"
+    assert on[5] == "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check"
+    for a in off {
+        assert !a.contains("mcp") && !a.contains("gasho-ui")
+    }
+    assert system_prompt(only_visuals()) == "${system_prompt(none())}${gasho.mcp.VISUALS_RULE_TEXT}"
+    assert codex_instructions(plugin, only_visuals()) == "${codex_instructions(plugin, none())}${gasho.mcp.VISUALS_RULE_TEXT}"
+    assert antigravity_instructions(plugin, only_visuals()) == "${antigravity_instructions(plugin, none())}${gasho.mcp.VISUALS_RULE_TEXT}"
+    assert !system_prompt(none()).contains("visual_check")
+
+    // Codex: a key with dots, so that the person's servers stay; the settings already there stay too.
+    let params: gasho.json.Value = match try gasho.json.parse(r#"{"cwd":"/w","config":{"web_search":"live"}}"#) { .Ok(v) => move v, .Err(_) => { assert false; return } }
+    mcp.add_to_codex(mut params)
+    assert json_is(params.get("config") ?? gasho.json.Value.Null, "{\"web_search\":\"live\",\"mcp_servers.gasho\":{\"command\":\"$PROGRAM\",\"args\":[\"mcp\",\"--tools\",\"visuals\"]}}")
+    assert json_is(codex_server(mcp).get("args") ?? gasho.json.Value.Null, r#"["mcp","--tools","visuals"]"#)
+    // Antigravity: an entry of ACP's mcpServers.
+    assert json_is(mcp.acp(), "{\"name\":\"gasho\",\"command\":\"$PROGRAM\",\"args\":[\"mcp\",\"--tools\",\"visuals\"],\"env\":[]}")
+}
+
+// Rust: session_args::tests::codex_asks_to_run_outside_its_sandbox_only_the_launch_of_a_session_written_out_whole
+test "codex asks to run outside its sandbox only the launch of a session written out whole" {
+    let codex = codex_instructions(.Some("/pkg/claude-plugin".clone()), none())
+    // No longer: the whole of `gasho-daemon session` and `gasho-daemon worktree`, and `session send` for SendMessage.
+    assert !codex.contains("`gasho-daemon session` と `gasho-daemon worktree` のコマンドは")
+    assert !codex.contains("SendMessage の代わりに")
+    let only = codex.find("承認を求めてよいのは") ?? codex.len()
+    assert only < codex.len()
+    for other in ["`gasho-daemon session send`".clone(), "`gasho-daemon session remove`".clone(), "`gasho-daemon worktree remove`".clone()] {
+        let at = codex.find(other) ?? 0u64
+        assert at > only
+    }
+    assert codex.contains("ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない")
+    assert codex.contains("引数を省かずに書き")
+    assert codex.contains("シェルの変数や展開を使わず")
+    assert codex.contains("規則（prefix_rule）は付けない")
+}
+
+// Rust: session_args::tests::codex_may_ask_to_run_other_commands_outside_a_sandbox_that_does_not_start
+test "codex may ask to run other commands outside a sandbox that does not start" {
+    let codex = codex_instructions(.None, none())
+    assert codex.contains("gasho-daemon のコマンドのうち、サンドボックスの外で実行する承認を求めてよいのは")
+    assert codex.contains("gasho-daemon 以外のコマンド（`git worktree add` など）は、この制限を受けず")
+    assert codex.contains("`bwrap:` のエラー")
+    assert codex.contains("承認なしにサンドボックスを外そうとしない")
+    for other in [antigravity_instructions(.None, none()), qwen_instructions(.None, none())] {
+        assert !other.contains("bwrap")
+    }
+}
+
+// Rust: session_args::tests::the_sessions_get_set_steps_and_the_paragraph_on_the_steps
+test "the sessions get set steps and the paragraph on the steps" {
+    let plugin: Option<str> = .Some("/pkg/claude-plugin".clone())
+    let rule = gasho.sessions.steps.RULE_TEXT
+    assert system_prompt(only_steps()) == "${system_prompt(none())}$rule"
+    assert codex_instructions(plugin, only_steps()) == "${codex_instructions(plugin, none())}$rule"
+    assert antigravity_instructions(plugin, only_steps()) == "${antigravity_instructions(plugin, none())}$rule"
+    assert !system_prompt(none()).contains("set_steps")
+    for told in [system_prompt(both()), codex_instructions(plugin, both()), antigravity_instructions(plugin, both())] {
+        assert told.ends_with("${gasho.mcp.VISUALS_RULE_TEXT}$rule")
+    }
+    for told in [system_prompt(only_visuals()), codex_instructions(plugin, only_visuals())] {
+        assert !told.contains("set_steps")
+    }
+    assert rule.contains("update_plan")
+    assert rule.contains("TaskCreate")
+
+    let base = server(PROGRAM, none())
+    assert base.with_tools(none()).is_none()
+    let steps = match base.with_tools(only_steps()) { .Some(m) => move m, .None => { assert false; return } }
+    assert steps.claude_args() == ["--mcp-config={\"mcpServers\":{\"gasho\":{\"command\":\"$PROGRAM\",\"args\":[\"mcp\",\"--tools\",\"steps\"]}}}", "--allowedTools=mcp__gasho__set_steps".clone()]
+    assert json_is(steps.acp().get("args") ?? gasho.json.Value.Null, r#"["mcp","--tools","steps"]"#)
+    let all = match base.with_tools(both()) { .Some(m) => move m, .None => { assert false; return } }
+    assert json_is(codex_server(all).get("args") ?? gasho.json.Value.Null, r#"["mcp","--tools","visuals,steps"]"#)
+    assert all.claude_args()[1] == "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps"
+    let args = agent_worktree_args(plugin, .Some(move steps))
+    assert args[3] == system_prompt(only_steps())
+}
+
+priv fn the_key(key: str) -> Option<ScreenEnv> {
+    .Some(ScreenEnv { key: key.clone(), socket: "/state/control.sock".clone() })
+}
+
+priv fn with_orchestration() -> gasho.mcp.Tools {
+    let t = gasho.mcp.Tools.all()
+    t.orchestration = true
+    t
+}
+
+// Rust: session_args::tests::the_orchestration_tools_are_not_asked_for_by_any_agent_and_their_server_gets_the_key
+// The key is made by the caller (Daemon::make_screen_key); binding it to the session is its part.
+test "the orchestration tools are not asked for by any agent and their server gets the key" {
+    let on = with_orchestration()
+    let base = server("/g/gasho-daemon", none())
+    let mcp = match base.for_start(on, the_key("the-key")) { .Some(m) => move m, .None => { assert false; return } }
+    assert mcp.tools == on
+    assert mcp.key() == .Some("the-key".clone())
+    let claude = mcp.claude_args()
+    assert claude[0].contains(r#""args":["mcp","--tools","visuals,steps,orchestration"]"#)
+    assert claude[0].contains(r#""GASHO_SCREEN_KEY":"the-key""#)
+    for t in gasho.mcp.orchestration_names() {
+        assert claude[1].contains("mcp__gasho__$t")
+    }
+    let found = codex_server(mcp)
+    assert found.str_at("default_tools_approval_mode") == .Some("approve".clone())
+    // Longer than a call of the orchestration tools waits (orchestration::MAX_WAIT_SECONDS, 100).
+    assert (found.i64_at("tool_timeout_sec") ?? 0i64) > 100
+    let env: Vec<gasho.json.Value> = match mcp.acp().get("env") {
+        .Some(v) => match move v {
+            .Arr(a) => move a
+            _ => Vec.new()
+        }
+        .None => Vec.new()
+    }
+    assert json_is(env[0].clone(), r#"{"name":"GASHO_SCREEN_KEY","value":"the-key"}"#)
+    for rule in [system_prompt(on), codex_instructions(.None, on), antigravity_instructions(.None, on)] {
+        assert rule.ends_with(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+    }
+    let without = match base.for_start(on, .None) { .Some(m) => move m, .None => { assert false; return } }
+    assert without.tools == gasho.mcp.Tools.all()
+    assert without.key().is_none()
+}
+
+// Rust: session_args::tests::the_rule_on_the_orchestration_tools_starts_with_what_a_session_does_before_it_takes_up_work
+test "the rule on the orchestration tools starts with what a session does before it takes up work" {
+    let on = with_orchestration()
+    let off = gasho.mcp.Tools.all()
+    let with: Vec<str> = [system_prompt(on), codex_instructions(.None, on), antigravity_instructions(.None, on), on.rule()]
+    let without: Vec<str> = [system_prompt(off), codex_instructions(.None, off), antigravity_instructions(.None, off), off.rule()]
+    for i in 0..4u64 {
+        assert !without[i].contains("orchestration") && !without[i].contains("オーケストレーション")
+        assert with[i].starts_with(without[i])
+        let section = with[i][without[i].len()..with[i].len()].clone()
+        assert section.starts_with("\n\n# オーケストレーション")
+        let lines: Vec<str> = []
+        for l in section.split("\n") {
+            if !l.is_empty() { lines.push(l.clone()) }
+        }
+        assert lines[1].contains("取りかかる前に、必ず")
+        assert lines[2].starts_with("1. ") && lines[2].contains("orchestration_roster") && lines[2].contains("呼")
+        assert lines[3].starts_with("2. ") && lines[3].contains("任せるか") && lines[3].contains("利用者に短く示す")
+        assert lines[4].starts_with("3. ") && lines[4].contains("任せないなら") && lines[4].contains("理由")
+    }
+}
+
+// Rust: session_args::tests::the_screen_tools_are_not_asked_for_by_any_agent_and_their_server_gets_the_key
+test "the screen tools are not asked for by any agent and their server gets the key" {
+    let screen = gasho.mcp.Tools.all()
+    screen.screen = true
+    let mcp = server("/g/gasho-daemon", screen).with_screen("the-key", "/state/control.sock")
+    let claude = mcp.claude_args()
+    assert claude[0].contains(r#""env":{"GASHO_SCREEN_KEY":"the-key","GASHO_SCREEN_SOCKET":"/state/control.sock"}"#)
+    assert claude[0].contains(r#""args":["mcp","--tools","visuals,steps,screen"]"#)
+    let allowed = claude[1]["--allowedTools=".len()..claude[1].len()].clone()
+    let names: Vec<str> = []
+    for a in allowed.split(",") { names.push(a.clone()) }
+    for t in gasho.mcp.screen_names() {
+        assert names.contains("mcp__gasho__$t")
+    }
+    let found = codex_server(mcp)
+    assert found.str_at("default_tools_approval_mode") == .Some("approve".clone())
+    // Longer than a question is waited for and the Gasho server waits for the Senju.
+    assert (found.i64_at("tool_timeout_sec") ?? 0i64) > 90
+    let env = found.get("env") ?? gasho.json.Value.Null
+    assert env.str_at("GASHO_SCREEN_KEY") == .Some("the-key".clone())
+    assert json_is(mcp.acp().get("env") ?? gasho.json.Value.Null, r#"[{"name":"GASHO_SCREEN_KEY","value":"the-key"},{"name":"GASHO_SCREEN_SOCKET","value":"/state/control.sock"}]"#)
+    // The rule has their paragraph.
+    assert system_prompt(screen).ends_with(gasho.mcp.SCREEN_RULE_TEXT)
+
+    // Without the screen tools: no key, nothing approved, as before.
+    let plain = server("/g/gasho-daemon", only_visuals()).with_screen("k", "/s")
+    assert plain.screen.is_none()
+    assert codex_server(plain).get("default_tools_approval_mode").is_none()
+    assert json_is(plain.acp().get("env") ?? gasho.json.Value.Null, "[]")
+
+    // for_start: a key of this start; none without keys.
+    let base = server("/g", none())
+    let m = match base.for_start(screen, the_key("made")) { .Some(x) => move x, .None => { assert false; return } }
+    assert m.key() == .Some("made".clone())
+    let n = match base.for_start(screen, .None) { .Some(x) => move x, .None => { assert false; return } }
+    assert !n.tools.screen && n.key().is_none()
+    let o = match base.for_start(screen.without_screen(), the_key("made")) { .Some(x) => move x, .None => { assert false; return } }
+    assert o.key().is_none()
+    // Started without them, a session is never given them again.
+    assert !screen.without_screen().again(screen).screen
+    assert gasho.mcp.Tools.all().again(screen).screen
+    // A session kept with fewer tools (by an older gasho-daemon) is given those of a session started now.
+    assert none().again(gasho.mcp.Tools.all()) == gasho.mcp.Tools.all()
+    assert none().without_screen().again(screen) == gasho.mcp.Tools.all().without_screen()
+}

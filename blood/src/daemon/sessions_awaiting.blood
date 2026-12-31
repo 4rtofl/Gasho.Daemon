@@ -65,9 +65,7 @@ pub fn with_pins(d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionIn
 pub fn pin(mut d: gasho.daemon.Daemon, session_id: str, pinned: bool) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
     // A page still open on an earlier id of a session started from Gasho (/clear) names that id.
     let id = session_id.clone()
-    for m in d.sessions.managed {
-        if m.session_id == session_id || m.previous_ids.contains(session_id.clone()) { id = m.session_id.clone() }
-    }
+    if d.sessions.managed.find(session_id) is .Some(i) { id = d.sessions.managed.list[i].session_id.clone() }
     let listed = tracked_index(d, id).is_some() || codex_has(d, id) || acp_has(d, id)
     if !listed { return failed_result("このセッションは一覧にありません。") }
     d.sessions.pins.set(id, pinned)

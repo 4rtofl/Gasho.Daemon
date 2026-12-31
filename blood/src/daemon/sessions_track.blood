@@ -282,7 +282,7 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         update_session(mut d, mut l, id, rows[r])
     }
     // A hibernated session's conversation can still be read.
-    let asleep = hibernated_ids(mut d)
+    let asleep = hibernated_ids(d)
     let kept = kept_unlisted(mut d, seen, asleep)
     let gone: Vec<str> = []
     let i: u64 = 0

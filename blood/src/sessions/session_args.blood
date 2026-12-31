@@ -1,0 +1,429 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the sessions Gasho starts are started with, besides Claude Code's own options (session_args.rs): a status line
+// command that relays to gasho-daemon, the hooks, the plugin with the skill that starts a session in a worktree, the rule
+// appended to the system prompt and Gasho's MCP server. None of these touches the person's settings.
+
+namespace gasho.session_args
+
+/// The variables the relay reads besides where to send (gasho.hooks.SOCKET_ENV): the hook server's secret, and the user's
+/// own status line command.
+pub const RELAY_SECRET_ENV: str = "GASHO_STATUSLINE_SECRET"
+pub const RELAY_COMMAND_ENV: str = "GASHO_STATUSLINE_COMMAND"
+
+/// The plugin's name, as its skills are called ("gasho:launch-gasho-session").
+const LAUNCH_SKILL: str = "gasho:launch-gasho-session"
+
+/// The tools the hook looks at: the Agent tool (Task in older Claude Code) and EnterWorktree.
+pub const GUARD_MATCHER: str = "Agent|Task|EnterWorktree"
+/// The rule's words that Claude Code's sessions and Codex's threads share.
+const STARTED_BY_GASHO: str = "このセッションは Gasho（gasho-daemon）が起動した。Gasho の利用者は、画面でセッションを見守る。"
+const LAUNCH_INSTEAD: str = "worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。"
+const LAUNCH_STEPS: str = "git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る"
+/// When to say that a turn ends to go on later. The same words for every agent.
+const WAIT_RULE: str = "ターンを終えるときに、後で自分から作業を続けるつもり（裏で動かしたリリースや CI、タスクの終わりの知らせを待つなど）なら、ターンの最後に `gasho-daemon session wait --for <何を待つか> --then <終わったら何をするか>` を実行する。Gasho の画面は、そのターンを完了ではなく作業中として見せ、--for と --then を「いまの様子」に出す。--for と --then は、利用者が読む短い文で書く。頼まれた作業を終えたとき、利用者の答えや指示を待つときは実行しない。後で続けるつもりのないターンの終わりに実行すると、完了した回答が画面に出なくなる。"
+/// How Codex and agy run `gasho-daemon session wait`.
+const WAIT_AS_IS: str = "このコマンドは、承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する。失敗しても、実行したことは Gasho に伝わるので、やり直さない。ほかのコマンドと `&&`・`;`・`|` などでつながず、`cd` も前に付けず、それだけを 1 つのコマンドとして実行する。"
+/// How to write the number of an issue or a pull request of another repository.
+const REF_RULE: str = "返答で Issue・PR の番号を書くとき、セッションのリポジトリ以外のものは `owner/repo#番号` で書く（番号だけの `#123` は、画面でセッションのリポジトリのものとしてリンクになる）。"
+/// What Codex may run outside its sandbox, and how.
+const CODEX_LAUNCH_ONLY: str = "Codex のサンドボックスの中からは gasho-daemon につながらない。gasho-daemon のコマンドのうち、サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ。このコマンドは、引数を省かずに書き、ほかのコマンドと `&&`・`;`・`|` などでつながず、シェルの変数や展開を使わずに、それだけを 1 つのコマンドとして実行する（`gasho-daemon` が PATH に無ければ、その絶対パスで書く）。承認を求めるときに、今後も同じ形のコマンドを許可する規則（prefix_rule）は付けない。`gasho-daemon session send`・`gasho-daemon session remove`・`gasho-daemon worktree remove` など、ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない。起動したセッションに指示を足すときや、worktree とセッションを片付けるときは、利用者に頼む。gasho-daemon 以外のコマンド（`git worktree add` など）は、この制限を受けず、Codex のふだんの決まりのとおりに承認を求めてよい。"
+/// What Codex does when its sandbox cannot start on this machine.
+const CODEX_SANDBOX_BROKEN: str = "コマンドの中身によらず `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` のような `bwrap:` のエラーで失敗するときは、サンドボックスそのものが起動できていない。gasho-daemon 以外のコマンドは、要るものだけを、サンドボックスの外で実行する承認を求めてやり直す（worktree を作る、指示文のファイルを書く、なども同じ）。承認なしにサンドボックスを外そうとしない。利用者には、原因がコマンドではなく、このマシンで Codex のサンドボックス（bwrap）が起動できないことにあると、エラーの文と一緒に伝える。承認を求められない設定のときも、そう伝える。"
+
+/// The rule of the sessions of Claude Code that Gasho starts, appended to the system prompt, with the paragraphs on the
+/// tools of Gasho's MCP server it is given (`tools`).
+pub fn system_prompt(tools: gasho.mcp.Tools) -> str {
+    let instead = "${LAUNCH_INSTEAD}手順はスキル $LAUNCH_SKILL にある（$LAUNCH_STEPS）。"
+    "${STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、${instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。$WAIT_RULE$REF_RULE${tools.rule()}"
+}
+
+priv fn skill_file(dir: str) -> str {
+    gasho.util.join(gasho.util.join(gasho.util.join(dir, "skills"), "launch-gasho-session"), "SKILL.md")
+}
+
+/// The same rule for the threads of Codex that Gasho starts, as their developer instructions.
+pub fn codex_instructions(plugin_dir: Option<str>, tools: gasho.mcp.Tools) -> str {
+    let skill = ""
+    if plugin_dir is .Some(dir) {
+        skill = "詳しい手順は ${skill_file(dir)} にある（Claude Code 向けに書いてある。Codex では、worktree を作って起動するところまでを使い、`$$GD` の変数は使わない）。"
+    }
+    "${STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、${LAUNCH_INSTEAD}手順は、$LAUNCH_STEPS。$skill$CODEX_LAUNCH_ONLY${CODEX_SANDBOX_BROKEN}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。$WAIT_RULE$WAIT_AS_IS$REF_RULE${tools.rule()}"
+}
+
+/// The same rule for the conversations of Antigravity that Gasho starts.
+pub fn antigravity_instructions(plugin_dir: Option<str>, tools: gasho.mcp.Tools) -> str {
+    acp_instructions("Antigravity", plugin_dir, tools)
+}
+
+/// The same rule for the conversations of Qwen Code that Gasho starts.
+pub fn qwen_instructions(plugin_dir: Option<str>, tools: gasho.mcp.Tools) -> str {
+    acp_instructions("Qwen Code", plugin_dir, tools)
+}
+
+/// The rule of an agent over ACP (`agent`: its name), which has neither the plugin nor the hook.
+priv fn acp_instructions(agent: str, plugin_dir: Option<str>, tools: gasho.mcp.Tools) -> str {
+    let skill = ""
+    if plugin_dir is .Some(dir) {
+        skill = "詳しい手順は ${skill_file(dir)} にある（Claude Code 向けに書いてある。$agent では、worktree を作って起動するところまでを使い、`$$GD` の変数は使わない）。"
+    }
+    "${STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、${LAUNCH_INSTEAD}手順は、$LAUNCH_STEPS。$skill「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。$WAIT_RULE$WAIT_AS_IS$REF_RULE${tools.rule()}"
+}
+
+/// The commands, as words, that Claude Code runs in the sessions Gasho starts.
+@derive(Eq)
+pub struct SessionCommands {
+    pub status_line: Vec<str>
+    pub guard: Vec<str>
+    pub question: Vec<str>
+    pub prompt: Vec<str>
+    pub chat_read: Vec<str>
+}
+
+/// The commands of the sessions started here: the terminal host's (`native`). Says so when the host does not run the
+/// relay.
+pub fn session_commands(native: str) -> SessionCommands needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    // With nothing to send and no command of the user's, the relay reads its input and ends with 0.
+    let o = gasho.proc.Run { timeout_ms: 10000u64, env: .Some(Vec.new()) }
+    match try gasho.proc.run(native, ["statusline-relay".clone()], o) {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("the terminal host $native does not run the status line here (${e.message}); the sessions' status lines and hooks may fail")
+    }
+    SessionCommands {
+        status_line: [native.clone(), "statusline-relay".clone()],
+        guard: [native.clone(), "worktree-guard-hook".clone()],
+        question: [native.clone(), "question-hook".clone()],
+        prompt: [native.clone(), "prompt-hook".clone()],
+        chat_read: [native.clone(), "chat-read-hook".clone()],
+    }
+}
+
+/// A word for the shell, as it is (bash runs the status line's and the hook's commands).
+pub fn shell_quote(s: str) -> str {
+    "'${s.replace("'", "'\\''")}'"
+}
+
+pub fn command_of(words: Vec<str>) -> str {
+    let out: Vec<str> = Vec.new()
+    for w in words { out.push(shell_quote(w)) }
+    std.text.join(out, " ")
+}
+
+/// A status line as Claude Code's settings describe it (`statusLine`), of type "command".
+pub struct StatusLineSetting {
+    pub command: str
+    /// Numbers, as the settings have them.
+    pub padding: Option<gasho.json.Value> = .None
+    pub refresh_interval: Option<gasho.json.Value> = .None
+    pub hide_vim_mode_indicator: bool = false
+}
+
+priv fn number_at(v: gasho.json.Value, key: str) -> Option<gasho.json.Value> {
+    let x = match v.get(key) { .Some(x) => move x, .None => { return .None } }
+    if x.as_f64().is_some() { .Some(move x) } else { .None }
+}
+
+priv fn setting_of(v: gasho.json.Value) -> Option<StatusLineSetting> {
+    if !gasho.json.is_object(v) { return .None }
+    let command = match v.str_at("command") { .Some(c) => gasho.js.trim(c), .None => { return .None } }
+    if v.str_at("type") != .Some("command".clone()) || command.is_empty() { return .None }
+    let refresh: Option<gasho.json.Value> = .None
+    if number_at(v, "refreshInterval") is .Some(n) {
+        if n.as_f64() is .Some(f) {
+            if f >= 1.0 { refresh = .Some(n.clone()) }
+        }
+    }
+    .Some(StatusLineSetting {
+        command: move command,
+        padding: number_at(v, "padding"),
+        refresh_interval: move refresh,
+        hide_vim_mode_indicator: v.bool_at("hideVimModeIndicator") == .Some(true),
+    })
+}
+
+/// The status line the user set up for sessions in `cwd`, as Claude Code picks it: the folder's local settings, then its
+/// shared ones, then the user's.
+pub fn user_status_line(cwd: str, claude_dir: str) -> Option<StatusLineSetting> needs { std.sys.Fs } {
+    let files: Vec<str> = [
+        gasho.util.join(gasho.util.join(cwd, ".claude"), "settings.local.json"),
+        gasho.util.join(gasho.util.join(cwd, ".claude"), "settings.json"),
+        gasho.util.join(claude_dir, "settings.json"),
+    ]
+    for file in files {
+        let text = match gasho.fsx.read_text(file) { .Some(t) => move t, .None => { continue } }
+        let settings: gasho.json.Value = match try gasho.json.parse(text) { .Ok(v) => move v, .Err(_) => { continue } }
+        match settings.get("statusLine") {
+            .Some(raw) => { return setting_of(raw) }
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// The arguments and the environment that make a session's status line command the relay.
+pub struct StatusLineLaunch {
+    pub args: Vec<str>
+    pub env: Map<str, str>
+}
+
+/// The user's own status line keeps its padding and its interval, and the relay runs its command. `socket`: the hook
+/// socket. `more`: more settings (an object) to pass in the same `--settings` (the hooks).
+pub fn status_line_launch(socket: str, secret: Option<str>, user: Option<StatusLineSetting>, relay: Vec<str>, move more: gasho.json.Value) -> StatusLineLaunch {
+    let status_line = gasho.json.object_new()
+    status_line.set_str("type", "command")
+    status_line.set_str("command", command_of(relay))
+    if user is .Some(u) {
+        if u.padding is .Some(p) { status_line.set("padding", p.clone()) }
+        if u.refresh_interval is .Some(r) { status_line.set("refreshInterval", r.clone()) }
+        if u.hide_vim_mode_indicator { status_line.set("hideVimModeIndicator", gasho.json.Value.Bool(true)) }
+    }
+    let settings = move more
+    settings.set("statusLine", move status_line)
+    let env: Map<str, str> = Map.new()
+    let _ = env.put(gasho.hooks.SOCKET_ENV.clone(), socket.clone())
+    if secret is .Some(s) { let _ = env.put(RELAY_SECRET_ENV.clone(), s.clone()) }
+    if user is .Some(u) { let _ = env.put(RELAY_COMMAND_ENV.clone(), u.command.clone()) }
+    StatusLineLaunch { args: ["--settings".clone(), gasho.json.write(settings)], env: move env }
+}
+
+/// {"type":"command","command":…,"timeout":…}
+priv fn command_hook(command: str, timeout: i64) -> gasho.json.Value {
+    let h = gasho.json.object_new()
+    h.set_str("type", "command")
+    h.set_str("command", command)
+    h.set("timeout", gasho.json.num(timeout))
+    h
+}
+
+/// {"<event>": [{"matcher": …, "hooks": [hook]}]}, without "matcher" for "".
+priv fn hooks_of(event: str, matcher: str, move hook: gasho.json.Value) -> gasho.json.Value {
+    let entry = gasho.json.object_new()
+    if !matcher.is_empty() { entry.set_str("matcher", matcher) }
+    entry.set("hooks", gasho.json.Value.Arr([move hook]))
+    let out = gasho.json.object_new()
+    out.set(event, gasho.json.Value.Arr([move entry]))
+    out
+}
+
+/// The PreToolUse hook to put in a session's `--settings`, running `command` (its words).
+pub fn guard_hooks(command: Vec<str>) -> gasho.json.Value {
+    hooks_of("PreToolUse", GUARD_MATCHER, command_hook(command_of(command), 10))
+}
+
+/// The PreToolUse hook of a chat that is given Read: it lets the chat read the files attached to it, in its folder of
+/// `attachments`, and no other. `|| exit 2` denies the call when the hook fails.
+pub fn chat_read_hooks(command: Vec<str>, attachments: str) -> gasho.json.Value {
+    let words = command.clone()
+    words.push(attachments.clone())
+    let command = "${command_of(words)} || exit 2"
+    hooks_of("PreToolUse", "Read", command_hook(command, 10))
+}
+
+/// How long Claude Code waits for an answer from Gasho to a question (seconds).
+pub const PERMISSION_TIMEOUT_S: i64 = 3600
+
+/// The PermissionRequest hook to put in the `--settings` of the sessions Gasho starts, so that Claude's questions reach
+/// Gasho without "hooks install": `command` (its words) with the hook socket.
+pub fn question_hooks(command: Vec<str>, socket: str) -> gasho.json.Value {
+    let words = command.clone()
+    words.push(socket.clone())
+    hooks_of("PermissionRequest", "AskUserQuestion", command_hook(command_of(words), PERMISSION_TIMEOUT_S))
+}
+
+/// The UserPromptSubmit hook to put in the `--settings` of the sessions Gasho starts: `command` (its words) with the hook
+/// socket, whose server answers with what is told to Claude with the message.
+pub fn prompt_hooks(command: Vec<str>, socket: str) -> gasho.json.Value {
+    let words = command.clone()
+    words.push(socket.clone())
+    hooks_of("UserPromptSubmit", "", command_hook(command_of(words), 10))
+}
+
+/// The plugin's folder (claude-plugin, with the skills): beside this program, or in a folder up to two above it. None
+/// when it is not there.
+pub fn plugin_dir() -> Option<str> needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    let dir = gasho.terminals.this_release_program()
+    if dir.is_empty() { return .None }
+    for _ in 0..3u64 {
+        let up = gasho.util.parent(dir)
+        if up == dir { break }
+        dir = up
+        let candidate = gasho.util.join(dir, "claude-plugin")
+        let real: str = match try std.sys.Fs.resolve(candidate) { .Ok(p) => move p, .Err(_) => { continue } }
+        match try std.sys.Fs.list(real) {
+            .Ok(_) => { return .Some(move candidate) }
+            .Err(_) => {}
+        }
+    }
+    .None
+}
+
+/// The arguments that give a session the plugin and the rule (the hook goes with the status line's `--settings`), and
+/// Gasho's MCP server when it is given `mcp`.
+pub fn agent_worktree_args(plugin_dir: Option<str>, mcp: Option<GashoMcp>) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    if plugin_dir is .Some(dir) {
+        args.push("--plugin-dir".clone())
+        args.push(dir.clone())
+    }
+    args.push("--append-system-prompt".clone())
+    let tools: gasho.mcp.Tools = match mcp { .Some(m) => m.tools, .None => gasho.mcp.Tools {} }
+    args.push(system_prompt(tools))
+    if mcp is .Some(m) {
+        for a in m.claude_args() { args.push(a.clone()) }
+    }
+    args
+}
+
+/// What a Reaction's conversation may use without asking: `gasho-daemon automation`, and the skills.
+pub fn reaction_allowed() -> Vec<str> {
+    ["Bash(gasho-daemon automation:*)".clone(), "Skill".clone()]
+}
+
+/// The arguments of a Reaction's conversation: those of agent_worktree_args, with `reaction` appended to the rule, and
+/// reaction_allowed allowed with the tools of Gasho's MCP server. `--append-system-prompt` and `--allowedTools` are given
+/// once each.
+pub fn reaction_args(plugin_dir: Option<str>, mcp: Option<GashoMcp>, reaction: str) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    if plugin_dir is .Some(dir) {
+        args.push("--plugin-dir".clone())
+        args.push(dir.clone())
+    }
+    args.push("--append-system-prompt".clone())
+    let tools: gasho.mcp.Tools = match mcp { .Some(m) => m.tools, .None => gasho.mcp.Tools {} }
+    args.push("${system_prompt(tools)}\n\n$reaction")
+    let allowed = reaction_allowed()
+    if mcp is .Some(m) {
+        for a in m.claude_args() {
+            if a.starts_with("--mcp-config=") { args.push(a.clone()) }
+        }
+        for t in m.tools.claude_tool_names() { allowed.push(t.clone()) }
+    }
+    args.push("--allowedTools=${std.text.join(allowed, ",")}")
+    args
+}
+
+/// What `gasho-daemon mcp` is given for the tools gasho-daemon answers (gasho.mcp.KEY_ENV and SOCKET_ENV). The keys are
+/// made at each start of an agent with them, and bound to the session (Daemon::make_screen_key, which the caller does:
+/// GashoMcp.for_start takes what it made).
+@derive(Eq)
+pub struct ScreenEnv {
+    pub key: str
+    pub socket: str
+}
+
+/// Gasho's MCP server (`gasho-daemon mcp`), which the sessions are given, with its tools: run by the program that stays
+/// across updates, as a session may outlive the version that started it.
+@derive(Eq)
+pub struct GashoMcp {
+    pub program: str
+    pub tools: gasho.mcp.Tools
+    /// With tools gasho-daemon answers (Tools.needs_key): the key that names the session, and the control socket.
+    pub screen: Option<ScreenEnv> = .None
+}
+
+/// The server with `tools`: none when there is no tool to give. The key is not kept (with_screen).
+pub fn GashoMcp.with_tools(m: GashoMcp, tools: gasho.mcp.Tools) -> Option<GashoMcp> {
+    if !tools.any() { return .None }
+    .Some(GashoMcp { program: m.program.clone(), tools: tools })
+}
+
+/// The same with a key and the socket (when it has tools gasho-daemon answers).
+pub fn GashoMcp.with_screen(move m: GashoMcp, key: str, socket: str) -> GashoMcp {
+    if m.tools.needs_key() { m.screen = .Some(ScreenEnv { key: key.clone(), socket: socket.clone() }) }
+    m
+}
+
+/// The server for a start of an agent with `tools` (none without any). With tools gasho-daemon answers (tools.needs_key),
+/// `env` is the key made for this start (None without keys: those tools are then left out).
+pub fn GashoMcp.for_start(m: GashoMcp, tools: gasho.mcp.Tools, move env: Option<ScreenEnv>) -> Option<GashoMcp> {
+    let env: Option<ScreenEnv> = if tools.needs_key() { move env } else { .None }
+    let given = tools
+    given.screen = tools.screen && env.is_some()
+    given.orchestration = tools.orchestration && env.is_some()
+    let out = match m.with_tools(given) { .Some(x) => move x, .None => { return .None } }
+    match move env {
+        .Some(e) => {
+            let ScreenEnv { key, socket } = move e
+            .Some(out.with_screen(key, socket))
+        }
+        .None => .Some(move out)
+    }
+}
+
+/// The key it was given, to bind once the session's id is known.
+pub fn GashoMcp.key(m: GashoMcp) -> Option<str> {
+    match m.screen {
+        .Some(s) => .Some(s.key.clone())
+        .None => .None
+    }
+}
+
+/// The words after the program: `mcp --tools visuals,steps`.
+priv fn GashoMcp.args_json(m: GashoMcp) -> gasho.json.Value {
+    gasho.json.Value.Arr([gasho.json.text(gasho.mcp.COMMAND), gasho.json.text(gasho.mcp.TOOLS_OPTION), gasho.json.text(m.tools.words())])
+}
+
+/// Its entry in Claude Code's `--mcp-config` and in Codex's `mcp_servers`.
+priv fn GashoMcp.stdio(m: GashoMcp) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("command", m.program)
+    v.set("args", m.args_json())
+    if m.screen is .Some(s) {
+        let env = gasho.json.object_new()
+        env.set_str(gasho.mcp.KEY_ENV, s.key)
+        env.set_str(gasho.mcp.SOCKET_ENV, s.socket)
+        v.set("env", move env)
+    }
+    v
+}
+
+/// The arguments of Claude Code: the server, added to the person's, and its tools allowed without asking. The words are
+/// given with "=": these options take a list.
+pub fn GashoMcp.claude_args(m: GashoMcp) -> Vec<str> {
+    let servers = gasho.json.object_new()
+    servers.set(gasho.mcp.SERVER_NAME, m.stdio())
+    let config = gasho.json.object_new()
+    config.set("mcpServers", move servers)
+    ["--mcp-config=${gasho.json.write(config)}", "--allowedTools=${std.text.join(m.tools.claude_tool_names(), ",")}"]
+}
+
+/// Adds the server to a thread's `config` of Codex's app-server, as `mcp_servers.gasho`: a key of the config with dots is
+/// a path in it, so the person's servers stay.
+pub fn GashoMcp.add_to_codex(m: GashoMcp, mut params: gasho.json.Value) {
+    let config: gasho.json.Value = match params.get("config") {
+        .Some(c) => if gasho.json.is_object(c) { move c } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+    let server = m.stdio()
+    if m.tools.needs_key() {
+        // The screen and orchestration tools are not asked for in Codex: gasho-daemon asks the person. Their calls wait
+        // longer than Codex waits for a tool by default.
+        server.set_str("default_tools_approval_mode", "approve")
+        server.set("tool_timeout_sec", gasho.json.num(gasho.mcp.TOOL_TIMEOUT_SECS))
+    }
+    config.set("mcp_servers.${gasho.mcp.SERVER_NAME}", move server)
+    params.set("config", move config)
+}
+
+/// Its entry in `mcpServers` of ACP's session/new, session/load and session/resume (Antigravity).
+pub fn GashoMcp.acp(m: GashoMcp) -> gasho.json.Value {
+    let env: Vec<gasho.json.Value> = Vec.new()
+    if m.screen is .Some(s) {
+        let k = gasho.json.object_new()
+        k.set_str("name", gasho.mcp.KEY_ENV)
+        k.set_str("value", s.key)
+        env.push(move k)
+        let o = gasho.json.object_new()
+        o.set_str("name", gasho.mcp.SOCKET_ENV)
+        o.set_str("value", s.socket)
+        env.push(move o)
+    }
+    let v = gasho.json.object_new()
+    v.set_str("name", gasho.mcp.SERVER_NAME)
+    v.set_str("command", m.program)
+    v.set("args", m.args_json())
+    v.set("env", gasho.json.Value.Arr(move env))
+    v
+}

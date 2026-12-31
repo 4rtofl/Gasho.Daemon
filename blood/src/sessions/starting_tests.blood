@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.starting
+
+// Rust: a_folder_has_a_session_starting_until_the_last_of_them_is_dropped
+test "a folder has a session starting until the last of them is done" {
+    provide { std.sys.SystemFs, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-starting-")?
+        defer dir.close() catch { _ => {} }
+        let top = std.sys.Fs.resolve(dir.path())?
+        let w = "$top/w"
+        let other = "$top/w-other"
+        std.sys.Fs.create_dir_mode(w, 0o755u32)?
+        std.sys.Fs.create_dir_mode("$w/sub", 0o755u32)?
+        std.sys.Fs.symlink(w, "$top/link")?
+        let s = Starting {}
+        let a = s.begin("$w/sub")
+        // By the folder a link leads to.
+        let b = s.begin("$top/link")
+        assert s.inside(w) && !s.inside(other)
+        s.done(a)
+        assert s.inside(w) && !s.inside("$w/sub")
+        s.done(b)
+        assert !s.inside(w)
+        // One that is not there does not start, and is told by the name it was given.
+        let _ = s.begin(other)
+        assert s.inside(other)
+    }
+}

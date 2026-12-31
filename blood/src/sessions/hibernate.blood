@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Sessions started from Gasho that nobody uses are hibernated: their Claude Code and terminal end, the session stays in
+// Gasho, and `claude --resume` brings it back when it is used (hibernate.rs). What decides is kept here, free of the
+// daemon. hibernate_after_ms is gasho.config.hibernate_after_ms.
+
+namespace gasho.hibernate
+
+/// Claude Code's prompt cache lasts an hour, so hibernating a session left for longer costs no extra usage.
+pub const MIN_HIBERNATE_MINUTES: f64 = 60.0
+pub const DEFAULT_HIBERNATE_MINUTES: f64 = 90.0
+
+/// What is known about a session started from Gasho when deciding whether to hibernate it.
+pub struct HibernateFacts {
+    /// It runs in zellij (started by gasho-daemon 0.10 or before).
+    pub zellij: bool
+    /// This machine can start a terminal again, the session has a transcript to resume, and its folder is there.
+    pub resumable: bool
+    /// The session's state in Gasho ("idle", "busy", …).
+    pub status: str
+    /// Claude Code's own state ("shell" while shells or monitors run on, which Gasho shows as idle).
+    pub claude_status: Option<str>
+    /// Background work still running.
+    pub background: u64
+    /// Inputs waiting to be typed, and permission requests or questions waiting for an answer.
+    pub pending_inputs: u64
+    pub permission_requests: u64
+    /// Claude's question (AskUserQuestion) has no answer in the transcript yet.
+    pub question: bool
+    /// gasho-daemon is typing into it, switching its model, or otherwise working on it.
+    pub operating: bool
+    /// Claude scheduled work in this process (CronCreate, ScheduleWakeup), which would be lost with it.
+    pub scheduled: bool
+    /// What the prompt box holds: None when it is not shown (a dialog has the keys).
+    pub typed: Option<str>
+    /// Someone has its terminal open (`gasho-daemon attach`).
+    pub attached: bool
+    /// The permission mode under the prompt box: None when it cannot be told, or cannot be gone back to.
+    pub permission_mode: Option<str>
+    /// When it was last used, as far as each source knows: the latest counts.
+    pub activity: Vec<Option<i64>>
+}
+
+priv fn claude_not(f: HibernateFacts, a: str) -> bool {
+    match f.claude_status {
+        .Some(s) => s != a
+        .None => false
+    }
+}
+
+/// Whether a session has been left alone for `after_ms` and can be stopped without losing anything.
+pub fn may_hibernate(f: HibernateFacts, now: i64, after_ms: i64) -> bool {
+    if f.zellij || !f.resumable { return false }
+    if f.status != "idle" || claude_not(f, "idle") { return false }
+    if f.background > 0 || f.pending_inputs > 0 || f.permission_requests > 0 || f.question { return false }
+    if f.operating || f.scheduled || f.attached || f.typed != .Some("".clone()) { return false }
+    // Coming back in another mode could run what this one would have asked about.
+    if f.permission_mode.is_none() { return false }
+    let last: i64 = 0
+    for a in f.activity {
+        let t: i64 = a ?? 0i64
+        if t > last { last = t }
+    }
+    // Never used, as far as anything says: not known to be left alone.
+    last > 0 && now - last >= after_ms
+}
+
+/// Why session.switchAccount refuses a session started from Gasho now (see switch_refused).
+pub const SWITCH_IN_TURN: str = "ターンの最中は、アカウントを切り替えられません。待ち状態になってから切り替えてください。"
+pub const SWITCH_INPUT_WAITS: str = "送る順番を待っている指示があります。送り終わって待ち状態になってから切り替えてください。"
+pub const SWITCH_BACKGROUND: str = "バックグラウンドの作業が動いています。終わるか止めてから切り替えてください。"
+pub const SWITCH_SCHEDULED: str = "セッションの中で予約した作業があります。終わるか取り消してから切り替えてください。"
+pub const SWITCH_NO_CONVERSATION: str = "まだ会話がないため、アカウントを切り替えられません。"
+pub const SWITCH_OLD_TERMINAL: str = "古い gasho-daemon が zellij で起動したセッションは、アカウントを切り替えられません。"
+pub const SWITCH_NO_MODE: str = "Claude Code の画面から許可のモードを読めないため、アカウントを切り替えられません。"
+
+/// Why a session started from Gasho cannot be hibernated now to come back with another account, or None when it can.
+pub fn switch_refused(f: HibernateFacts) -> Option<str> {
+    if f.zellij { return .Some(SWITCH_OLD_TERMINAL.clone()) }
+    // "shell": Claude Code's turn has ended, and shells or monitors run on in its background.
+    let shells = f.claude_status == .Some("shell".clone())
+    let turn = f.status != "idle" || (claude_not(f, "idle") && claude_not(f, "shell")) || f.permission_requests > 0 || f.question || f.operating
+    if turn { return .Some(SWITCH_IN_TURN.clone()) }
+    if f.pending_inputs > 0 { return .Some(SWITCH_INPUT_WAITS.clone()) }
+    if f.background > 0 || shells { return .Some(SWITCH_BACKGROUND.clone()) }
+    if f.scheduled { return .Some(SWITCH_SCHEDULED.clone()) }
+    if !f.resumable { return .Some(SWITCH_NO_CONVERSATION.clone()) }
+    if f.permission_mode.is_none() { .Some(SWITCH_NO_MODE.clone()) } else { .None }
+}
+
+/// What a session goes on with after a resume, which `claude --resume` does not bring back by itself.
+pub struct ResumeState {
+    /// "Opus 5.5", as Gasho shows it.
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub permission_mode: Option<str> = .None
+}
+
+/// The name to resume a session's model by. `named` are the names Claude Code gave that model in full, the most reliable
+/// first. One of another model says nothing about this one.
+pub fn resume_model(current: Option<str>, named: Vec<Option<str>>) -> Option<str> {
+    let current = match current { .Some(c) => c.clone(), .None => { return .None } }
+    let base = gasho.sessions.transcript.base_model(current)
+    for n in named {
+        match n {
+            .Some(name) => {
+                if gasho.sessions.transcript.base_model(name) == base { return .Some(name.clone()) }
+            }
+            .None => {}
+        }
+    }
+    .Some(move current)
+}
+
+/// The value of `--model` for a model as Gasho names it: "Opus 5.5" is claude-opus-5-5, "Opus 4.6 (1M context)"
+/// claude-opus-4-6[1m]. None for a name that says no such model.
+pub fn model_flag(name: Option<str>) -> Option<str> needs { gasho.c.C } {
+    let name = match name { .Some(n) => gasho.js.trim(n), .None => { return .None } }
+    let pattern = "(?i)^(?:Claude\\s+)?([a-z]+)\\s+(\\d+)(?:\\.(\\d+))?\\s*(\\(.*\\))?\\s*$$"
+    let m = match gasho.re.captures(pattern, name) { .Some(c) => move c, .None => { return .None } }
+    let minor = if m[3].is_empty() { "".clone() } else { "-${m[3]}" }
+    let id = "claude-${gasho.config.lower(m[1].clone())}-${m[2]}$minor"
+    .Some(if gasho.re.is_match("(?i)\\b1M\\b", m[4].clone()) { "$id[1m]" } else { id })
+}
+
+/// The arguments that bring a hibernated session back as it was. These flags are for this session only.
+pub fn resume_args(session_id: str, state: ResumeState) -> Vec<str> needs { gasho.c.C } {
+    let args: Vec<str> = ["--resume".clone(), session_id.clone()]
+    if model_flag(state.model) is .Some(model) {
+        args.push("--model".clone())
+        args.push(model.clone())
+    }
+    if state.effort is .Some(e) {
+        args.push("--effort".clone())
+        args.push(e.clone())
+    }
+    if state.permission_mode is .Some(p) {
+        args.push("--permission-mode".clone())
+        args.push(p.clone())
+    }
+    args
+}

@@ -90,14 +90,6 @@ pub fn busy_now(d: gasho.daemon.Daemon) -> u64 needs { std.sys.Clock } {
     }
 }
 
-/// The place of the session in `State.managed`.
-pub fn managed_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
-    for i in 0..d.sessions.managed.len() {
-        if d.sessions.managed[i].session_id == id { return .Some(i) }
-    }
-    .None
-}
-
 /// Sends the answers that the permission requests have for held hooks.
 pub fn send_hook_answers(mut d: gasho.daemon.Daemon) {
     for a in d.sessions.busy.permissions.take_answers() {
@@ -148,7 +140,7 @@ pub fn hook_dropped(mut d: gasho.daemon.Daemon, id: u64) needs { std.sys.Clock }
 pub fn session_label(d: gasho.daemon.Daemon, session_id: str) -> str {
     let name: Option<str> = .None
     if managed_index(d, session_id) is .Some(i) {
-        if !d.sessions.managed[i].name.is_empty() { name = .Some(d.sessions.managed[i].name.clone()) }
+        if !d.sessions.managed.list[i].name.is_empty() { name = .Some(d.sessions.managed.list[i].name.clone()) }
     }
     if name.is_none() {
         if tracked_index(d, session_id) is .Some(t) { name = d.sessions.tracked[t].name.clone() }
@@ -425,51 +417,23 @@ priv fn same_words(text: str) -> str needs { gasho.c.C } {
 /// After a read of a transcript (`custom_title` changed or not): a session started from Gasho takes the name Claude Code
 /// has just recorded for it, and one started without a name is named after its first message. Returns whether the session
 /// changed.
-pub fn after_tail(mut d: gasho.daemon.Daemon, session_id: str, named: bool, custom_title: Option<str>, title: Option<str>) -> bool needs { std.sys.Clock } {
+pub fn after_tail(mut d: gasho.daemon.Daemon, session_id: str, named: bool, custom_title: Option<str>, title: Option<str>) -> bool needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     let changed = false
     if named && follow_name(mut d, session_id, custom_title.clone()) { changed = true }
     if name_after_title(mut d, session_id, custom_title.is_some(), title.clone()) { changed = true }
     changed
 }
 
-priv fn waiting_rename(d: gasho.daemon.Daemon, i: u64) -> bool {
-    for q in d.sessions.managed[i].queue {
+priv fn waiting_rename(d: gasho.daemon.Daemon, session_id: str) -> bool {
+    for q in d.sessions.managed.waiting(session_id) {
         if gasho.managed.is_rename(q.text) && !q.auto { return true }
     }
     false
 }
 
-/// Takes waiting inputs off the queue that are a /rename of gasho-daemon's own, except one whose Enter was pressed
-/// already (Claude Code may have taken it). Returns how many were taken off.
-priv fn drop_auto_renames(mut d: gasho.daemon.Daemon, i: u64) -> u64 {
-    let left: Vec<gasho.managed.QueuedInput> = Vec.new()
-    let dropped: u64 = 0
-    for q in d.sessions.managed[i].queue {
-        if q.entered || !(q.auto && gasho.managed.is_rename(q.text)) { left.push(q.clone()) } else { dropped += 1 }
-    }
-    d.sessions.managed[i].queue = move left
-    dropped
-}
-
-/// managed.rs named: the session is named now, so it no longer takes a name from its first message. Whether it was still
-/// to.
-priv fn mark_named(mut d: gasho.daemon.Daemon, i: u64) -> bool {
-    if !d.sessions.managed[i].auto_name { return false }
-    d.sessions.managed[i].auto_name = false
-    true
-}
-
-priv fn set_name(mut d: gasho.daemon.Daemon, i: u64, name: str) -> bool {
-    if d.sessions.managed[i].name == name { return false }
-    d.sessions.managed[i].name = name.clone()
-    true
-}
-
 /// managed.rs enqueue: an input waits to be typed.
 pub fn enqueue(mut d: gasho.daemon.Daemon, session_id: str, move input: gasho.managed.QueuedInput) needs { std.sys.Clock } {
-    let i = match managed_index(d, session_id) { .Some(i) => i, .None => { return } }
-    if !input.auto && input.saved_at.is_none() { input.saved_at = .Some(gasho.time.now_ms()) }
-    d.sessions.managed[i].queue.push(move input)
+    let _ = d.sessions.managed.enqueue(session_id, move input)
 }
 
 /// A session started from Gasho takes the name Claude Code has just recorded for it (`custom-title`): the one asked for
@@ -477,15 +441,15 @@ pub fn enqueue(mut d: gasho.daemon.Daemon, session_id: str, move input: gasho.ma
 /// own terminal. Not while a /rename asked for from Gasho still waits: the newer name would be undone until it is sent.
 /// A name from the first message still waiting gives way instead: it is not sent. Only names recorded while the
 /// transcript is followed count, never older ones (a fork's copy may hold its source's).
-priv fn follow_name(mut d: gasho.daemon.Daemon, session_id: str, recorded: Option<str>) -> bool needs { std.sys.Clock } {
+priv fn follow_name(mut d: gasho.daemon.Daemon, session_id: str, recorded: Option<str>) -> bool needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     let recorded = match recorded { .Some(r) => r.clone(), .None => { return false } }
     if recorded.is_empty() { return false }
     let name = match gasho.managed.session_name(recorded) { .Ok(n) => move n, .Err(_) => { return false } }
-    let i = match managed_index(d, session_id) { .Some(i) => i, .None => { return false } }
-    if waiting_rename(d, i) { return false }
-    let dropped = drop_auto_renames(mut d, i)
-    let named = mark_named(mut d, i)
-    let renamed = set_name(mut d, i, name)
+    if !managed_has(d, session_id) { return false }
+    if waiting_rename(d, session_id) { return false }
+    let dropped = d.sessions.managed.drop_where(session_id, { q => q.auto && gasho.managed.is_rename(q.text) })
+    let named = d.sessions.managed.named(session_id)
+    let renamed = d.sessions.managed.set_name(session_id, name)
     if dropped == 0 && !named && !renamed { return false }
     if renamed { d.hub.notes.push("$session_id is now named \"$name\" (recorded by Claude Code)") }
     save_managed(mut d)
@@ -497,23 +461,23 @@ priv fn follow_name(mut d: gasho.daemon.Daemon, session_id: str, recorded: Optio
 /// with /rename (also its Remote Control name, so the name in the official apps), sent like an input once the session is
 /// idle, but never over text in the prompt box. Done once Claude Code records a name (follow_name), so only once, and not
 /// when it was named otherwise first; a /rename lost with a restart of gasho-daemon is sent again.
-priv fn name_after_title(mut d: gasho.daemon.Daemon, session_id: str, has_custom_title: bool, title: Option<str>) -> bool needs { std.sys.Clock } {
+priv fn name_after_title(mut d: gasho.daemon.Daemon, session_id: str, has_custom_title: bool, title: Option<str>) -> bool needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     let title = match title { .Some(t) => t.clone(), .None => { return false } }
     if title.is_empty() { return false }
     let i = match managed_index(d, session_id) { .Some(i) => i, .None => { return false } }
-    if !d.sessions.managed[i].auto_name || d.sessions.managed[i].hibernated { return false }
+    if !d.sessions.managed.list[i].auto_name || d.sessions.managed.list[i].hibernated.is_some() { return false }
     if has_custom_title {
         // Named in Claude Code already (seen when the transcript is read anew, as after a restart of gasho-daemon).
-        if mark_named(mut d, i) { save_managed(mut d) }
+        if d.sessions.managed.named(session_id) { save_managed(mut d) }
         return false
     }
     // Sent, or waiting to be.
     if d.sessions.busy.title_sent.contains(session_id) { return false }
-    for q in d.sessions.managed[i].queue {
+    for q in d.sessions.managed.waiting(session_id) {
         if q.auto { return false }
     }
     let name = match gasho.dialogs.title_name(title) { .Some(n) => move n, .None => { return false } }
-    let renamed = set_name(mut d, i, name)
+    let renamed = d.sessions.managed.set_name(session_id, name)
     enqueue(mut d, session_id, gasho.managed.QueuedInput { text: gasho.managed.rename_command(name), auto: true })
     if renamed {
         d.hub.notes.push("$session_id is named \"$name\" after its first message")

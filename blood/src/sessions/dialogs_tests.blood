@@ -1,0 +1,351 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// dialogs/tests.rs. The command's dialog fixtures are in permissions_tests.blood.
+
+namespace gasho.dialogs
+
+priv fn rule50() -> str {
+    std.text.repeat("─", 50u64)
+}
+
+priv fn joined(v: Vec<str>) -> str {
+    std.text.join(v, "\n")
+}
+
+priv fn a_dialog(cursor: u64) -> str {
+    gasho.sessions.permissions.dialog(cursor, gasho.sessions.permissions.FIRST)
+}
+
+// Rust: dialogs::tests::the_dialogs_choices_are_read_from_the_bottom_of_the_screen_whatever_the_tool
+test "the dialogs choices are read from the bottom of the screen whatever the tool" {
+    provide { gasho.c.C } {
+        let options = permission_dialog(a_dialog(0u64)) ?? Vec.new()
+        let got: Vec<str> = []
+        for o in options { got.push("${o.n} ${o.label} ${o.selected}") }
+        assert joined(got) == "1 Yes true\n2 Yes, and always allow access to false\n3 Yes, and switch to auto mode · auto mode false\n4 No false"
+        let at_no = permission_dialog(a_dialog(3u64)) ?? Vec.new()
+        assert at_no.len() == 4
+        assert at_no[3].selected
+        let edit = a_dialog(0u64).replace(" Do you want to proceed?", " Do you want to make this edit to managed.ts?")
+        assert permission_dialog(edit).is_some()
+        // An edit's dialog keeps typed input away like a command's.
+        assert gasho.screen.dialog_open(edit.replace("Bash", "Edit"))
+        // A list in Claude's reply, above the prompt box, is no dialog.
+        let reply = joined([" ▐▛███▛█   Claude Code v2.1.325".clone(), "● 1. Yes".clone(), "  2. No".clone(), rule50(), "❯ ".clone(), rule50(), "  ⏵⏵ auto mode on".clone(), "".clone()])
+        assert permission_dialog(reply).is_none()
+        // Nor a question whose first choice is not "Yes".
+        assert permission_dialog(a_dialog(0u64).replace("1. Yes", "1. Opus")).is_none()
+    }
+}
+
+// Rust: dialogs::tests::the_dialogs_text_is_what_is_drawn_below_the_rule_above_it_down_to_the_question
+test "the dialogs text is what is drawn below the rule above it down to the question" {
+    provide { gasho.c.C } {
+        let t = match permission_dialog_text(a_dialog(0u64)) { .Some(t) => move t, .None => { assert false; return } }
+        assert t.top
+        assert t.lines[0] == " Bash command"
+        assert t.lines[t.lines.len() - 1] == " Do you want to proceed?"
+        assert t.lines.contains(" ${gasho.sessions.permissions.FIRST}")
+        assert permission_dialog_text(joined([rule50(), "❯ ".clone(), rule50(), "  ⏵⏵ auto mode on".clone()])).is_none()
+    }
+}
+
+// ---- the list of background tasks (background.test.ts) ----
+
+priv fn list_two_groups() -> str {
+    joined(["● launched".clone(), "✻ Waiting for 1 background agent to finish".clone(), rule50(), "  Background".clone(), "  1 active shell · 1 active agent".clone(), "    Shells (1)".clone(), "  ❯ ● sleep 900          running".clone(), "    Local agents (1)".clone(), "    ● copyright reader   running · Haiku 5.5".clone(), "      Earlier in this session (2)".clone(), "  ↑/↓ to select · Enter to view · x to stop ·".clone(), "  Esc to close".clone()])
+}
+
+priv fn row(label: str, state: str, selected: bool, group: str) -> TaskRow {
+    TaskRow { label: label.clone(), state: state.clone(), selected: selected, group: group.clone() }
+}
+
+struct Listed {
+    summary: str
+    rows: Vec<TaskRow>
+    cursor_away: bool
+}
+
+priv fn list_of(screen: str) -> Listed needs { gasho.c.C } {
+    match tasks_dialog(screen) {
+        .Some(d) => match move d {
+            .List { summary, rows, cursor_away } => Listed { summary: move summary, rows: move rows, cursor_away: cursor_away }
+            .Details => Listed { summary: "no list: details".clone(), rows: Vec.new(), cursor_away: false }
+        }
+        .None => Listed { summary: "no list".clone(), rows: Vec.new(), cursor_away: false }
+    }
+}
+
+priv fn is_row(rows: Vec<TaskRow>, i: u64, want: TaskRow) -> bool {
+    i < rows.len() && rows[i].label == want.label && rows[i].state == want.state && rows[i].selected == want.selected && rows[i].group == want.group
+}
+
+priv fn kind_of(r: TaskRow) -> str needs { gasho.c.C } {
+    match task_row_kind(r) {
+        .Some(k) => gasho.proto.BackgroundTaskKind.name(k).clone()
+        .None => "none".clone()
+    }
+}
+
+priv fn is_details(screen: str) -> bool needs { gasho.c.C } {
+    match tasks_dialog(screen) {
+        .Some(d) => match d {
+            .Details => true
+            _ => false
+        }
+        .None => false
+    }
+}
+
+priv fn active_count(rows: Vec<TaskRow>) -> u64 needs { gasho.c.C } {
+    let n: u64 = 0
+    for r in rows {
+        if task_row_active(r) { n += 1 }
+    }
+    n
+}
+
+// Rust: dialogs::tests::the_list_of_background_tasks_rows_groups_the_cursor_and_the_view_of_one_task
+test "the list of background tasks rows groups the cursor and the view of one task" {
+    provide { gasho.c.C } {
+        let a = list_of(list_two_groups())
+        assert a.summary == "1 active shell · 1 active agent"
+        assert a.rows.len() == 2
+        assert is_row(a.rows, 0u64, row("sleep 900", "running", true, "Shells"))
+        assert is_row(a.rows, 1u64, row("copyright reader", "running", false, "Local agents"))
+        assert kind_of(a.rows[0]) == "shell"
+        assert kind_of(a.rows[1]) == "agent"
+        assert !a.cursor_away
+
+        let b = list_of(joined([rule50(), "  Background".clone(), "  1 active shell".clone(), "    ● until [ -f /nonexistent/flag ];…   running".clone(), "  ❯   Earlier in this session (4)".clone(), "  ↑/↓ to select · Enter to show · Esc to close".clone()]))
+        assert b.cursor_away
+        assert kind_of(b.rows[0]) == "shell"
+        assert task_row_shows(b.rows[0], [.Some("until [ -f /nonexistent/flag ]; do\n  sleep 30; done; echo never".clone())])
+        assert !task_row_shows(b.rows[0], [.Some("until [ -f /other ]".clone())])
+
+        let c = list_of(joined([rule50(), "  Background".clone(), "  No tasks currently running".clone(), "    Completed (1)".clone(), "  ❯ ✔ slow helper   done · Haiku 5.5".clone(), "      Earlier in this session (0)".clone(), "  ↑/↓ to select · Enter to view · x to stop ·".clone(), "  Esc to close".clone()]))
+        assert active_count(c.rows) == 0
+
+        let details = joined(["  Shell details".clone(), "  Status:   running".clone(), "  Command:  sleep 240; echo finished".clone(), "  ← to go back · Esc/Enter/Space to close · x to".clone(), "  stop".clone()])
+        assert is_details(details)
+        // A conversation that quotes the hints is no list: only the bottom counts.
+        let quoted = "${list_two_groups()}\n${rule50()}\n❯ \n${rule50()}\n  ⏵⏵ auto mode on"
+        assert tasks_dialog(quoted).is_none()
+    }
+}
+
+// Rust: dialogs::tests::the_list_of_background_tasks_of_claude_code_2_1_331
+test "the list of background tasks of claude code 2 1 331" {
+    provide { gasho.c.C } {
+        let panel = std.text.repeat("▔", 50u64)
+        let a = list_of(joined(["● started".clone(), "".clone(), panel.clone(), "  Background".clone(), "  1 shell".clone(), "".clone(), "  ❯ ● sleep 900   running".clone(), "".clone(), "      Earlier in this session (0)".clone(), "".clone(), "  x to stop · Enter to view · Esc to close".clone()]))
+        assert a.summary == "1 shell"
+        assert a.rows.len() == 1
+        assert is_row(a.rows, 0u64, row("sleep 900", "running", true, "1 shell"))
+        assert kind_of(a.rows[0]) == "shell"
+
+        let b = list_of(joined([panel.clone(), "  Background".clone(), "  1 shell".clone(), "".clone(), "    ● sleep 900   running".clone(), "".clone(), "  ❯   Earlier in this session (0)".clone(), "".clone(), "  ↑/↓ to navigate · Esc to close".clone()]))
+        assert b.cursor_away
+        assert b.rows.len() == 1
+
+        let c = list_of(joined(["✻ Waiting for 1 background agent to finish".clone(), panel.clone(), "  Background".clone(), "  1 background agent".clone(), "".clone(), "    Background agents".clone(), "  ❯ ● slow helper   running · Haiku 5.5".clone(), "".clone(), "    Completed".clone(), "    ✔ slow helper   done · Haiku 5.5".clone(), "".clone(), "      Earlier in this session (0)".clone(), "".clone(), "  x to stop · f to foreground · Enter to view ·".clone(), "  Esc to close".clone()]))
+        assert c.rows.len() == 2
+        assert is_row(c.rows, 0u64, row("slow helper", "running", true, "Background agents"))
+        assert is_row(c.rows, 1u64, row("slow helper", "done", false, "Completed"))
+        assert kind_of(c.rows[0]) == "agent"
+        assert kind_of(c.rows[1]) == "none"
+        assert active_count(c.rows) == 1
+
+        // Once the agent is stopped: no summary, and Claude Code holds its notice back while the list is open.
+        let d = list_of(joined(["Background update waiting while this panel is open".clone(), panel.clone(), "  Background".clone(), "".clone(), "    Completed".clone(), "  ❯ ✔ slow helper   done · Haiku 5.5".clone(), "".clone(), "      Earlier in this session (0)".clone(), "".clone(), "  ↑/↓ to navigate · Enter to view · Esc to close".clone()]))
+        assert d.summary == ""
+        assert active_count(d.rows) == 0
+
+        let e = list_of(joined([panel.clone(), "  Background".clone(), "".clone(), "  No tasks currently running".clone(), "".clone(), "  ❯ Earlier in this session (0)".clone(), "".clone(), "  Esc to close".clone()]))
+        assert e.rows.is_empty()
+        assert e.cursor_away
+
+        let details = joined([panel.clone(), "  Sleep for 900 seconds in background".clone(), "  shell".clone(), "".clone(), "  Status:   running".clone(), "  Command:  sleep 900".clone(), "".clone(), "  ← to go back · x to stop · Enter/Space to".clone(), "  close · Esc to close".clone()])
+        assert is_details(details)
+        // Another screen that ends in "Esc to close" is no list of background tasks.
+        assert tasks_dialog(joined(["  Help".clone(), "".clone(), "  /tasks  List background tasks".clone(), "".clone(), "  Esc to close".clone()])).is_none()
+        assert tasks_dialog(joined(["  Background".clone(), "".clone(), panel.clone(), "  Help".clone(), "  /tasks  List background tasks".clone(), "".clone(), "  Esc to close".clone()])).is_none()
+    }
+}
+
+// Rust: dialogs::tests::the_list_of_background_tasks_of_claude_code_2_1_345_with_its_lowercase_hints
+test "the list of background tasks of claude code 2 1 345 with its lowercase hints" {
+    provide { gasho.c.C } {
+        let panel = std.text.repeat("▔", 50u64)
+        let a = list_of(joined([panel.clone(), "  Background".clone(), "  1 shell".clone(), "".clone(), "  ❯ ● sleep 300   running".clone(), "".clone(), "      Earlier in this session (0)".clone(), "".clone(), "  ↑/↓ to navigate · x to stop · enter to view · esc to close".clone()]))
+        assert a.summary == "1 shell"
+        assert a.rows.len() == 1
+        assert is_row(a.rows, 0u64, row("sleep 300", "running", true, "1 shell"))
+        let details = joined([panel.clone(), "  Start a background sleep for 300 seconds".clone(), "  shell".clone(), "".clone(), "  Status:   running".clone(), "  Command:  sleep 300".clone(), "".clone(), "  ← to go back · x to stop · enter/space to close · esc to close".clone()])
+        assert is_details(details)
+    }
+}
+
+priv fn prompt_screen(footer: str, more: Vec<str>) -> str {
+    let l: Vec<str> = [rule50(), "❯ \u{1b}[2mstop the polling loop\u{1b}[22m".clone(), rule50(), footer.clone()]
+    for m in more { l.push(m.clone()) }
+    joined(l)
+}
+
+// Rust: dialogs::tests::the_item_for_the_background_tasks_has_the_keys_when_it_is_reversed_down_can_go_to_the_row_of_subagents_instead
+test "the item for the background tasks has the keys when it is reversed down can go to the row of subagents instead" {
+    provide { gasho.c.C } {
+        assert !tasks_item_focused(gasho.screen.read_screen(prompt_screen("  ⏵⏵ auto mode on · 1 shell · ↓ to manage", [])))
+        assert tasks_item_focused(gasho.screen.read_screen(prompt_screen("  ⏵⏵ auto mode on · \u{1b}[7m1 shell\u{1b}[27m · Enter to view tas…", [])))
+        // The cursor in the box is reversed too, but it is no item of the footer.
+        let cursor = joined([rule50(), "❯ \u{1b}[7m \u{1b}[27m".clone(), rule50(), "  ⏵⏵ auto mode on".clone()])
+        assert !tasks_item_focused(gasho.screen.read_screen(cursor))
+        let strip = prompt_screen("  ↑/↓ to select", ["❯ ● main".clone(), "  ◯ general-purpose  copyri… 6s · ↓ 47.1k tokens".clone()])
+        assert agent_row_focused(strip)
+        assert !agent_row_focused(prompt_screen("  ⏵⏵ auto mode on · ↓ to m…", ["  ● main".clone(), "  ◯ general-purpose  copyri… 5s".clone()]))
+        assert gasho.screen.typed_in_box(gasho.screen.read_screen(strip)) == .Some("".clone())
+    }
+}
+
+// Rust: dialogs::tests::claude_waits_for_its_subagents_once_its_turn_has_ended
+test "claude waits for its subagents once its turn has ended" {
+    provide { gasho.c.C } {
+        let r = rule50()
+        assert waiting_for_background(joined(["● launched".clone(), "✻ Waiting for 1 background agent to finish".clone(), r.clone(), "❯ ".clone(), r.clone(), "  ⏵⏵ auto mode on".clone()]))
+        assert !waiting_for_background(joined(["✻ Architecting… (1m 22s · ↓ 7.5k tokens)".clone(), r.clone(), "❯ ".clone(), r.clone(), "  ⏵⏵ auto mode on · 1 shell · esc to interrupt …".clone()]))
+        assert !waiting_for_background("✻ Waiting for 1 background agent to finish")
+    }
+}
+
+const REACHED: str = "  Usage limit reached · limit resets 3:45pm"
+
+priv fn reset_screen(under: Vec<str>) -> str {
+    let lines: Vec<str> = ["● Continuing automatically at 3:45pm · esc to cancel".clone(), rule50(), "❯ ".clone(), rule50()]
+    for u in under { lines.push(u.clone()) }
+    joined(lines)
+}
+
+// Rust: dialogs::tests::claude_waits_for_its_usage_limit_to_be_reset_where_esc_cancels_that
+test "claude waits for its usage limit to be reset where esc cancels that" {
+    provide { gasho.c.C } {
+        assert waits_for_reset(reset_screen([REACHED.clone(), "  Continuing automatically at 3:45pm · esc to cancel".clone()]))
+        // Wrapped in a narrow terminal, and once the limit is reset.
+        assert waits_for_reset(reset_screen([REACHED.clone(), "  Continuing automatically at".clone(), "  3:45pm · esc to cancel".clone()]))
+        assert waits_for_reset(reset_screen(["  Continuing shortly · esc to cancel".clone()]))
+        // Cancelled; what the conversation says is no wait.
+        assert !waits_for_reset(reset_screen([REACHED.clone(), "  a".clone(), "  b".clone(), "  c".clone(), "  d".clone(), "  e".clone()]))
+    }
+}
+
+// ---- the /model picker and its output (managed.test.ts) ----
+
+priv fn effort_of(screen: str) -> str needs { gasho.c.C } {
+    match picker_effort(screen) {
+        .Some(e) => gasho.proto.EffortLevel.name(e).clone()
+        .None => "none".clone()
+    }
+}
+
+priv fn at_alias(options: Vec<gasho.screen.PickerOption>, model: str) -> Option<u64> {
+    for i in 0..options.len() {
+        if picker_matches(options[i].label.clone(), model) { return .Some(i) }
+    }
+    .None
+}
+
+// Rust: dialogs::tests::the_model_picker_gives_the_effort_level_only_from_the_picker_at_the_bottom
+test "the model picker gives the effort level only from the picker at the bottom" {
+    provide { gasho.c.C } {
+        assert effort_of(gasho.screen.PICKER_DEFAULT_SONNET) == "xhigh"
+        let keys = "   Enter to set as default · s to use this\n   session only · Esc to cancel"
+        assert effort_of("   Select model\n   ◐ Medium effort (default) ←/→ to adjust ·\n$keys") == "medium"
+        // Only the picker counts, not the conversation above it.
+        assert effort_of("     session only with medium effort\n   Select model\n   ● High effort ←/→ to adjust\n$keys") == "high"
+        assert effort_of("     session only with medium effort") == "none"
+        // 2.1.345 writes the key help in lowercase.
+        assert effort_of("  Select model\n  ◐ Medium effort (default) ←/→ to adjust\n\n  s to use this session only · enter to save ·\n  esc to cancel") == "medium"
+        // Without its key help at the bottom, it is not the picker.
+        assert effort_of("   Select model\n   ● High effort ←/→ to adjust") == "none"
+        let levels: Vec<str> = []
+        for l in effort_levels() { levels.push(gasho.proto.EffortLevel.name(l).clone()) }
+        assert joined(levels) == "low\nmedium\nhigh\nxhigh\nmax"
+        let options = gasho.screen.model_picker_options(gasho.screen.PICKER_DEFAULT_SONNET)
+        assert at_alias(options, "default") == .Some(0u64)
+        assert at_alias(options, "opus") == .Some(1u64)
+        assert at_alias(options, "fable") == .Some(2u64)
+        assert at_alias(options, "sonnet") == .Some(3u64)
+        assert at_alias(options, "haiku") == .Some(4u64)
+        assert !picker_matches("Opusx 5", "opus")
+        // Another of Claude Code's models is no alias: it is found by its name in the account's list (picker_option).
+        assert at_alias(options, "claude-opus-5-5").is_none()
+    }
+}
+
+priv fn at_model(options: Vec<gasho.screen.PickerOption>, v: str, catalog: Vec<gasho.proto.CatalogModel>) -> Option<u64> {
+    picker_option(options, v, .Some(catalog.clone()))
+}
+
+// Rust: dialogs::tests::a_model_is_found_in_the_picker_by_its_alias_or_by_its_name_in_the_accounts_list_whatever_its_family
+test "a model is found in the picker by its alias or by its name in the accounts list whatever its family" {
+    provide { gasho.c.C } {
+        let options = gasho.screen.model_picker_options(gasho.screen.PICKER_OTHERS_2_1_353)
+        let catalog = gasho.sessions.model_catalog.catalog_2_1_353()
+        // The five by their alias, with or without the list.
+        assert picker_option(options, "opus", .None) == .Some(1u64)
+        assert at_model(options, "haiku", catalog) == .Some(4u64)
+        // The others by the name the list gives their value.
+        assert at_model(options, "claude-mythos-5-2", catalog) == .Some(13u64)
+        assert at_model(options, "claude-mythos-5-1", catalog) == .Some(14u64)
+        assert at_model(options, "claude-opus-4-8", catalog) == .Some(10u64)
+        assert at_model(options, "claude-haiku-4-5-20251001", catalog) == .Some(6u64)
+        // Not without the list, nor one the list does not have.
+        assert picker_option(options, "claude-mythos-5-2", .None).is_none()
+        assert at_model(options, "claude-mythos-9", catalog).is_none()
+        // A family Gasho does not know, as the list names it.
+        catalog.push(gasho.proto.CatalogModel { display_name: "Zephyr 9.1".clone(), overflow: .Some(true), value: "claude-zephyr-9-1".clone() })
+        let screen: Vec<str> = []
+        for l in gasho.screen.PICKER_OTHERS_2_1_353.split("\n") {
+            screen.push(l.clone())
+            if l.contains("15.") { screen.push("    16. Zephyr 9.1               New".clone()) }
+        }
+        let extended = gasho.screen.model_picker_options(joined(screen))
+        assert at_model(extended, "claude-zephyr-9-1", catalog) == .Some(15u64)
+        // A label with what Claude Code adds after the name is its model when no line has the name alone.
+        let longer = gasho.screen.model_picker_options(gasho.screen.PICKER_OTHERS_2_1_353.replace("13. Opus 4.6   ", "13. Opus 4.6 (1M context)"))
+        assert at_model(longer, "claude-opus-4-6", catalog) == .Some(12u64)
+    }
+}
+
+// Rust: dialogs::tests::only_the_latest_model_output_counts_as_switched_for_this_session
+test "only the latest model output counts as switched for this session" {
+    provide { gasho.c.C } {
+        let switched = joined(["❯ /model".clone(), "  ⎿  Set model to Haiku 5.5 for this session only".clone(), "     with high effort".clone(), "❯ 「はい」".clone(), "● はい".clone()])
+        assert !switched_for_session("$switched\n❯ /model\n  ⎿  Kept model as Haiku 5.5")
+        assert switched_for_session(switched)
+    }
+}
+
+priv fn named(title: str) -> str {
+    title_name(title) ?? "none".clone()
+}
+
+// Rust: dialogs::tests::a_name_taken_from_claude_codes_title_is_one_line_clipped_to_60_characters_without_cutting_a_character_in_half
+test "a name taken from claude codes title is one line clipped to 60 characters without cutting a character in half" {
+    provide { gasho.c.C } {
+        let max = gasho.managed.MAX_SESSION_NAME
+        assert named("セッション名の自動設定") == "セッション名の自動設定"
+        assert named("  一行目\n二行目\tと\u{7}  ") == "一行目 二行目 と"
+        assert title_name(" \n ").is_none()
+        assert named(std.text.repeat("x", 80u64)) == std.text.repeat("x", max)
+        // An emoji is two UTF-16 units: one that would go past 60 is left out whole.
+        assert named("${std.text.repeat("x", max - 1)}😀") == std.text.repeat("x", max - 1)
+        // A space left at the end by the clipping goes.
+        assert named("${std.text.repeat("x", max - 1)} yy") == std.text.repeat("x", max - 1)
+        for t in [std.text.repeat("x", 80u64), "${std.text.repeat("あ", 59u64)}😀"] {
+            let name = title_name(t) ?? "".clone()
+            assert gasho.managed.session_name(name).is_ok()
+        }
+    }
+}

@@ -226,7 +226,7 @@ pub fn note_transcript_path(mut d: gasho.daemon.Daemon, payload: gasho.json.Valu
 }
 
 /// A hook names the session's permission mode. One that fires in a subagent (`agent_id`) names that of the subagent.
-pub fn note_permission_mode(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) needs { std.sys.Clock } {
+pub fn note_permission_mode(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     if gasho.util.non_empty(payload, "agent_id").is_some() { return }
     let id = match gasho.util.non_empty(payload, "session_id") { .Some(x) => x, .None => { return } }
     let mode = match gasho.util.non_empty(payload, "permission_mode") { .Some(x) => x, .None => { return } }
@@ -435,7 +435,7 @@ pub fn read_due_now(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 /// Sends what was appended to the transcripts of `only`'s sessions (None: all of them), and what that says of the
 /// sessions. A hibernated session's transcript is read once its Claude Code has ended, and not again until it comes back.
 pub fn poll_tails_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, only: Option<Only>) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    let sleeping = sleeping(mut d)
+    let sleeping = sleeping(d)
     let changed = false
     let ids: Vec<str> = []
     for i in 0..d.sessions.convs.len() {
@@ -776,9 +776,9 @@ pub fn count_removed(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sy
 /// one's are counted to the end once its Claude Code has ended, and not read again until it comes back.
 pub fn count_tokens(mut d: gasho.daemon.Daemon, only: Option<Only>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let now = gasho.time.now_ms()
-    let sleeping = sleeping(mut d)
+    let sleeping = sleeping(d)
     let counted_sessions: Vec<(str, Option<i64>)> = []
-    for m in d.sessions.managed { counted_sessions.push((m.session_id.clone(), m.forked_at)) }
+    for m in d.sessions.managed.list { counted_sessions.push((m.session_id.clone(), m.forked_at())) }
     for c in counted_sessions {
         let id = c.0.clone()
         // One read for the first time is counted the next time, once it is read.

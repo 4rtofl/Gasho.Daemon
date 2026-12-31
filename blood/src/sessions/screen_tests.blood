@@ -1,0 +1,936 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// screen/tests.rs (the screens of managed.test.ts and launch.test.ts).
+
+namespace gasho.screen
+
+const RULE: str = "──────────────────────────────────────────────────"
+
+priv fn lines_of(v: Vec<str>) -> str {
+    std.text.join(v, "\n")
+}
+
+/// Screens dumped from Claude Code v2.1.322 in a 50-column zellij pane.
+pub fn screen_with(boxed: Vec<str>) -> str {
+    let lines: Vec<str> = [" ▐▛███▛█   Claude Code v2.1.322".clone(), "  /remote-control is active · Continue here, on".clone(), "❯ 前の指示".clone(), "● はい".clone(), RULE.clone()]
+    for b in boxed { lines.push(b.clone()) }
+    lines.push(RULE.clone())
+    lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".clone())
+    lines.push("".clone())
+    lines_of(lines)
+}
+
+priv fn box_is(screen: str, want: Vec<str>) -> bool needs { gasho.c.C } {
+    match prompt_box_lines(screen) {
+        .Some(l) => l == want
+        .None => false
+    }
+}
+
+priv fn typed_is(s: Screen, want: str) -> bool needs { gasho.c.C } {
+    typed_in_box(s) == .Some(want.clone())
+}
+
+priv fn no_typed(s: Screen) -> bool needs { gasho.c.C } {
+    typed_in_box(s).is_none()
+}
+
+priv fn holds(screen: str, text: str) -> bool needs { gasho.c.C } {
+    prompt_holds(plain_screen(screen), text)
+}
+
+// Rust: screen::tests::prompt_box_lines_reads_the_prompt_box_at_the_bottom_of_the_screen
+test "prompt box lines reads the prompt box at the bottom of the screen" {
+    provide { gasho.c.C } {
+        assert box_is(screen_with(["❯ ".clone()]), ["❯".clone()])
+        assert box_is(screen_with(["❯ 停止の実験 その2。".clone(), "  二行目です。".clone(), "  三行目は折り返される".clone()]), ["❯ 停止の実験 その2。".clone(), "  二行目です。".clone(), "  三行目は折り返される".clone()])
+        assert box_is(screen_with(["❯ [Pasted text #2 +40 lines]".clone()]), ["❯ [Pasted text #2 +40 lines]".clone()])
+        assert prompt_box_lines(screen_with([" Do you want to proceed?".clone(), " ❯ 1. Yes".clone()])).is_none()
+        assert prompt_box_lines("no prompt here").is_none()
+    }
+}
+
+priv fn renamed(rule: str, boxed: Vec<str>) -> str {
+    let lines: Vec<str> = ["❯ /rename Gasho iPhone用クライアントアプリ のフォーク".clone(), "  ⎿  Session renamed to: Gasho".clone(), rule.clone()]
+    for b in boxed { lines.push(b.clone()) }
+    lines.push(RULE.clone())
+    lines.push("  ⏵⏵ auto mode on".clone())
+    lines_of(lines)
+}
+
+// Rust: screen::tests::the_rule_above_the_prompt_box_can_carry_a_name_that_leaves_few_rules_before_it_or_none
+test "the rule above the prompt box can carry a name that leaves few rules before it or none" {
+    provide { gasho.c.C } {
+        // As Claude Code draws it after /rename, in a 50-column terminal: a fork's name left only four "─".
+        let fork = "──── Gasho iPhone用クライアントアプリ のフォーク ─"
+        assert box_is(renamed(fork, ["❯ ".clone()]), ["❯".clone()])
+        assert typed_is(plain_screen(renamed(fork, ["❯ ".clone()])), "")
+        assert !dialog_open(renamed(fork, ["❯ ".clone()]))
+        assert holds(renamed(fork, ["❯ npx でのdaemonパッケージのセットアップをしたい".clone()]), "npx でのdaemonパッケージのセットアップをしたい")
+        // Should a name fill the whole rule, only the "─" at its end may be left.
+        assert box_is(renamed(" Gasho iPhone用クライアントアプリ のフォーク のフ… ─", ["❯ ".clone()]), ["❯".clone()])
+        // A dialog's options are indented: still no prompt box, whatever the rule above them carries.
+        assert prompt_box_lines(renamed(fork, [" Do you want to proceed?".clone(), " ❯ 1. Yes".clone()])).is_none()
+    }
+}
+
+// Rust: screen::tests::clear_prompt_keys_sends_one_ctrl_u_and_backspace_pair_per_line_plus_one
+test "clear prompt keys sends one ctrl u and backspace pair per line plus one" {
+    assert clear_prompt_keys(1u64) == ["Ctrl u".clone(), "Backspace".clone(), "Ctrl u".clone(), "Backspace".clone()]
+    assert clear_prompt_keys(3u64).len() == 8
+    assert clear_prompt_keys(0u64).len() == 4
+    assert !clear_prompt_keys(5u64).contains("Ctrl c".clone())
+}
+
+/// The screen of Claude Code 2.1.353 in a 50-column, 50-line terminal whose prompt box holds more lines than it shows.
+pub fn collapsed_screen(rule: str, rows: Vec<str>) -> str {
+    let lines: Vec<str> = ["".clone(), " ▐▛███▛█   Claude Code v2.1.353".clone(), "▝▜██████▀  Opus 5.5 · API Usage Billing".clone(), " ▝▝   ▝▝   /home/u/repos/Gasho.Epic".clone(), "".clone(), "  Fable 5.2 is here for your longest and toughest".clone(), "  coding tasks. It draws down usage faster than".clone(), "  Opus 5.5. Switch with /model.".clone()]
+    while lines.len() < 27 { lines.push("".clone()) }
+    lines.push(rule.clone())
+    for r in rows { lines.push(r.clone()) }
+    lines.push(RULE.clone())
+    lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".clone())
+    lines.push("".clone())
+    lines_of(lines)
+}
+
+struct CollapsedRule {
+    rule: str
+    hidden: u64
+}
+
+priv fn collapsed_rules() -> Vec<CollapsedRule> {
+    [
+        CollapsedRule { rule: "─── ↑ 2 more ─────────────────────────────────────".clone(), hidden: 2u64 },
+        CollapsedRule { rule: "─── ↑ 1 more ────────────────── Gasho.Epic-gasho ─".clone(), hidden: 1u64 },
+        CollapsedRule { rule: "─── ↑ 1 more  gasho-daemon-363-collapsed-prompt… ─".clone(), hidden: 1u64 },
+        CollapsedRule { rule: "─── ↑ 6 more ─────────────────────────────────────".clone(), hidden: 6u64 },
+    ]
+}
+
+// Rust: screen::tests::a_collapsed_prompt_box_is_read_with_the_text_it_shows_and_the_number_of_lines_it_hides
+test "a collapsed prompt box is read with the text it shows and the number of lines it hides" {
+    provide { gasho.c.C } {
+        let shown = ""
+        for ch in std.text.join(collapsed(), "").chars() {
+            let u: u32 = ch
+            if !gasho.js.is_space(u) { shown.push(std.text.from_scalar(u)) }
+        }
+        for r in collapsed_rules() {
+            let screen = collapsed_screen(r.rule, collapsed())
+            assert box_is(screen, collapsed())
+            assert prompt_box_hidden(screen) == .Some(r.hidden)
+            assert prompt_box_at_bottom(screen_lines(screen))
+            assert !dialog_open(screen)
+            assert typed_is(plain_screen(screen), shown)
+            assert !shown.contains("more")
+        }
+        // A box that is not collapsed hides nothing; without a box, nothing is known.
+        assert prompt_box_hidden(screen_with(["❯ 二行の".clone(), "  指示".clone()])) == .Some(0u64)
+        assert prompt_box_hidden("no prompt here").is_none()
+        // Without "↑ N more" in the rule, indented lines under a rule are still no prompt box (a dialog's options).
+        let dialog = collapsed_screen(RULE, ["  Do you want to proceed?".clone(), "  ❯ 1. Yes".clone()])
+        assert prompt_box_lines(dialog).is_none()
+        assert prompt_box_hidden(dialog).is_none()
+    }
+}
+
+// Rust: screen::tests::a_collapsed_prompt_box_holds_the_text_whose_end_it_shows
+test "a collapsed prompt box holds the text whose end it shows" {
+    provide { gasho.c.C } {
+        for r in collapsed_rules() {
+            let screen = collapsed_screen(r.rule, collapsed())
+            assert holds(screen, PARAGRAPH)
+            // Another text, even one that starts the same way.
+            assert !holds(screen, "AWS と Cloudflare の両方のアカウントで、確かめるだけにしてください。")
+            assert !holds(screen, "テストを直して")
+        }
+    }
+}
+
+// Rust: screen::tests::the_keys_that_empty_a_collapsed_prompt_box_reach_its_hidden_lines_too
+test "the keys that empty a collapsed prompt box reach its hidden lines too" {
+    provide { gasho.c.C } {
+        // 20 lines shown and 6 hidden: one pair of Ctrl+U and Backspace for each of the 26, and one more.
+        let screen = collapsed_screen("─── ↑ 6 more ─────────────────────────────────────", collapsed())
+        assert prompt_box_height(screen) == .Some(26u64)
+        assert clear_prompt_keys(26u64).len() == 2 * 27
+        assert prompt_box_height(screen_with(["❯ 二行の".clone(), "  指示".clone()])) == .Some(2u64)
+        assert prompt_box_height("no prompt here").is_none()
+    }
+}
+
+priv fn labels(screen: str) -> str needs { gasho.c.C } {
+    let out: Vec<str> = []
+    for o in model_picker_options(screen) { out.push(o.label.clone()) }
+    std.text.join(out, "|")
+}
+
+/// "c" for the cursor and "k" for the current model of each option, "-" for neither.
+priv fn marks(screen: str) -> str needs { gasho.c.C } {
+    let out: Vec<str> = []
+    for o in model_picker_options(screen) {
+        let m = "${if o.cursor { "c" } else { "" }}${if o.current { "k" } else { "" }}"
+        out.push(if m.is_empty() { "-".clone() } else { m })
+    }
+    std.text.join(out, " ")
+}
+
+priv fn first_detail(screen: str) -> str needs { gasho.c.C } {
+    let o = model_picker_options(screen)
+    o[0].detail.clone() ?? "".clone()
+}
+
+const FIVE: str = "Default (recommended)|Opus 5.5|Fable 5.2|Sonnet 5.5|Haiku 5.5"
+
+// Rust: screen::tests::model_picker_options_reads_the_model_picker_its_cursor_and_the_current_model
+test "model picker options reads the model picker its cursor and the current model" {
+    provide { gasho.c.C } {
+        assert labels(PICKER) == FIVE
+        assert marks(PICKER) == "- - - ck -"
+        assert model_picker_options("❯ 1. something\n❯ /model").is_empty()
+        assert dialog_open(PICKER)
+    }
+}
+
+// Rust: screen::tests::prompt_holds_tells_whether_the_box_holds_the_text_folded_or_collapsed_into_pasted_text
+test "prompt holds tells whether the box holds the text folded or collapsed into pasted text" {
+    provide { gasho.c.C } {
+        assert holds(screen_with(["❯ これは停止の実験です。「はい」とだけ返してくだ".clone(), "  さい。".clone()]), "これは停止の実験です。「はい」とだけ返してください。")
+        assert holds(screen_with(["❯ [Pasted text #2 +40 lines]".clone()]), "長い\n指示")
+        assert !holds(screen_with(["❯ ".clone()]), "これは")
+        assert !holds(screen_with(["❯ Try \"edit hub.test.ts to...\"".clone()]), "これは")
+        assert !holds("no prompt box", "これは")
+    }
+}
+
+/// The bottom of a screen dumped with `zellij action dump-screen --ansi` from Claude Code v2.1.322.
+priv fn ansi_bottom() -> str {
+    let e = "\u{1b}"
+    lines_of([
+        "$e[38;2;153;153;153m$e[48;2;55;55;55m$e[22m$e[23m❯ $e[38;2;255;255;255m$e[48;2;55;55;55m$e[22m「はい」とだけ返してください。$e[39m",
+        "".clone(),
+        "$e[38;2;255;255;255m$e[49m$e[22m$e[23m●$e[m はい",
+        "".clone(),
+        "$e[38;2;136;136;136m$e[49m$e[22m$e[24m$e[22m$e[23m${std.text.repeat("─", 38u64)}$e[m $e[38;2;175;135;255m$e[49m$e[22multracode$e[m $e[38;2;136;136;136m─",
+        "$e[m❯\u{a0}$e[39m$e[49m$e[29m$e[28m$e[27m$e[25m$e[25m$e[22m$e[24m$e[2m$e[23m「はい」とだけ返してください。",
+        "$e[38;2;136;136;136m$e[49m$e[22m$e[24m$e[22m$e[23m${std.text.repeat("─", 50u64)}",
+        "$e[m  $e[38;2;255;193;7m$e[49m$e[22m⏵⏵ auto mode on$e[38;2;153;153;153m (shift+tab to cycle)$e[m",
+        "".clone(),
+    ])
+}
+
+priv fn line_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.split("\n") { n += 1 }
+    n
+}
+
+// Rust: screen::tests::read_screen_leaves_what_is_drawn_dim_out_of_the_typed_text_and_keeps_every_line
+test "read screen leaves what is drawn dim out of the typed text and keeps every line" {
+    provide { gasho.c.C } {
+        let s = read_screen(ansi_bottom())
+        assert line_count(s.plain) == line_count(s.typed)
+        assert !s.plain.contains("\u{1b}")
+        // The suggestion in the box is on the screen, but nobody typed it.
+        assert box_is(s.plain, ["❯\u{a0}「はい」とだけ返してください。".clone()])
+        assert typed_is(s, "")
+        assert !prompt_holds(s, "「はい」とだけ返してください。")
+        // Typed text in the same place counts.
+        let typed = read_screen(ansi_bottom().replace("\u{1b}[2m\u{1b}[23m「はい」", "\u{1b}[22m\u{1b}[23m「はい」"))
+        assert prompt_holds(typed, "「はい」とだけ返してください。")
+        // Colours whose values contain a 2 are not dim; SGR 0, an empty SGR and 22 end dim.
+        assert read_screen("\u{1b}[38;2;2;2;2ma\u{1b}[48;5;2mb\u{1b}[2mc\u{1b}[0md\u{1b}[2me\u{1b}[mf\u{1b}[2;1mg\u{1b}[22mh").typed == "abdfh"
+        assert read_screen("\u{1b}]8;;https://example.com\u{7}link\u{1b}]8;;\u{7} \u{1b}(Bok").plain == "link ok"
+        // A dim run that crosses a line break keeps the break.
+        assert read_screen("\u{1b}[2mone\ntwo\u{1b}[22m three").typed == "\n three"
+    }
+}
+
+priv fn switch_is(screen: str, on_yes: bool, about_cache: bool) -> bool needs { gasho.c.C } {
+    switch_question(screen) == .Some(SwitchQuestion { on_yes: on_yes, about_cache: about_cache })
+}
+
+// Rust: screen::tests::the_question_before_a_model_switch_is_recognised_at_the_bottom_only
+test "the question before a model switch is recognised at the bottom only" {
+    provide { gasho.c.C } {
+        let question = lines_of(["● はい".clone(), "   Your next response will be slower and use".clone(), "   more tokens".clone(), "   This conversation is cached for the current".clone(), "   model. Switching to Haiku 5.5 means the full".clone(), "   history gets re-read.".clone(), "   ❯ 1. Yes, switch to Haiku 5.5".clone(), "     2. No, go back".clone()])
+        assert switch_is(question, true, true)
+        assert switch_is(question.replace("   ❯ 1.", "     1.").replace("     2.", "   ❯ 2."), false, true)
+        assert dialog_open(question)
+        // The same choices for a confirmation a hook asks for: not Gasho's to answer.
+        let hook = lines_of(["   Switch model?".clone(), "   A PreModelSwitch hook asked you to confirm".clone(), "   ❯ 1. Yes, switch to Fable 5.2".clone(), "     2. No, go back".clone()])
+        assert switch_is(hook, true, false)
+        // Quoted in the conversation, with the prompt box below it: not a question.
+        let quoted = screen_with(["❯ ".clone()]).replace("● はい", "● はい\n$question")
+        assert switch_question(quoted).is_none()
+        assert !dialog_open(quoted)
+        assert typed_is(plain_screen(quoted), "")
+    }
+}
+
+priv fn more_is(screen: str, after: u64, cursor: bool, open: bool) -> bool needs { gasho.c.C } {
+    more_models(screen) == .Some(MoreModels { after: after, cursor: cursor, open: open })
+}
+
+// Rust: screen::tests::more_models_tells_where_the_line_of_the_other_models_is_whether_the_cursor_is_on_it_and_whether_it_is_open
+test "more models tells where the line of the other models is whether the cursor is on it and whether it is open" {
+    provide { gasho.c.C } {
+        // Closed, under the five.
+        assert more_is(PICKER, 5u64, false, false)
+        assert more_is(PICKER_2_1_345, 5u64, false, false)
+        // Open, with the cursor on it: the others are below it, numbered on.
+        assert more_is(PICKER_OTHERS_2_1_353, 5u64, true, true)
+        let options = model_picker_options(PICKER_OTHERS_2_1_353)
+        assert options.len() == 15
+        assert options[13].label == "Mythos 5.2"
+        assert options[13].detail.is_none()
+        assert options[0].current
+        for i in 0..options.len() {
+            assert !options[i].cursor
+        }
+        // Not the picker: no such line.
+        assert more_models("❯ 1. something\n    ▸   More models").is_none()
+    }
+}
+
+// Rust: screen::tests::model_picker_options_reads_the_picker_of_2_1_345_with_its_lowercase_key_help
+test "model picker options reads the picker of 2 1 345 with its lowercase key help" {
+    provide { gasho.c.C } {
+        assert labels(PICKER_2_1_345) == FIVE
+        assert marks(PICKER_2_1_345) == "- - - - ck"
+        assert dialog_open(PICKER_2_1_345)
+    }
+}
+
+// Rust: screen::tests::model_picker_options_reads_the_five_models_of_the_2_1_345_picker_with_default_cut_short
+test "model picker options reads the five models of the 2 1 345 picker with default cut short" {
+    provide { gasho.c.C } {
+        assert labels(PICKER_2_1_345_DEFAULT) == "Default (recommend…|Opus 5.5|Fable 5.2|Sonnet 5.5|Haiku 5.5"
+        assert marks(PICKER_2_1_345_DEFAULT) == "ck - - - -"
+        assert first_detail(PICKER_2_1_345_DEFAULT) == "Opus 5.5"
+        assert dialog_open(PICKER_2_1_345_DEFAULT)
+    }
+}
+
+// Rust: screen::tests::model_picker_options_reads_the_check_of_a_wrapped_label_from_the_description_column
+test "model picker options reads the check of a wrapped label from the description column" {
+    provide { gasho.c.C } {
+        assert labels(PICKER_2_1_353_DEFAULT_WRAPPED) == "Default|Opus 5.5|Fable 5.2|Sonnet 5.5|Haiku 5.5"
+        assert marks(PICKER_2_1_353_DEFAULT_WRAPPED) == "ck - - - -"
+        // The model Default stands for, without the check.
+        assert first_detail(PICKER_2_1_353_DEFAULT_WRAPPED) == "Opus 5.5"
+        assert dialog_open(PICKER_2_1_353_DEFAULT_WRAPPED)
+        // The cursor moved down: the check stays on Default.
+        let moved = PICKER_2_1_353_DEFAULT_WRAPPED.replace("  ❯ 1.  Default", "    1.  Default").replace("    2.  Opus 5.5", "  ❯ 2.  Opus 5.5")
+        assert marks(moved) == "k c - - -"
+    }
+}
+
+// Rust: screen::tests::the_model_picker_is_read_only_at_the_bottom_of_the_screen_not_where_the_conversation_quotes_one
+test "the model picker is read only at the bottom of the screen not where the conversation quotes one" {
+    provide { gasho.c.C } {
+        let options = model_picker_options(PICKER_DEFAULT_SONNET)
+        assert options[0].label == "Default (recommend…"
+        assert options[0].cursor && options[0].current
+        let quoted = lines_of(["● The picker looked like this:".clone(), "   Select model".clone(), "   ❯ 1.  Default (recommended) ✔  Opus 5.5 · Best".clone(), "   ◐ High effort ←/→ to adjust".clone(), "   Enter to set as default · s to use this session only · Esc to cancel".clone()])
+        // A quote above the prompt box is not a picker.
+        let with_box = screen_with(["❯ ".clone()]).replace("● はい", quoted)
+        assert model_picker_options(with_box).is_empty()
+        assert !dialog_open(with_box)
+        // A quote above the real picker: the real one (the last) is read.
+        let both = "$quoted\n$PICKER_DEFAULT_SONNET"
+        assert model_picker_options(both).len() == 5
+        assert dialog_open(both)
+        assert no_typed(plain_screen(both))
+    }
+}
+
+// Rust: screen::tests::at_bottom_looks_at_the_last_lines_only_read_as_one_text
+test "at bottom looks at the last lines only read as one text" {
+    provide { gasho.c.C } {
+        let lines: Vec<str> = ["Do you want to proceed?".clone()]
+        for _ in 0..20u64 { lines.push("● 作業中".clone()) }
+        lines.push(" Do you trust the files in this".clone())
+        lines.push(" folder?".clone())
+        lines.push("".clone())
+        let screen = lines_of(lines)
+        assert !at_bottom(screen, "Do you want to proceed\\?", 15u64)
+        assert at_bottom(screen, "trust the files in this folder", 15u64)
+        assert at_bottom(screen, "Do you want to proceed\\?", 30u64)
+    }
+}
+
+priv fn boxed_screen(inner: str) -> Screen needs { gasho.c.C } {
+    read_screen(lines_of([std.text.repeat("─", 50u64), "❯ $inner", std.text.repeat("─", 50u64), "  ⏵⏵ auto mode on (shift+tab to cycle)".clone()]))
+}
+
+// Rust: screen::tests::claude_codes_cursor_on_the_first_character_of_a_dim_suggestion_is_not_typed_text
+test "claude codes cursor on the first character of a dim suggestion is not typed text" {
+    provide { gasho.c.C } {
+        // Without the terminal's own cursor, the first character is drawn reversed and the rest dim.
+        assert typed_is(boxed_screen("\u{1b}[7m「\u{1b}[27m\u{1b}[2mはい」とだけ返してください。\u{1b}[22m"), "")
+        assert typed_is(boxed_screen("\u{1b}[7mT\u{1b}[27m\u{1b}[2mry \"edit hub.test.ts to...\"\u{1b}[22m"), "")
+        // A reversed character inside typed text (the cursor moved back) is typed text.
+        assert typed_is(boxed_screen("ab\u{1b}[7mc\u{1b}[27md"), "abcd")
+        assert typed_is(boxed_screen("abc\u{1b}[7m \u{1b}[27m"), "abc")
+    }
+}
+
+// Rust: screen::tests::with_the_prompt_box_at_the_bottom_words_in_the_box_or_the_conversation_do_not_count_as_a_dialog
+test "with the prompt box at the bottom words in the box or the conversation do not count as a dialog" {
+    provide { gasho.c.C } {
+        // The user's own message names a permission dialog; Claude's last reply asks the same.
+        let own = screen_with(["❯ 「Do you want to proceed?」と聞かれたら 1 を選んで".clone()])
+        assert !dialog_open(own)
+        assert holds(own, "「Do you want to proceed?」と聞かれたら 1 を選んで")
+        let reply = screen_with(["❯ ".clone()]).replace("● はい", "● Removing them is irreversible. Do you want to proceed?\n  Or trust this folder first.")
+        assert !dialog_open(reply)
+        assert typed_is(plain_screen(reply), "")
+        // A real permission dialog has no prompt box below it.
+        let dialog = lines_of([" ▐▛███▛█   Claude Code v2.1.322".clone(), "● Bash(rm -rf build)".clone(), " Do you want to proceed?".clone(), " ❯ 1. Yes".clone(), "   2. No".clone(), "".clone()])
+        assert dialog_open(dialog)
+        assert no_typed(plain_screen(dialog))
+    }
+}
+
+// Rust: screen::tests::a_text_starting_with_an_exclamation_mark_puts_the_box_in_shell_mode_and_the_box_is_still_read
+test "a text starting with an exclamation mark puts the box in shell mode and the box is still read" {
+    provide { gasho.c.C } {
+        let shell = screen_with(["! git status".clone()])
+        assert box_is(shell, ["! git status".clone()])
+        assert holds(shell, "!git status")
+        assert holds(shell, "! git status")
+        // After a space (a chat's), the "!" stays in the box and is part of the text.
+        assert holds(screen_with(["❯  !".clone()]), " !")
+        assert !holds(screen_with(["❯ ".clone()]), " !")
+    }
+}
+
+// Rust: screen::tests::the_box_is_in_shell_mode_when_its_first_line_starts_with_an_exclamation_mark_in_place_of_the_cursor
+test "the box is in shell mode when its first line starts with an exclamation mark in place of the cursor" {
+    provide { gasho.c.C } {
+        for shell in ["! ".clone(), "! git status".clone(), "↯ ! ls".clone()] {
+            assert prompt_in_shell_mode(screen_with([shell.clone()]))
+        }
+        assert prompt_in_shell_mode(screen_with(["! git status".clone(), "  --short".clone()]))
+        for text in ["❯ ".clone(), "❯  !ls".clone(), "❯ !ls".clone(), "↯ ❯ 見て".clone()] {
+            assert !prompt_in_shell_mode(screen_with([text.clone()]))
+        }
+        assert !prompt_in_shell_mode(screen_with(["❯ 見て".clone(), "  !ls".clone()]))
+        // No prompt box on the screen.
+        assert !prompt_in_shell_mode("! ls")
+    }
+}
+
+// Rust: screen::tests::the_survey_counts_only_right_above_the_prompt_box_and_only_with_its_choices
+test "the survey counts only right above the prompt box and only with its choices" {
+    provide { gasho.c.C } {
+        let survey = screen_with(["❯ ".clone()]).replace("● はい", "● はい\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss")
+        assert survey_open(survey)
+        assert !dialog_open(survey)
+        // Quoted in the conversation, with more below it.
+        let quoted = screen_with(["❯ ".clone()]).replace("● はい", "● 「How is Claude doing this session?」と「1: Bad 2: Fine 3: Good 0: Dismiss」が出ます。\n✻ Churned for 1s")
+        assert !survey_open(quoted)
+        assert !survey_open("● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss")
+    }
+}
+
+priv fn offer_lines(help: str) -> str {
+    lines_of(["● はい".clone(), RULE.clone(), "  Teach auto mode about your environment?".clone(), "".clone(), "  Auto mode works better when it knows your".clone(), "  environment. Takes about a minute.".clone(), "".clone(), "  ❯ 1. Yes".clone(), "    2. Not now".clone(), "    3. Don't show again".clone(), "".clone(), help.clone()])
+}
+
+priv fn key_is(screen: str, key: str) -> bool needs { gasho.c.C } {
+    notice_key(screen) == .Some(key.clone())
+}
+
+// Rust: screen::tests::the_offer_to_set_up_auto_mode_above_the_prompt_box_is_closed_with_esc_and_only_when_it_is_shown_there
+test "the offer to set up auto mode above the prompt box is closed with esc and only when it is shown there" {
+    provide { gasho.c.C } {
+        // As Claude Code 2.1.325 draws it in a 50-column terminal: the box stays below it, holding a dim suggestion.
+        let offer = screen_with(["❯ PATで進めて".clone()]).replace("● はい", offer_lines("  Enter to confirm · Esc to cancel"))
+        assert auto_mode_offer_open(offer)
+        assert key_is(offer, "Esc")
+        assert !dialog_open(offer)
+        // Quoted in the conversation, with more below it.
+        let quoted = screen_with(["❯ ".clone()]).replace("● はい", "● 「Teach auto mode about your environment?」が出ます。\n  Enter to confirm · Esc to cancel と出ます。\n✻ Churned for 1s")
+        assert !auto_mode_offer_open(quoted)
+        // Another question that ends the same way is not taken for it.
+        let other = screen_with(["❯ ".clone()]).replace("● はい", lines_of(["● はい".clone(), RULE.clone(), "  Something else?".clone(), "  ❯ 1. Yes".clone(), "  Enter to confirm · Esc to cancel".clone()]))
+        assert !auto_mode_offer_open(other)
+        assert notice_key(other).is_none()
+        assert notice_key(screen_with(["❯ ".clone()])).is_none()
+    }
+}
+
+// Rust: screen::tests::the_offer_to_set_up_auto_mode_is_found_with_the_lowercase_key_help_of_2_1_345
+test "the offer to set up auto mode is found with the lowercase key help of 2 1 345" {
+    provide { gasho.c.C } {
+        let offer = screen_with(["❯ ".clone()]).replace("● はい", offer_lines("  enter to confirm · esc to cancel"))
+        assert auto_mode_offer_open(offer)
+        assert key_is(offer, "Esc")
+        let quoted = screen_with(["❯ ".clone()]).replace("● はい", "● 「Teach auto mode about your environment?」が出ます。\n  enter to confirm · esc to cancel と出ます。\n✻ Churned for 1s")
+        assert !auto_mode_offer_open(quoted)
+        assert notice_key(quoted).is_none()
+    }
+}
+
+priv fn hook_question(conversation: str, subtitle: str) -> str {
+    lines_of([conversation.clone(), "   Switch model?".clone(), "   $subtitle", "   This conversation is cached for the current".clone(), "   model. Switching to Haiku 5.5 means the full".clone(), "   history gets re-read.".clone(), "   ❯ 1. Yes, switch to Haiku 5.5".clone(), "     2. No, go back".clone()])
+}
+
+// Rust: screen::tests::the_question_is_judged_by_its_own_lines_hook_in_the_conversation_above_does_not_make_it_a_hooks_question
+test "the question is judged by its own lines hook in the conversation above does not make it a hooks question" {
+    provide { gasho.c.C } {
+        assert switch_is(hook_question("● Stop の hook を settings.json に登録しました。", "Your next response will be slower and use more tokens"), true, true)
+        assert switch_is(hook_question("● はい", "A PreModelSwitch hook asked you to confirm"), true, false)
+    }
+}
+
+// Rust: screen::tests::claude_codes_question_when_resuming_an_old_long_session_is_a_dialog_quoted_in_the_conversation_it_is_not
+test "claude codes question when resuming an old long session is a dialog quoted in the conversation it is not" {
+    provide { gasho.c.C } {
+        let question = lines_of([" ▐▛███▛█   Claude Code v2.1.323".clone(), "❯ 前の指示".clone(), "● はい".clone(), "".clone(), " This session is 3h 5m old and 142.3k tokens.".clone(), "".clone(), " Resuming the full session will consume a".clone(), " substantial portion of your usage limits. We".clone(), " recommend resuming from a summary.".clone(), "".clone(), " ❯ 1. Resume from summary (recommended)".clone(), "   2. Resume full session as-is".clone(), "   3. Don't ask me again".clone(), "".clone(), " Enter to confirm · Esc to cancel".clone(), "".clone()])
+        assert resume_question_open(question)
+        assert dialog_open(question)
+        assert no_typed(plain_screen(question))
+        // Answered: the prompt box is back, and the conversation above may still mention the question.
+        let quoted = screen_with(["❯ ".clone()]).replace("● はい", "● This session is 3h 5m old and 142.3k tokens. Resume full session as-is を選ぶと…")
+        assert !resume_question_open(quoted)
+        assert !dialog_open(quoted)
+        assert typed_is(plain_screen(quoted), "")
+    }
+}
+
+// Rust: screen::tests::resume_this_conversation_is_the_question_when_resuming_asked_of_a_running_session_it_is_not
+test "resume this conversation is the question when resuming asked of a running session it is not" {
+    provide { gasho.c.C } {
+        let question = lines_of(["  Resume this conversation?".clone(), "".clone(), "  This conversation has been inactive for 1h 37m".clone(), "  and is 583.9k tokens long. Resuming it will".clone(), "  use about 12% of your 5-hour usage limit.".clone(), "".clone(), "  ❯ 1. Resume".clone(), "    2. Start a new conversation  Claude can look".clone(), "                                 this one up if".clone(), "                                 you refer to".clone(), "                                 it later".clone(), "".clone(), "  Enter to confirm · Esc to resume".clone(), "".clone()])
+        assert resume_question_open(question)
+        assert dialog_open(question)
+        assert no_typed(plain_screen(question))
+        // The key help in lowercase is read the same.
+        let lowercase = question.replace("Enter to confirm · Esc to resume", "enter to confirm · esc to resume")
+        assert resume_question_open(lowercase)
+        assert !resume_question_open(lowercase.replace("esc to resume", "esc to dismiss"))
+        // Asked of a running session, Esc only dismisses it.
+        assert !resume_question_open(question.replace("Esc to resume", "Esc to dismiss"))
+        let quoted = screen_with(["❯ ".clone()]).replace("● はい", "● 画面にはこう出ます。\n$question")
+        assert !resume_question_open(quoted)
+        assert !dialog_open(quoted)
+        assert typed_is(plain_screen(quoted), "")
+    }
+}
+
+/// "Resume this conversation?" as 4rtofl/Gasho.Epic#66 saw it.
+pub fn resume_screen(on_resume: bool, numbered: bool, esc: str) -> str {
+    let resume = if numbered { "1. Resume" } else { "Resume" }
+    let new = if numbered { "2. Start a new conversation" } else { "Start a new conversation" }
+    let first = if on_resume { "❯ " } else { "  " }
+    let second = if on_resume { "  " } else { "❯ " }
+    lines_of([" ▐▛███▛█   Claude Code v2.1.337".clone(), "❯ 前の指示".clone(), "● はい".clone(), "".clone(), "  Resume this conversation?".clone(), "".clone(), "  This conversation has been inactive for 8h 32m".clone(), "  and is 585.7k tokens long. Resuming it will use".clone(), "  about 8% of your 5-hour usage limit.".clone(), "  Your unsent message will still be there after".clone(), "  you answer.".clone(), "".clone(), "  $first$resume", "  $second$new  Claude can look", "                                 this one up if".clone(), "                                 you refer to".clone(), "                                 it later".clone(), "".clone(), "  Enter to confirm · Esc to $esc", "".clone()])
+}
+
+priv fn idle_is(screen: str, on_resume: bool) -> bool needs { gasho.c.C } {
+    idle_resume_question(screen) == .Some(IdleResumeQuestion { on_resume: on_resume })
+}
+
+// Rust: screen::tests::asked_of_a_running_session_the_question_is_read_with_its_cursor_and_asked_when_resuming_it_is_answered_with_esc
+test "asked of a running session the question is read with its cursor and asked when resuming it is answered with esc" {
+    provide { gasho.c.C } {
+        // As Claude Code 2.1.337 asks a session that has sat idle: no numbers on the choices, and Esc only dismisses it.
+        let idle = resume_screen(true, false, "dismiss")
+        let lowercase = idle.replace("Enter to confirm · Esc to dismiss", "enter to confirm · esc to dismiss")
+        assert idle_is(lowercase, true)
+        assert idle_is(idle, true)
+        assert !resume_question_open(idle)
+        assert resume_question_shown(idle)
+        assert dialog_open(idle)
+        assert no_typed(plain_screen(idle))
+        assert idle_is(resume_screen(false, false, "dismiss"), false)
+        assert idle_is(resume_screen(true, true, "dismiss"), true)
+        // The screen of the Issue, asked while resuming: Esc answers it.
+        let resuming = resume_screen(true, true, "resume")
+        assert idle_resume_question(resuming).is_none()
+        assert resume_question_open(resuming)
+        assert resume_question_shown(resuming)
+        // A form gasho-daemon cannot tell how to answer still has the keys.
+        let other = resume_screen(true, true, "go back")
+        assert idle_resume_question(other).is_none()
+        assert !resume_question_open(other)
+        assert resume_question_shown(other)
+        assert dialog_open(other)
+        // Quoted in the conversation, with the prompt box at the bottom.
+        for question in [idle.clone(), resuming.clone(), other.clone()] {
+            let quoted = screen_with(["❯ ".clone()]).replace("● はい", "● 画面にはこう出ます。\n$question")
+            assert idle_resume_question(quoted).is_none()
+            assert !resume_question_shown(quoted)
+            assert !dialog_open(quoted)
+            assert typed_is(plain_screen(quoted), "")
+        }
+    }
+}
+
+// launch.test.ts: screens as Claude Code 2.1.323 drew them in a 50-column zellij pane.
+
+pub fn trust_screen(on_yes: bool, warnings: Vec<str>) -> str {
+    trust_screen_in(on_yes, warnings, [])
+}
+
+/// The trust question of a folder in a git repository, whose folder takes the lines `repository` in its box.
+pub fn trust_screen_in(on_yes: bool, warnings: Vec<str>, repository: Vec<str>) -> str {
+    let lines: Vec<str> = [RULE.clone(), " Accessing workspace:".clone(), "".clone(), " /tmp/claude-1000/-home-rg-repos-Gasho/2591f41f-b".clone(), " ad4-4ca0-8809-bfaab0522045/scratchpad/trust-prob".clone(), " e/cloned".clone(), "".clone(), " Quick safety check: Is this a project you".clone(), " created or one you trust? (Like your own code, a".clone(), " well-known open source project, or work from".clone(), " your team). If not, take a moment to review".clone(), " what's in this folder first.".clone(), "".clone(), " Claude Code'll be able to read, edit, and".clone(), " execute files here.".clone(), "".clone()]
+    for w in warnings {
+        for l in w.split("\n") { lines.push(l.clone()) }
+        lines.push("".clone())
+    }
+    lines.push(" Security guide".clone())
+    lines.push("".clone())
+    let yes = "Yes, I trust this folder".clone()
+    if !repository.is_empty() {
+        lines.push(" This folder is part of the repository at:".clone())
+        for l in repository { lines.push(" │ $l") }
+        lines.push(" Saying yes trusts that whole repository,".clone())
+        lines.push(" including anything added there later, and its".clone())
+        lines.push(" settings can run commands.".clone())
+        lines.push("".clone())
+        yes = "Yes, I trust this folder and its repository".clone()
+    }
+    lines.push("${if on_yes { "  " } else { " ❯" }} No, exit")
+    lines.push("${if on_yes { " ❯" } else { "  " }} $yes")
+    lines.push("".clone())
+    lines.push(" Enter to confirm · Esc to cancel".clone())
+    lines.push("".clone())
+    lines.push("".clone())
+    lines_of(lines)
+}
+
+/// The trust question of a git worktree as Claude Code 2.1.358 draws it in a 50-column pane, with `yes` as its lower
+/// choice.
+pub fn trust_screen_2_1_358(on_yes: bool, yes: str) -> str {
+    let heading = if yes.contains("home folder") { " Trust this repository and your home folder?" } else { " Trust this repository?" }
+    let no = if on_yes { "   No, exit" } else { " ❯ No, exit" }
+    let choice = if on_yes { " ❯ $yes" } else { "   $yes" }
+    lines_of([RULE.clone(), heading.clone(), "".clone(), " │ /home/u/src/Foo".clone(), " │ Opened from /home/u/src/Foo-worktrees".clone(), " │ /79-x".clone(), "".clone(), " Files here can run code without asking.".clone(), " Learn more".clone(), "".clone(), no.clone(), move choice, "".clone(), " enter to confirm · esc to cancel".clone(), "".clone()])
+}
+
+pub fn mcp_screen() -> str {
+    lines_of([RULE.clone(), "  New MCP server found in this project: demo".clone(), "  MCP servers may execute code or access system".clone(), "  resources. All tool calls require approval.".clone(), "  Learn more in the MCP documentation.".clone(), "".clone(), "    Use this MCP server".clone(), "    Use this and all future MCP servers in this".clone(), "    project".clone(), "  ❯ Continue without using this MCP server".clone(), "".clone(), "  Enter to confirm · Esc to cancel".clone(), "".clone()])
+}
+
+/// Claude Code's explanation the first time it starts with --chrome, drawn from its words in 2.1.331.
+pub fn chrome_screen() -> str {
+    lines_of([RULE.clone(), "  Claude in Chrome".clone(), "".clone(), "  Claude can use Chrome through its extension: open".clone(), "  sites, fill forms, take screenshots, record GIFs,".clone(), "  and read console logs and network requests.".clone(), "".clone(), "  Claude Code asks before Claude browses, clicks, or".clone(), "  types on a site, unless your permission mode or a".clone(), "  rule in /permissions answers for you. Sites you".clone(), "  approved in the extension don't carry over.".clone(), "".clone(), "  For more info, use /chrome or visit".clone(), "  https://code.claude.com/docs/en/chrome".clone(), "".clone(), "  Enter to continue · Esc to close".clone(), "".clone()])
+}
+
+pub fn repl_screen(above: Vec<str>) -> str {
+    let lines: Vec<str> = [" ▐▛███▛█   Claude Code v2.1.323".clone(), "▝▜██████▀  Opus 5.5 · Claude Ultra".clone(), " ▝▝   ▝▝   /…/scratchpad/trust-probe/parent".clone()]
+    for a in above { lines.push(a.clone()) }
+    lines.push("                              ◐ medium · /effort".clone())
+    lines.push(RULE.clone())
+    lines.push("❯ ".clone())
+    lines.push(RULE.clone())
+    lines.push("  ⏵⏵ auto mode on (shift+tab to cycle) · ← for …".clone())
+    lines.push("".clone())
+    lines_of(lines)
+}
+
+priv fn trust_is(screen: str, on_yes: bool, warnings: Vec<str>) -> bool needs { gasho.c.C } {
+    trust_question(screen) == .Some(TrustQuestion { on_yes: on_yes, yes_below: true, warnings: warnings.clone() })
+}
+
+// Rust: screen::tests::the_trust_question_is_found_by_its_two_choices_at_the_bottom_with_where_the_cursor_is
+test "the trust question is found by its two choices at the bottom with where the cursor is" {
+    provide { gasho.c.C } {
+        assert trust_is(trust_screen(false, []), false, [])
+        assert trust_is(trust_screen(true, []), true, [])
+        assert dialog_open(trust_screen(false, []))
+        assert no_typed(plain_screen(trust_screen(false, [])))
+        // Quoted in a conversation above the prompt box, the same words are not the question.
+        let quoted = repl_screen(["● Claude Code asked:".clone(), " ❯ No, exit".clone(), "   Yes, I trust this folder".clone(), "  Enter to confirm · Esc to cancel".clone()])
+        assert trust_question(quoted).is_none()
+    }
+}
+
+const PERMS_SAID: str = "⚠ This folder pre-approves 1 tool permission in .claude/settings.json: Bash(ls:*) These will apply without asking. Only proceed if you trust this configuration."
+
+// Rust: screen::tests::what_claude_code_points_out_about_the_folders_settings_comes_with_the_question_one_paragraph_each
+test "what claude code points out about the folders settings comes with the question one paragraph each" {
+    provide { gasho.c.C } {
+        let screen = trust_screen(false, [PERMISSIONS_WARNING.clone(), " ⚠ This folder configures hooks that run commands,\n declared in .claude/settings.json.".clone()])
+        assert trust_is(screen, false, [PERMS_SAID.clone(), "⚠ This folder configures hooks that run commands, declared in .claude/settings.json.".clone()])
+    }
+}
+
+// Rust: screen::tests::the_question_about_a_folder_in_a_git_repository_comes_with_the_repository_that_saying_yes_trusts
+test "the question about a folder in a git repository comes with the repository that saying yes trusts" {
+    provide { gasho.c.C } {
+        let repository: Vec<str> = ["/tmp/claude-1000/-home-rg-repos-Gasho/2591f41f".clone(), "-bad4-4ca0-8809-bfaab0522045/scratchpad/trust-p".clone(), "robe/repo".clone()]
+        assert trust_is(trust_screen_in(false, [PERMISSIONS_WARNING.clone()], repository), false, [PERMS_SAID.clone(), "This folder is part of the repository at: /tmp/claude-1000/-home-rg-repos-Gasho/2591f41f-bad4-4ca0-8809-bfaab0522045/scratchpad/trust-probe/repo Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.".clone()])
+        let yes = match trust_question(trust_screen_in(true, [], repository)) { .Some(q) => q.on_yes, .None => false }
+        assert yes
+    }
+}
+
+priv fn trust_358(screen: str, on_yes: bool) -> bool needs { gasho.c.C } {
+    trust_is(screen, on_yes, ["/home/u/src/Foo".clone(), "Opened from /home/u/src/Foo-worktrees/79-x".clone(), "Files here can run code without asking.".clone()])
+}
+
+// Rust: screen::tests::the_trust_question_of_claude_code_2_1_358_is_found_with_the_folder_and_what_its_files_can_do
+test "the trust question of claude code 2 1 358 is found with the folder and what its files can do" {
+    provide { gasho.c.C } {
+        let yes = "Yes, I trust this repository"
+        let screen = trust_screen_2_1_358(false, yes)
+        assert trust_358(screen, false)
+        assert trust_358(trust_screen_2_1_358(true, yes), true)
+        assert dialog_open(screen)
+        assert no_typed(plain_screen(screen))
+        // Without the empty lines, and with the heading scrolled away, as in the log of the Issue.
+        let logged: Vec<str> = []
+        let quoted: Vec<str> = []
+        let n: u64 = 0
+        for l in screen.split("\n") {
+            if n >= 3 && !l.is_empty() { logged.push(l.clone()) }
+            quoted.push(l.clone())
+            n += 1
+        }
+        assert trust_358(lines_of(logged), false)
+        // Quoted in a conversation above the prompt box, it is not the question.
+        assert trust_question(repl_screen(quoted)).is_none()
+    }
+}
+
+priv fn trust_on_yes(screen: str) -> Option<bool> needs { gasho.c.C } {
+    match trust_question(screen) {
+        .Some(q) => .Some(q.on_yes)
+        .None => .None
+    }
+}
+
+// Rust: screen::tests::a_choice_that_also_trusts_the_home_folder_is_never_taken_for_the_yes_of_the_trust_question
+test "a choice that also trusts the home folder is never taken for the yes of the trust question" {
+    provide { gasho.c.C } {
+        // Wrapped, its first line can read like the choice that trusts the repository only.
+        for yes in [YES_AND_HOME.clone(), "Yes, I trust this repository and my home\n   folder".clone(), "Yes, I trust this repository\n   and my home folder".clone()] {
+            for on_yes in [false, true] {
+                let screen = trust_screen_2_1_358(on_yes, yes)
+                assert trust_question(screen).is_none()
+                assert dialog_open(screen)
+            }
+        }
+        // Beside it, the narrower choice is the one that counts.
+        let both = trust_screen_2_1_358(false, "Yes, I trust this repository\n   Yes, I trust this repository and my home folder")
+        let narrow = match trust_question(both) { .Some(q) => !q.on_yes && q.yes_below, .None => false }
+        assert narrow
+        let on_wider = both.replace(" ❯ No", "   No").replace("   Yes, I trust this repository and", " ❯ Yes, I trust this repository and")
+        assert trust_on_yes(on_wider) == .Some(false)
+    }
+}
+
+// Rust: screen::tests::the_explanation_of_claude_in_chrome_is_open_only_while_it_has_the_keys
+test "the explanation of claude in chrome is open only while it has the keys" {
+    provide { gasho.c.C } {
+        assert chrome_onboarding_open(chrome_screen())
+        assert dialog_open(chrome_screen())
+        assert no_typed(plain_screen(chrome_screen()))
+        assert !chrome_onboarding_open(repl_screen([]))
+        assert !chrome_onboarding_open(repl_screen(["● It said: Claude can use Chrome through its extension: open sites".clone()]))
+        assert !chrome_onboarding_open(mcp_screen())
+    }
+}
+
+// Rust: screen::tests::the_question_about_a_folders_new_mcp_servers_is_open_only_while_it_has_the_keys
+test "the question about a folders new mcp servers is open only while it has the keys" {
+    provide { gasho.c.C } {
+        assert mcp_question_open(mcp_screen())
+        assert dialog_open(mcp_screen())
+        assert mcp_question_open(mcp_screen().replace("New MCP server found in this project: demo", "2 new MCP servers found in this project"))
+        assert !mcp_question_open(repl_screen([]))
+        assert !mcp_question_open(repl_screen(["● It said: New MCP server found in this project: demo".clone()]))
+        assert !mcp_question_open(trust_screen(false, []))
+    }
+}
+
+// Rust: screen::tests::the_list_of_background_tasks_is_open_only_at_the_bottom_of_the_screen
+test "the list of background tasks is open only at the bottom of the screen" {
+    provide { gasho.c.C } {
+        // As Claude Code 2.1.331 draws it (background.test.ts).
+        let list = lines_of([std.text.repeat("▔", 50u64), "  Background".clone(), "  1 active shell".clone(), "".clone(), "  ❯ ● sleep 900                        running".clone(), "".clone(), "  ↑/↓ to navigate · Esc to close".clone(), "".clone()])
+        assert tasks_dialog_open(list)
+        assert tasks_dialog_open("  ● sleep 900\n\n  ← to go back · x to stop · Esc to close\n")
+        assert !tasks_dialog_open(screen_with(["❯ ".clone()]))
+        // The hint quoted without the panel above it.
+        assert !tasks_dialog_open("  Background\n  Esc to close")
+    }
+}
+
+priv fn effort_line(screen: str) -> str needs { gasho.c.C } {
+    match status_line(screen) {
+        .Some(found) => {
+            let (level, ultracode) = found
+            "${gasho.proto.EffortLevel.name(level)} $ultracode"
+        }
+        .None => "none".clone()
+    }
+}
+
+priv fn effort_screen(status: str) -> str {
+    lines_of(["● はい".clone(), "                  $status", RULE.clone(), "❯ ".clone(), RULE.clone()])
+}
+
+// Rust: screen::tests::status_line_reads_the_effort_level_and_ultracode_shown_above_the_prompt_box
+test "status line reads the effort level and ultracode shown above the prompt box" {
+    provide { gasho.c.C } {
+        assert effort_line(effort_screen("◐ medium · ultracode · /effort")) == "medium true"
+        assert effort_line(effort_screen("● high · /effort")) == "high false"
+        assert effort_line(effort_screen("◈ max · /effort")) == "max false"
+        assert effort_line("no status here") == "none"
+        // A status line left from an earlier frame higher up does not count.
+        assert effort_line(lines_of(["   ◐ medium · ultracode · /effort".clone(), "● はい".clone(), RULE.clone(), "❯ ".clone(), RULE.clone()])) == "none"
+        // The picker's own effort line is not the status line.
+        assert effort_line("   ◐ Medium effort (default) ←/→ to adjust ·\n   Ultracode on (/effort)") == "none"
+    }
+}
+
+// Rust: screen::tests::prompt_rule_ultracode_reads_the_ultracode_mark_in_the_rule_above_the_prompt_box
+test "prompt rule ultracode reads the ultracode mark in the rule above the prompt box" {
+    provide { gasho.c.C } {
+        assert prompt_rule_ultracode(lines_of(["● はい".clone(), "${std.text.repeat("─", 38u64)} ultracode ─", "❯ ".clone(), RULE.clone()])) == .Some(true)
+        assert prompt_rule_ultracode(screen_with(["❯ ".clone()])) == .Some(false)
+        assert prompt_rule_ultracode("no prompt box").is_none()
+        // As the ANSI dump of v2.1.322 has it.
+        assert prompt_rule_ultracode(read_screen(ansi_bottom()).plain) == .Some(true)
+    }
+}
+
+priv fn fast_box(first: str, footer: str) -> str {
+    lines_of(["● はい".clone(), RULE.clone(), first.clone(), RULE.clone(), footer.clone(), "".clone()])
+}
+
+// Rust: screen::tests::prompt_fast_reads_the_mark_of_fast_mode_by_the_prompt_box_and_typed_in_box_leaves_it_out
+test "prompt fast reads the mark of fast mode by the prompt box and typed in box leaves it out" {
+    provide { gasho.c.C } {
+        // Next to the prompt, before or after the "❯", or in the footer under the box.
+        let firsts: Vec<str> = ["❯ ↯ ".clone(), "↯ ❯ ".clone(), "❯                                               ↯".clone(), "❯ ".clone()]
+        let footers: Vec<str> = ["  ? for shortcuts".clone(), "  ? for shortcuts".clone(), "  ? for shortcuts".clone(), "  ↯ ? for shortcuts".clone()]
+        for i in 0..firsts.len() {
+            let screen = fast_box(firsts[i], footers[i])
+            assert prompt_fast(screen)
+            assert typed_is(read_screen(screen), "")
+            assert prompt_box_lines(screen).is_some()
+        }
+        let s = read_screen(fast_box("↯ ❯ 次の指示", "  ? for shortcuts"))
+        assert typed_is(s, "次の指示")
+        assert prompt_holds(s, "次の指示")
+        // Without it, or with one up in the conversation: nothing is said.
+        assert !prompt_fast(screen_with(["❯ ".clone()]))
+        assert !prompt_fast(lines_of(["  ↯ Fast mode".clone(), "".clone(), "● はい".clone(), RULE.clone(), "❯ ".clone(), RULE.clone(), "  ? for shortcuts".clone()]))
+        assert !prompt_fast("no prompt box ↯")
+    }
+}
+
+priv fn banner_is(screen: str, want: str) -> bool needs { gasho.c.C } {
+    banner_model(screen) == .Some(want.clone())
+}
+
+priv fn banner_logo(second: str) -> str {
+    lines_of(["".clone(), " ▐▛███▛█   Claude Code v2.1.322".clone(), second.clone(), " ▝▝   ▝▝   ~/repos/Bobert".clone(), "".clone(), "  /remote-control is active · Continue here, on".clone()])
+}
+
+// Rust: screen::tests::the_model_in_claude_codes_welcome_banner_is_read_before_the_transcript_has_one
+test "the model in claude codes welcome banner is read before the transcript has one" {
+    provide { gasho.c.C } {
+        assert banner_is(banner_logo("▝▜██████▀  Sonnet 5.5 · Claude Ultra"), "Sonnet 5.5")
+        assert banner_is(banner_logo("▝▜██████▀  Opus 4.6 (1M context) · API Usage Billing"), "Opus 4.6 (1M context)")
+        // Started with --effort, Claude Code 2.1.328 adds the effort level to the name.
+        assert banner_is(banner_logo("▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra"), "Haiku 5.5")
+        assert banner_is(banner_logo("▝▜██████▀  Opus 4.6 (1M context) with xhigh effort · API Usage Billing"), "Opus 4.6 (1M context)")
+        // Not the banner's model line, or no banner at all.
+        assert banner_model(banner_logo("▝▜██████▀  ~/repos/Bobert")).is_none()
+        assert banner_model(screen_with(["❯ ".clone()])).is_none()
+    }
+}
+
+priv fn banner_split(model: str) -> str {
+    lines_of(["".clone(), "           Claude Code v2.1.332".clone(), " ▐▛███▛█   $model", "▝▜██████▀  Claude Pro".clone(), " ▝▝   ▝▝   ~/…/363-banner-model".clone(), "".clone()])
+}
+
+// Rust: screen::tests::the_model_is_read_from_the_banner_that_a_50_column_terminal_splits_from_the_plan
+test "the model is read from the banner that a 50 column terminal splits from the plan" {
+    provide { gasho.c.C } {
+        // As Claude Code 2.1.332 draws it: the logo starts on the model's line, and a long line is cut with "…".
+        assert banner_is(banner_split("Sonnet 5.5 with high effort"), "Sonnet 5.5")
+        assert banner_is(banner_split("Sonnet 4.5 (1M context)"), "Sonnet 4.5 (1M context)")
+        assert banner_is(banner_split("Opus 4.6 (1M context) with high ef…"), "Opus 4.6 (1M context)")
+        assert banner_is(banner_split("Sonnet 4.6 (1M context) with max e…"), "Sonnet 4.6 (1M context)")
+        assert banner_is(banner_split("Opus 4.5 (1M context) with medium …"), "Opus 4.5 (1M context)")
+        // A working folder with a number in its path is not a model.
+        assert banner_model(banner_split("")).is_none()
+        assert banner_model(lines_of([" ▐▛███▛█   Claude Code v2.1.332".clone(), "▝▜██████▀  ~/repos/app-2".clone(), " ▝▝   ▝▝".clone()])).is_none()
+    }
+}
+
+// Rust: screen::tests::question_dialog_finds_claudes_question_under_the_row_of_tabs_of_2_1_353
+test "question dialog finds claudes question under the row of tabs of 2 1 353" {
+    provide { gasho.c.C } {
+        let want = "【No.51 判定基準の版】表1の値（…）は、20"
+        assert question_is(QUESTION_2_1_353, want)
+        // Without the bar, the question is the line under the row of tabs, not the row's second line.
+        let unbarred = QUESTION_2_1_353.replace("  │ 【No.51", "  【No.51").replace("  │ 12年", "  12年")
+        assert question_is(unbarred, want)
+    }
+}
+
+priv fn question_is(screen: str, question: str) -> bool needs { gasho.c.C } {
+    question_dialog(screen) == .Some(QuestionDialog { question: .Some(question.clone()) })
+}
+
+// Rust: screen::tests::question_dialog_finds_claudes_question_on_the_screens_of_2_1_325_and_2_1_339
+test "question dialog finds claudes question on the screens of 2 1 325 and 2 1 339" {
+    provide { gasho.c.C } {
+        assert question_is(QUESTION_2_1_325, "どちらの版にしますか？")
+        assert question_is(QUESTION_2_1_339, "好きな色は？")
+        // 2.1.345 writes the key help in lowercase.
+        let lowercase = QUESTION_2_1_339.replace("  Enter to select · Esc to cancel", "  ↑/↓ to navigate · enter to select · esc to cancel")
+        assert question_is(lowercase, "好きな色は？")
+        // Without "Chat about this", the key help alone is not a question: a picker has it too.
+        assert question_dialog("❯ /model\n  Select model\n  ❯ 1. Opus 5.5\n    2. Sonnet 5.5\n  Enter to select · Esc to cancel\n").is_none()
+        // Closed (Esc), it is no longer there.
+        let closed = lines_of([" ▐▛███▛█   Claude Code v2.1.339".clone(), "● Declined to answer Claude's questions:".clone(), "  ⎿  · 好きな色は？ (赤 / 青)".clone(), "───────────────────────────────────────── exp148 ─".clone(), "❯".clone(), RULE.clone(), "  ⏵⏵ auto mode on (shift+tab to cycle)".clone(), "".clone()])
+        assert question_dialog(closed).is_none()
+    }
+}
+
+priv fn footed(footer: Vec<str>) -> str {
+    let l: Vec<str> = [RULE.clone(), "❯ ".clone(), RULE.clone()]
+    for f in footer { l.push(f.clone()) }
+    l.push("".clone())
+    lines_of(l)
+}
+
+priv fn mode_is(footer: str, want: str) -> bool needs { gasho.c.C } {
+    permission_mode_shown(footed([footer.clone()])) == .Some(want.clone())
+}
+
+// Rust: hibernate::tests::the_permission_mode_is_read_from_under_the_prompt_box_as_claude_code_2_1_327_draws_it_at_50_columns
+test "the permission mode is read from under the prompt box as claude code 2 1 327 draws it at 50 columns" {
+    provide { gasho.c.C } {
+        assert mode_is("  ⏸ manual mode on · ? for shortcuts · ← for ag…", "manual")
+        assert mode_is("  ⏵⏵ accept edits on (shift+tab to cycle) · ← f…", "acceptEdits")
+        assert mode_is("  ⏸ plan mode on (shift+tab to cycle) · ← for a…", "plan")
+        assert mode_is("  ⏵⏵ auto mode on (shift+tab to cycle) · ← for …", "auto")
+        assert mode_is("  ⏵⏵ don't ask on (shift+tab to cycle) · ← for …", "dontAsk")
+        // Under a status line of the user's own.
+        assert permission_mode_shown(footed(["  main · 42%".clone(), "  ⏸ plan mode on".clone()])) == .Some("plan".clone())
+        // Starting in this one asks for a confirmation.
+        assert permission_mode_shown(footed(["  ⏵⏵ bypass permissions on (shift+tab to cycle)".clone()])).is_none()
+        // A session that gives subtasks is in it all the same.
+        assert mode_shown(footed(["  ⏵⏵ bypass permissions on (shift+tab to cycle)".clone()])) == .Some("bypassPermissions".clone())
+        assert permission_mode_shown(footed(["  ? for shortcuts".clone()])).is_none()
+        // The conversation can quote it; only what is under the box counts.
+        assert permission_mode_shown(lines_of(["  ⏸ plan mode on".clone(), RULE.clone(), "❯ ".clone(), RULE.clone(), "".clone()])).is_none()
+        assert permission_mode_shown("  ⏸ plan mode on").is_none()
+    }
+}

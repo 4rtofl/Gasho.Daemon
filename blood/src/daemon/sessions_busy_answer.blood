@@ -138,7 +138,7 @@ pub fn with_permission_requests(mut d: gasho.daemon.Daemon, mut sessions: Vec<ga
 priv fn undelivered_question(d: gasho.daemon.Daemon, info: gasho.proto.SessionInfo) -> Option<Vec<gasho.proto.PermissionRequestInfo>> {
     if !(info.status is .Waiting) { return .None }
     let i = match managed_index(d, info.session_id) { .Some(i) => i, .None => { return .None } }
-    if d.sessions.managed[i].hibernated { return .None }
+    if d.sessions.managed.list[i].hibernated.is_some() { return .None }
     let shown: Option<(Option<str>, i64)> = .None
     if d.sessions.busy.asked.get_view(info.session_id) is .Some(a) { shown = a.question_shown.clone() }
     let (question, at) = match move shown { .Some(s) => move s, .None => { return .None } }
@@ -160,8 +160,11 @@ priv fn open_question(d: gasho.daemon.Daemon, info: gasho.proto.SessionInfo) -> 
     let q = match move question { .Some(q) => move q, .None => { return .None } }
     let i = match managed_index(d, info.session_id) { .Some(i) => i, .None => { return .None } }
     // A hibernated session still asks the question it was left with, until that is answered (see answer_asleep).
-    let answered = if d.sessions.managed[i].hibernated {
-        d.sessions.managed[i].answered_question == .Some(q.tool_use_id.clone())
+    let answered = if d.sessions.managed.list[i].hibernated.is_some() {
+        match d.sessions.managed.list[i].hibernated {
+            .Some(h) => h.answered_question == .Some(q.tool_use_id.clone())
+            .None => false
+        }
     } else {
         !(info.status is .Waiting)
     }
@@ -499,7 +502,7 @@ priv struct Seat {
 
 priv fn seat(d: gasho.daemon.Daemon, id: str) -> Option<Seat> {
     let i = managed_index(d, id)?
-    .Some(Seat { terminal: d.sessions.managed[i].terminal.clone(), pid: d.sessions.managed[i].pid, name: d.sessions.managed[i].name.clone(), hibernated: d.sessions.managed[i].hibernated })
+    .Some(Seat { terminal: d.sessions.managed.list[i].terminal.clone(), pid: d.sessions.managed.list[i].pid, name: d.sessions.managed.list[i].name.clone(), hibernated: d.sessions.managed.list[i].hibernated.is_some() })
 }
 
 /// Answers a question shown from the transcript (see open_question). Esc closes Claude Code's dialog, as in the terminal:
@@ -575,9 +578,13 @@ priv fn terminal_only(mut d: gasho.daemon.Daemon, session_id: str, permission_id
 /// Answers the question a session was hibernated with. Its Claude Code has ended, and `claude --resume` does not bring
 /// the dialog back: the answers go as the next message, kept with the session and typed once it is back, as an input sent
 /// to it would be, and the session is brought back for them. "deny" only stops showing the question.
-priv fn answer_asleep(mut d: gasho.daemon.Daemon, move who: Answerer, session_id: str, name: str, tool_use_id: str, request_id: str, move message: Option<str>) -> Prepared needs { std.sys.Clock } {
+priv fn answer_asleep(mut d: gasho.daemon.Daemon, move who: Answerer, session_id: str, name: str, tool_use_id: str, request_id: str, move message: Option<str>) -> Prepared needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     if managed_index(d, session_id) is .Some(i) {
-        if d.sessions.managed[i].hibernated { d.sessions.managed[i].answered_question = .Some(tool_use_id.clone()) }
+        if d.sessions.managed.list[i].hibernated is .Some(h) {
+            let next = h.clone()
+            next.answered_question = .Some(tool_use_id.clone())
+            d.sessions.managed.list[i].hibernated = .Some(move next)
+        }
     }
     if message is .Some(text) {
         enqueue(mut d, session_id, gasho.managed.QueuedInput { id: .Some(request_id.clone()), text: text.clone() })
@@ -629,7 +636,7 @@ priv fn answer_dialog(mut d: gasho.daemon.Daemon, move who: Answerer, move given
 
 /// After a dialog was answered by its keys: input waits until Claude Code has settled, a message given goes as the next
 /// message, and the session is read again soon.
-priv fn settle_after_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, request_id: str, message: Option<str>) needs { std.sys.Clock } {
+priv fn settle_after_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, request_id: str, message: Option<str>) needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     let _ = d.sessions.busy.settle_until.put(session_id.clone(), std.sys.Clock.now() + INTERRUPT_SETTLE_MS * 1000000u64)
     if message is .Some(text) {
         enqueue(mut d, session_id, gasho.managed.QueuedInput { id: .Some(request_id.clone()), text: text.clone() })
@@ -652,7 +659,7 @@ priv fn request_id_of(who: Answerer) -> str {
 }
 
 /// The keys of a task were pressed, or not.
-pub fn driven(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move task: DriveTask, move outcome: Drove) needs { std.sys.Clock } {
+pub fn driven(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move task: DriveTask, move outcome: Drove) needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     let at = gasho.time.now_ms()
     let request_id = request_id_of(task.who)
     let DriveTask { kind, session_id, permission_id, terminal: _, pid: _, name, who, message, decision, open_calls: _, claude_dir: _, claude_bin: _, state_dir: _ } = move task

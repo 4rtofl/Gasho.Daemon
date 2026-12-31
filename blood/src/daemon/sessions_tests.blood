@@ -174,7 +174,7 @@ priv fn track(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
 }
 
 priv fn manage(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
-    d.sessions.managed.push(Managed { session_id: id.clone(), cwd: cwd.clone(), name: "t".clone() })
+    d.sessions.managed.add(gasho.managed.ManagedSession { session_id: id.clone(), cwd: cwd.clone(), name: "t".clone() })
 }
 
 priv fn idle_state() -> gasho.sessions.transcript.ClaudeState {
@@ -718,7 +718,7 @@ test "a hibernated sessions tokens counted once it slept stay as they were and a
         follow_now(mut d, mut l, "s1")
         count_tokens(mut d, .None)
         // It sleeps: its Claude Code has ended, and what it wrote last is counted once it stopped working.
-        d.sessions.managed[0].hibernated = true
+        d.sessions.managed.list[0].hibernated = .Some(gasho.managed.Hibernated {})
         d.sessions.tracked[0].status = .Idle
         append_line(file, reply("m2", gasho.time.iso(now - 600000), 2200))?
         count_tokens(mut d, .None)
@@ -735,7 +735,7 @@ test "a hibernated sessions tokens counted once it slept stay as they were and a
             assert counted(mut d) == slept
         }
         // Back, it is counted again.
-        d.sessions.managed[0].hibernated = false
+        d.sessions.managed.list[0].hibernated = .None
         d.sessions.tracked[0].status = .Busy
         count_tokens(mut d, .None)
         assert counted(mut d).contains("|7700|")

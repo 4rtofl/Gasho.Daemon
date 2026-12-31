@@ -2,9 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Reading Claude Code's screen in a session's terminal (screen.rs): the parts that answering questions and permissions
-// and switching models need. What only starting sessions and typing need (typed_in_box, trust_question and the like) is
-// for the part that launches sessions.
+// Reading Claude Code's screen in a session's terminal (the screen readers of managed.ts, screen.rs): the prompt box,
+// what is typed in it, and the pickers, questions and dialogs that take the keys from it.
 
 namespace gasho.screen
 
@@ -173,6 +172,7 @@ priv fn last_match(lines: Vec<str>, pattern: str) -> Option<u64> needs { gasho.c
 }
 
 /// Claude's question (AskUserQuestion) in Claude Code's own dialog at the bottom of the screen.
+@derive(Eq)
 pub struct QuestionDialog {
     pub question: Option<str>
 }
@@ -233,6 +233,7 @@ pub fn question_dialog(screen: str) -> Option<QuestionDialog> needs { gasho.c.C 
 }
 
 /// Claude Code's question before a switch that makes it read the whole conversation again.
+@derive(Eq)
 pub struct SwitchQuestion {
     pub on_yes: bool
     pub about_cache: bool
@@ -264,6 +265,7 @@ pub fn resume_question_open(screen: str) -> bool needs { gasho.c.C } {
 }
 
 /// Claude Code's question "Resume this conversation?" of a running session: whether the cursor is on "Resume".
+@derive(Eq)
 pub struct IdleResumeQuestion {
     pub on_resume: bool
 }
@@ -430,6 +432,7 @@ pub fn picker_lines(screen: str) -> Option<Vec<str>> needs { gasho.c.C } {
 }
 
 /// One line of Claude Code's /model picker.
+@derive(Eq)
 pub struct PickerOption {
     pub label: str
     /// The start of the description column ("Sonnet 5.5 ·" for "Default (recommended)").
@@ -480,6 +483,7 @@ priv fn group_text(s: str, groups: Vec<Option<(u64, u64)>>, i: u64) -> Option<st
 }
 
 /// The line of the /model picker that opens Claude Code's other models below it, and that the cursor stops on too.
+@derive(Eq)
 pub struct MoreModels {
     /// How many of the picker's options are above it.
     pub after: u64
@@ -508,4 +512,361 @@ pub fn more_models(screen: str) -> Option<MoreModels> needs { gasho.c.C } {
 pub fn dialog_open(screen: str) -> bool needs { gasho.c.C } {
     if prompt_box_at_bottom(screen_lines(screen)) { return false }
     !model_picker_options(screen).is_empty() || switch_question(screen).is_some() || at_bottom(screen, PERMISSION_PROMPT_RE, 15) || gasho.dialogs.permission_dialog(screen).is_some() || at_bottom(screen, TRUST_PROMPT_RE, 15) || mcp_question_open(screen) || resume_question_shown(screen) || chrome_onboarding_open(screen)
+}
+
+/// Claude Code's question whether to trust a folder it does not trust yet, found by its two choices at the bottom of the
+/// screen, with at most the key help below them. `on_yes`: the cursor is on "Yes, …"; `yes_below`: it is the lower
+/// choice. `warnings`: what Claude Code points out about the folder's own settings and its repository, one paragraph
+/// each.
+@derive(Eq)
+pub struct TrustQuestion {
+    pub on_yes: bool
+    pub yes_below: bool
+    pub warnings: Vec<str>
+}
+
+pub fn trust_question(screen: str) -> Option<TrustQuestion> needs { gasho.c.C } {
+    trust_question_with(screen, "^Yes, I trust this (?:folder(?: and its repository)?|repository)$$")
+}
+
+/// The trust question whose "Yes, …" trusts the user's home folder too (2.1.358): more than the folder a session is
+/// started in, so gasho-daemon does not answer it.
+pub fn home_trust_question(screen: str) -> Option<TrustQuestion> needs { gasho.c.C } {
+    trust_question_with(screen, "^Yes, I trust this repository and my home folder$$")
+}
+
+struct Choice {
+    text: str
+    end: u64
+}
+
+/// The trust question whose choice to trust reads as `yes`.
+priv fn trust_question_with(screen: str, yes: str) -> Option<TrustQuestion> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    if prompt_box_at_bottom(lines) { return .None }
+    let found: Option<u64> = .None
+    let yes_end: u64 = 0
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        match yes_choice(lines, i) {
+            .Some(c) => {
+                if gasho.re.is_match(yes, c.text) {
+                    found = .Some(i)
+                    yes_end = c.end
+                    break
+                }
+            }
+            .None => {}
+        }
+    }
+    let yes_at = match found { .Some(y) => y, .None => { return .None } }
+    let no = match last_match(lines, "^\\s*(?:❯\\s*)?(?:\\d+\\.\\s+)?No, exit\\s*$$") { .Some(n) => n, .None => { return .None } }
+    let apart = if yes_at > no { yes_at - no } else { no - yes_at }
+    if apart > 2 { return .None }
+    let below: u64 = 0
+    for j in ((if yes_end > no { yes_end } else { no }) + 1)..lines.len() {
+        if !lines[j].is_empty() { below += 1 }
+    }
+    if below > 3 { return .None }
+    let first = if yes_at < no { yes_at } else { no }
+    .Some(TrustQuestion {
+        on_yes: gasho.re.is_match("^\\s*❯", lines[yes_at].clone()),
+        yes_below: yes_at > no,
+        warnings: trust_warnings(lines.slice(0u64, first)),
+    })
+}
+
+/// The choice "Yes, …" that starts on line `i`, and its last line. A narrow pane wraps a long one, and its first line
+/// can then read like a shorter choice that trusts less, so the lines up to an empty one, the next choice or the key
+/// help belong to it.
+priv fn yes_choice(lines: Vec<str>, i: u64) -> Option<Choice> needs { gasho.c.C } {
+    let first = match gasho.re.captures("^\\s*(?:❯\\s*)?(?:\\d+\\.\\s+)?(Yes, .*)$$", lines[i].clone()) { .Some(c) => move c, .None => { return .None } }
+    let text = first[1].clone()
+    let end = i
+    for j in (i + 1)..lines.len() {
+        let l = lines[j].clone()
+        if l.is_empty() || gasho.re.is_match("^\\s*(?:❯|(?:\\d+\\.\\s+)?(?:Yes|No), |(?i:enter to )\\b)", l) { break }
+        text.push(" ")
+        text.push(gasho.js.trim(l))
+        end += 1
+    }
+    .Some(Choice { text: move text, end: end })
+}
+
+/// `s.slice(0, n)` of a text, by UTF-16 units as JavaScript counts (a character cut in half is left out).
+priv fn js_slice(s: str, n: u64) -> str {
+    let out = gasho.js.utf16_take(s, n)
+    while out.ends_with("\u{fffd}") { out = out[0..(out.len() - "\u{fffd}".len())].clone() }
+    out
+}
+
+priv struct Paragraphs {
+    done: Vec<str>
+    current: Vec<str>
+}
+
+priv fn end_paragraph(mut p: Paragraphs) {
+    if !p.current.is_empty() {
+        p.done.push(js_slice(std.text.join(p.current, " "), 600u64))
+        p.current.clear()
+    }
+}
+
+/// What the trust question says about the folder, one paragraph each. Before 2.1.358: the paragraphs after "… execute
+/// files here.", but its line "Security guide". From 2.1.358: the paragraphs under the heading "Trust this repository?"
+/// (or from the box on, when the heading is not on the screen), but the line "Learn more".
+priv fn trust_warnings(lines: Vec<str>) -> Vec<str> needs { gasho.c.C } {
+    let old = last_match(lines, "execute files here\\.?\\s*$$")
+    let link = last_match(lines, if old.is_some() { "^\\s*Security guide\\s*$$" } else { "^\\s*Learn more\\s*$$" })
+    let from: u64 = 0
+    match old {
+        .Some(start) => {
+            match link {
+                .Some(l) => {
+                    if l <= start { return Vec.new() }
+                    from = start + 1
+                }
+                .None => { return Vec.new() }
+            }
+        }
+        .None => {
+            from = match under_trust_heading(lines) { .Some(f) => f, .None => { return Vec.new() } }
+        }
+    }
+    let p = Paragraphs { done: Vec.new(), current: Vec.new() }
+    let boxed = false
+    let i = from
+    while i <= lines.len() {
+        let line = if i < lines.len() { lines[i].clone() } else { "".clone() }
+        let skipped = match link { .Some(k) => k == i, .None => false }
+        let l = if skipped { "".clone() } else { gasho.js.trim(line) }
+        i += 1
+        if l.starts_with("│") {
+            let part = gasho.js.trim(l["│".len()..l.len()].clone())
+            let new_line = !boxed || (old.is_none() && part.starts_with("Opened from "))
+            if new_line && old.is_none() { end_paragraph(mut p) }
+            if !new_line && !p.current.is_empty() {
+                p.current[p.current.len() - 1].push(part)
+            } else {
+                p.current.push(move part)
+            }
+            boxed = true
+            continue
+        }
+        if l.is_empty() || (boxed && old.is_none()) { end_paragraph(mut p) }
+        boxed = false
+        if !l.is_empty() { p.current.push(l.clone()) }
+    }
+    let out: Vec<str> = Vec.new()
+    for k in 0..p.done.len() {
+        if k >= 12 { break }
+        out.push(p.done[k].clone())
+    }
+    out
+}
+
+/// The line under the heading of the trust question of 2.1.358, or the first of its last box without the heading.
+priv fn under_trust_heading(lines: Vec<str>) -> Option<u64> needs { gasho.c.C } {
+    if last_match(lines, "^\\s*Trust this (?:folder|repository)(?: and your home folder)?\\?\\s*$$") is .Some(heading) {
+        return .Some(heading + 1)
+    }
+    let last: Option<u64> = .None
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if in_box(lines[i].clone()) {
+            last = .Some(i)
+            break
+        }
+    }
+    let last = match last { .Some(l) => l, .None => { return .None } }
+    let j = last
+    while j > 0 {
+        j -= 1
+        if !in_box(lines[j].clone()) { return .Some(j + 1) }
+    }
+    .Some(0u64)
+}
+
+priv fn in_box(l: str) -> bool {
+    gasho.js.trim_start(l).starts_with("│")
+}
+
+/// The model in Claude Code's welcome banner, drawn when it starts and before the first message is recorded. None when
+/// the banner is not on the screen.
+pub fn banner_model(screen: str) -> Option<str> needs { gasho.c.C } {
+    let lines: Vec<str> = Vec.new()
+    for l in screen.split("\n") { lines.push(l.clone()) }
+    let found: Option<u64> = .None
+    for i in 0..lines.len() {
+        if gasho.re.is_match("Claude Code v\\d", lines[i].clone()) {
+            found = .Some(i)
+            break
+        }
+    }
+    let at = match found { .Some(a) => a, .None => { return .None } }
+    // The logo is drawn with block elements (U+2580–U+259F).
+    let next = if at + 1 < lines.len() { lines[at + 1].clone() } else { "".clone() }
+    let rest = gasho.js.trim_end(gasho.re.replace("^[\\s\\x{2580}-\\x{259f}]+", next, ""))
+    // Without the logo on the title's line, the line below it is the model alone; otherwise the model ends at "·".
+    let model = if gasho.re.is_match("^\\s*Claude Code v", lines[at].clone()) {
+        rest
+    } else {
+        match gasho.re.captures("^(.+?)\\s+·\\s", rest) {
+            .Some(c) => c[1].clone()
+            .None => { return .None }
+        }
+    }
+    // Started with --effort, Claude Code adds the effort level, which a narrow terminal can cut.
+    let name = gasho.js.trim(gasho.re.replace("(?i)\\s+with\\s+(?:\\S+\\s+effort|.*…)$$", model, ""))
+    if name.is_empty() || gasho.js.utf16_len(name) > 40 || !gasho.re.is_match("[0-9]", name) { return .None }
+    .Some(move name)
+}
+
+/// The key that closes what is drawn right above the prompt box and takes the keys while the box is still shown: "0" for
+/// the feedback survey, Esc for the offer to set up auto mode. None when neither is shown.
+pub fn notice_key(screen: str) -> Option<str> needs { gasho.c.C } {
+    if survey_open(screen) {
+        .Some("0".clone())
+    } else if auto_mode_offer_open(screen) {
+        .Some("Esc".clone())
+    } else {
+        .None
+    }
+}
+
+/// Claude Code's occasional feedback survey, drawn right above the prompt box. It takes the keys while it is shown; "0"
+/// dismisses it.
+pub fn survey_open(screen: str) -> bool needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, _) = match prompt_box(lines) { .Some(at) => at, .None => { return false } }
+    let above: Vec<str> = Vec.new()
+    for i in 0..top {
+        if !lines[i].is_empty() { above.push(lines[i].clone()) }
+    }
+    let from = if above.len() > 2 { above.len() - 2 } else { 0u64 }
+    let first = if from < above.len() { above[from].clone() } else { "".clone() }
+    let second = if from + 1 < above.len() { above[from + 1].clone() } else { "".clone() }
+    gasho.re.is_match("How is Claude doing this session\\?", first) && gasho.re.is_match("\\b0:\\s*Dismiss\\b", second)
+}
+
+/// Claude Code's offer to set up auto mode, drawn right above the prompt box while the box stays shown. It takes the keys
+/// while it is shown; Esc answers it like "Not now".
+pub fn auto_mode_offer_open(screen: str) -> bool needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, _) = match prompt_box(lines) { .Some(at) => at, .None => { return false } }
+    let above: Vec<str> = Vec.new()
+    for i in 0..top {
+        if !gasho.js.trim(lines[i].clone()).is_empty() { above.push(lines[i].clone()) }
+    }
+    let last = if above.is_empty() { "".clone() } else { above[above.len() - 1].clone() }
+    if !gasho.re.is_match("(?i)Enter to confirm · Esc to cancel", last) { return false }
+    // The offer's own lines: up to the rule drawn above it.
+    let from = match last_match(above, "^─{8,}") { .Some(r) => r + 1, .None => 0u64 }
+    for i in from..above.len() {
+        if gasho.re.is_match("(?i)Teach auto mode about your environment\\?", above[i].clone()) { return true }
+    }
+    false
+}
+
+/// How many lines of the prompt box are hidden above the ones it shows: 0 when the box is not collapsed. None when the
+/// screen does not show the prompt box.
+pub fn prompt_box_hidden(screen: str) -> Option<u64> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, _) = match prompt_box(lines) { .Some(at) => at, .None => { return .None } }
+    .Some(collapsed_rule(lines[top].clone()) ?? 0u64)
+}
+
+/// How many lines the text in the prompt box takes: the lines shown, and those hidden in a collapsed box. None when the
+/// screen does not show the prompt box.
+pub fn prompt_box_height(screen: str) -> Option<u64> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, bottom) = match prompt_box(lines) { .Some(at) => at, .None => { return .None } }
+    .Some(bottom - top - 1 + (collapsed_rule(lines[top].clone()) ?? 0u64))
+}
+
+/// The effort level and ultracode as Claude Code shows them, for a while after a change, on the line right above the
+/// prompt box ("◐ medium · ultracode · /effort"). Only that line counts. None when the line is not there.
+pub fn status_line(screen: str) -> Option<(gasho.proto.EffortLevel, bool)> needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, _) = match prompt_box(lines) { .Some(at) => at, .None => { return .None } }
+    if top == 0 { return .None }
+    let pattern = "(?i)\\b(low|medium|high|xhigh|max)\\b(\\s*·\\s*ultracode)?\\s*·\\s*/effort\\s*$$"
+    let m = match gasho.re.captures(pattern, lines[top - 1].clone()) { .Some(c) => move c, .None => { return .None } }
+    let effort = match gasho.dialogs.effort_of_word(gasho.config.lower(m[1].clone())) { .Some(e) => e, .None => { return .None } }
+    .Some((effort, !m[2].is_empty()))
+}
+
+/// What is typed in the prompt box, without the "❯", spaces and line breaks (the box folds long text), and without what
+/// is drawn dim or the `↯` of fast mode beside the "❯" or at the end of the box. Of a collapsed box, only the lines it
+/// shows. None when the screen shows no prompt box, or when a dialog has the keys.
+pub fn typed_in_box(s: Screen) -> Option<str> needs { gasho.c.C } {
+    if dialog_open(s.plain) { return .None }
+    let (top, bottom) = match prompt_box(screen_lines(s.plain)) { .Some(at) => at, .None => { return .None } }
+    let typed: Vec<str> = Vec.new()
+    for l in s.typed.split("\n") { typed.push(l.clone()) }
+    let joined = ""
+    if bottom <= typed.len() {
+        for i in (top + 1)..bottom { joined.push(typed[i]) }
+    }
+    let squeezed = gasho.re.replace_all("\\s+", joined, "")
+    let t = gasho.re.replace("^↯?([❯!])↯?", squeezed, "$$1")
+    let t = gasho.re.replace("^[❯!]", t, "")
+    .Some(gasho.re.replace("↯$$", t, ""))
+}
+
+/// Whether the prompt box holds `text`: its first characters (spaces aside), or the "[Pasted text #N]" that Claude Code
+/// shows for a long or multi-line paste. A collapsed box hides the first characters: there, its last characters count.
+/// False when the screen shows no prompt box.
+pub fn prompt_holds(s: Screen, text: str) -> bool needs { gasho.c.C } {
+    let in_box = match typed_in_box(s) { .Some(b) => move b, .None => { return false } }
+    if in_box.is_empty() { return false }
+    if gasho.re.is_match("\\[Pastedtext#\\d+", in_box) { return true }
+    // A text starting with "!" puts the box in shell mode, and Claude Code drops the "!" from it. After a space (a
+    // chat's), the box keeps it.
+    let body = gasho.re.replace("^!", text, "")
+    let squeezed = gasho.re.replace_all("\\s+", body, "")
+    let collapsed = match prompt_box_hidden(s.plain) { .Some(n) => n > 0, .None => false }
+    // The first (or last) 12 UTF-16 units, as JavaScript slices; a character cut in half is kept whole.
+    let chars: Vec<str> = Vec.new()
+    for c in squeezed.chars() {
+        let u: u32 = c
+        chars.push(std.text.from_scalar(u))
+    }
+    let n: u64 = 0
+    let units: u64 = 0
+    while n < chars.len() && units < 12 {
+        let i = if collapsed { chars.len() - 1 - n } else { n }
+        units += gasho.js.utf16_len(chars[i].clone())
+        n += 1
+    }
+    let part = ""
+    let from = if collapsed { chars.len() - n } else { 0u64 }
+    for i in from..(from + n) { part.push(chars[i]) }
+    !part.is_empty() && in_box.contains(part)
+}
+
+/// Whether the prompt box is in shell mode, where Enter runs what it holds: its first line starts with "!" in place of
+/// the "❯". False for a collapsed box, which hides that line, and when the screen shows no prompt box.
+pub fn prompt_in_shell_mode(screen: str) -> bool needs { gasho.c.C } {
+    let lines = screen_lines(screen)
+    let (top, _) = match prompt_box(lines) { .Some(at) => at, .None => { return false } }
+    collapsed_rule(lines[top].clone()).is_none() && gasho.re.is_match("^(?:↯\\s*)?!", lines[top + 1].clone())
+}
+
+/// Keys that empty the prompt box, for a box that takes `lines` lines on the screen. Ctrl+U deletes back to the start of
+/// the line on the screen, and Backspace then deletes the line break before it, so one pair per line is enough.
+pub fn clear_prompt_keys(lines: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for _ in 0..((if lines > 1 { lines } else { 1u64 }) + 1) {
+        out.push("Ctrl u".clone())
+        out.push("Backspace".clone())
+    }
+    out
+}
+
+/// Whether Claude Code's list of background tasks (/tasks), or its view of one task, is at the bottom of the screen.
+pub fn tasks_dialog_open(screen: str) -> bool needs { gasho.c.C } {
+    gasho.dialogs.tasks_dialog(screen).is_some()
 }

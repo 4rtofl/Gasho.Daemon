@@ -14,58 +14,10 @@ pub fn flush_waiting_inputs(mut d: gasho.daemon.Daemon) {
 
 // ---- launch.rs, managed.rs, asleep.rs (the sessions Gasho starts) -----------------------------------------------
 
-/// Whether Gasho started the session `id` (managed.json, as far as `State.managed` has it).
-pub fn managed_has(d: gasho.daemon.Daemon, id: str) -> bool {
-    for i in 0..d.sessions.managed.len() {
-        if d.sessions.managed[i].session_id == id { return true }
-    }
-    false
-}
-
 /// launch.rs told_with_prompt: the body of the answer to POST /prompt.
 pub fn told_with_prompt(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) -> str {
     note_unported(mut d, "told_with_prompt (launch.rs): what is told with a message")
     "".clone()
-}
-
-/// daemon.rs note_plan: a session started from Gasho is in the permission mode `mode`, as a hook of its or its screen
-/// says, and was in `before` as far as its hooks said: whether that is plan mode shows (SessionInfo.plan), and the mode
-/// to go back to is kept while it is.
-pub fn note_plan(mut d: gasho.daemon.Daemon, id: str, mode: str, before: Option<str>) needs { std.sys.Clock } {
-    let k = match managed_index(d, id) { .Some(k) => k, .None => { return } }
-    let on = mode == "plan"
-    let was = d.sessions.managed[k].before_plan.clone()
-    if !on {
-        d.sessions.managed[k].before_plan = .None
-    } else if was.is_none() {
-        // "default" is the hooks' name for manual mode.
-        if before is .Some(b) {
-            if b != "plan" { d.sessions.managed[k].before_plan = .Some(if b == "default" { "manual".clone() } else { b.clone() }) }
-        }
-    }
-    if d.sessions.managed[k].before_plan != was { save_managed(mut d) }
-    let shown: Option<bool> = if on { .Some(true) } else { .None }
-    if tracked_index(d, id) is .Some(t) {
-        if d.sessions.tracked[t].plan != shown {
-            d.sessions.tracked[t].plan = shown
-            emit_sessions(mut d)
-        }
-    }
-}
-
-/// asleep.rs sleeping: the hibernated sessions whose Claude Code has ended.
-pub fn sleeping(mut d: gasho.daemon.Daemon) -> Set<str> {
-    let out: Set<str> = std.Set.new()
-    for i in 0..d.sessions.managed.len() {
-        if d.sessions.managed[i].hibernated { out.insert(d.sessions.managed[i].session_id.clone()) }
-    }
-    out
-}
-
-/// asleep.rs remember: a session's effort and scheduled work are kept in managed.json.
-pub fn remember(mut d: gasho.daemon.Daemon, session_id: str, effort: Option<gasho.proto.EffortLevel>, scheduled_at: Option<i64>) {
-    if effort.is_none() && scheduled_at.is_none() { return }
-    if managed_has(d, session_id) { note_unported(mut d, "remember (asleep.rs): the effort and the scheduled work in managed.json") }
 }
 
 /// asleep.rs hibernated_row: whether the row is of a hibernated session.
@@ -74,9 +26,14 @@ pub fn hibernated_row(mut d: gasho.daemon.Daemon, row: gasho.sessions.sessions.A
     false
 }
 
-/// managed.rs save_managed: managed.json is written.
-pub fn save_managed(mut d: gasho.daemon.Daemon) {
-    note_unported(mut d, "save_managed (launch.rs): managed.json")
+/// asleep.rs settle_hibernated: a hibernated session read from managed.json is settled (its terminal, if any).
+pub fn settle_hibernated(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "settle_hibernated (asleep.rs)")
+}
+
+/// asleep.rs track_hibernated: a hibernated session is listed from its record.
+pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) {
+    note_unported(mut d, "track_hibernated (asleep.rs)")
 }
 
 /// launch.rs wake: a hibernated session is brought back.
@@ -98,11 +55,6 @@ pub fn screen_questions(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<gash
 /// orchestration reroutes.refused: a permission was denied. unported: orchestration.
 pub fn reroutes_refused(mut d: gasho.daemon.Daemon, session_id: str, at: i64) {
     note_unported(mut d, "reroutes.refused (daemon/orchestration)")
-}
-
-/// launch.rs hibernated_ids.
-pub fn hibernated_ids(mut d: gasho.daemon.Daemon) -> Set<str> {
-    sleeping(mut d)
 }
 
 /// launch.rs follow_new_ids: sessions Gasho started that went on under a new id (/clear).

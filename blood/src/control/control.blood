@@ -24,7 +24,18 @@ pub fn failure(error: str) -> str {
 }
 
 pub struct Failed {
-    message: str
+    pub message: str
+}
+
+/// Nothing there or nothing listening: the daemon is not running. Else why it could not be connected.
+priv fn connect_failure(file: str, e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => not_running(file)
+        // ECONNREFUSED: 111 on Linux, 61 on macOS.
+        .Other { code } => if code == 111 || code == 61 { not_running(file) } else { "os error $code" }
+        .Denied => "Permission denied (os error 13)".clone()
+        _ => not_running(file)
+    }
 }
 
 priv fn not_running(file: str) -> str {
@@ -36,7 +47,7 @@ pub fn request(file: str, req: str, timeout_ms: u64) -> gasho.json.Value needs {
     let late = "gasho-daemon did not answer on $file in time"
     let fd = match try std.sys.Unix.connect(file) {
         .Ok(f) => f
-        .Err(_) => { fail Failed { message: not_running(file) } }
+        .Err(e) => { fail Failed { message: connect_failure(file, e) } }
     }
     let got = std.bytes.Bytes.new()
     let why = exchange(fd, req, timeout_ms, mut got)

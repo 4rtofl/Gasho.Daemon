@@ -1,0 +1,837 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon session …` and `gasho-daemon worktree …` (control.rs's session_command and worktree_command): they ask
+// the running daemon through its control socket, and print what it answers.
+
+namespace gasho.control
+
+/// How long a request may take by default.
+pub const REQUEST_WAIT_MS: u64 = 120000
+/// How long a worktree.remove may take: its sessions end (some seconds each) and git removes the folder (up to 90 s).
+pub const WORKTREE_REMOVE_WAIT_MS: u64 = 180000
+
+/// What `gasho-daemon session` needs.
+pub struct SessionCli {
+    /// The daemon's control socket.
+    pub socket: str
+    /// The session that runs the command (caller_session_id): a launch remembers it as the parent.
+    pub caller: Option<str>
+    /// How long a launch with a name waits for Claude Code to list the session under it.
+    pub rename_wait_ms: u64
+    pub poll_ms: u64
+}
+
+/// What `gasho-daemon session wait` asks of the daemon for the session `session_id` (also the mock of Claude Code's,
+/// which runs it as Claude Code would; mock_agents/claude.rs).
+pub fn wait_request(session_id: str, waits_for: str, then: str) -> gasho.json.Value {
+    let req = gasho.json.object_new()
+    req.set_str("op", "session.wait")
+    req.set_str("sessionId", session_id)
+    req.set_str("for", waits_for)
+    req.set_str("then", then)
+    req
+}
+
+/// The session that runs a command: Claude Code's (`claude`: CLAUDE_CODE_SESSION_ID), or the thread of Codex's
+/// (`codex`: CODEX_THREAD_ID, which Codex gives the commands it runs).
+pub fn caller_session_id(claude: Option<str>, codex: Option<str>) -> Option<str> {
+    if claude is .Some(v) {
+        if !v.is_empty() { return .Some(v.clone()) }
+    }
+    if codex is .Some(v) {
+        if !v.is_empty() { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let text = "$line\n"
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
+}
+
+priv fn print(v: gasho.json.Value) needs { std.sys.Stdio } {
+    say(gasho.json.write_pretty(v))
+}
+
+priv fn refused(message: str) -> Failed {
+    Failed { message: message.clone() }
+}
+
+/// An option's value: the word after it. One that starts with "--" (other than "-") is the next option, not a value.
+priv fn opt(args: Vec<str>, name: str) -> Option<str> fails { Failed } {
+    for i in 0..args.len() {
+        if args[i] == name {
+            if i + 1 < args.len() && (!args[i + 1].starts_with("--") || args[i + 1] == "-") {
+                return .Some(args[i + 1].clone())
+            }
+            fail Failed { message: "$name needs a value" }
+        }
+    }
+    .None
+}
+
+struct AnswerOptions {
+    id: Option<str>
+    answers: Vec<str>
+}
+
+/// The options of `session answer` (from the word at `from`): the question's id (--id), and the answers (--answer,
+/// once for each question). Any other word is refused: left out, the answer meant would be lost without a word.
+priv fn answer_options(args: Vec<str>, from: u64) -> AnswerOptions fails { Failed } {
+    let id: Option<str> = .None
+    let answers: Vec<str> = []
+    let i = from
+    while i < args.len() {
+        let a = args[i].clone()
+        if a != "--id" && a != "--answer" {
+            fail Failed { message: "session answer does not take $a (--id ID, and --answer TEXT once for each question)" }
+        }
+        if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+            fail Failed { message: "$a needs a value" }
+        }
+        if a == "--answer" {
+            answers.push(args[i + 1].clone())
+        } else {
+            id = .Some(args[i + 1].clone())
+        }
+        i += 2
+    }
+    AnswerOptions { id: id, answers: answers }
+}
+
+priv fn io_text(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        .IsDir => "Is a directory (os error 21)".clone()
+        .NotDir => "Not a directory (os error 20)".clone()
+        .Other { code } => "os error $code"
+        _ => "could not be read".clone()
+    }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Failed } {
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(b) => b
+        .Err(e) => { fail Failed { message: "$path: ${io_text(e)}" } }
+    }
+    match try std.text.from_utf8_slice(bytes.view_of()) {
+        .Ok(t) => t
+        .Err(_) => { fail Failed { message: "$path: stream did not contain valid UTF-8" } }
+    }
+}
+
+priv fn read_stdin() -> str needs { std.sys.Stdio } fails { Failed } {
+    let bytes = match try std.sys.Stdio.read_all_bytes(67108864) {
+        .Ok(b) => b
+        .Err(e) => { fail Failed { message: io_text(e) } }
+    }
+    match try std.text.from_utf8_slice(bytes.view_of()) {
+        .Ok(t) => t
+        .Err(_) => { fail refused("stream did not contain valid UTF-8") }
+    }
+}
+
+/// The text given as TEXT, as a file, or as "-" (standard input); None when none is given.
+priv fn text_of(value: Option<str>, file: Option<str>, flag_name: str, dash: bool) -> Option<str> needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    let given: u64 = 0
+    if value.is_some() { given += 1 }
+    if file.is_some() { given += 1 }
+    if dash { given += 1 }
+    if given > 1 { fail Failed { message: "give the text only once ($flag_name, a file, or -)" } }
+    let from_stdin = dash
+    if value is .Some(v) {
+        if v == "-" { from_stdin = true }
+    }
+    if from_stdin { return .Some(read_stdin()?) }
+    if file is .Some(f) { return .Some(read_file(f)?) }
+    value.clone()
+}
+
+priv fn has_previous(s: gasho.json.Value, target: str) -> bool {
+    match s.get("previousSessionIds") {
+        .Some(p) => match p {
+            .Arr(ids) => {
+                for i in 0..ids.len() {
+                    if (ids[i].as_str() ?? "".clone()) == target && ids[i].as_str() is .Some(_) { return true }
+                }
+                false
+            }
+            _ => false
+        }
+        .None => false
+    }
+}
+
+priv fn is_text(s: gasho.json.Value, key: str, wanted: str) -> bool {
+    match s.str_at(key) {
+        .Some(v) => v == wanted
+        .None => false
+    }
+}
+
+/// The session `target` names: its id, the name Claude Code lists, or its name in Gasho.
+pub fn pick(sessions: Vec<gasho.json.Value>, target: str) -> gasho.json.Value fails { Failed } {
+    for i in 0..sessions.len() {
+        if is_text(sessions[i], "sessionId", target) { return sessions[i].clone() }
+    }
+    for i in 0..sessions.len() {
+        if has_previous(sessions[i], target) { return sessions[i].clone() }
+    }
+    let named: Vec<u64> = []
+    for i in 0..sessions.len() {
+        if is_text(sessions[i], "name", target) || is_text(sessions[i], "gashoName", target) { named.push(i) }
+    }
+    if named.len() == 1 { return sessions[named[0]].clone() }
+    if named.len() == 0 {
+        fail Failed { message: "no session started by Gasho is named \"$target\" (gasho-daemon session list shows them)" }
+    }
+    fail Failed { message: "${named.len()} sessions are named \"$target\"; give its id (gasho-daemon session list)" }
+}
+
+/// The session `target` names, when a list that may be out of date (a session.list without `fresh`) tells it for sure:
+/// by its id, or by a name that only one session has and that is the one Claude Code lists (one with a gashoName is
+/// still to show the name it was given). A list that has a name another session had just before could otherwise have
+/// a message sent to, or a session removed, that was not meant.
+pub fn picked_for_sure(sessions: Vec<gasho.json.Value>, target: str) -> Option<gasho.json.Value> {
+    let s = match try pick(sessions, target) {
+        .Ok(v) => v
+        .Err(_) => { return .None }
+    }
+    let by_id = is_text(s, "sessionId", target) || has_previous(s, target)
+    if by_id || s.get("gashoName").is_none() { .Some(move s) } else { .None }
+}
+
+/// Sends a request to the daemon; an answer that is not ok is the failure it says.
+priv fn call(cli: SessionCli, req: gasho.json.Value) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    let op = req.str_at("op") ?? "".clone()
+    let r = request(cli.socket, gasho.json.write(req), REQUEST_WAIT_MS)?
+    if !(r.bool_at("ok") ?? false) {
+        fail Failed { message: r.str_at("error") ?? "$op failed" }
+    }
+    r
+}
+
+priv fn op_only(op: str) -> gasho.json.Value {
+    let req = gasho.json.object_new()
+    req.set_str("op", op)
+    req
+}
+
+priv fn session_request(op: str, session_id: str) -> gasho.json.Value {
+    let req = op_only(op)
+    req.set_str("sessionId", session_id)
+    req
+}
+
+priv fn input_request(session_id: str, text: str) -> gasho.json.Value {
+    let req = session_request("session.input", session_id)
+    req.set_str("text", text)
+    req
+}
+
+/// `fresh`: after a refresh that has what was just changed; else as the daemon has the sessions now.
+priv fn list_of(cli: SessionCli, fresh: bool) -> Vec<gasho.json.Value> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    let req = op_only("session.list")
+    if fresh { req.set("fresh", gasho.json.Value.Bool(true)) }
+    let r = call(cli, req)?
+    let out: Vec<gasho.json.Value> = []
+    if r.get("sessions") is .Some(v) {
+        match v {
+            .Arr(items) => {
+                for i in 0..items.len() { out.push(items[i].clone()) }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn find_session(sessions: Vec<gasho.json.Value>, id: str) -> Option<gasho.json.Value> {
+    for i in 0..sessions.len() {
+        if is_text(sessions[i], "sessionId", id) { return .Some(sessions[i].clone()) }
+    }
+    .None
+}
+
+/// The session `target` names (pick): in the list as it is, and when that does not tell it for sure (picked_for_sure),
+/// in one read again after a refresh (`fresh`).
+priv fn target_session(cli: SessionCli, target: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    let sessions = list_of(cli, false)?
+    match picked_for_sure(sessions, target) {
+        .Some(s) => s
+        .None => {
+            let again = list_of(cli, true)?
+            pick(again, target)?
+        }
+    }
+}
+
+priv fn target_of(args: Vec<str>, what: str) -> str fails { Failed } {
+    if args.len() > 1 && !args[1].starts_with("--") && args[1] != "-" { return args[1].clone() }
+    fail Failed { message: "session $what needs the session's name or id" }
+}
+
+/// The word after the command, when it is not an option.
+priv fn first_word(args: Vec<str>, message: str) -> str fails { Failed } {
+    if args.len() > 1 && !args[1].starts_with("--") { return args[1].clone() }
+    fail refused(message)
+}
+
+priv fn has_word(args: Vec<str>, word: str) -> bool {
+    args.contains(word)
+}
+
+priv fn copy_field(from: gasho.json.Value, mut to: gasho.json.Value, key: str) {
+    let v = from.get(key) ?? gasho.json.Value.Null
+    to.set(key, move v)
+}
+
+/// A text of an object that is not empty.
+priv fn filled(v: gasho.json.Value, key: str) -> Option<str> {
+    gasho.util.non_empty(v, key)
+}
+
+/// Waits until `until` (monotonic ns) has not yet passed.
+priv fn before(until: u64) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.now() < until
+}
+
+priv fn pause(ms: u64) needs { std.sys.Clock } {
+    if ms > 0 { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+}
+
+priv fn launch(cli: SessionCli, args: Vec<str>) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    let cwd = match opt(args, "--cwd")? {
+        .Some(c) => c
+        .None => { fail refused("session launch needs --cwd DIR") }
+    }
+    let name: Option<str> = .None
+    if opt(args, "--name")? is .Some(n) {
+        let trimmed = n.trim().clone()
+        if !trimmed.is_empty() { name = .Some(move trimmed) }
+    }
+    let agent = agent_of(opt(args, "--agent")?)?
+    let effort = opt(args, "--effort")?
+    let model = opt(args, "--model")?
+    let account = opt(args, "--account")?
+    let no_screen = has_word(args, "--no-screen")
+    let tables = has_word(args, "--tables")
+    let g2rusl = has_word(args, "--g2rusl")
+    let prompt = text_of(opt(args, "--prompt")?, opt(args, "--prompt-file")?, "--prompt", false)?
+    // A daemon that does not know an option leaves it out of the request and starts the session anyway: one that does
+    // not know Antigravity would start Claude Code.
+    let other: Option<str> = .None
+    if agent is .Some(a) {
+        if a != "claude" { other = .Some(a.clone()) }
+    }
+    let agent_name = agent.clone() ?? "".clone()
+    let options: Vec<str> = []
+    let flags: Vec<str> = []
+    if effort.is_some() {
+        options.push("effort".clone())
+        flags.push("--effort".clone())
+    }
+    if model.is_some() {
+        options.push("model".clone())
+        flags.push("--model".clone())
+    }
+    if model.is_some() && other.is_some() {
+        options.push("agentModel".clone())
+        flags.push("--model with --agent ${other.clone() ?? "".clone()}")
+    }
+    if agent_name == "antigravity" {
+        options.push("antigravity".clone())
+        flags.push("--agent antigravity".clone())
+    }
+    if agent_name == "qwen" {
+        options.push("qwen".clone())
+        flags.push("--agent qwen".clone())
+    }
+    if account.is_some() {
+        options.push("account".clone())
+        flags.push("--account".clone())
+    }
+    if no_screen {
+        options.push("noScreen".clone())
+        flags.push("--no-screen".clone())
+    }
+    if tables {
+        options.push("tables".clone())
+        flags.push("--tables".clone())
+    }
+    if g2rusl {
+        options.push("g2rusl".clone())
+        flags.push("--g2rusl".clone())
+    }
+    if options.len() > 0 {
+        let status = match try call(cli, op_only("daemon.status")) {
+            .Ok(s) => s
+            .Err(e) => { fail Failed { message: "cannot tell whether gasho-daemon knows ${flags[0]}, so nothing was started: ${e.message}" } }
+        }
+        for i in 0..options.len() {
+            if !known_option(status, options[i]) {
+                let version = status.str_at("version") ?? "(an older version)".clone()
+                fail Failed { message: "gasho-daemon $version does not know ${flags[i]} and would start the session without it, so nothing was started. Update it (gasho-daemon update), then launch again." }
+            }
+        }
+    }
+    let req = op_only("session.launch")
+    req.set_str("cwd", gasho.util.resolve(cwd))
+    if name is .Some(n) { req.set_str("name", n) }
+    if has_word(args, "--trust") { req.set("trust", gasho.json.Value.Bool(true)) }
+    if agent is .Some(a) { req.set_str("agent", a) }
+    if effort is .Some(e) { req.set_str("effort", e) }
+    if model is .Some(m) { req.set_str("model", m) }
+    if has_word(args, "--chrome") { req.set("chrome", gasho.json.Value.Bool(true)) }
+    if no_screen { req.set("noScreen", gasho.json.Value.Bool(true)) }
+    if tables { req.set("tables", gasho.json.Value.Bool(true)) }
+    if g2rusl { req.set("g2rusl", gasho.json.Value.Bool(true)) }
+    if account is .Some(a) { req.set_str("account", a) }
+    if cli.caller is .Some(c) { req.set_str("launchedBy", c) }
+    let launched = call(cli, req)?
+    let session_id = match launched.str_at("sessionId") {
+        .Some(id) => id
+        .None => { fail refused("gasho-daemon started no session") }
+    }
+    let warnings: Vec<str> = []
+    if launched.str_at("warning") is .Some(w) { warnings.push(w.clone()) }
+    let session = find_session(list_of(cli, false)?, session_id)
+    if name is .Some(n) {
+        if !listed_as(session, n) {
+            // Claude Code lists a new session under a name of its own (the folder's), not the one given: /rename
+            // gives it that name, in Claude Code and its Remote Control session, as a rename from Gasho does.
+            let rename = session_request("session.rename", session_id)
+            rename.set_str("name", n)
+            let _ = call(cli, rename)?
+            std.sys.Stdio.eprintln("renaming the session to \"$n\"")
+            let until = gasho.net.after_ms(cli.rename_wait_ms)
+            while before(until) {
+                session = find_session(list_of(cli, false)?, session_id)
+                if listed_as(session, n) { break }
+                pause(cli.poll_ms)
+            }
+            if !listed_as(session, n) {
+                let shown = "?".clone()
+                if session is .Some(s) {
+                    if s.str_at("name") is .Some(x) { shown = x.clone() }
+                }
+                warnings.push("Claude Code does not list the session as \"$n\" yet; it still shows \"$shown\"")
+            }
+        }
+    }
+    let session = match move session {
+        .Some(s) => s
+        .None => { fail Failed { message: "the session $session_id started, but gasho-daemon no longer lists it" } }
+    }
+    if prompt is .Some(p) {
+        let sent = call(cli, input_request(session_id, p))?
+        if sent.str_at("warning") is .Some(w) { warnings.push(w.clone()) }
+    }
+    let output = gasho.json.object_new()
+    output.set_str("sessionId", session_id)
+    copy_field(session, mut output, "name")
+    copy_field(session, mut output, "cwd")
+    if session.str_at("agent") is .Some(a) {
+        if a != "claude" { output.set_str("agent", a) }
+    }
+    // In control.ts's order: terminal, chrome, launchedBy.
+    if filled(session, "terminal") is .Some(t) { output.set_str("terminal", t) }
+    if session.bool_at("chrome") ?? false { output.set("chrome", gasho.json.Value.Bool(true)) }
+    if filled(session, "launchedBy") is .Some(l) { output.set_str("launchedBy", l) }
+    if !warnings.is_empty() { output.set_str("warning", std.text.join(warnings, " ")) }
+    output
+}
+
+priv fn known_option(status: gasho.json.Value, option: str) -> bool {
+    match status.get("launchOptions") {
+        .Some(v) => match v {
+            .Arr(items) => {
+                for i in 0..items.len() {
+                    if items[i].as_str() is .Some(x) {
+                        if x == option { return true }
+                    }
+                }
+                false
+            }
+            _ => false
+        }
+        .None => false
+    }
+}
+
+priv fn listed_as(session: Option<gasho.json.Value>, name: str) -> bool {
+    match session {
+        .Some(s) => is_text(s, "name", name)
+        .None => false
+    }
+}
+
+priv fn fork(cli: SessionCli, args: Vec<str>) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    let target = target_of(args, "fork")?
+    let name: Option<str> = .None
+    if opt(args, "--name")? is .Some(n) {
+        let trimmed = n.trim().clone()
+        if !trimmed.is_empty() { name = .Some(move trimmed) }
+    }
+    let prompt = text_of(opt(args, "--prompt")?, opt(args, "--prompt-file")?, "--prompt", false)?
+    let source = target_session(cli, target)?
+    let source_id = source.str_at("sessionId") ?? "".clone()
+    let req = session_request("session.fork", source_id)
+    if name is .Some(n) { req.set_str("name", n) }
+    if has_word(args, "--chrome") { req.set("chrome", gasho.json.Value.Bool(true)) }
+    let forked = call(cli, req)?
+    let session_id = match forked.str_at("sessionId") {
+        .Some(id) => id
+        .None => { fail refused("gasho-daemon forked no session") }
+    }
+    let warnings: Vec<str> = []
+    if forked.str_at("warning") is .Some(w) { warnings.push(w.clone()) }
+    // The daemon renames the copy with /rename; until Claude Code shows that, it lists the copy under the source's
+    // name.
+    let session = find_session(list_of(cli, false)?, session_id)
+    let until = gasho.net.after_ms(cli.rename_wait_ms)
+    while still_renaming(session) && before(until) {
+        pause(cli.poll_ms)
+        session = find_session(list_of(cli, false)?, session_id)
+    }
+    let session = match move session {
+        .Some(s) => s
+        .None => { fail Failed { message: "the copy $session_id started, but gasho-daemon no longer lists it" } }
+    }
+    if session.str_at("gashoName") is .Some(g) {
+        let shown = session.str_at("name") ?? "".clone()
+        warnings.push("Claude Code does not list the copy as \"$g\" yet; it still shows \"$shown\"")
+    }
+    if prompt is .Some(p) {
+        let sent = call(cli, input_request(session_id, p))?
+        if sent.str_at("warning") is .Some(w) { warnings.push(w.clone()) }
+    }
+    let output = gasho.json.object_new()
+    output.set_str("sessionId", session_id)
+    copy_field(session, mut output, "name")
+    copy_field(session, mut output, "cwd")
+    if filled(session, "terminal") is .Some(t) { output.set_str("terminal", t) }
+    if session.bool_at("chrome") ?? false { output.set("chrome", gasho.json.Value.Bool(true)) }
+    output.set_str("forkOf", source_id)
+    if !warnings.is_empty() { output.set_str("warning", std.text.join(warnings, " ")) }
+    output
+}
+
+priv fn still_renaming(session: Option<gasho.json.Value>) -> bool {
+    match session {
+        .Some(s) => s.get("gashoName").is_some()
+        .None => false
+    }
+}
+
+priv fn send(cli: SessionCli, args: Vec<str>) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    let target = target_of(args, "send")?
+    let dash = false
+    for i in 2..args.len() {
+        if args[i] == "-" { dash = true }
+    }
+    let text = match text_of(opt(args, "--text")?, opt(args, "--file")?, "--text", dash)? {
+        .Some(t) => t
+        .None => { fail refused("session send needs --text TEXT, --file FILE or - (standard input)") }
+    }
+    let at: Option<i64> = .None
+    if opt(args, "--at")? is .Some(when) {
+        match gasho.js.date_parse(when) {
+            .Some(ms) => at = .Some(ms)
+            .None => { fail Failed { message: "--at $when is not a time: write it as 2026-12-18T09:00+09:00, or without the offset in this machine's time zone" } }
+        }
+    }
+    let session = target_session(cli, target)?
+    let id = session.str_at("sessionId") ?? "".clone()
+    let output = gasho.json.object_new()
+    output.set_str("sessionId", id)
+    copy_field(session, mut output, "name")
+    if at is .Some(ms) {
+        let req = session_request("schedule.create", id)
+        req.set_str("text", text)
+        req.set("sendAt", gasho.json.num(ms))
+        let kept = call(cli, req)?
+        copy_field(kept, mut output, "scheduledId")
+        output.set_str("sendAt", gasho.time.iso(ms))
+        return output
+    }
+    let sent = call(cli, input_request(id, text))?
+    output.set("queued", gasho.json.Value.Bool(sent.bool_at("queued") ?? false))
+    if sent.str_at("warning") is .Some(w) { output.set_str("warning", w) }
+    output
+}
+
+priv fn answer(cli: SessionCli, args: Vec<str>) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    let target = target_of(args, "answer")?
+    let options = answer_options(args, 2)?
+    let session = target_session(cli, target)?
+    let session_id = session.str_at("sessionId") ?? "".clone()
+    let req = session_request("session.answer", session_id)
+    if options.id is .Some(id) { req.set_str("id", id) }
+    if !options.answers.is_empty() {
+        let list: Vec<gasho.json.Value> = []
+        for a in options.answers { list.push(gasho.json.text(a)) }
+        req.set("answers", gasho.json.Value.Arr(move list))
+    }
+    let r = call(cli, req)?
+    let output = gasho.json.object_new()
+    output.set_str("sessionId", session_id)
+    copy_field(session, mut output, "name")
+    copy_field(r, mut output, "id")
+    if options.answers.is_empty() {
+        copy_field(r, mut output, "questions")
+    } else {
+        output.set("answered", gasho.json.Value.Bool(true))
+    }
+    output
+}
+
+priv fn wait_command(cli: SessionCli, args: Vec<str>) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    let session_id = match cli.caller {
+        .Some(c) => c.clone()
+        .None => { fail refused("session wait is run by a session's agent: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID names one") }
+    }
+    let waits_for = match opt(args, "--for")? {
+        .Some(v) => v
+        .None => { fail refused("session wait needs --for TEXT") }
+    }
+    let then = match opt(args, "--then")? {
+        .Some(v) => v
+        .None => { fail refused("session wait needs --then TEXT") }
+    }
+    let _ = call(cli, wait_request(session_id, waits_for, then))?
+    let output = gasho.json.object_new()
+    output.set_str("sessionId", session_id)
+    output.set_str("for", waits_for)
+    output.set_str("then", then)
+    output
+}
+
+priv fn print_sessions(sessions: Vec<gasho.json.Value>) needs { std.sys.Stdio } {
+    if sessions.is_empty() { say("no sessions started by Gasho are running") }
+    for i in 0..sessions.len() {
+        let cols: Vec<str> = []
+        for k in ["name", "status", "cwd", "sessionId", "agent"] {
+            cols.push(sessions[i].str_at(k) ?? "".clone())
+        }
+        if sessions[i].bool_at("cwdMissing") ?? false { cols.push("(folder missing)".clone()) }
+        let kinds: Vec<str> = []
+        if sessions[i].get("asks") is .Some(asks) {
+            match asks {
+                .Arr(items) => {
+                    for j in 0..items.len() {
+                        if items[j].str_at("kind") is .Some(kind) {
+                            if !kinds.contains(kind) { kinds.push(kind.clone()) }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !kinds.is_empty() {
+            kinds.sort()
+            cols.push("(${std.text.join(kinds, ", ")})")
+        }
+        say(std.text.join(cols, "\t"))
+    }
+}
+
+/// The first `max` characters of a text (scalar values).
+priv fn first_chars(s: str, max: u64) -> str {
+    let count: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xc0) != 0x80 {
+            if count == max { return s[0..i].clone() }
+            count += 1
+        }
+    }
+    s.clone()
+}
+
+priv fn print_scheduled(messages: gasho.json.Value) needs { std.sys.Stdio } {
+    let none = true
+    match messages {
+        .Arr(items) => {
+            for i in 0..items.len() {
+                none = false
+                let m = items[i].clone()
+                let at = "".clone()
+                if m.i64_at("sendAt") is .Some(ms) { at = gasho.time.iso(ms) }
+                let text = first_chars(m.str_at("text") ?? "".clone(), 40).replace("\n", " ")
+                let cols: Vec<str> = []
+                cols.push(m.str_at("id") ?? "".clone())
+                cols.push(m.str_at("state") ?? "".clone())
+                cols.push(move at)
+                cols.push(m.str_at("sessionId") ?? "".clone())
+                cols.push(move text)
+                cols.push(m.str_at("error") ?? "".clone())
+                say(gasho.js.trim_end(std.text.join(cols, "\t")))
+            }
+        }
+        _ => {}
+    }
+    if none { say("no messages are kept to send at a time") }
+}
+
+/// Runs `gasho-daemon session <args>`. Fails (with a message to show) on failure.
+pub fn session_command(cli: SessionCli, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    let command = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if command == "launch" {
+        print(launch(cli, args)?)
+    } else if command == "fork" {
+        print(fork(cli, args)?)
+    } else if command == "send" {
+        print(send(cli, args)?)
+    } else if command == "answer" {
+        print(answer(cli, args)?)
+    } else if command == "wait" {
+        print(wait_command(cli, args)?)
+    } else if command == "list" {
+        let sessions = list_of(cli, false)?
+        if has_word(args, "--json") {
+            let copy: Vec<gasho.json.Value> = []
+            for i in 0..sessions.len() { copy.push(sessions[i].clone()) }
+            print(gasho.json.Value.Arr(move copy))
+        } else {
+            print_sessions(sessions)
+        }
+    } else if command == "scheduled" {
+        let r = call(cli, op_only("schedule.list"))?
+        let messages = r.get("messages") ?? gasho.json.Value.Arr([])
+        if has_word(args, "--json") {
+            print(messages)
+        } else {
+            print_scheduled(messages)
+        }
+    } else if command == "unschedule" {
+        let id = first_word(args, "session unschedule needs the id of the message (session scheduled lists them)")?
+        let req = op_only("schedule.cancel")
+        req.set_str("id", id)
+        let _ = call(cli, req)?
+        let output = gasho.json.object_new()
+        output.set_str("id", id)
+        print(output)
+    } else if command == "remove" {
+        let target = first_word(args, "session remove needs the session's name or id")?
+        let session = target_session(cli, target)?
+        let id = session.str_at("sessionId") ?? "".clone()
+        let _ = call(cli, session_request("session.remove", id))?
+        let output = gasho.json.object_new()
+        output.set_str("sessionId", id)
+        copy_field(session, mut output, "name")
+        copy_field(session, mut output, "cwd")
+        print(output)
+    } else {
+        fail Failed { message: "usage: gasho-daemon\n${gasho.cli.SESSION_USAGE}" }
+    }
+}
+
+/// Sends a worktree request and gives its answer, ok or not.
+priv fn ask(socket: str, req: gasho.json.Value, wait_ms: u64) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    request(socket, gasho.json.write(req), wait_ms)?
+}
+
+priv fn ended_names(ended: gasho.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    match ended {
+        .Arr(items) => {
+            for i in 0..items.len() {
+                let name = items[i].str_at("name") ?? (items[i].str_at("sessionId") ?? "".clone())
+                names.push(move name)
+            }
+        }
+        _ => {}
+    }
+    names
+}
+
+/// Runs `gasho-daemon worktree <args>`: a relative folder is taken from `cwd`. Fails (with a message to show) on
+/// failure.
+pub fn worktree_command(socket: str, cwd: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let command = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    if command == "name" {
+        name_command(socket, cwd, rest)?
+        return
+    }
+    if command != "remove" {
+        fail Failed { message: "usage: gasho-daemon\n${gasho.cli.WORKTREE_USAGE}" }
+    }
+    let unknown: Vec<str> = []
+    let dirs: Vec<str> = []
+    for a in rest {
+        if a.starts_with("--") {
+            if a != "--force" { unknown.push(a.clone()) }
+        } else {
+            dirs.push(a.clone())
+        }
+    }
+    if !unknown.is_empty() { fail Failed { message: "worktree remove does not take ${std.text.join(unknown, " ")}" } }
+    if dirs.len() != 1 { fail refused("worktree remove needs one folder: the worktree's") }
+    let req = op_only("worktree.remove")
+    req.set_str("path", gasho.util.resolve_in(cwd, dirs[0]))
+    if has_word(rest, "--force") { req.set("force", gasho.json.Value.Bool(true)) }
+    let r = ask(socket, req, WORKTREE_REMOVE_WAIT_MS)?
+    let ended = r.get("endedSessions") ?? gasho.json.Value.Arr([])
+    if !(r.bool_at("ok") ?? false) {
+        let names = ended_names(ended)
+        let also = if names.is_empty() { "".clone() } else { "\n(ended meanwhile: ${std.text.join(names, ", ")})" }
+        let error = r.str_at("error") ?? "worktree.remove failed".clone()
+        fail Failed { message: "$error$also" }
+    }
+    let out = gasho.json.object_new()
+    copy_field(r, mut out, "path")
+    if filled(r, "branch") is .Some(b) { out.set_str("branch", b) }
+    out.set("ended", move ended)
+    if r.str_at("warning") is .Some(w) { out.set_str("warning", w) }
+    print(out)
+}
+
+/// `gasho-daemon worktree name <DIR> (<NAME> | --clear)`.
+priv fn name_command(socket: str, cwd: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let unknown: Vec<str> = []
+    let given: Vec<str> = []
+    for a in args {
+        if a.starts_with("--") && a != "--clear" { unknown.push(a.clone()) }
+        if a != "--clear" { given.push(a.clone()) }
+    }
+    if !unknown.is_empty() { fail Failed { message: "worktree name does not take ${std.text.join(unknown, " ")}" } }
+    let clear = has_word(args, "--clear")
+    let wanted: u64 = if clear { 1 } else { 2 }
+    if given.len() != wanted {
+        fail refused("worktree name needs the folder and one name (quote a name with spaces or \"#\"), or the folder and --clear")
+    }
+    let req = op_only("worktree.name")
+    req.set_str("path", gasho.util.resolve_in(cwd, given[0]))
+    if given.len() > 1 { req.set_str("name", given[1]) }
+    let r = ask(socket, req, REQUEST_WAIT_MS)?
+    if !(r.bool_at("ok") ?? false) {
+        fail Failed { message: r.str_at("error") ?? "worktree.name failed".clone() }
+    }
+    let out = gasho.json.object_new()
+    copy_field(r, mut out, "path")
+    if filled(r, "name") is .Some(n) { out.set_str("name", n) }
+    print(out)
+}
+
+/// `gasho-daemon session <args>` as main runs it (`args` are those after "session").
+pub fn session_main(state_dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let cli = SessionCli {
+        socket: socket_of(state_dir),
+        caller: caller_session_id(gasho.c.env("CLAUDE_CODE_SESSION_ID"), gasho.c.env("CODEX_THREAD_ID")),
+        rename_wait_ms: 60000,
+        // session.list no longer waits for `claude agents --json` (4rtofl/Gasho.Epic#917): the name given is seen as
+        // soon as Claude Code writes it in its file.
+        poll_ms: 250,
+    }
+    session_command(cli, args)?
+}
+
+/// `gasho-daemon worktree <args>` as main runs it.
+pub fn worktree_main(state_dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    worktree_command(socket_of(state_dir), gasho.util.current_dir(), args)?
+}

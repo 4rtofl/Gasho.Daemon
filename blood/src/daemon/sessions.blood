@@ -75,33 +75,11 @@ pub struct State {
     // ---- the other parts of the sessions ----
     pub pins: gasho.sessions.pins.Pins
     pub awaiting: Map<str, gasho.proto.SessionAwaiting>
-    /// The sessions Gasho started (managed.json), as far as this part reads them. Filled by the task that launches them
-    /// (unported: load_managed).
-    pub managed: Vec<Managed>
+    /// The sessions Gasho started (managed.json).
+    pub managed: gasho.managed.ManagedSessions
     // ---- questions, permissions and switching (daemon/busy.rs; sessions_busy*.blood) ----
     pub busy: Busy
     pub unported: Set<str>
-}
-
-/// What is read of a session of managed.json.
-pub struct Managed {
-    pub session_id: str
-    pub name: str = ""
-    pub cwd: str = ""
-    pub terminal: str = ""
-    pub pid: i64 = 0
-    pub hibernated: bool = false
-    pub forked_at: Option<i64> = .None
-    pub account: Option<str> = .None
-    pub previous_ids: Vec<str> = []
-    /// Still to take a name from its first message.
-    pub auto_name: bool = false
-    /// The question it was hibernated with that was answered (its tool call's id).
-    pub answered_question: Option<str> = .None
-    /// The permission mode to go back to after plan mode.
-    pub before_plan: Option<str> = .None
-    /// The inputs waiting to be typed, the next first.
-    pub queue: Vec<gasho.managed.QueuedInput> = []
 }
 
 pub struct CachedGitHub {
@@ -213,7 +191,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         modes: Map.new(),
         pins: gasho.sessions.pins.load(gasho.util.join(cfg.state_dir, "pinned-sessions.json")),
         awaiting: Map.new(),
-        managed: Vec.new(),
+        managed: gasho.managed.ManagedSessions.new(gasho.util.join(cfg.state_dir, "managed.json")),
         busy: new_busy(),
         unported: std.Set.new(),
     }
@@ -317,7 +295,8 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     d.sessions.can_launch = gasho.machine.terminal_works()
     if !d.sessions.can_launch { gasho.util.log("no pseudo-terminal on this machine; sessions cannot be started from Gasho") }
     d.sessions.models = gasho.sessions.models.read_models(d.cfg.state_dir)
-    note_unported(mut d, "load_managed, start_scheduled, automations, hibernation, the browsers' sweep and the clean-up of the temporary folders of daemon.rs's run")
+    load_managed(mut d)
+    note_unported(mut d, "start_scheduled, automations, hibernation, the browsers' sweep and the clean-up of the temporary folders of daemon.rs's run")
     refresh_folders(mut d)
     refresh_repos(mut d, true)
     refresh_claude(mut d, mut l)
