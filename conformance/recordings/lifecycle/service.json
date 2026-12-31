@@ -1,0 +1,53 @@
+{
+  "id": "lifecycle/service",
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "service",
+          "print"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "[Unit]\nDescription=gasho-daemon (Gasho の working server)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=<dir-1>/home\nExecStart=\"<version-dir>/gasho-daemon\" run\nEnvironment=\"PATH=<node-bin>:<dir-1>/system-bin:<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin\"\n# GASHO_HOOK_SECRET などは、ここではなく ~/.config/gasho/daemon.env に書く（gasho-daemon が起動するときに読む）\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+      },
+      {
+        "args": [
+          "service",
+          "install"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "wrote <dir-1>/config/systemd/user/gasho-daemon.service\ngasho-daemon runs as a service (from this clone)\n"
+      },
+      {
+        "args": [
+          "service",
+          "bogus"
+        ],
+        "code": 1,
+        "stderr": "<string 18759 chars, sha256 2f495a37509322a4>",
+        "stdout": ""
+      }
+    ],
+    "facts": [
+      {
+        "system commands": [
+          "systemctl --user daemon-reload",
+          "systemctl --user enable gasho-daemon",
+          "systemctl --user restart gasho-daemon",
+          "loginctl show-user <user> -p Linger --value"
+        ]
+      }
+    ],
+    "files": [
+      {
+        "content": "[Unit]\nDescription=gasho-daemon (Gasho の working server)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=<dir-1>/home\nExecStart=\"<version-dir>/gasho-daemon\" run\nEnvironment=\"PATH=<node-bin>:<dir-1>/system-bin:<dir-1>/node-bin:/usr/local/bin:/usr/bin:/bin\"\n# GASHO_HOOK_SECRET などは、ここではなく ~/.config/gasho/daemon.env に書く（gasho-daemon が起動するときに読む）\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
+        "dirMode": "775",
+        "mode": "664",
+        "path": "<dir-1>/config/systemd/user/gasho-daemon.service"
+      }
+    ]
+  },
+  "title": "service print, service install with a fake systemctl, and what it wrote"
+}

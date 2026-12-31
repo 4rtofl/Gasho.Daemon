@@ -1,0 +1,183 @@
+{
+  "id": "plugin-host/calls",
+  "parties": {
+    "facts": [
+      {
+        "sent": [
+          {
+            "api": "2.3",
+            "type": "hello",
+            "version": "<daemon-version>"
+          },
+          {
+            "plugins": [
+              {
+                "id": "p1",
+                "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
+                "state": "stopped"
+              }
+            ],
+            "type": "plugin.status"
+          },
+          {
+            "plugins": [
+              {
+                "id": "p1",
+                "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
+                "state": "running"
+              }
+            ],
+            "type": "plugin.status"
+          },
+          {
+            "requestId": "q1",
+            "result": {
+              "caller": "app",
+              "kind": "read",
+              "machine": null,
+              "params": {
+                "a": "あ"
+              },
+              "session": null
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q2",
+            "result": {
+              "api": "2.3",
+              "dataDir": "<dir-1>/data",
+              "id": "p1",
+              "settings": {
+                "greeting": "hi"
+              },
+              "version": "1.0.0"
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q3",
+            "result": {
+              "all": [
+                {
+                  "id": "m1",
+                  "name": "box",
+                  "online": true,
+                  "pluginVersion": "1.0.0"
+                }
+              ],
+              "sessions": [],
+              "worktrees": []
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q4",
+            "result": {
+              "args": [],
+              "vars": []
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q5",
+            "result": {
+              "text": "x"
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q6",
+            "result": {
+              "text": "x"
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q7",
+            "result": {
+              "error": "No such file or directory (os error 44)"
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q8",
+            "result": {
+              "error": "Permission denied (os error 2)"
+            },
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q9",
+            "result": [
+              {
+                "key": null,
+                "what": "machines"
+              },
+              {
+                "key": null,
+                "what": "sessions"
+              },
+              {
+                "key": null,
+                "what": "worktrees"
+              },
+              {
+                "key": null,
+                "what": "settings"
+              },
+              {
+                "key": "note",
+                "what": "shared"
+              }
+            ],
+            "type": "plugin.response"
+          },
+          {
+            "requestId": "q10",
+            "result": {
+              "value": 2
+            },
+            "type": "plugin.response"
+          },
+          {
+            "error": "probe: failed",
+            "requestId": "q11",
+            "type": "plugin.response"
+          },
+          {
+            "error": "no method no-such-method",
+            "requestId": "q12",
+            "type": "plugin.response"
+          },
+          {
+            "error": "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。",
+            "requestId": "q13",
+            "type": "plugin.response"
+          },
+          {
+            "plugins": [
+              {
+                "error": "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。",
+                "id": "p1",
+                "sha256": "36ae5d8a7894469824115746bdc27a2d7f019b6a800ce3d5312727bab042c29d",
+                "state": "failed"
+              }
+            ],
+            "type": "plugin.status"
+          },
+          {
+            "error": "このプラグインの hub part は動いていません。",
+            "requestId": "nope",
+            "type": "plugin.response"
+          },
+          {
+            "plugins": [],
+            "type": "plugin.status"
+          }
+        ]
+      }
+    ]
+  },
+  "title": "hello, start, methods called, a daemons list and call, settings and shared, stop"
+}

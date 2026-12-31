@@ -218,7 +218,18 @@ export class Gasho {
     return `http://127.0.0.1:${this.port}`;
   }
 
+  /** What GET <path> gives (a plugin's component), besides what is asked of the Gasho server's API. */
+  readonly files = new Map<string, Buffer>();
+
   private async onRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const file = this.files.get(new URL(req.url ?? "/", "http://x").pathname);
+    if (file && req.method === "GET") {
+      const auth = req.headers.authorization ?? "";
+      this.rec.add(`${this.name}:http`, { req: { method: "GET", path: req.url, authorization: auth.replace(/\..*/, ".<token>") }, res: { status: 200, length: file.length } });
+      res.writeHead(200, { "content-type": "application/wasm" });
+      res.end(file);
+      return;
+    }
     let text = "";
     for await (const d of req) text += String(d);
     let body: unknown = text;

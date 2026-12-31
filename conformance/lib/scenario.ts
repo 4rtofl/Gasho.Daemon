@@ -346,6 +346,8 @@ export class Scene {
    * written as it is (pids).
    */
   private patterns: [RegExp, string][] = [
+    // The Node.js of this machine (doctor tells it).
+    [/(?<=Node\.js +)\d+\.\d+\.\d+/g, "<node>"],
     [/(?<=\/claude-tmp\/)[0-9a-f]{12}(?![0-9a-f])/g, "claude-tmp"],
     [/(?<=^gasho-.+-)[0-9a-f]{4}$/g, "terminal"],
     // An attachment's file is named after when it was saved ("20261204T055400-1-a.txt").
