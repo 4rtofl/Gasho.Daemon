@@ -1,0 +1,368 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+//! Glue only: TLS (rustls, sans-IO), regular expressions (regex, regress), text encodings (encoding_rs, chardetng) and
+//! NFC, behind a C ABI. Handles are pointers passed as u64; 0 is failure. Strings come as (ptr, len) of UTF-8. A result
+//! too long for the caller's buffer is kept in the handle's (or thread's) buffer: `gn_result_*` reads it.
+
+use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::sync::Arc;
+
+thread_local! {
+    static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn set_result(v: Vec<u8>) -> u64 {
+    let n = v.len() as u64;
+    RESULT.with(|r| *r.borrow_mut() = v);
+    n
+}
+
+/// Copies this thread's last result into `out` (at most `cap` bytes) and returns how many were copied.
+///
+/// # Safety
+/// `out` must be writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_result_copy(out: *mut u8, cap: usize) -> u64 {
+    RESULT.with(|r| {
+        let r = r.borrow();
+        let n = r.len().min(cap);
+        if n > 0 {
+            unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), out, n) };
+        }
+        n as u64
+    })
+}
+
+unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
+    if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n) } }
+}
+
+unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
+    std::str::from_utf8(unsafe { bytes(p, n) }).unwrap_or("")
+}
+
+// ---- TLS -------------------------------------------------------------------------------------------------------------
+
+pub struct Tls {
+    conn: rustls::ClientConnection,
+    error: String,
+}
+
+/// A TLS client for `host`, trusting the webpki roots, and `extra` (PEM) when given (tests only).
+///
+/// # Safety
+/// The pointers must be readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_new(host: *const u8, host_len: usize, extra: *const u8, extra_len: usize) -> u64 {
+    use rustls_pki_types::pem::PemObject;
+    let host = unsafe { text(host, host_len) }.to_string();
+    let extra = unsafe { bytes(extra, extra_len) };
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for cert in rustls_pki_types::CertificateDer::pem_slice_iter(extra).flatten() {
+        let _ = roots.add(cert);
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = match rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions() {
+        Ok(b) => b.with_root_certificates(roots).with_no_client_auth(),
+        Err(e) => {
+            set_result(e.to_string().into_bytes());
+            return 0;
+        }
+    };
+    let name = match rustls_pki_types::ServerName::try_from(host) {
+        Ok(n) => n,
+        Err(e) => {
+            set_result(e.to_string().into_bytes());
+            return 0;
+        }
+    };
+    match rustls::ClientConnection::new(Arc::new(config), name) {
+        Ok(conn) => Box::into_raw(Box::new(Tls { conn, error: String::new() })) as u64,
+        Err(e) => {
+            set_result(e.to_string().into_bytes());
+            0
+        }
+    }
+}
+
+/// Gives ciphertext from the socket to the connection. Returns how many bytes were taken, or -1 (gn_tls_error).
+///
+/// # Safety
+/// `h` is a live handle of gn_tls_new; `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_feed(h: u64, p: *const u8, n: usize) -> i64 {
+    let t = unsafe { &mut *(h as *mut Tls) };
+    let mut src = unsafe { bytes(p, n) };
+    let mut taken = 0;
+    while !src.is_empty() {
+        match t.conn.read_tls(&mut src) {
+            Ok(0) => break,
+            Ok(k) => taken += k,
+            Err(e) => {
+                t.error = e.to_string();
+                return -1;
+            }
+        }
+        if let Err(e) = t.conn.process_new_packets() {
+            t.error = e.to_string();
+            return -1;
+        }
+    }
+    taken as i64
+}
+
+/// Decrypted bytes: their count, 0 when there is none yet, -2 once the peer closed the connection cleanly, -1 on error.
+///
+/// # Safety
+/// `h` is live; `out` writable for `cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_read(h: u64, out: *mut u8, cap: usize) -> i64 {
+    let t = unsafe { &mut *(h as *mut Tls) };
+    let dst = unsafe { std::slice::from_raw_parts_mut(out, cap) };
+    match t.conn.reader().read(dst) {
+        Ok(0) => -2,
+        Ok(n) => n as i64,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => 0,
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => -2,
+        Err(e) => {
+            t.error = e.to_string();
+            -1
+        }
+    }
+}
+
+/// Queues plaintext to be sent. Returns how many bytes were taken.
+///
+/// # Safety
+/// `h` is live; `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_write(h: u64, p: *const u8, n: usize) -> i64 {
+    let t = unsafe { &mut *(h as *mut Tls) };
+    match t.conn.writer().write(unsafe { bytes(p, n) }) {
+        Ok(k) => k as i64,
+        Err(e) => {
+            t.error = e.to_string();
+            -1
+        }
+    }
+}
+
+/// Ciphertext waiting to be written to the socket; 0 when there is none.
+///
+/// # Safety
+/// `h` is live; `out` writable for `cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_take(h: u64, out: *mut u8, cap: usize) -> i64 {
+    let t = unsafe { &mut *(h as *mut Tls) };
+    let mut dst = unsafe { std::slice::from_raw_parts_mut(out, cap) };
+    let mut total = 0;
+    while t.conn.wants_write() && !dst.is_empty() {
+        match t.conn.write_tls(&mut dst) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) => {
+                t.error = e.to_string();
+                return -1;
+            }
+        }
+    }
+    total as i64
+}
+
+/// # Safety
+/// `h` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_handshaking(h: u64) -> u8 {
+    u8::from(unsafe { &*(h as *const Tls) }.conn.is_handshaking())
+}
+
+/// The last error of this connection, into the thread's result buffer; returns its length.
+///
+/// # Safety
+/// `h` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_error(h: u64) -> u64 {
+    set_result(unsafe { &*(h as *const Tls) }.error.clone().into_bytes())
+}
+
+/// # Safety
+/// `h` is live and not used after.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_tls_free(h: u64) {
+    if h != 0 {
+        drop(unsafe { Box::from_raw(h as *mut Tls) });
+    }
+}
+
+// ---- Regular expressions ---------------------------------------------------------------------------------------------
+
+/// Compiles a pattern of the regex crate. 0 on a bad pattern (the message is the result).
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_re_new(p: *const u8, n: usize) -> u64 {
+    match regex::Regex::new(unsafe { text(p, n) }) {
+        Ok(re) => Box::into_raw(Box::new(re)) as u64,
+        Err(e) => {
+            set_result(e.to_string().into_bytes());
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `h` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_re_free(h: u64) {
+    if h != 0 {
+        drop(unsafe { Box::from_raw(h as *mut regex::Regex) });
+    }
+}
+
+/// The match at or after `start`: the result holds, per group, two little-endian u64 offsets (u64::MAX for a group
+/// that did not take part). Returns the number of groups, 0 for no match.
+///
+/// # Safety
+/// `h` is live; `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_re_captures(h: u64, p: *const u8, n: usize, start: usize) -> u64 {
+    let re = unsafe { &*(h as *const regex::Regex) };
+    let s = unsafe { text(p, n) };
+    if start > s.len() {
+        return 0;
+    }
+    let Some(c) = re.captures_at(s, start) else { return 0 };
+    let mut out = Vec::with_capacity(c.len() * 16);
+    for g in c.iter() {
+        let (a, b) = g.map_or((u64::MAX, u64::MAX), |m| (m.start() as u64, m.end() as u64));
+        out.extend_from_slice(&a.to_le_bytes());
+        out.extend_from_slice(&b.to_le_bytes());
+    }
+    let groups = c.len() as u64;
+    set_result(out);
+    groups
+}
+
+/// # Safety
+/// `h` is live; `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_re_is_match(h: u64, p: *const u8, n: usize) -> u8 {
+    let re = unsafe { &*(h as *const regex::Regex) };
+    u8::from(re.is_match(unsafe { text(p, n) }))
+}
+
+/// `replace_all` (when `all`) or `replace`, `$n` expanded as regex does. The result's length is returned.
+///
+/// # Safety
+/// `h` is live; the pointers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_re_replace(h: u64, p: *const u8, n: usize, r: *const u8, rn: usize, all: u8) -> u64 {
+    let re = unsafe { &*(h as *const regex::Regex) };
+    let s = unsafe { text(p, n) };
+    let rep = unsafe { text(r, rn) };
+    let out = if all != 0 {
+        re.replace_all(s, rep)
+    } else {
+        re.replace(s, rep)
+    };
+    set_result(out.into_owned().into_bytes())
+}
+
+/// `regex::escape`.
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_re_escape(p: *const u8, n: usize) -> u64 {
+    set_result(regex::escape(unsafe { text(p, n) }).into_bytes())
+}
+
+/// Whether the ECMAScript pattern (the schema's `pattern`, matched with the `u` flag) finds a match in the text:
+/// 1 or 0; 2 on a bad pattern.
+///
+/// # Safety
+/// The pointers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_js_re_test(p: *const u8, n: usize, s: *const u8, sn: usize) -> u8 {
+    match regress::Regex::with_flags(unsafe { text(p, n) }, "u") {
+        Ok(re) => u8::from(re.find(unsafe { text(s, sn) }).is_some()),
+        Err(_) => 2,
+    }
+}
+
+// ---- Text --------------------------------------------------------------------------------------------------------------
+
+/// Decodes `bytes` as the encoding of `label` (a name of the Encoding Standard), bytes not in it as U+FFFD; a byte order
+/// mark is removed as encoding_rs does. Returns the length of the result, or u64::MAX for an unknown label.
+///
+/// # Safety
+/// The pointers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_decode(label: *const u8, ln: usize, p: *const u8, n: usize) -> u64 {
+    let Some(enc) = encoding_rs::Encoding::for_label(unsafe { bytes(label, ln) }) else {
+        return u64::MAX;
+    };
+    let (out, _, _) = enc.decode(unsafe { bytes(p, n) });
+    set_result(out.into_owned().into_bytes())
+}
+
+/// Like gn_decode, but without removing a byte order mark and without BOM sniffing.
+///
+/// # Safety
+/// The pointers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_decode_plain(label: *const u8, ln: usize, p: *const u8, n: usize) -> u64 {
+    let Some(enc) = encoding_rs::Encoding::for_label(unsafe { bytes(label, ln) }) else {
+        return u64::MAX;
+    };
+    let (out, _) = enc.decode_without_bom_handling(unsafe { bytes(p, n) });
+    set_result(out.into_owned().into_bytes())
+}
+
+/// Encodes UTF-8 text in the encoding of `label`. u64::MAX for an unknown label or a character it cannot write.
+///
+/// # Safety
+/// The pointers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_encode(label: *const u8, ln: usize, p: *const u8, n: usize) -> u64 {
+    let Some(enc) = encoding_rs::Encoding::for_label(unsafe { bytes(label, ln) }) else {
+        return u64::MAX;
+    };
+    let (out, _, lost) = enc.encode(unsafe { text(p, n) });
+    if lost {
+        return u64::MAX;
+    }
+    set_result(out.into_owned())
+}
+
+/// chardetng's guess of the encoding of the bytes (the name is the result); `iso2022jp` and `utf8` as its options.
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_detect(p: *const u8, n: usize, iso2022jp: u8, utf8: u8) -> u64 {
+    use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+    let mut d = EncodingDetector::new(if iso2022jp != 0 {
+        Iso2022JpDetection::Allow
+    } else {
+        Iso2022JpDetection::Deny
+    });
+    d.feed(unsafe { bytes(p, n) }, true);
+    let enc = d.guess(None, if utf8 != 0 { Utf8Detection::Allow } else { Utf8Detection::Deny });
+    set_result(enc.name().as_bytes().to_vec())
+}
+
+/// The text in Unicode normalization form C.
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_nfc(p: *const u8, n: usize) -> u64 {
+    use unicode_normalization::UnicodeNormalization;
+    set_result(unsafe { text(p, n) }.nfc().collect::<String>().into_bytes())
+}

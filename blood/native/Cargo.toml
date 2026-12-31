@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# The crates the Rust version relies on, behind a C ABI, for the Blood version (blood/ARCHITECTURE.md). Only glue:
+# no logic of Gasho goes here.
+[package]
+name = "gasho-blood-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+chardetng = "=1.0.0"
+encoding_rs = "=0.8.44"
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
+regress = "=0.10.5"
+rustls = { version = "=0.23.46", default-features = false, features = ["logging", "std", "tls12", "ring"] }
+rustls-pki-types = "=1.16.0"
+unicode-normalization = "=0.1.26"
+webpki-roots = "=1.0.12"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[workspace]
